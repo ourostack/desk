@@ -142,14 +142,16 @@ export function batchPaths(git, base, head) {
   return names(git, "log", "--format=", "--no-show-signature", "-m", `${base}..${head}`)
 }
 
+export function publicationDifferences(git, head, tip, touched) {
+  const different = names(git, "diff-tree", "-r", "-t", head, tip)
+  return different === null ? null : different.filter(file => touched.has(file))
+}
+
 export function publishedChangesMatch(git, base, head, ...tips) {
   const changes = batchPaths(git, base, head)
   if (!changes?.length || !names(git, "diff-tree", "-r", base, head)?.length) return false
   const touched = new Set(changes)
-  return tips.every(tip => {
-    const different = names(git, "diff-tree", "-r", "-t", head, tip)
-    return different !== null && !different.some(file => touched.has(file))
-  })
+  return tips.every(tip => publicationDifferences(git, head, tip, touched)?.length === 0)
 }
 
 /** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.

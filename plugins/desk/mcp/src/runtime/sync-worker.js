@@ -468,7 +468,9 @@ export function caughtUpStatus(current, checkout, observed) {
   if (changedBlock(current, observed)) return {}
   const settled = checkout.settled && current?.publication?.head === checkout.settled &&
     isDeepStrictEqual(current.publication, observed?.publication)
-  const resolved = current?.reason === "publication_unverified" || (settled && current.reason === "publication_blocked")
+  const merged = checkout.followed && current?.publication?.source_head === checkout.followed && current.publication.merge &&
+    isDeepStrictEqual(current.publication, observed?.publication)
+  const resolved = current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, ...(settled ? { publication: null } : {}),
     ...(resolved ? { blocked: false, reason: null, unpushed: 0, error: null, error_detail: null } : {}),
@@ -620,10 +622,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
   if (settledPublication !== null) pushedAt = new Date().toISOString()
-  const unverified = () => recordBlocked({
-    root, env, spawnGit, fileProblem, pushedAt, reason: "publication_unverified", unpushed: null,
-    error: blockedWords("publication_unverified"),
-  })
+  const unverified = checkout => {
+    const error = checkout?.detail ?? "Git replacements or grafts could change the Crew history"
+    const blocked = recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "publication_unverified", unpushed: null, error })
+    return { ...blocked, detail: error, recover: checkout?.recovery?.token }
+  }
   if (settled.historyHeld) return unverified()
 
   // A squash can leave zero, one or many original commits in Git's pending
@@ -633,7 +636,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const behind = checkout.state === "behind"
     const after = updateSyncStatus(root, env, current => {
       if (changedBlock(current, observed)) return {}
-      if (checkout.settled) return caughtUpStatus(current, checkout, observed)
+      if (checkout.settled || (checkout.followed && current.blocked && !pushedAt)) return caughtUpStatus(current, checkout, observed)
       if (crew && current.blocked && !pushedAt && (checkout.state === "current" || !current.publication?.merge) &&
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
@@ -700,7 +703,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
       }
-      if (checkout.reason === "publication_unverified") return unverified()
+      if (checkout.reason === "publication_unverified") return unverified(checkout)
       return finishCheckout(checkout, statusBefore, { confirmedMerged })
     }
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -723,7 +726,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return { result: "blocked", reason: "publication_blocked", unpushed: pending.commits.length }
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
-    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified()
+    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
@@ -1141,6 +1144,45 @@ function stripEmbeddedRecovery(rawDetail) {
   return noTrailingFix.replace(/^(?:Resolve|Inspect)\s+.+?,\s*then run\s+node\s+(?:'(?:''|[^'])*'|"[^"]*"|\S+)\s+--root\s+(?:'(?:''|[^'])*'|"[^"]*"|\S+?):\s+/u, "")
 }
 
+export function crewSyncAdvice(detail, token) {
+  return {
+    probably: detail,
+    look: "review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout",
+    keepWorking: "keep local saves and drafts, and use the published files for current results",
+    fix: token
+      ? `to save the old tip under a local ref and switch to the fetched files without pushing, run sync-push.js with the same --root and --recover-crew ${token}`
+      : "verify both tips with git rev-parse HEAD '@{upstream}' and check the publication record before retrying sync",
+  }
+}
+
+function recoverCrew({ root, env, spawnGit, input }) {
+  const held = (problem, backup, fix) => new Error(deskFailure({
+    code: "sync_push_crew_recovery_held", thing: "sync-push.js: Crew recovery stopped",
+    probably: problem, look: "run git status --short --ignored in the Crew checkout",
+    keepWorking: backup ? `the old tip is saved at ${backup}; preserve any drafts` : "keep the local commits and drafts",
+    fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
+  }))
+  if (input["recover-publication"] !== undefined) throw held("Choose only one checkout to recover")
+  assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
+  const before = readSyncStatus({ root, env })
+  const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
+  const recovery = { token: input["recover-crew"], current }
+  const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
+  const { backup, commits, files } = checkout
+  if (!backup || checkout.state !== "caught_up") {
+    const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
+      : checkout.reason === "moved" ? "The Crew checkout, fetched tip or publication record changed"
+      : "The recorded merge does not qualify for local recovery"
+    throw held(checkout.detail ?? problem, backup, checkout.fix)
+  }
+  updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
+    ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed }, before), last_pull: null } : {})
+  return {
+    result: "caught_up", backup, commits, files,
+    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review unverified commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
+  }
+}
+
 /**
  * The detached worker script's whole CLI surface, kept here so it is
  * unit-tested directly rather than through a subprocess — the script itself
@@ -1156,17 +1198,19 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
     about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, behind, skipped, handed off, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
-      summary: "Push the desk's unpushed commits and report the outcome.",
+      summary: "Push waiting commits, or recover a checkout without pushing.",
       effect: "private",
-      output: "one line stating what sync-push.js did",
+      output: "the sync result; Crew recovery includes the backup ref, unverified commits and files",
       flags: {
-        root: { type: "string", required: true, description: "The desk to push." },
+        root: { type: "string", required: true, description: "The desk to sync." },
+        "recover-crew": { type: "string", description: "Use the local:fetched commit pair from sync. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unverified commits and files." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
       },
       text: (result) => result.text,
       run: async (input) => {
         const root = input.root
+        if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
         if (input["recover-publication"] !== undefined) {
           const save = recordedPublication({ root, env, head: input["recover-publication"] })
           const top = run(spawnGit, root, ["rev-parse", "--show-toplevel"])
@@ -1219,6 +1263,10 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           })))
         }
         if (outcome?.result === "blocked") {
+          if (outcome.reason === "publication_unverified" && outcome.detail) throw new Error(deskFailure({
+            code: "sync_push_publication_blocked", thing: "sync-push.js: Crew checkout is still behind",
+            ...crewSyncAdvice(outcome.detail, outcome.recover),
+          }))
           const status = readSyncStatus({ root, env })
           const partial = status?.partial_delivery === true
           const blocking = blockingEntriesFor(status)
@@ -1338,7 +1386,8 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
       return { desk_note: note }
     }
     const blocking = blockingEntriesFor(recorded)
-    const why = blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
+    const why = recorded.reason === "publication_unverified" && recorded.error ? recorded.error
+      : blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blocking)
     const publication = recorded.reason === "publication_blocked"
     const partial = recorded.partial_delivery === true
     const unreadableStatus = recorded.reason === "status_unreadable"
