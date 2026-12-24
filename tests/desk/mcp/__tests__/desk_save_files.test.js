@@ -213,3 +213,19 @@ test("the desk_save schema declares `files` and requires only `message`", () => 
   assert.equal(schema.properties.files.type, "array")
   assert.deepEqual(schema.properties.files.items.required, ["path", "content"])
 })
+
+test("a hosted desk_save writes a file its clone left out", async () => {
+  const root = await gitDesk()
+  const rel = "track/task/evidence/report.html"
+  await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+  await fs.writeFile(path.join(root, rel), "Old.\n", "utf8")
+  git(root, ["add", rel])
+  git(root, ["commit", "-q", "-m", "old"])
+  git(root, ["config", "sparse.expectFilesOutsideOfPatterns", "true"])
+  git(root, ["sparse-checkout", "set", "--no-cone", "/*", "!*.*", "*.md"])
+  assert.equal(await exists(path.join(root, rel)), false)
+  const result = await save(root, { files: [{ path: rel, content: "New.\n" }, GOOD], message: "update report" }, { env: { DESK_HOSTED: "1" } })
+  assert.equal(result.status, "committed")
+  assert.deepEqual(lastCommitFiles(root), [rel, GOOD.path])
+  assert.equal(committedContent(root, rel), "New.\n")
+})
