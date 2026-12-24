@@ -17,7 +17,8 @@ export async function people(request, env) {
   // A form on someone else's site can't press our buttons.
   if (post && request.headers.get("origin") !== origin) return nothing();
   const fields = post ? await request.formData() : null;
-  const account = await whoIsHere(request, env);
+  // This page can have been left open on a computer other people use, so changing who is in a space needs a sign-in from the last few minutes.
+  const account = await whoIsHere(request, env, place === "spaces" && fields ? 600 : undefined);
   return place === "join" ? joining(env, account, key, fields) : space(env, account, key, fields, searchParams.has("joined"));
 }
 
@@ -42,7 +43,7 @@ async function joining(env, account, invitation, fields) {
 
 async function space(env, account, handle, fields, joined) {
   const address = `/spaces/${handle}`;
-  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, address, { prompt: account ? "login" : "create" });
+  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, address, { prompt: account || fields ? "login" : "create" });
   const here = (await spacesOf(env, account)).find((one) => one.handle === handle);
   if (!here) return nothing(address);
   const keeper = here.keeper === account.id;

@@ -55,7 +55,7 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   assert.equal((await fetch(file, { redirect: "manual" })).status, 303, "nobody else gets it");
   const late = new URL(file);
   late.searchParams.set("at", Number(late.searchParams.get("at")) + 1);
-  for (const other of [late, `${service.url}/account/desk.zip`]) assert.match((await web.visit(other)).html, /Take a copy/, "nor does this page without signing in again");
+  for (const other of [late, `${service.url}/account/desk.zip`]) assert.match((await web.visit(other)).html, /This download has run out/);
 });
 
 test("a zip can hold more files than the old format counts", async (t) => {
@@ -102,7 +102,11 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   await (await connect(service, mail)).save({ title: "Spare key", text: "With Jo." });
   const { web, page } = await open(mail);
   assert.doesNotMatch(page.html, /Keep only one/);
-  const both = await adding(web, page, mail, apple);
+  service.ouro.person = apple;
+  const wrong = await web.press(await web.press(page, "Add a way to sign in"), "Continue");
+  assert.match(wrong.html, /That doesn.*t open this desk/);
+  service.ouro.person = mail;
+  const both = await web.press(wrong, "Continue");
   service.ouro.person = person();
   assert.match((await web.press(both, "Keep only one")).html, /nothing changed/);
   assert.match((await web.visit(`${service.url}/account`)).html, /You have 2 ways/);

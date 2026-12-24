@@ -19,7 +19,7 @@ export async function account(request, env) {
   if (!person) return ["add", "one", "copy", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
   if (pathname === `${ACCOUNT}/desk.zip`) {
     const [at, proof] = [searchParams.get("at"), searchParams.get("proof")];
-    return Date.now() - at < READY && proof === (await code(env, `copy ${person.id}.${at}`)) ? copy(env, person) : go(ACCOUNT);
+    return Date.now() - at < READY && proof === (await code(env, `copy ${person.id}.${at}`)) ? copy(env, person) : show("This download has run out", `<p>It works for five minutes. Ask for another one.</p>${form(ACCOUNT, [], DOWNLOAD + back)}`, { status: 410 });
   }
   // This page can have been left open on a computer other people use, so whatever could cost someone their desk, or hand over all of it, asks them to sign in once more.
   const again = (step) => toSignIn(env, null, undefined, ACCOUNT, { change: { desk: person.id, step }, prompt: "login" });
@@ -43,7 +43,7 @@ async function whole(env, person, done) {
     "Your desk",
     (done && `<p class="ouro-lede">${done}</p>`) +
       `<h2>Take a copy</h2><p>Every note as a file you can read, with your desk's history. Notes in shared spaces aren't in it.</p>${form(ACCOUNT, [], DOWNLOAD)}` +
-      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it. If Ouro hasn't seen it before, choose Create one on the next page." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
+      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p><p>To add one, sign in the new way first, then the way you do now. For an address Ouro hasn't seen, choose Create one.</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
       `<h2>Lost a phone or computer?</h2><p>Sign out everywhere, and Claude can't open your desk until you connect it again. Your notes stay.</p>${form(ACCOUNT, [], button("Sign out everywhere", "out", true))}` +
       `<h2>On a shared computer?</h2><p>This page stays signed in for an hour. Claude isn't affected.</p>${form(ACCOUNT, [], button("Sign out here", "here", true))}` +
       `<h2>Delete your desk</h2><p>We'll ask once more before anything goes.</p>${form(ACCOUNT, [], button("Delete my desk", "delete", true))}`,
@@ -88,24 +88,29 @@ export async function signedInFor(request, env, person, { desk, step, way }, hea
   if (step === "new") {
     const refused = await refuse(env, here, person, headers);
     if (refused) return refused;
-    // Last, so that this page is no use to anyone who can't already open the desk.
-    const next = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { change: { desk, step: "add", way: person } }, headers });
-    return show("One more step", `<p>To show this desk is yours, sign in the way you did before. Then ${person.email ? `<strong>${escapeHtml(person.email)}</strong>` : "the new way"} opens it too.</p>${form(`/start?state=${encodeURIComponent(next.state)}`, [], button("Continue") + back)}`, { headers: next.headers });
+    return oneMore(env, "One more step", "", desk, person, headers);
   }
   if (!(await opens(env, here, person))) {
-    return show("That doesn't open this desk", `<p>So nothing changed. Sign in with one you already use here.</p>${form(ACCOUNT, [], button("Try again", { add: "add", keep: "one", copy: "copy", delete: "delete" }[step]) + back)}`, { status: 409, headers });
+    if (step === "add") return oneMore(env, "That doesn't open this desk", "So nothing changed. ", desk, way, headers);
+    return show("That doesn't open this desk", `<p>So nothing changed. Sign in with one you already use here.</p>${form(ACCOUNT, [], button("Try again", step === "keep" ? "one" : step) + back)}`, { status: 409, headers });
   }
   if (step === "delete") return remove(env, here, headers);
   if (step === "copy") {
     const at = Date.now();
     const file = `${ACCOUNT}/desk.zip?${new URLSearchParams({ at, proof: await code(env, `copy ${desk}.${at}`) })}`;
-    return show("Your copy is ready", `<p>It has all your notes, so keep it somewhere only you can open. This page works for five minutes.</p><div class="ouro-button-row"><a class="ouro-button" href="${escapeHtml(file)}">Download</a>${back}</div>`, { headers });
+    return show("Your copy is ready", `<p>It has all your notes, so keep it somewhere only you can open. This page works for five minutes. On a shared computer, sign out here when you're done.</p><div class="ouro-button-row"><a class="ouro-button" href="${escapeHtml(file)}">Download</a>${back}</div>`, { headers });
   }
   if (step === "keep") {
     await keepOneWay(env, here, person);
     return go(`${ACCOUNT}?one`, headers);
   }
   return (await addWay(env, here, way)) ? go(`${ACCOUNT}?added`, headers) : ((await refuse(env, here, way, headers)) ?? failed(headers));
+}
+
+/** Asks them to sign in as they already do, to add `way`. Last, so that this page is no use to anyone who can't already open the desk. */
+async function oneMore(env, title, first, desk, way, headers) {
+  const next = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { change: { desk, step: "add", way } }, headers });
+  return show(title, `<p>${first}To show this desk is yours, sign in the way you did before. Then ${way.email ? `<strong>${escapeHtml(way.email)}</strong>` : "the new way"} opens it too.</p>${form(`/start?state=${encodeURIComponent(next.state)}`, [], button("Continue") + back)}`, { headers: next.headers });
 }
 
 /** The page for a sign-in that can't be another way in to the desk, or null when it can. */

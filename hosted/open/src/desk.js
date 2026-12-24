@@ -35,7 +35,7 @@ const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Th
 const pairsOf = (terms) => terms.filter((term) => UNSPACED.test(term)).flatMap((term) => { const letters = [...term]; return letters.length < 3 ? [term] : letters.slice(1).map((letter, at) => letters[at] + letter); }).slice(0, 30);
 
 // Cloudflare says a repository isn't there. Any other failure says nothing about it.
-const gone = (error) => /NOT_FOUND|not found/i.test(`${error?.code} ${error?.message}`);
+const gone = (error) => /\bNOT_FOUND\b/.test(`${error?.code} ${error?.message}`);
 
 export class Desk extends DurableObject {
   #line = Promise.resolve();

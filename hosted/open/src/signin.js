@@ -75,9 +75,9 @@ export async function cameBack(request, env) {
     await count(env, false, "error_sign_in");
     return startAgain("We couldn't confirm that sign-in.", headers, data.back);
   }
-  // Microsoft lets a browser it remembers straight through, and on a shared computer that can be someone else. So only signing in just now counts, and anyone it let through is asked again. The clocks may differ by a few seconds, and a step that could cost someone their desk can't use a sign-in that came later for something else.
+  // Microsoft lets a browser it remembers straight through, and on a shared computer that can be someone else. So only signing in just now counts, and anyone it let through is asked again. The clocks may differ by a few seconds. Two minutes is the most, so that a sign-in someone gave up on can't be finished later with another person's.
   const { back, change } = data;
-  if (!(person.signedIn > Math.max(data.sent - 5000, change ? Date.now() - 120_000 : 0))) {
+  if (!(person.signedIn > Math.max(data.sent - 5000, Date.now() - 120_000))) {
     if (data.again) return startAgain("We couldn't confirm that sign-in.", headers, back);
     return toSignIn(env, wanted, headers, back, { change, prompt: "login", again: true });
   }
@@ -142,9 +142,9 @@ async function remember(env, account, headers) {
   return headers;
 }
 
-/** The account of whoever is signed in to our pages in this browser, or null. */
-export async function whoIsHere(request, env) {
+/** The account of whoever signed in to our pages in this browser in the last hour, or the last `seconds`, or null. */
+export async function whoIsHere(request, env, seconds = HOUR) {
   const [, account, since, proof] = new RegExp(`(?:^|; )${COOKIE}=([\\w-]+)\\.(\\d+)\\.(\\w+)`).exec(request.headers.get("cookie") ?? "") ?? [];
-  if (!account || Date.now() - since > HOUR * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
+  if (!account || Date.now() - since > seconds * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
   return openAccount(env, { account, since: Number(since) });
 }
