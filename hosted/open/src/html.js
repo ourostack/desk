@@ -1,0 +1,21 @@
+// The pieces every page is made of, on Ouro UI's plain page (hosted/src/auth/pages.js).
+import { document, escapeHtml, PAGE_HEADERS } from "../../src/auth/pages.js";
+
+export { escapeHtml };
+
+export const show = (title, body, { status = 200, headers = new Headers() } = {}) => {
+  for (const [name, value] of Object.entries({ ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer" })) headers.set(name, value);
+  return new Response(document(title, body), { status, headers });
+};
+export const go = (to, headers = new Headers()) => {
+  headers.set("location", to);
+  headers.set("cache-control", "no-store");
+  return new Response(null, { status: 303, headers });
+};
+export const form = (action, fields, buttons, inside = "") =>
+  `<form method="post" action="${escapeHtml(action)}">${fields.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`).join("")}${inside}<div class="ouro-button-row">${buttons}</div></form>`;
+export const button = (label, name = "", quiet = false, value = "1") => `<button class="ouro-button${quiet ? " ouro-button-secondary" : ""}" type="submit"${name && ` name="${name}" value="${escapeHtml(value)}"`}>${escapeHtml(label)}</button>`;
+export const startAgain = (message, headers) => show("Let's start again", `<p>${message}</p><p>Go back to Claude and press <strong>Connect</strong>, or open your link again.</p>`, { status: 400, headers });
+
+/** The button that opens Claude's own form for adding Desk. */
+export const addToClaude = ({ PUBLIC_URL }) => `<p><a class="ouro-button" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Desk&amp;connectorUrl=${encodeURIComponent(`${PUBLIC_URL}/mcp`)}">Add to Claude</a></p><p>In Claude, press <strong>Add</strong>, then <strong>Connect</strong>, and sign in with Apple or your email.</p>`;

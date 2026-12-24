@@ -5,12 +5,17 @@ A private desk for anyone, inside the Claude they already have. Someone adds `ht
 It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
 - **Sign-in** ([src/signin.js](src/signin.js)). `@cloudflare/workers-oauth-provider` is the sign-in Claude talks to. Who the person is comes from Ouro's shared sign-in (Microsoft Entra). A sign-in is tied to the browser that started it and works once, and its result is sent only to an address in `CALLBACKS`.
-- **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save` and `desk_search`. After changing the declarations, run `npm run actions`.
+- **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save`, `desk_search` and `space_share`. After changing the declarations, run `npm run actions`.
 - **A desk** ([src/desk.js](src/desk.js)). One Durable Object for each account holds its notes, a word index and its whole Git repository. A save is a commit, and is called saved once Cloudflare Artifacts, which keeps the second copy, has it. A damaged, lost or rolled-back desk rebuilds itself from that copy, with any notes it hadn't sent yet on top.
-- **Accounts and counts** ([src/accounts.js](src/accounts.js), [migrations](migrations)). Counts are a day, a name and a number. No note, title or address is ever stored there, and addresses are kept only as codes made with `KEY`.
+- **Shared spaces** ([src/spaces.js](src/spaces.js), [src/people.js](src/people.js)). A space is a desk of its own with a list of members, checked on every request. People invite and remove each other only on its page, so nothing written in a note can. An invitation works once, for a week. When the last member leaves, the space and its repository are erased.
+- **Accounts and counts** ([src/accounts.js](src/accounts.js), [migrations](migrations)). Counts are a day, a name and a number. No note or its title is ever stored there, and addresses are kept only as codes made with `KEY`. It does hold the names of shared spaces, and the names people choose to be seen by in them.
 - **News** ([src/news.js](src/news.js)). Every five minutes the Worker sends word of new milestones: the first people, then each doubling, failing saves, and the month's cost. Our own test people never count, except in the cost, which covers everything.
 
 `SIGN_UPS` decides who can make a desk: `ours` for the people in `OUR_PEOPLE`, `open` for everyone.
+
+## Limits
+
+A desk or space holds 50 MB, history included, because a bigger one can't be rebuilt from its second copy. One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
 
 ## Settings
 

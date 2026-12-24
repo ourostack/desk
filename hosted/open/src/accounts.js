@@ -2,10 +2,10 @@
 const text = new TextEncoder();
 const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 const DAY = 86_400_000;
-const NEW_DESKS = 20;
+export const NEW_DESKS = 20;
 
 // An address as a code that only this Worker's KEY makes, so it can be compared and never read back.
-async function code(env, value) {
+export async function code(env, value) {
   const key = await crypto.subtle.importKey("raw", text.encode(env.KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, text.encode(value))).toHex();
 }
@@ -34,8 +34,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
   const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
   const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
   const network = ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
-  const { count: made } = await env.DB.prepare("INSERT INTO limits VALUES (?, 1, ?) ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count").bind(await code(env, `network ${day()} ${network}`), Date.now() + DAY).first();
-  if (made > NEW_DESKS) return { refused: "busy" };
+  if ((await timesToday(env, `network ${network}`)) > NEW_DESKS) return { refused: "busy" };
   const account = crypto.randomUUID();
   const [added] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),
@@ -48,7 +47,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
 
 /** The desk a token is for, or null once it was closed or signed out everywhere after `since`. */
 export async function openAccount(env, { account, since }) {
-  const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed FROM accounts WHERE id = ?").bind(account).first();
+  const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed, name FROM accounts WHERE id = ?").bind(account).first();
   return row && !row.closed && since > row.signed_out_at ? { ...row, id: account } : null;
 }
 
@@ -62,10 +61,16 @@ export async function visited(env, { id, ours, created, last }) {
   await Promise.all([1, 7, 30].filter((days) => age(last) < days && age(today) >= days).map((days) => count(env, ours, `back_after_${days}`)));
 }
 
-/** Counts a save the desk's repository took, and keeps how big the desk is now and the commit it sent. */
-export async function savedNote(env, { id, ours, saved }, { bytes, commit }) {
-  const { meta } = await env.DB.prepare("UPDATE accounts SET bytes = ?1, saved = 1, sent = ?4 WHERE id = ?2 AND saved = ?3").bind(bytes, id, saved, commit).run();
-  await Promise.all([count(env, ours, "save"), !saved && meta.changes && count(env, ours, "first_save")]);
+/** Counts a save the repository of `place` (their own desk, or a space) took, and keeps how big it is now and the commit it sent. */
+export async function savedNote(env, { ours }, { id, handle, saved }, { bytes, commit }) {
+  const { meta } = await env.DB.prepare(`UPDATE ${handle ? "spaces" : "accounts"} SET bytes = ?1, saved = 1, sent = ?4 WHERE id = ?2 AND saved = ?3`).bind(bytes, id, saved, commit).run();
+  await Promise.all([count(env, ours, "save"), !saved && meta.changes && !handle && count(env, ours, "first_save")]);
 }
 
-export const forgetOldLimits = (env) => env.DB.prepare("DELETE FROM limits WHERE ends < ?").bind(Date.now()).run();
+/** How many times `what` has happened today, this one included. */
+export async function timesToday(env, what) {
+  const { count: times } = await env.DB.prepare("INSERT INTO limits VALUES (?, 1, ?) ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count").bind(await code(env, `${what} ${day()}`), Date.now() + DAY).first();
+  return times;
+}
+
+export const forgetOld = (env) => env.DB.batch(["limits", "invitations"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE ends < ?`).bind(Date.now())));

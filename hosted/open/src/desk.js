@@ -38,13 +38,17 @@ export class Desk extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.#start();
+    if (ctx.id.name && !this.#fact("name")) this.#fact("name", ctx.id.name);
+  }
+
+  #start() {
     this.sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL)");
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the repository didn't have when this store was filled from it again, until they are committed on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
     this.repo = openRepo(this.sql);
-    if (ctx.id.name && !this.#fact("name")) this.#fact("name", ctx.id.name);
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing or full. */
@@ -76,6 +80,21 @@ export class Desk extends DurableObject {
     const notes = found.filter(({ body }, at) => at < WHOLE && ((room -= body.length) > 0 || at === 0));
     if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ name, title }) => ({ name, title })), total };
     return { state: terms.length ? "nothing" : "listed", notes: [], others: this.#names(), total };
+  }
+
+  /** Erases the desk and its repository for good. Safe to call again. */
+  erase() {
+    return this.#next(async () => {
+      const name = this.#fact("name");
+      // First, so nothing still on its way here can make the repository again.
+      this.#fact("erased", "1");
+      await this.env.ARTIFACTS.delete(`desk-${name}`);
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.#start();
+      this.#fact("name", name);
+      this.#fact("erased", "1");
+    });
   }
 
   /** Sends what the repository doesn't have yet, again and again until it does. */
@@ -158,6 +177,7 @@ export class Desk extends DurableObject {
   }
 
   async #ready(known) {
+    if (this.#fact("erased")) throw new Error("This desk was erased");
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
     if (known && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());

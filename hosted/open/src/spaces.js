@@ -1,0 +1,100 @@
+// Shared spaces: who is in which, and invitations. A space's notes are in a desk of its own (desk.js), opened only for someone in `members`.
+import { code, count, NEW_DESKS, timesToday } from "./accounts.js";
+
+const WEEK = 7 * 86_400_000;
+export const MOST = 20;
+const plain = (words) => words.replace(/[\p{C}\s]+/gu, " ").trim();
+const slugOf = (title) => title.normalize("NFKD").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 30).replace(/-$/, "") || "space";
+
+/** The spaces `account` is in, oldest first, each with everyone in it. */
+export async function spacesOf(env, { id }) {
+  const { results } = await env.DB.prepare(
+    "SELECT spaces.*, them.account AS member, accounts.name AS person FROM members AS mine JOIN spaces ON spaces.id = mine.space JOIN members AS them ON them.space = spaces.id JOIN accounts ON accounts.id = them.account WHERE mine.account = ? AND spaces.closed = 0 ORDER BY mine.joined, spaces.id, them.joined",
+  ).bind(id).all();
+  const spaces = new Map();
+  for (const { member, person, ...space } of results) {
+    if (!spaces.has(space.id)) spaces.set(space.id, { ...space, people: [] });
+    spaces.get(space.id).people.push({ account: member, name: person ?? "Someone", you: member === id, keeper: member === space.keeper });
+  }
+  return [...spaces.values()];
+}
+
+/** The one of `spaces` that Claude or a person means by `name`: its handle, or its title when only one has it. */
+export function spaceCalled(spaces, name) {
+  const same = spaces.filter(({ title }) => title.toLowerCase() === plain(name).toLowerCase());
+  return spaces.find(({ handle }) => handle === name.trim()) ?? (same.length === 1 ? same[0] : null);
+}
+
+/** Makes a space with only `account` in it, or answers `{ refused }`: `today` or `ever`, for too many. */
+export async function makeSpace(env, account, title) {
+  // Each can hold as much as a desk, so a script gets no more of them in a day than it gets desks, and no more than MOST at all.
+  if ((await timesToday(env, `spaces ${account.id}`)) > NEW_DESKS) return { refused: "today" };
+  const id = crypto.randomUUID();
+  const handle = `${slugOf(title)}-${crypto.randomUUID().slice(0, 8)}`;
+  // Counted inside the insert, so two at once can't both be the last. One that is closed counts until it is erased.
+  const [made] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO spaces (id, handle, title, maker, keeper) SELECT ?1, ?2, ?3, ?4, ?4 WHERE (SELECT count(*) FROM spaces WHERE maker = ?4) < ?5").bind(id, handle, plain(title), account.id, MOST),
+    env.DB.prepare("INSERT INTO members SELECT id, maker, ? FROM spaces WHERE id = ?").bind(Date.now(), id),
+  ]);
+  if (!made.meta.changes) return { refused: "ever" };
+  await count(env, account.ours, "space_made");
+  return (await spacesOf(env, account)).find((space) => space.id === id);
+}
+
+/** Keeps what the people they share with will see them as. Answers false when there is nothing to see. */
+export async function callMe(env, account, name) {
+  const shown = plain(name).slice(0, 40).trim();
+  if (shown) await env.DB.prepare("UPDATE accounts SET name = ? WHERE id = ?").bind(shown, account.id).run();
+  return Boolean(shown);
+}
+
+const hidden = (env, invitation) => code(env, `invitation ${invitation}`);
+
+/** Makes an invitation, good once and for a week, and returns what its link holds. */
+export async function invite(env, account, { id }) {
+  const invitation = crypto.getRandomValues(new Uint8Array(24)).toBase64({ alphabet: "base64url" });
+  await env.DB.prepare("INSERT INTO invitations VALUES (?, ?, ?)").bind(await hidden(env, invitation), id, Date.now() + WEEK).run();
+  await count(env, account.ours, "invitation_made");
+  return invitation;
+}
+
+/** What an invitation is for, `{ id, handle, title, from }`, or null when it can't be used. */
+export async function invitedTo(env, invitation) {
+  return env.DB.prepare(
+    "SELECT spaces.id, handle, title, accounts.name AS \"from\" FROM invitations JOIN spaces ON spaces.id = space JOIN accounts ON accounts.id = keeper WHERE code = ? AND ends > ? AND spaces.closed = 0",
+  ).bind(await hidden(env, invitation), Date.now()).first();
+}
+
+/** Uses up an invitation to put `account` in its space. Answers false when someone else used it first. */
+export async function join(env, account, invitation) {
+  const invited = await hidden(env, invitation);
+  const [added] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO members SELECT space, ?, ? FROM invitations JOIN spaces ON spaces.id = space WHERE code = ? AND ends > ? AND closed = 0").bind(account.id, Date.now(), invited, Date.now()),
+    env.DB.prepare("DELETE FROM invitations WHERE code = ?").bind(invited),
+  ]);
+  if (added.meta.changes) await count(env, account.ours, "space_joined");
+  return Boolean(added.meta.changes);
+}
+
+export const waiting = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM invitations WHERE space = ? AND ends > ?").bind(id, Date.now()).first()).n;
+const cancelInvitations = (env, id) => env.DB.prepare("DELETE FROM invitations WHERE space = ?").bind(id);
+export const uninvite = (env, { id }) => cancelInvitations(env, id).run();
+
+/** Takes `account` out of a space. Its unused invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
+export async function takeOut(env, { id }, account) {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM members WHERE space = ? AND account = ?").bind(id, account),
+    cancelInvitations(env, id),
+    env.DB.prepare("UPDATE spaces SET keeper = (SELECT account FROM members WHERE space = ?1 ORDER BY joined LIMIT 1) WHERE id = ?1 AND keeper = ?2 AND EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id, account),
+    env.DB.prepare("UPDATE spaces SET closed = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id),
+  ]);
+}
+
+/** Erases every space that nobody is in any more. */
+export async function eraseEmpty(env) {
+  const { results } = await env.DB.prepare("SELECT id FROM spaces WHERE closed = 1 LIMIT 50").all();
+  for (const { id } of results) {
+    await env.DESK.getByName(id).erase();
+    await env.DB.prepare("DELETE FROM spaces WHERE id = ?").bind(id).run();
+  }
+}

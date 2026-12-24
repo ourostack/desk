@@ -1,9 +1,10 @@
 // my.ouro.bot: a private desk for anyone, inside the Claude they already have.
 import { env as settings } from "cloudflare:workers";
 import { OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
-import { forgetOldLimits, openAccount } from "./accounts.js";
+import { forgetOld, openAccount } from "./accounts.js";
 import { tellSlugger } from "./news.js";
-import { pages } from "./signin.js";
+import { pages } from "./pages.js";
+import { eraseEmpty } from "./spaces.js";
 import { api } from "./tools.js";
 
 export { Desk } from "./desk.js";
@@ -36,7 +37,8 @@ const provider = new OAuthProvider({
 export default {
   fetch: (request, env, ctx) => provider.fetch(request, env, ctx),
   async scheduled(_event, env) {
-    await tellSlugger(env);
-    await forgetOldLimits(env);
+    // One that fails is tried again in five minutes, and doesn't stop the others.
+    const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseEmpty(env)]);
+    for (const { reason } of done) if (reason) console.error(reason);
   },
 };
