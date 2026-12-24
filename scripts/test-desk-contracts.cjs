@@ -1085,15 +1085,9 @@ contract("the factory consent question is on demand only: the boot and the skill
   assert.doesNotMatch(source, /factory consent|Factory consent|FACTORY_QUESTION|factoryStatus|improvementBootCheck/u, "the boot says nothing about the factory");
   const details = text("plugins/desk/skills/session-start/details.md");
   const step = details.slice(details.indexOf("## Factory consent"), details.indexOf("## Delivered tasks awaiting sign-off"));
-  const question = step.split("\n").find((line) => line.startsWith("1. Ask this:"));
-  for (const published of ["durations", "counts", "tool kinds", "plugin and model versions", "public repositories"]) {
-    assert.match(question, new RegExp(`What it publishes:[^.]*${published}`, "u"), `the question says it publishes ${published}`);
-  }
-  for (const never of ["prompt, assistant or tool content", "names", "dates", "times of day"]) {
-    assert.match(question, new RegExp(`What it never publishes:[^.]*${never}`, "u"), `the question says it never publishes ${never}`);
-  }
-  assert.match(question, /is a public repository/u);
-  assert.match(question, /signed-in GitHub account[^.]*appears as the author of the intake pull requests/u);
+  const question = step.slice(step.indexOf("1. Ask this"), step.indexOf("2. When the operator answers"));
+  assert.match(question, /a public repository anyone can read/u);
+  assert.match(question, /signed-in GitHub accounts[^.]*public pull requests that show that account, its profile name and its commit email/u);
   assert.match(step, /desk_doctor` with `\{"factory_consent": "yes"\}` or `\{"factory_consent": "no"\}`/u);
   assert.match(step, /A no is a decision too and is never asked again/u);
   assert.match(step, /Nothing at session start raises it/u);
@@ -1742,7 +1736,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /In autopilot or autonomous coordinator and worker runs, never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u, "Waiting for children"],
     ["interaction-style", /before anything goes to them, try many different routes, and keep going when the first ones fail: probe every credential and tool path already on the host unread[\s\S]+COPILOT_GH_ACCOUNT_\*[\s\S]+git credential helpers[\s\S]+carries the exact error from a real attempt, and that error names something only they can do[\s\S]+not to the person\.[\s\S]+Never paste short-lived or expiring auth links[\s\S]+authorization_request=/u],
     ["work-orchestration", /A merge hold on a shared repository[\s\S]+names who lifts it and when\. Whoever lifts it restores everything the hold changed/u, "Merging and the terminal state"],
-    ["using-desk", /Use plain chat, no question forms\. Answer a question; don't act on it\./u],
+    ["using-desk", /Use plain chat, no question forms\. Answer a question, testing safely; don't act on it\./u],
     ["visual-proof", /## Measure what a check can measure\n\nNever check by eye what code can measure[\s\S]+Write the check as code[\s\S]+Look by eye only for what no check can judge/u],
     ["work-orchestration", /Think it through before you ask for go\. Read the actual source material and write the whole plan; for non-trivial, uncertain or risky designs, have an independent reviewer[\s\S]+skip that intermediate review on straightforward, low-risk scoped tasks[\s\S]+Never drip-feed half-plans/u, "Align new work before go"],
     ["work-orchestration", /\*\*A coordinator delegates\.\*\*[\s\S]+real investigation, fixes and builds to lanes[\s\S]+quick direct reads, status checks or tiny inline routing edits \(1–3 calls\)/u, "Parallelize and fast-follow"],

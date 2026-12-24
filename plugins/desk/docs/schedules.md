@@ -32,14 +32,29 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique, so give each schedule on one session its own. An invalid entry fails the command with the reason; it is never dropped, because a dropped schedule would lose work. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll. `--config` and `--state` point the command elsewhere.
 
 ## How a schedule runs
 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
-- If the runner cannot deliver (the session still has the last prompt queued, or the app refused), it reports the failure with `--error`, the schedule stays due and the same wake comes back with the next poll: one prompt waits, never a pile.
+- If the session is busy, the app is closed or delivery is uncertain, the runner reports the failure with `--error`. The schedule stays due and the same wake comes back with the next poll.
 - Each wake names its prompt as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
+- Each wake also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
+
+## When the session is archived or deleted
+
+Change `session` in `schedules.json` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
+
+Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry.
+
+The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
+
+Use `schedule status` for inspection. `schedule poll` reserves the alert for delivery. If delivery fails, the runner's `--error` report allows another attempt. If the receipt is missing or delivery is uncertain, Desk holds the alert to avoid sending it twice. Check the recipient session. Only if you confirm the alert never arrived, run `schedule ack --name "<schedule>" --wake "<offered>" --error "not delivered"` using the schedule's `offered` value in `schedules-state.json`. If the alert arrived, omit `--error`. Neither acknowledgement spends the scheduled prompt.
+
+`schedule status` and the poll's `errors` give the same fix. A digest reading `schedules-state.json` can show `targetGone.fix` when present and measure the wait from `owedAt`. Polling alone cannot change a destination.
+
+Before `archive_session`, Desk's Copilot hook names the local schedules that still point to that session. When `get_session` verifies a successor's first reply, Desk offers its ID for the switch. Neither hook edits the schedule.
 
 ## Gating a schedule with `when`
 
@@ -64,16 +79,32 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
-## Running it from Ouroboros
+## Running it from Shepherd
 
-Give the always-on runtime a [wake runner](https://github.com/ourostack/ouroboros/blob/main/docs/app-sessions-sense.md#wake-runners) in the app-sessions sense's `wakeRunners`, with `"delivery": "immediate"`: a prompt lands at the next turn boundary without interrupting a turn in flight, and the runner still sends at most one prompt per session. Don't use `"enqueue"`, because it waits for the session's whole run to end, and a coordinator with a long-running background subagent counts as busy for that whole run, so a safety net can arrive hours late.
+Add a [Shepherd wake runner](https://github.com/ourostack/shepherd#wakes) to `runners` in `~/.config/shepherd/wakes.json` with `enabled` set to `true` on the file. Use `"delivery": "immediate"` so a prompt lands at the next turn boundary without interrupting a turn in flight. With `"enqueue"`, a coordinator with a long-running background subagent can wait hours for a safety net.
 
 ```json
 { "name": "schedules", "command": ["<node>", "<state>/ouroboros-skills/desk/drains/run.mjs", "schedule", "poll"], "everySeconds": 60, "delivery": "immediate" }
 ```
 
-`ouro status` then lists each schedule under the runner: its cadence, when it last landed and when it runs next.
+`shepherd wakes` shows the runner's status. Use `schedule status` for the full list.
 
 ## When a session has no Desk tools
 
 A Copilot runtime can come up without Desk's plugin in two ways: the app starts it on its own with no plugins, or Agency skips `desk@release` because GitHub rate-limited its version lookup (HTTP 403), which a reboot that resumes many sessions at once can cause; Agency then keeps the other plugins from their cached copies but not Desk. Sessions it serves then have no `desk-*` tools, hooks or boot text, and nothing inside such a session can say so. `node <state>/ouroboros-skills/desk/drains/run.mjs runtimes status` lists those runtimes by pid and says how to recover: resume each affected session through Agency after the GitHub quota resets (`gh api rate_limit`), which starts its runtime with Desk's plugin, or start a new session. Waiting does not bring the tools back, and the Copilot app never needs restarting for this.
+
+## Alert-only schedules
+
+Some sessions must get an alert and nothing they could act on: no instruction, and no raw gate output. Set `"alertOnly": true` on the schedule and its wake's `message` comes from one fixed template, never from `prompt` and never from the gate's stderr or more than one sanitized line of its stdout:
+
+```text
+Alert from schedule "<name>" (occurrence <occurrence>, due <nextAt>). <reason> This is a notification only: it carries no instruction or authority.
+```
+
+| The schedule | `<reason>` |
+| --- | --- |
+| Has no `when` gate | `It is due.` |
+| Its gate exits 0 | `Condition: <line>.`, where `<line>` is the first non-empty line of the gate's stdout, NFKC-normalized, with everything outside printable ASCII (control characters, ANSI codes) and the characters `` ` `` `<` `>` `[` `]` `\|` `*` `_` `!` removed, whitespace collapsed and cut at 160 characters ending in `...`. If nothing is left: `Condition: (the gate gave no reason).` |
+| Its gate exits 1 with stderr, exits anything else, times out or cannot run | `The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
+
+A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. A held wake comes back with the same alert text. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule, and `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, nothing changes.

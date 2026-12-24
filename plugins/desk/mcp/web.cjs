@@ -173,7 +173,6 @@ function settings(o) {
     killGraceMs: o.killGraceMs || 2000,
     closeMs: o.closeMs || 40000,
     recordMs: o.recordMs || 15000,
-    keychainRun: o.keychainRun,
     processTable: o.processTable || function () {
       return readProcessTable(platform, env);
     }
@@ -294,76 +293,36 @@ function readProfileFile(file, role) {
   }
 }
 
-// The browser on this computer may be newer than the copy's source: macOS Edge 158 cannot read the cookies that the
-// still-running Edge 157 encrypted, drops every one at start and the copy reads signed out. So on macOS the copied
-// cookie file's values are decrypted here with the browser's own Safe Storage key and stored as plain values in the
-// private copy, which any version reads and which is deleted with the context.
-var SAFE_STORAGE = { "Microsoft Edge": ["Microsoft Edge Safe Storage", "Microsoft Edge"], "Google Chrome": ["Chrome Safe Storage", "Chrome"] };
-
-// `report.reason` says, without any secret, why no key came back: a timeout, or the exit status `security` gave.
-function keychainCookieKey(app, platform, run, report) {
-  var item = SAFE_STORAGE[app];
-  if (platform !== "darwin" || !item) return null;
-  try {
-    var secret = run("security", ["find-generic-password", "-w", "-s", item[0], "-a", item[1]], { timeout: 10000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-    var value = secret.toString("utf8").trim();
-    if (!value) {
-      if (report) report.reason = "empty";
-      return null;
-    }
-    return crypto.pbkdf2Sync(value, "saltysalt", 1003, 16, "sha1");
-  } catch (error) {
-    if (report) report.reason = error && error.code === "ETIMEDOUT" ? "timeout" : error && Number.isInteger(error.status) ? "exit " + error.status : "unavailable";
-    return null;
-  }
-}
-
-function decryptCookie(key, host, value) {
-  value = value instanceof Uint8Array ? Buffer.from(value) : null;
-  if (!value || value.length < 19 || value.slice(0, 3).toString("latin1") !== "v10") return null;
-  try {
-    var decipher = crypto.createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
-    var plain = Buffer.concat([decipher.update(value.slice(3)), decipher.final()]);
-    var digest = crypto.createHash("sha256").update(host).digest();
-    if (plain.length >= 32 && plain.slice(0, 32).equals(digest)) plain = plain.slice(32);
-    return plain.toString("utf8");
-  } catch (error) {
-    return null;
-  }
-}
-
-// Counts the encrypted cookie values and how many were made readable; null when the file is not a cookie database this Node can open.
-// Without a key nothing is changed, only counted, so a copy that signs the person out can be told apart from one that does not.
-function transcodeCookies(file, key) {
+// Lists the encrypted cookies in a copied cookie file that the opened browser should still have: not expired, not kept only
+// for one browser session, not partitioned by site. Null when the file is not a cookie database this Node can open.
+// Desk never decrypts them. That needs the browser's keychain key, and asking macOS for it can put a password box on a
+// screen nobody is at. The copied browser reads its own key without asking, so carriedCookies() checks what it loaded.
+function encryptedCookies(file) {
   try {
     // Discard any copied -shm index so SQLite rebuilds it cleanly from the copied Cookies and Cookies-wal bytes.
     fs.rmSync(file + "-shm", { force: true });
     var db = new (require("node:sqlite").DatabaseSync)(file);
     try {
-      var rows = db.prepare("SELECT rowid AS id, host_key AS host, encrypted_value AS value FROM cookies WHERE length(encrypted_value) > 0").all();
-      var summary = { encrypted: rows.length, readable: 0 };
-      if (key) {
-        var update = db.prepare("UPDATE cookies SET value = ?, encrypted_value = x'' WHERE rowid = ?");
-        db.exec("BEGIN");
-        rows.forEach(function (row) {
-          var plain = decryptCookie(key, row.host, row.value);
-          if (plain !== null) {
-            update.run(plain, row.id);
-            summary.readable++;
-          }
-        });
-        db.exec("COMMIT");
-        // Fold WAL-resident cookies (including transcoded updates) into the main Cookies file and remove companion WAL/SHM files.
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;");
-      }
-      return summary;
+      var columns = db.prepare("SELECT name FROM pragma_table_info('cookies')").all().map(function (column) { return column.name; });
+      var keep = ["length(encrypted_value) > 0"];
+      // expires_utc counts microseconds from 1601.
+      if (columns.indexOf("expires_utc") >= 0) keep.push("expires_utc > (unixepoch() + 11644473600) * 1000000");
+      if (columns.indexOf("top_frame_site_key") >= 0) keep.push("top_frame_site_key = ''");
+      return db.prepare("SELECT host_key AS domain, name FROM cookies WHERE " + keep.join(" AND ")).all();
     } finally {
       db.close();
     }
   } catch (error) {
-    // not a cookie database this Node can open: leave the bytes as copied
     return null;
   }
+}
+
+// How many of the copied encrypted cookies the opened browser did not load; undefined when it loaded them all.
+async function carriedCookies(context, expected) {
+  if (!expected) return undefined;
+  var loaded = new Set((await context.cookies()).map(function (cookie) { return cookie.domain + "\n" + cookie.name; }));
+  var missing = expected.filter(function (cookie) { return !loaded.has(cookie.domain + "\n" + cookie.name); }).length;
+  return missing ? { encrypted: expected.length, unreadable: missing } : undefined;
 }
 
 var COOKIE_GROUP_SUFFIXES = ["", "-wal", "-shm", "-journal"];
@@ -433,10 +392,8 @@ function copyCookieGroup(from, to, app, statGroup, platform) {
 // a later pathname copy would undo identity/link qualification.
 function copyProfile(source, dest, app, options) {
   var platform = options && options.platform || process.platform;
-  var keyReport = {};
-  var cookieKey = options && "cookieKey" in options ? options.cookieKey : keychainCookieKey(app, process.platform, options && options.run || childProcess.execFileSync, keyReport);
   var statGroup = options && options.statGroup || cookieGroupStamp;
-  var cookies = { found: 0, encrypted: 0, readable: 0, uninspected: 0, locked: null };
+  var cookies = { found: 0, encrypted: [], uninspected: 0, locked: null };
   var state;
   try { state = readProfileFile(path.join(source, "Local State"), "local_state"); } catch (error) {
     if (error && error.permissionDenied) throw copyPermissionError(app);
@@ -516,16 +473,14 @@ function copyProfile(source, dest, app, options) {
     }
     if (!copiedGroup.hasMain) return;
     cookies.found++;
-    if (cookieKey || process.platform === "darwin" && SAFE_STORAGE[app]) {
-      var counted = transcodeCookies(path.join(group.to, "Cookies"), cookieKey);
-      if (counted) {
-        cookies.encrypted += counted.encrypted;
-        cookies.readable += counted.readable;
-      } else cookies.uninspected++;
+    if (process.platform === "darwin" && app) {
+      var listed = encryptedCookies(path.join(group.to, "Cookies"));
+      if (listed) cookies.encrypted = cookies.encrypted.concat(listed);
+      else cookies.uninspected++;
     }
   });
   var result = { name: name, skipped: skipped };
-  if (cookies.encrypted > cookies.readable) result.unreadableCookies = { encrypted: cookies.encrypted, unreadable: cookies.encrypted - cookies.readable, keychain: cookieKey ? "key read" : keyReport.reason || "no key" };
+  if (cookies.encrypted.length) result.encryptedCookies = cookies.encrypted;
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
   if (cookies.locked) result.lockedCookies = cookies.locked;
   if (!cookies.found && !cookies.uninspected && !cookies.locked) result.missingCookies = true;
@@ -702,7 +657,7 @@ function loadAuthDriver(s) {
 
 function sessionWarning(unreadable, uninspected, missing, locked) {
   var parts = [];
-  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " cookies in the copy are still encrypted and a newer browser may drop them, so GitHub and other sign-ins can show signed out (Safe Storage key: " + unreadable.keychain + ").");
+  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " saved cookies did not load in the copy, so GitHub and other sign-ins can show signed out.");
   if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be copied coherently or opened as a database here, so whether sign-ins carried is unknown.");
   if (missing) parts.push("COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over.");
   if (locked) {
@@ -712,7 +667,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
   }
   var tail = locked
     ? " Check the page before relying on this copy; if a site asks to sign in, close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's running browser, or use an API or CLI (leave OS-level desktop screen control alone). Reopening mine hits the same lock while that browser is open."
-    : " Check the page before relying on this copy; Desk cannot grant keychain access, and no sign-in or approval was attempted.";
+    : " Check the page before relying on this copy; Desk never asks the keychain for the browser's key, and no sign-in or approval was attempted.";
   return parts.join(" ") + tail;
 }
 
@@ -730,7 +685,7 @@ async function openAuth(s) {
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: "mine", profilePolicy: AUTH_PROFILE_POLICY, transport: "auth-api" }) + "\n");
     fs.mkdirSync(outputDir);
     var profileDir = path.join(dir, "profile");
-    var copied = copyProfile(browser.profileRoot, profileDir, BROWSERS[browser.channel].name, { run: s.keychainRun, platform: s.platform });
+    var copied = copyProfile(browser.profileRoot, profileDir, BROWSERS[browser.channel].name, { platform: s.platform });
     var config = launchConfig("mine", browser, profileDir, copied.name, outputDir);
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(config));
     var launch = Object.assign({}, config.browser.launchOptions, {
@@ -741,10 +696,11 @@ async function openAuth(s) {
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
     checkAuthLogging(s);
+    var unreadable = await carriedCookies(context, copied.encryptedCookies);
     s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies) });
     var githubNote = copied.lockedCookies
       ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
-      : (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies
+      : (unreadable || copied.uninspectedCookies || copied.missingCookies
         ? "GitHub uses whatever account carried in the copied profile (see sessionWarning, which says sign-ins may not have carried); "
         : "GitHub uses the account already active in the copied profile; ") +
         "switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine because rotating shared session cookies signs out the person's live browser. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or SAML SSO, or open browser: \"fresh\" for an independent sign-in.";
@@ -756,8 +712,8 @@ async function openAuth(s) {
       opened.cookiesLocked = true;
       opened.cookieLockDiagnostic = copied.lockedCookies;
     }
-    if (copied.unreadableCookies || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
-      opened.sessionWarning = sessionWarning(copied.unreadableCookies, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
+    if (unreadable || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
+      opened.sessionWarning = sessionWarning(unreadable, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
     }
     if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";
     return opened;
@@ -1452,7 +1408,6 @@ module.exports = {
   profileRoot: profileRoot,
   copyProfile: copyProfile,
   sessionWarning: sessionWarning,
-  keychainCookieKey: keychainCookieKey,
   processTableCommand: processTableCommand,
   parseProcessTable: parseProcessTable,
   readProcessTable: readProcessTable,

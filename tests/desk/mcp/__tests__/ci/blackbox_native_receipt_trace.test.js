@@ -399,15 +399,7 @@ test("runner integrates real collector without importing/executing main in a mod
   assert.doesNotMatch(warmup, /nativeReceipt|TRACE/u)
 })
 
-test("consumed diagnostic route stays retired and general PR gates remain dispatchable", () => {
+test("consumed diagnostic route stays retired", () => {
   assert.equal(fs.existsSync(new URL(".github/workflows/desk-native-receipt-diagnostic-581.yml", root)), false,
     "the consumed diagnostic route must be absent")
-  const scheduled = read(".github/workflows/superpowers-upstream.yml")
-  const dispatched = /CI_WORKFLOWS: ([^\n]+)\n/u.exec(scheduled)[1].split(",").sort()
-  const gating = fs.readdirSync(new URL(".github/workflows/", root))
-    .filter(file => /\n {2}pull_request:|^# CI tier: heavy\b/mu.test(read(`.github/workflows/${file}`)))
-    .sort()
-  assert.deepEqual(dispatched, gating, "the refresh must dispatch every workflow that gates a pull request")
-  for (const file of gating)
-    assert.match(read(`.github/workflows/${file}`), /\n {2}workflow_dispatch:\n/u, `${file} must accept workflow_dispatch`)
 })

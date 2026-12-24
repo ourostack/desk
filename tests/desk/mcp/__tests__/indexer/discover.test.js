@@ -219,12 +219,12 @@ test("isIndexable matches the intended set", () => {
   assert.equal(isIndexable("_meta/friction.md"), true)
   assert.equal(isIndexable("_meta/friction.txt"), false)
   assert.equal(isIndexable("_meta/tips/x.md"), true)
-  assert.equal(isIndexable("tips/x.md"), false)
+  assert.equal(isIndexable("tips/x.md"), true)
   assert.equal(isIndexable("trackA/tips/x.md"), true)
   assert.equal(isIndexable("_meta/_friction/foo.md"), true)
   assert.equal(isIndexable("trackA/_friction/foo.md"), true)
   assert.equal(isIndexable("trackA/_friction/foo.txt"), false)
-  assert.equal(isIndexable("trackA/notes.md"), false)
+  assert.equal(isIndexable("trackA/notes.md"), true)
   assert.equal(isIndexable("trackA/task-1/random.md"), true)
   assert.equal(isIndexable("trackA/task-1/2026-10-22-iteration/runbook.md"), true)
   assert.equal(isIndexable("trackA/task-1/runbook.txt"), false)
@@ -232,12 +232,16 @@ test("isIndexable matches the intended set", () => {
   // The AGENTS.md files session start prints, where lesson_add records lessons: the desk's and a person's own.
   assert.equal(isIndexable("AGENTS.md"), true)
   assert.equal(isIndexable("desks/ari/AGENTS.md"), true)
-  assert.equal(isIndexable("trackA/AGENTS.md"), false)
+  assert.equal(isIndexable("trackA/AGENTS.md"), true)
   // The lessons shelf beside each, where lesson_add moves the lessons AGENTS.md has no room for.
   assert.equal(isIndexable("LESSONS.md"), true)
   assert.equal(isIndexable("desks/ari/LESSONS.md"), true)
-  assert.equal(isIndexable("trackA/LESSONS.md"), false)
+  assert.equal(isIndexable("trackA/LESSONS.md"), true)
+  // A repository's own top-level files are not notes, but a loose note on a Crew member's desk is.
   assert.equal(isIndexable("README.md"), false)
+  assert.equal(isIndexable("desks/ari/reminders.md"), true)
+  assert.equal(isIndexable("desks/ari/_scratch/x.md"), false)
+  assert.equal(isIndexable(".github/x.md"), false)
 })
 
 test("classify calls the AGENTS.md files session start prints instructions", () => {

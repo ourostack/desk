@@ -253,7 +253,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
       if (indexGit(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, input).status !== 0)
         return fail(relPaths, `Desk could not stage the captured paths for ${defaultBranch}`, "git update-index failed", `git -C ${root} status`, "nothing was written; retry the write")
-      const tree = indexGit(["write-tree"]).stdout.trim()
+      const tree = indexGit(["write-tree", "--missing-ok"]).stdout.trim()
       if (tree === "") return fail(relPaths, "Desk could not write the tree", "git write-tree failed", `git -C ${root} status`, "nothing was written; retry the write")
       if (JSON.stringify(treeLines(spawnGit, top, tree, full)) !== JSON.stringify(wanted))
         return fail(relPaths, "the built tree differs from the captured files", "Git did not build the requested paths", `git -C ${root} status`, "nothing was published; preserve the staged files and retry the write")

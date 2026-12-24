@@ -86,32 +86,50 @@ export function hostedInstructions({ root, pluginRoot }) {
     `Tools Desk refuses here:\n${list(HOSTED_UNAVAILABLE)}`,
     `Skills to skip, because they need a shell:\n${list(HOSTED_SHELL_SKILLS)}`,
     ...leftOutNote(root),
+    ...rescuedNote(root),
     DESK_STATUS_FIRST,
   ].join("\n\n"))
   return `${sections.join("\n\n")}\n`
 }
 
-// What this desk's checkout leaves out, from its sparse-checkout patterns: the hosted gateway clones the desk without large media (hosted/src/clone.js)
-// so it fits the container's disk. An agent reading a card whose evidence is a screenshot must know the file exists, not conclude it is missing.
+// What this desk's checkout leaves out, from its sparse-checkout patterns: the hosted gateway checks out only what Desk's tools read
+// (hosted/src/clone.js), so it starts fast. An agent reading a card whose evidence is a screenshot or a log must know the file exists, not
+// conclude it is missing.
 function leftOutNote(root) {
-  const excluded = typeof root === "string" ? sparseExclusions(root) : []
+  const { excluded, kept } = typeof root === "string" ? sparsePatterns(root) : { excluded: [] }
   if (excluded.length === 0) return []
-  return [`Large files are left out of this hosted copy of the desk: files matching ${excluded.map((pattern) => `\`${pattern}\``).join(", ")} are not on disk here. They are still in the desk on GitHub and on the user's own machines, and Desk's tools keep them when a task moves or is archived. A card can name a screenshot, video or PDF you cannot open here: it is not missing, so never report it lost, recreate it or remove the reference. Say it is left out of the hosted copy, and if the work needs it, ask the user to open it on their machine.`]
+  const list = (patterns) => patterns.map((pattern) => `\`${pattern}\``).join(", ")
+  return [`Some files are left out of this hosted copy of the desk: files matching ${list(excluded)} are not on disk here${kept.length === 0 ? "" : `, except those matching ${list(kept)}`}. They are still in the desk on GitHub and on the user's own machines, and Desk's tools keep them when a task moves or is archived. A card can name a screenshot, log or PDF you cannot open here: it is not missing, so never report it lost, recreate it or remove the reference. Say it is left out of the hosted copy, and if the work needs it, ask the user to open it on their machine.`]
 }
 
-// The exclusion patterns (`!*.png`) of the sparse checkout at or above `root`, when sparse checkout is on. Nothing when it is off or unreadable.
-function sparseExclusions(root) {
+// Writes a stopping hosted Desk could not join to main wait on a branch of their own (hosted/src/main.js), which its next clone packs as a remote ref.
+function rescuedNote(root) {
+  const refs = typeof root === "string" ? readText(path.join(root, ".git", "packed-refs")) ?? "" : ""
+  const branches = [...refs.matchAll(/ refs\/remotes\/origin\/(hosted-unpushed-\S+)$/gmu)].map(([, branch]) => `\`${branch}\``)
+  if (branches.length === 0) return []
+  return [`Tell the user first: earlier writes made through hosted Desk could not join the desk's main branch. They are safe on GitHub, on ${branches.join(", ")}, and are missing from this copy until that branch is merged and deleted.`]
+}
+
+// The patterns of the sparse checkout at or above `root`, when sparse checkout is on: `excluded` (`!*.png`, without the `!`) and the ones after
+// the first exclusion that keep files after all. Nothing when it is off or unreadable.
+function sparsePatterns(root) {
+  const none = { excluded: [], kept: [] }
   let dir = path.resolve(root)
   while (!existsSync(path.join(dir, ".git"))) {
     const parent = path.dirname(dir)
-    if (parent === dir) return []
+    if (parent === dir) return none
     dir = parent
   }
   const gitDir = path.join(dir, ".git")
   const config = ["config", "config.worktree"].map((name) => readText(path.join(gitDir, name)) ?? "").join("\n")
-  if (!/^\s*sparsecheckout\s*=\s*true\s*$/imu.test(config)) return []
-  const patterns = readText(path.join(gitDir, "info", "sparse-checkout")) ?? ""
-  return patterns.split(/\r?\n/u).filter((line) => line.startsWith("!")).map((line) => line.slice(1))
+  if (!/^\s*sparsecheckout\s*=\s*true\s*$/imu.test(config)) return none
+  const patterns = (readText(path.join(gitDir, "info", "sparse-checkout")) ?? "").split(/\r?\n/u).filter(Boolean)
+  const first = patterns.findIndex((line) => line.startsWith("!"))
+  if (first === -1) return none
+  return {
+    excluded: patterns.filter((line) => line.startsWith("!")).map((line) => line.slice(1)),
+    kept: patterns.slice(first).filter((line) => !line.startsWith("!")),
+  }
 }
 
 function readText(file) {
@@ -142,19 +160,34 @@ function startupPending(result) {
   }
 }
 
+// How long any other tool waits for a desk that is still opening, which takes some 16 seconds on the hosted container. MCP clients give up on a
+// call after 60 seconds.
+const OPENING_WAIT_MS = 45_000
+
+// Desk refused the call because the desk is still opening. It dispatched nothing, so the call can be made again.
+const stillOpening = (result) => Boolean(result?.isError) && /"code": *"admitting"/u.test(result.content[0].text)
+
 /** The desk_status input that says this conversation already has Desk's instructions; the schema parity test holds tool-schemas.js to it. */
 export const HAS_INSTRUCTIONS = "has_instructions"
 
 /**
  * Wraps a hosted Desk's `callTool` so every successful desk_status answer carries `instructions` as a second text item, unless the call passes `has_instructions: true`. A client such as claude.ai never shows the model a server's MCP instructions, but every client shows a tool's answer, and Desk's instructions tell the agent to call desk_status first.
  * The boundary is the conversation, which only the agent knows: claude.ai reuses one MCP session across chats, so "once per session" would leave every later chat without them.
- * Each answer also waits, up to ten seconds in all, while Desk is still admitting the desk or loading its status detail, so a hosted chat does not start from an answer with an empty root and sync.
+ * Any other call made while the desk is still opening is made again until it opens, up to `openingMs`, so a chat's first save works instead of asking the agent to retry.
+ * Each desk_status answer also waits, up to ten seconds in all, while Desk is still admitting the desk or loading its status detail, so a hosted chat does not start from an answer with an empty root and sync.
  */
-export function withHostedStartup({ callTool, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+export function withHostedStartup({ callTool, pull, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, openingMs = OPENING_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   return async (call) => {
+    // Someone else may have saved since this session last pulled, so what a chat starts from, reads whole or changes is the newest.
+    const began = Date.now()
+    if (pull && (["desk_status", "desk_save"].includes(call?.name) || call?.input?.path !== undefined)) await Promise.race([pull(), sleep(waitMs)])
     let result = await callTool(call)
+    while (stillOpening(result) && Date.now() - began < openingMs && !call?.signal?.aborted) {
+      await sleep(pollMs)
+      result = await callTool(call)
+    }
     if (call?.name !== "desk_status" || result?.isError) return result
-    for (let waited = 0; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {
+    for (let waited = Date.now() - began; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {
       await sleep(pollMs)
       result = await callTool(call)
     }

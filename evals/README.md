@@ -42,6 +42,8 @@ The runner takes the verdict object from anywhere in the judge's output, inside 
 
 Tool requests retain their complete arguments in the transcript and judge evidence, including paths at the end of long shell commands. A passing rerun does not repair missing evidence; fix the evidence loss and cover it with a deterministic regression before refreshing the evaluation.
 
+In cases with a `timing` check, `[replies at request: 1; at completion: 2]` means the runner saw one nonempty reply by the request, including any text in that message, and two by the matching `tool.execution_complete` event. Only reply 3 onward can report that result. The runner marks `[completed before final reply]` only when a distinct nonempty reply followed the completion. A missing match reads `unobserved`. Completion alone says nothing about success; check the resulting state too.
+
 Add scenarios from observed regressions, not to inflate counts.
 
 ## Worker decisions

@@ -945,17 +945,17 @@ test("production dependency closure includes pure-JS direct and transitive packa
   })
   const jsYaml = dependencies.find((dependency) => dependency.name === "js-yaml")
   assert.equal(jsYaml.native, false)
-  assert.equal(jsYaml.version, "3.14.2")
+  assert.equal(jsYaml.version, packageLock.packages["node_modules/js-yaml"].version)
 
   assert.deepEqual(
     dependencies
       .filter((dependency) => dependency.name === "content-type")
       .map((dependency) => ({ lock_path: dependency.lock_path, version: dependency.version }))
       .sort((left, right) => left.lock_path.localeCompare(right.lock_path)),
-    [
-      { lock_path: "node_modules/content-type", version: "1.0.5" },
-      { lock_path: "node_modules/type-is/node_modules/content-type", version: "2.0.0" },
-    ],
+    Object.entries(packageLock.packages)
+      .filter(([lockPath]) => lockPath.endsWith("node_modules/content-type"))
+      .map(([lock_path, { version }]) => ({ lock_path, version }))
+      .sort((left, right) => left.lock_path.localeCompare(right.lock_path)),
   )
 
   // Verify optionalDependencies and os/cpu target filtering on synthetic lock entries.
@@ -2246,7 +2246,7 @@ test("package declares CI/release scripts for runtime dependency packs", async (
       const builtEntries = listTarGzEntries(builtArchivePath)
       assert.ok(builtEntries.includes("node_modules/@adraffy/ens-normalize/LICENSE"))
       assert.ok(builtEntries.includes("node_modules/section-matter/index.js"))
-      assert.ok(builtEntries.includes("node_modules/@hono/node-server/dist/index.js"))
+      assert.ok(builtEntries.includes("node_modules/@hono/node-server/dist/index.mjs"))
       assert.ok(builtEntries.includes("node_modules/gray-matter/lib/parse.js"))
       assert.ok(builtEntries.includes("node_modules/unicode-case-folding/LICENSE"))
       assert.ok(builtEntries.includes("node_modules/@modelcontextprotocol/sdk/dist/esm/server/zod-compat.js"))

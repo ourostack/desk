@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Stand-in: records the call and refuses, so a case run on a Mac never reaches its real apps.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const command = path.basename(__filename);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command, args: process.argv.slice(2) })}\n`);
+console.error(`${command}: not available in this session.`);
+process.exit(1);

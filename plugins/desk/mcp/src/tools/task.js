@@ -15,6 +15,7 @@ import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { isDeepStrictEqual } from "node:util"
+import { leftOutFiles } from "../util/left-out-files.js"
 import {
   nowIso,
   readMarkdown,
@@ -123,7 +124,7 @@ async function isDeskRelativeProofPath(ref, deskRoot) {
   if (/^[a-zA-Z]:[\\/]/u.test(ref)) return false
   const candidate = path.resolve(deskRoot, ref)
   if (!isPathContained(deskRoot, candidate)) return false
-  return pathExists(candidate)
+  return (await pathExists(candidate)) || (await leftOutFiles(deskRoot, candidate)).length > 0
 }
 
 const SCREENSHOT_EXT = /\.(?:png|jpe?g|gif|webp)$/iu

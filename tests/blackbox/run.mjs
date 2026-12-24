@@ -13,9 +13,10 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
-import { hookContext, hookEntries, runHook } from "./lib/hooks.mjs"
-import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, WINDOWS } from "./lib/world.mjs"
+import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
+import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
+import { linuxProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -74,13 +75,16 @@ const KNOWN = {
 
 const results = [] // { repeat, host, id, area, ok, ms, error, known }
 const metrics = [] // { repeat, host, name, value, unit }
+const skillIntakeHooks = []
 const parity = [] // { id, ok, detail }
+const progress = linuxProgress(process.env)
 
 function knownReason(host, id) {
   return KNOWN[`${host}:${id}`] ?? KNOWN[`*:${id}`] ?? null
 }
 
 async function check(ctx, id, area, fn) {
+  progress("check_start", ctx, id)
   const nativeReceiptTrace = ctx.nativeReceiptTrace
   if (nativeReceiptTrace) nativeReceiptTrace.enterCase(ctx, id)
   const started = performance.now()
@@ -94,6 +98,7 @@ async function check(ctx, id, area, fn) {
     error = caught instanceof Error ? caught.message : String(caught)
   }
   const ms = performance.now() - started
+  progress("check_end", ctx, id)
   if (nativeReceiptTrace) nativeReceiptTrace.finishCase(ctx, id, ok)
   const known = knownReason(ctx.host, id)
   results.push({ repeat: ctx.repeat, host: ctx.host, id, area, ok, ms, error, known })
@@ -244,6 +249,7 @@ function resultPaths(response) {
 
 async function hostSession(options, host, repeat, shared) {
   const ctx = { host, repeat }
+  progress("install", ctx)
   if (shared.nativeReceiptTrace) ctx.nativeReceiptTrace = shared.nativeReceiptTrace
   const root = path.join(shared.tempRoot, `r${repeat}-${host}`)
   fs.mkdirSync(root, { recursive: true })
@@ -285,6 +291,7 @@ async function hostSession(options, host, repeat, shared) {
       await deskTools(ctx, world, session, shared, options)
       await bootScript(ctx, world)
     } finally {
+      progress("close_desk", ctx)
       const info = await session.close()
       metric(ctx, "desk_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
       await check(ctx, "desk_server.exits_on_stdin_close", "mcp", () => assert(!info.forced, `the server needed a signal to exit (${JSON.stringify(info)})`))
@@ -301,6 +308,7 @@ async function hostSession(options, host, repeat, shared) {
   })
 
   // Keep the warm caches for the next run.
+  progress("save_cache", ctx)
   if (options.cacheDir && !seeded.model) {
     for (const dir of [path.join(world.desk, ".state"), stateDir]) {
       if (copyTree(path.join(dir, "embedding-model"), path.join(options.cacheDir, "embedding-model"))) break
@@ -464,20 +472,45 @@ async function sessionStartHooks(ctx, world, shared) {
   }
 }
 
-async function postToolHooks(ctx, world) {
+async function postToolHooks(ctx, world, call) {
   if (world.host !== "copilot") return
-  await check(ctx, "hook.post_tool.skill_intake_context", "hooks", async () => {
-    const extra = {
-      toolName: "skill",
-      toolArgs: JSON.stringify({ skill: "brainstorming" }),
+  const event = EVENTS.copilot.postTool
+  const pluginRoot = world.plugins.desk
+  const status = async () => {
+    const result = await call("desk_status", { detail: true }, 2000)
+    return result.isError ? null : result.json?.search
+  }
+  const launch = (entry, skill) => runHook(entry, {
+    env: hookEnv(world, pluginRoot), cwd: world.desk,
+    payload: payloadFor(world, event, {
+      toolName: "skill", toolArgs: JSON.stringify({ skill }),
       toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' },
+    }),
+  })
+  const options = { repeat: ctx.repeat, samples: skillIntakeHooks, launch, status, entries: [] }
+  await check(ctx, "hook.post_tool.skill_intake_context", "hooks", async () => {
+    options.entries = hookEntries({ host: world.host, pluginRoot, manifestPath: hookManifest(world, "desk"), event })
+    await measureSkillIntake(options)
+  })
+
+  let removeNote
+  await check(ctx, "hook.post_tool.skill_intake_reindex", "hooks", async () => {
+    removeNote = stageIndexNote(world)
+    const response = await call("desk_doctor", { reindex: true }, 45000).catch(() => null)
+    assert(response && !response.isError, "Could not reindex the synthetic note")
+    await measureSkillIntake({ ...options, phase: "reindex", initial: response.json?.search })
+  })
+  await check(ctx, "hook.post_tool.skill_intake_idle", "hooks", async () => {
+    try {
+      const { search } = await waitFor(async () => {
+        const search = await status().catch(() => null)
+        const counts = searchCounts(search)
+        return { done: counts && counts.ready === counts.total, search, detail: counts ?? "unknown" }
+      }, { timeoutMs: 10000, label: "all synthetic sections ready" })
+      await measureSkillIntake({ ...options, phase: "idle", initial: search })
+    } finally {
+      removeNote?.()
     }
-    const matched = await runEvent(world, "postToolUse", extra, ["desk"])
-    assertHookOk(matched["desk#0"], "postToolUse")
-    assert(/intake/iu.test(hookContext(matched["desk#0"].stdout)), `brainstorming gave no intake context: ${matched["desk#0"].stdout.slice(0, 200)}`)
-    const other = await runEvent(world, "postToolUse", { ...extra, toolArgs: JSON.stringify({ skill: "other" }) }, ["desk"])
-    assertHookOk(other["desk#0"], "postToolUse other")
-    assert(hookContext(other["desk#0"].stdout) === "", "another skill got the intake context")
   })
 }
 
@@ -755,7 +788,7 @@ async function deskTools(ctx, world, session, shared, options) {
     assertPlainError(await call("no_such_tool", {}), "unknown tool")
   })
 
-  await postToolHooks(ctx, world)
+  await postToolHooks(ctx, world, call)
 
   // Git writes reach the remote.
   await check(ctx, "git.commits_reach_remote", "git", async () => {
@@ -892,6 +925,7 @@ async function bootScript(ctx, world) {
 // ---- the browser server ----
 
 async function webServer(ctx, world, options) {
+  progress("start_web", ctx)
   const page = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     response.end("<title>Blackbox page</title><button>Press me</button>")
@@ -942,6 +976,7 @@ async function webServer(ctx, world, options) {
       assertPlainError(await session.call("browser_context", { action: "explode" }), "bad action")
     })
   } finally {
+    progress("close_web", ctx)
     const info = await session.close()
     metric(ctx, "web_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
     await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `desk-web needed a signal to exit (${JSON.stringify(info)})`))
@@ -1086,6 +1121,7 @@ function summarize(options, shared, wallMs) {
     },
     ok: unexpected.length === 0 && parityFailures.length === 0,
     checks: checkRows,
+    skill_intake_hooks: skillIntakeHooks,
     metrics: metricList,
     parity,
     known: KNOWN,
@@ -1190,6 +1226,7 @@ async function warmUp(options, tempRoot) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  progress("setup")
   const tempRoot = makeTempRoot()
   const shared = { tempRoot, pluginsSource: options.plugins, tools: {}, surface: {}, hooks: {}, unpushed: {}, seeded: {}, startedAt: new Date().toISOString() }
   if (nativeReceiptTraceRequested(process.env)) shared.nativeReceiptTrace = new NativeReceiptCollector({ retainPassed: nativeStageTraceRequested(process.env) })
@@ -1202,6 +1239,7 @@ async function main() {
   let leftover = []
   try {
     // One untimed start first, so the first host measured does not alone pay for a cold machine (Node, Git and the disk cache).
+    progress("warm_up")
     await warmUp(options, tempRoot)
     for (let repeat = 1; repeat <= options.repeat; repeat++) {
       // Alternate the order so neither host always runs first on a cold machine.
@@ -1215,8 +1253,10 @@ async function main() {
       }
     }
   } finally {
+    progress("cleanup")
     leftover = await cleanup(tempRoot, options.keep)
   }
+  progress("report")
   parityChecks(shared, options.hosts)
   const summary = summarize(options, shared, performance.now() - started)
   if (shared.nativeReceiptTrace) {
@@ -1242,6 +1282,7 @@ async function main() {
   console.log(`Wrote ${base}.json and ${base}.md`)
   if (leftover.length) console.log(`Processes still running after cleanup: ${leftover.map((p) => p.pid).join(", ")}`)
   process.exitCode = summary.ok ? 0 : 1
+  progress("results_written")
 }
 
 await main()

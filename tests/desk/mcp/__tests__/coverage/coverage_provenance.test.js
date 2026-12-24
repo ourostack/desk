@@ -416,7 +416,7 @@ test("the package pins the qualified AST producer without changing runtime depen
   const manifest = JSON.parse(readFileSync(path.join(mcpRoot, "package.json"), "utf8"))
   assert.equal(manifest.devDependencies.nyc, "18.0.0")
   assert.equal(manifest.devDependencies["@istanbuljs/esm-loader-hook"], "0.3.0")
-  assert.equal(manifest.overrides["test-exclude"], "8.0.0")
+  assert.equal(manifest.overrides["test-exclude"]["."], "8.0.0")
   for (const name of ["nyc", "@istanbuljs/esm-loader-hook", "test-exclude", "c8"]) {
     assert.equal(Object.hasOwn(manifest.dependencies, name), false)
   }

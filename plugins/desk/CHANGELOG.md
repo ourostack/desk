@@ -1,5 +1,127 @@
 # desk plugin — changelog
 
+## 3.2.1474 — 2026-12-24
+
+Opening a `mine` browser on a Mac no longer puts a password box on the screen. Desk used to ask the macOS keychain for Edge's or Chrome's cookie key so it could decrypt the copied sign-ins itself. macOS could answer with a box asking for the login password, even when nobody was at the Mac. Now Desk leaves the copied cookies encrypted, and the copied browser reads them with its own key. After opening, Desk checks which saved sign-ins the browser loaded, and `sessionWarning` says how many did not.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1473 — 2026-12-24
+
+Desk's MCP server moves to current packages, including the MCP SDK 1.32, `cross-spawn`, `js-yaml` and `zod`. This clears every open security alert on its lockfile. The two critical ones, in `cross-spawn` and `proxy-addr`, sat in code Desk doesn't call.
+
+Desk's MCP server now vendors Ouro UI v1.3.1355, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1472 — 2026-12-24
+
+A schedule can now be alert-only. With `"alertOnly": true`, its wake carries a fixed notification naming the schedule, the occurrence and the due time, and never the schedule's prompt or the gate's raw output: a gate that says go contributes one sanitized line of at most 160 printable characters, and a gate that fails contributes only whether it exited, timed out or could not run. This is for sessions, such as ones on another Mac, that must be told something is due without being handed an instruction. Schedules without it are unchanged ([schedules](docs/schedules.md#alert-only-schedules)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1471 — 2026-12-24
+
+The first save or read of a new hosted chat works. Opening the desk takes some 16 seconds there, but Desk answered "still admitting, call desk_status, then retry" after 10. Hosted Desk now waits for the desk to open, for up to 45 seconds, and then makes the call.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1470 — 2026-12-24
+
+Saving works on a hosted Desk, and on any partial clone, however large the desk is. To write a commit, Desk made Git check that every file of the desk was on disk, so Git first downloaded the whole desk: on hosted Desk a save never finished, and its tools stopped answering. Desk now skips that check, and a save on a 60,000-file desk takes seconds.
+
+Desk's MCP server now vendors Ouro UI v1.3.1354, moved by Ouro Current.
+
+**Search finds plain notes.** `desk_search` and its newest-first list now include a note saved outside any track, such as `notes/dentist.md`, and any loose note on a Crew member's own desk. Before, Desk saved it and then said there was nothing there.
+
+When a machine goes offline, an authorized agent on another machine can continue a clearly stalled pull request from its pushed branch in a separate checkout. Holds and pauses still apply. Desk reports any work left only on the lost machine as missing.
+
+[Schedules](docs/schedules.md#when-the-session-is-archived-or-deleted) now alert the designated owner when their session is archived or deleted. Desk keeps the prompt due and tells the owner how to change its destination. Without a keeper, set `alertSession` on the schedule. Copilot warns about affected schedules before archive and offers a verified successor at handoff.
+
+Each wake `schedule poll` prints now carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and that slot only. The wake `id` still changes when a prompt or session is edited inside a slot; `occurrence` does not, so a runner that delivered a wake and lost its ack can recognise the next offer as the same run and not send it twice. See [docs/schedules.md](docs/schedules.md#how-a-schedule-runs).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1469 — 2026-12-24
+
+A Crew's `_shared/` folder is now part of each member's searches. `desk_search` with a `path` returns that whole file, who last changed it and its `hash`, and `desk_save` with `files` can write under `_shared/`. Replacing a shared file needs the hash from reading it, so one person's change never erases another's. On hosted Desk, a chat pulls before it starts, reads a whole file or saves, so it works from what the others last saved.
+
+A workspace Crew starts now reads the same for a household or a club as for a team at work, and says where lists and plans kept together go.
+
+Hosted Desk answers however long it has been idle. The gateway signs people in while the desk is still being cloned, and the clone checks out only what Desk reads (Markdown and settings), so a session no longer waits for evidence files that grow every day. Hosted Desk's instructions say which files are left out, and `desk_context` still lists a task's evidence when it isn't on that disk. Commits that can't join `main` before a hosted Desk stops go to a branch on origin instead of being lost.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1468 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1354, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1467 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1353, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1466 — 2026-12-24
+
+Desk no longer counts your own session as a neighbour when the startup hook exits before boot finishes. Boot identifies Copilot and Claude Code before detaching and shows the PID and start time of another session in your folder. If Desk cannot tell which session is yours, it says so instead of guessing how many others are there.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1465 — 2026-12-24
+
+When a card write triggers a direct push and both branches have advanced, Desk now keeps the original commit IDs if it can publish the whole local history. Previously, a second edit to the same lines could conflict with a copy of your first edit while your checkout was still behind. Desk still replays changes when Git has replacement objects or the remote requires linear history.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1464 — 2026-12-23
+
+Agents now keep the operator's machines and network out of public repositories. [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-014 covered people only, so incident reports still listed LAN and tailnet addresses, root SSH targets, key fingerprints and vault item names. It now says to leave those out, what to write instead, and to replace a comment rather than edit it, because an edit keeps the old text in its history.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1463 — 2026-12-23
+
+The question Desk asks before it contributes to the factory now says everything a yes publishes. It used to say that names, dates and times of day are never published. In fact the store shows the GitHub account's profile name, the day each task finished, when each prompt was sent and whether you accepted each task, and anyone may be able to work out your working hours from it. A new published field now fails a test until the question accounts for it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1462 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1352, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1461 — 2026-12-23
+
+Agents now run a test themselves before asking you to. A test message that only your own accounts and agents see no longer waits for your approval, so "does my text reach the agent?" gets a sent text and its result. If only you can take a step, the agent names the test it ran, the exact error and the one thing it needs, and it ends by asking for that. Messaging anyone else, spending, deleting or using your secrets still needs an explicit request ([Authority](skills/using-desk/SKILL.md#authority)).
+
+Desk's MCP server now vendors Ouro UI v1.3.1351, moved by Ouro Current.
+
+`factory.js reconcile` again reports `not_bound`, `receipt_too_old` and `own_activity_cut` on a machine where no store has opted in. Since 3.2.291 it left them out and counted that work as matched. `not_bound` now carries the detail `no_consenting_store` there. The daily loop still does nothing on such a machine.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1460 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1350, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1459 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1349, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1458 — 2026-12-23
+
+Desk's MCP server now vendors Ouro UI v1.3.1348, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1457 — 2026-12-23
 
 An agent given work in a repository now registers the clone already on the machine with the host app (Copilot's `add_repository`) without stopping for approval. On 2026-12-23 a session waited about 45 minutes for a yes nobody had asked for. New clones and repositories the task does not name still need authorization.

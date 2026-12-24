@@ -215,3 +215,31 @@ test("no real plugin skill is listed with an empty or block-indicator descriptio
     assert.doesNotMatch(skill.description, /^[>|]/u, `${skill.name} description starts with a block indicator`)
   }
 })
+
+test("a hosted chat pulls what others saved before it starts, reads a whole file or saves, and a pull that hangs does not hold it", async () => {
+  const seen = []
+  const wrap = (pull) => withHostedStartup({ callTool: async (call) => { seen.push(call.name); return answer({ state: "ready" }) }, pull, instructions: "RULES", waitMs: 5 })
+  const callTool = wrap(async () => { seen.push("pull") })
+  await callTool({ name: "desk_search" })
+  await callTool({ name: "desk_status" })
+  await callTool({ name: "desk_search", input: { path: "_shared/list.md" } })
+  await callTool({ name: "desk_save" })
+  assert.deepEqual(seen, ["desk_search", "pull", "desk_status", "pull", "desk_search", "pull", "desk_save"])
+  await wrap(() => new Promise(() => {}))({ name: "desk_status" })
+  assert.equal(seen.at(-1), "desk_status")
+})
+
+test("a hosted call made while the desk is still opening is made again until it opens, for a bounded time", async () => {
+  const opening = answer({ code: "admitting", status: "degraded" }, true)
+  const replies = [opening, opening, answer({ status: "updated" })]
+  const callTool = withHostedStartup({ callTool: async () => replies.shift(), instructions: "RULES", sleep: async () => {} })
+  assert.equal(parse(await callTool({ name: "task_update" })).status, "updated")
+
+  let asked = 0
+  const refused = withHostedStartup({ callTool: async () => { asked += 1; return answer({ code: "conflict" }, true) }, instructions: "RULES", sleep: async () => {} })
+  assert.equal(parse(await refused({ name: "task_update" })).code, "conflict", "any other refusal is answered at once")
+  assert.equal(asked, 1)
+
+  const stuck = withHostedStartup({ callTool: async () => opening, instructions: "RULES", openingMs: 20, pollMs: 5 })
+  assert.equal(parse(await stuck({ name: "task_update" })).code, "admitting", "a desk that never opens is still reported")
+})

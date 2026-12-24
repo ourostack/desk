@@ -1,0 +1,19 @@
+/* Desk's look: Ouro's tokens and nothing else. The column, margins, type and spacing come from ouro/. */
+:root {
+  --background: #ffffff;
+  --foreground: #2b241e;
+  --primary: #69462f;
+  --primary-foreground: #ffffff;
+  --ring: #69462f;
+  accent-color: var(--primary);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #1c1916;
+    --foreground: #ece4da;
+    --primary: #d8b08c;
+    --primary-foreground: #1c1916;
+    --ring: #d8b08c;
+  }
+}

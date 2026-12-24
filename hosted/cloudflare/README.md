@@ -2,26 +2,28 @@
 
 Hosted Desk runs on Cloudflare with zero idle container floor:
 
-- **Gateway (`ouro-desk-hosted` at `https://desk.ouro.bot`):** Cloudflare Worker + scale-to-zero Cloudflare Container (`wrangler.jsonc`, reusing `hosted/Dockerfile`). Bills active seconds only and sends `SIGTERM` on idle alarm so unpushed desk commits flush to Git before sleep.
+- **Gateway (`ouro-desk-hosted` at `https://desk.ouro.bot`):** a Worker and a scale-to-zero container (`wrangler.jsonc`) that bills active seconds only. `worker.js` serves the front page and the pages' assets itself. Everything else goes to `gateway.js`, which starts the container when it's asleep. Meanwhile a person sees a page that carries on by itself, and a client is held until the gateway answers. Ten minutes after the last request it stops the container with SIGTERM, which has the gateway push the desk first.
 - **Webhook receiver (`ouro-desk-hooks` at `https://hooks.ouro.bot`):** Cloudflare Worker + Cloudflare D1 (`wrangler.hooks.jsonc`). No container needed; handles signature verification, 7-day retention, and delivery deduplication directly on D1 (`ouro-desk-hosted`, database ID `eda54708-ec25-4735-974f-ffd9f4c76658`).
 - **Auth:** Runs out of the box with GitHub OAuth 2.1 + PKCE + CIMD (zero Azure/Entra resources). Entra External ID + D1 accounts remain optional when `DESK_ENTRA_*` and `DESK_D1_DATABASE_ID` are set.
 
 ## Deploy
 
-`.github/workflows/hosted-deploy-cloudflare.yml` deploys both Workers after each successful "Desk release" run on `main` (and on manual `workflow_dispatch`), applying D1 migrations and verifying `/healthz` and OAuth metadata on `https://desk.ouro.bot` and `https://hooks.ouro.bot`.
+[`deploy.sh`](deploy.sh) puts the checked-out commit live at both addresses, then has [`save-check.mjs`](../infra/save-check.mjs) use it as a person's agent does: sign in, save, find the save on GitHub, and read one card from the real desk. If that fails twice, both addresses go back to the versions they ran before and the script fails. It needs a machine with the check's sign-in and `gh`, so run it by hand: the [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) has neither.
 
-To deploy manually:
-
-```bash
-wrangler d1 migrations apply ouro-desk-hosted --remote --config hosted/cloudflare/wrangler.hooks.jsonc
-wrangler deploy --config hosted/cloudflare/wrangler.hooks.jsonc
-wrangler deploy --config hosted/cloudflare/wrangler.jsonc
-```
+- **The check's desk** is made up, as big and as busy as a real one ([`make-check-desk.mjs`](../infra/make-check-desk.mjs)), in a private repository, `DESK_CHECK_REPO`. A request with an `x-desk-check` header reaches it, in a container of its own; everything else, sign-in included, is the same path.
+- **The outage watch** runs `save-check.mjs --watch` every hour, long after the container has gone to sleep, so every run is a cold start. Twice a day it adds `--real`.
+- **The sign-in** comes from `node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check`, approved in a signed-in browser. Each run renews it, and it opens the real desk, so keep it in that owner-only file.
+- **What is live:** the `x-desk-version` header on `https://desk.ouro.bot/` and `https://hooks.ouro.bot/healthz` names the commit. Neither address wakes the container.
+- **The gateway's code** travels with the Worker, as `/code/<commit>.tgz`, and the container unpacks it when it starts. After a deploy or a rollback, the next request stops a container that runs another version, which pushes its saves first, and starts it again.
+- **The container's image** supplies Node, Git and `gh`. After changing `hosted/Dockerfile`, or `containers` in `wrangler.jsonc`, publish it with `wrangler deploy --config hosted/cloudflare/wrangler.jsonc`, then run `deploy.sh` again.
+- **The token** is `CLOUDFLARE_API_TOKEN` in the `hosted-cloudflare` GitHub environment, which only `main` can use. It needs Workers Scripts Edit. A commit with a new D1 migration also needs D1 Edit, and publishing the image needs Containers Edit; without them those steps fail and nothing after them runs.
+- **Roll back** by hand with `wrangler versions deploy <version id>@100% --config hosted/cloudflare/wrangler.jsonc`; `wrangler versions list` names the ids. This and `deploy.sh`'s own rollback restore the code and the settings. The container's image and the D1 schema stay as they are, so after publishing an image check it with `deploy.sh`, and to undo one publish the old one.
 
 Set secrets with `wrangler secret put --config hosted/cloudflare/wrangler.jsonc`:
 - `DESK_SIGNING_KEY` (required)
 - `DESK_CLIENT_KEY` (also set on `wrangler.hooks.jsonc`)
 - `DESK_APP_ID`, `DESK_APP_KEY_PEM`, `DESK_APP_CLIENT_ID`, `DESK_APP_CLIENT_SECRET` (for live GitHub App clone + push)
+- `CREWS` (small Crews reached by private link at `crew.ouro.bot`; see [`../README.md`](../README.md#a-small-shared-desk-by-private-link))
 - `CLOUDFLARE_API_TOKEN` (only when enabling D1-backed multi-account Entra sign-in inside the container)
 
 ## Custom domains

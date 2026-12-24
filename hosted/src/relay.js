@@ -35,9 +35,10 @@ function ownerOf(auth) {
 
 // `spawnDesk({ auth, sessionId })` returns the Desk child for a new session,
 // or a promise of it; `auth` is the SDK AuthInfo of the initializing request.
+// `ready()` resolves once a child can be started at all; a session waits for it before it counts against `maxSessions`.
 // `close()` stops every child: SIGTERM first, then SIGKILL for any child still
 // running after `killAfterMs`.
-export function createRelay({ spawnDesk, maxSessions = 4, idleMs = 30 * 60_000, callTimeoutMs = 200_000, killAfterMs = 10_000 }) {
+export function createRelay({ spawnDesk, ready = async () => {}, maxSessions = 4, idleMs = 30 * 60_000, callTimeoutMs = 200_000, killAfterMs = 10_000 }) {
   // Insertion order is recency order: touching a session moves it to the end.
   const sessions = new Map();
   let starting = 0;
@@ -130,7 +131,7 @@ export function createRelay({ spawnDesk, maxSessions = 4, idleMs = 30 * 60_000, 
       },
     });
     attachDesk(session, child);
-    session.transport.onmessage = (message) => {
+    session.transport.onmessage = (message, { authInfo }) => {
       // A request can reach a session that closed while the transport was
       // handling it; answer it rather than leave it to the child that is gone.
       if (session.closed) {
@@ -143,6 +144,13 @@ export function createRelay({ spawnDesk, maxSessions = 4, idleMs = 30 * 60_000, 
       }
       if (isJSONRPCRequest(message)) session.pending.set(message.id, startDeadline(session, message.id));
       session.child.stdin.write(JSON.stringify(message) + "\n");
+      // The transport and Express keep the request until Desk answers, but only its id is needed from here on.
+      // There is no parsed body when the client hung up before Express read it.
+      for (const sent of [message, authInfo.body ?? []].flat()) {
+        delete sent.params;
+        delete sent.result;
+        delete sent.error;
+      }
     };
     session.transport.onclose = () => closeSession(session, "transport closed");
     sessions.set(session.id, session);
@@ -166,7 +174,8 @@ export function createRelay({ spawnDesk, maxSessions = 4, idleMs = 30 * 60_000, 
   }
 
   async function handle(req, res, auth) {
-    req.auth = auth;
+    // The transport hands this to onmessage with each message of the request.
+    req.auth = { ...auth, body: req.body };
     const owner = ownerOf(auth);
     const sessionId = req.headers["mcp-session-id"];
     if (sessionId !== undefined) {
@@ -180,6 +189,12 @@ export function createRelay({ spawnDesk, maxSessions = 4, idleMs = 30 * 60_000, 
       return refuse(res, 400, -32000, "Bad Request: No valid session ID provided");
     }
     if (!owner) return refuse(res, 403, -32000, "Forbidden: token names no account");
+    try {
+      await ready();
+    } catch {
+      return refuse(res, 503, -32000, "Service Unavailable: the desk could not be opened; try again shortly.");
+    }
+    if (res.destroyed) return; // The client gave up waiting.
     if (closing) return refuse(res, 503, -32000, "Service Unavailable: the gateway is shutting down; reconnect shortly.");
     if (sessions.size + starting >= maxSessions && !reapIdle(owner)) {
       return refuse(res, 503, -32000, "Service Unavailable: every session is busy");

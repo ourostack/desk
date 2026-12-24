@@ -108,6 +108,23 @@ test("a boot that cannot be spawned leaves one plain sentence where its result w
   assert.match(boot.text, /^Desk boot: it could not start \(spawn EAGAIN\)\. desk_status reports the desk's state\.\n$/u)
 })
 
+test("a missing or slow host probe never blocks launch or passes on an unverified PID", () => {
+  const env = { DESK_SESSION_HOST_PID: "321", DESK_SESSION_HOST_START: "old" }
+  for (const options of [{ platform: "win32" }, { budgetMs: 0 }, { inspect: () => { throw new Error("ps unavailable") } }]) {
+    const { spawn, calls } = fakeSpawn()
+    let probed = false
+    const hostOptions = { parentPid: 102, platform: "linux", inspect: () => { probed = true }, ...options }
+    startBoot({ key: "s:unknown", env, stateDir: stateDir(), spawn, hostOptions })
+    assert.equal(probed, false)
+    assert.equal(calls[0].options.env.DESK_SESSION_HOST_PID, undefined)
+    assert.equal(calls[0].options.env.DESK_SESSION_HOST_START, undefined)
+  }
+  const { spawn, calls } = fakeSpawn()
+  startBoot({ key: "s:pid", env, stateDir: stateDir(), spawn, hostOptions: { parentPid: 120, platform: "linux", inspect: () => "120 1 05:00 /bin/copilot" } })
+  assert.equal(calls[0].options.env.DESK_SESSION_HOST_PID, undefined, "a PID alone cannot identify a process after detaching")
+  assert.equal(calls[0].options.env.DESK_SESSION_HOST_START, undefined)
+})
+
 test("waiting for a boot returns its text, says it is still running, or says its process ended without one", async () => {
   const dir = stateDir()
   const { spawn } = fakeSpawn()

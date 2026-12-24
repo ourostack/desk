@@ -30,6 +30,35 @@
       ]
     },
     {
+      "id": "cli:hosted/cloudflare/deploy.sh",
+      "group": "hosted-cli-provision",
+      "when": "Putting the checked-out commit live at desk.ouro.bot and hooks.ouro.bot, after a merge or to go back to an earlier commit",
+      "effect": "consequential",
+      "confirm": "This replaces what runs at desk.ouro.bot and hooks.ouro.bot with the commit checked out here; go ahead?",
+      "errors": [
+        {
+          "code": "gateway-did-not-start",
+          "means": "The packed gateway did not answer /healthz on this machine within a minute, so desk.ouro.bot was left as it was; exit 1.",
+          "fix": "Read the gateway's own log lines printed above the message, fix the commit, then deploy again."
+        },
+        {
+          "code": "old-version-answers",
+          "means": "An address still names another commit five minutes after its deploy; the line names both; exit 1.",
+          "fix": "Run wrangler deployments list for that Worker to see which version serves, then deploy again."
+        },
+        {
+          "code": "no-check-sign-in",
+          "means": "This machine has no sign-in for the check that decides whether the new version stays (~/.ouro/probe-hosted-check.json), so nothing was deployed; exit 1.",
+          "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, then deploy again."
+        },
+        {
+          "code": "rolled-back",
+          "means": "The new version went live but could not sign in, save or read a desk, twice, so both addresses run the versions they ran before; exit 1.",
+          "fix": "Read the DOWN line above the message for the step that failed, fix the commit, then deploy again."
+        }
+      ]
+    },
+    {
       "id": "cli:hosted/infra/provision.sh",
       "group": "hosted-cli-provision",
       "when": "Standing up or reconciling the gateway Container App (prod, or STAGE=staging), with DRY_RUN=1 first to print every change",
@@ -336,6 +365,33 @@
           "code": "failed",
           "means": "The tool call or connection failed; the line has the reason; exit 1.",
           "fix": "Read the reason, check the gateway, then retry."
+        }
+      ]
+    },
+    {
+      "id": "cli:node hosted/infra/save-check.mjs",
+      "group": "hosted-cli-provision",
+      "when": "Finding out whether hosted Desk works end to end: it signs in, saves to a made-up desk and finds the save on GitHub",
+      "effect": "consequential",
+      "errors": [
+        {
+          "code": "desk-not-working",
+          "means": "It failed twice in a row; the line names the step (sign in, save, read GitHub, read back, the real desk, deploy) and the reason; exit 1.",
+          "fix": "Read the gateway's log for that time, then roll back or fix the commit and run hosted/cloudflare/deploy.sh."
+        }
+      ],
+      "confirm": "This saves a line to the made-up desk arimendelow/hosted-desk-check, and with --real it also opens the real desk without writing; go ahead?"
+    },
+    {
+      "id": "cli:node hosted/infra/make-check-desk.mjs",
+      "group": "hosted-cli-provision",
+      "when": "Making the made-up desk that save-check.mjs saves to again, for example after the real desk outgrows it",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "needs-a-pipe",
+          "means": "Its output, some 60 MB for git fast-import, was about to go to a terminal; exit 1.",
+          "fix": "Pipe it into git fast-import as the comment at the top of the script shows."
         }
       ]
     }

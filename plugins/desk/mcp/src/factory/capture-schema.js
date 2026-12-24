@@ -92,6 +92,9 @@ export const LOOP_SLOT_COUNTS = Object.freeze([
   "steps_stale",
 ])
 const LOOP_SLOT_CODE = "headless"
+const LOOP_SLOT_REFRESH = "triage_refresh"
+/** Every key the slot may hold; any other is `unknown_key`. */
+export const LOOP_SLOT_KEYS = Object.freeze(["v", LOOP_SLOT_CODE, LOOP_SLOT_REFRESH, ...LOOP_SLOT_COUNTS])
 export const TRIAGE_REFRESH_CODES = Object.freeze(["current", "incomplete", "resource_unrecoverable"])
 
 /**
@@ -117,7 +120,10 @@ export function validateLoopSlot(value, path, errors) {
   for (const [key, entry] of Object.entries(value)) {
     if (key === "v") continue
     const entryPath = joinPath(path, LOOP_TEXT.test(key) ? key : "?")
-    if (key === "triage_refresh") {
+    if (!LOOP_SLOT_KEYS.includes(key)) {
+      addError(errors, "unknown_key", entryPath)
+      sound = false
+    } else if (key === LOOP_SLOT_REFRESH) {
       if (entry !== null && !TRIAGE_REFRESH_CODES.includes(entry)) {
         addError(errors, "enum", entryPath)
         sound = false
@@ -127,9 +133,6 @@ export function validateLoopSlot(value, path, errors) {
         addError(errors, "pattern", entryPath)
         sound = false
       }
-    } else if (!LOOP_SLOT_COUNTS.includes(key)) {
-      addError(errors, "unknown_key", entryPath)
-      sound = false
     } else if (entry !== null && !(Number.isSafeInteger(entry) && entry >= 0 && entry <= MAX_COUNT)) {
       addError(errors, "range", entryPath)
       sound = false
