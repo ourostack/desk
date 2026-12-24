@@ -16,7 +16,7 @@ import { ghLogins } from "../desk/gh-logins.js"
 import { readToolCommits } from "../util/tool-commits.js"
 import { deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
-import { confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
+import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
@@ -34,35 +34,65 @@ const entries = (record) => (Array.isArray(record?.[KEY]) ? record[KEY].filter((
 
 // A squash leaves all the original ids on this side of the fork. Walk the *whole* local
 // chain, including commits that cherry-pick would omit, before replacing that history.
-export function publishedCrewBatch({ root, env, git, head, target, delivered }) {
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered }) {
+  const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+  const fork = git(["merge-base", head, target], undefined, local)
+  const base = fork.stdout.trim()
+  if (fork.status !== 0 || fork.error || !OBJECT_ID.test(base)) return "unverified"
+  if (base === target) return "local"
   const record = readCheckedObject(syncStatusPath({ root, env }))
   const status = record.value
   if (record.state === "unreadable" || status?.partial_delivery || status?.quarantine ||
-      status?.pending_isolations?.length || status?.unmerged_saves?.length || status?.publication?.pending_checks) return false
-  const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+      [status?.pending_isolations, status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length))) return "unverified"
   const range = git(["rev-list", "--parents", `${target}..${head}`], undefined, local)
-  if (range.status !== 0 || range.error || !range.stdout.endsWith("\n")) return false
-  const known = readToolCommits(root, env)
-  for (const id of delivered) known.add(id)
-  let base = head
+  if (range.status !== 0 || range.error || !range.stdout.endsWith("\n")) return "unverified"
+  const commits = new Set()
+  let expected = head
   for (const row of range.stdout.trimEnd().split(/\r?\n/u)) {
     const [commit, parent, extra] = row.split(" ")
-    if (commit !== base || !known.has(commit) || !OBJECT_ID.test(parent) || extra !== undefined) return false
-    base = parent
+    if (commit !== expected || !OBJECT_ID.test(parent) || extra !== undefined) return "unverified"
+    commits.add(commit)
+    expected = parent
   }
-  const fork = git(["merge-base", head, target], undefined, local)
-  if (fork.status !== 0 || fork.error || fork.stdout.trim() !== base || base === target) return false
+  if (expected !== base) return "unverified"
+  const receipt = status?.publication
+  // A receipt for a prefix cannot authorize moving or replaying the tail.
+  if ([receipt?.source_head, receipt?.head].some(id => id !== head && commits.has(id))) return "unverified"
   const matches = tip => publishedChangesMatch(git, base, head, tip)
-  if (status?.publication?.source_head === head) {
-    const merge = status.publication.merge
-    if (!OBJECT_ID.test(merge)) return false
-    const reachable = git(["merge-base", "--is-ancestor", merge, target], undefined, local)
-    if (reachable.status !== 0 || reachable.error || !matches(merge)) return false
+  if (receipt?.pending_checks || (receipt?.head === head && !receipt.merge)) {
+    // Older workers forgot the merged PR but left this flag. Require the exact
+    // candidate's entire tree in fetched history, plus its files at today's tip.
+    if (receipt.head !== head || receipt.merge || receipt.base !== branch ||
+        (receipt.source_head && receipt.source_head !== head) || !matches(target)) return "unverified"
+    const tree = git(["rev-parse", "--verify", `${head}^{tree}`], undefined, local)
+    const history = git(["log", "--first-parent", "--format=%T", "--no-show-signature", `${base}..${target}`], undefined, local)
+    return tree.status === 0 && !tree.error && OBJECT_ID.test(tree.stdout.trim()) &&
+      history.status === 0 && !history.error && history.stdout.split(/\r?\n/u).includes(tree.stdout.trim()) ? "settled" : "unverified"
+  }
+  const known = readToolCommits(root, env)
+  for (const id of delivered) known.add(id)
+  const complete = [...commits].every(id => known.has(id))
+  if (receipt?.source_head === head) {
+    const merge = receipt.merge
+    if (!complete || !OBJECT_ID.test(merge) || (receipt.base && receipt.base !== branch)) return "unverified"
+    for (const [from, to] of [[base, merge], [merge, target]]) {
+      const reachable = git(["merge-base", "--is-ancestor", from, to], undefined, local)
+      if (reachable.status !== 0 || reachable.error) return "unverified"
+    }
+    if (!matches(merge)) return "unverified"
     // Never replay a confirmed save over a later edit to the same file.
     if (merge !== target && !matches(target)) return "upstream_changed"
-    return true
+    return "published"
   }
-  return matches(target)
+  if (complete && matches(target)) return "published"
+  // Unrelated local saves can still go through ordinary delivery. If any path
+  // overlaps, replaying a draft could undo an update on the other machine.
+  if (delivered.some(id => commits.has(id))) return "unverified"
+  const ours = batchPaths(git, base, head)
+  const theirs = batchPaths(git, base, target)
+  if (!ours?.length || !theirs) return "unverified"
+  const touched = new Set(ours)
+  return theirs.some(file => touched.has(file)) ? "unverified" : "local"
 }
 
 /** Pending isolated-candidate receipts waiting for async PR settlement or external relay merge (#2496). */

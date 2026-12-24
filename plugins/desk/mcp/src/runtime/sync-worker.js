@@ -458,6 +458,15 @@ export function readSyncStatus({ root, env }) {
   return readJsonIfPresent(syncStatusPath({ root, env }))
 }
 
+export function caughtUpStatus(current, checkout) {
+  const settled = checkout.settled && current?.publication?.pending_checks && current.publication.head === checkout.settled
+  const resolved = current?.reason === "publication_unverified" || (settled && current.reason === "publication_blocked")
+  return {
+    delivered: [], checkout, ...(settled ? { publication: null } : {}),
+    ...(resolved ? { blocked: false, reason: null, unpushed: 0, error: null } : {}),
+  }
+}
+
 /** The status record, told apart: `"none"` only when there is no file, `"unreadable"` when one exists but cannot be read as a JSON object, else `"present"`. Local read. */
 export const syncStatusState = ({ root, env }) => readCheckedObject(syncStatusPath({ root, env })).state
 
@@ -603,6 +612,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
   if (settledPublication !== null) pushedAt = new Date().toISOString()
+  const unverified = () => recordBlocked({
+    root, env, spawnGit, fileProblem, pushedAt, reason: "publication_unverified", unpushed: null,
+    error: blockedWords("publication_unverified"),
+  })
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
@@ -651,11 +664,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
       }
+      if (checkout.reason === "publication_unverified") return unverified()
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
       updateSyncStatus(root, env, (current) => ({
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
         unpushed: 0, error: null, error_detail: null, pending_read_retry: undefined, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
-        ...(checkout.state === "caught_up" ? { delivered: [], checkout } : {}),
+        ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout) : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current?.pending_isolations)
           ? { pending_isolations: current.pending_isolations.filter((item) => !confirmedMerged.has(item?.candidate)) }
@@ -674,7 +688,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ? settled.pending?.find((item) => item.url === tracked.url || item.replaces === tracked.url)
       : undefined
     if (settledPending !== undefined) {
-      const publication = { ...settledPending.publication, source_head: headBeforeDeliver }
+      const publication = { ...settledPending.publication, source_head: tracked.source_head ?? headBeforeDeliver }
       updateSyncStatus(root, env, (current) => ({
         blocked: true, reason: "publication_blocked", unpushed: pending.commits.length,
         error: settledPending.error, publication,
@@ -684,6 +698,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       return { result: "blocked", reason: "publication_blocked", unpushed: pending.commits.length }
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
+    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified()
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
       return { result: "skipped", reason: "upstream_gone" }
@@ -743,7 +758,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
-      publication: recordedPublication,
+      // A verified squash followed by a teammate's edit is still published.
+      // The next round needs that receipt to distinguish it from a missing save.
+      publication: outcome.checkout?.reason === "upstream_changed" ? current?.publication : recordedPublication,
       ...sloBreachPatch(current, breachReceipt),
       ...quarantinePatch,
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
@@ -1272,7 +1289,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     const listed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
     if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
-    const left = listed?.length ?? null
+    const left = recorded.reason === "publication_unverified" ? null : listed?.length ?? null
     // A stale record with nothing actually left local says nothing: the next push clears it.
     if (left === 0 && !hasPendingLocal) {
       unrecordedStartFailures.delete(root)

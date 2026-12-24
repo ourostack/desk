@@ -134,7 +134,7 @@ export function classifyPullFailure({ stderr = "", conflicted = [], timedOut = f
 }
 
 /** The host's state rather than a Desk defect: these are reported, never filed as Desk problems. */
-export const NOT_A_DESK_DEFECT = new Set(["unreachable", "auth_failed", "deadline", "publication_blocked", "admission_blocked", "push_rejected", "fetch_failed", "conflict"])
+export const NOT_A_DESK_DEFECT = new Set(["unreachable", "auth_failed", "deadline", "publication_blocked", "publication_unverified", "admission_blocked", "push_rejected", "fetch_failed", "conflict"])
 
 const BLOCKED_WORDS = {
   auth_failed: "the remote refused this machine's credentials",
@@ -147,6 +147,7 @@ const BLOCKED_WORDS = {
   push_not_started: "Desk could not start the background push",
   unpushed_at_session_end: "a session ended before its push finished",
   publication_blocked: "the workspace publication PR has not passed and merged",
+  publication_unverified: "Desk cannot verify that the published Crew files include every local save",
   admission_blocked: "the admission guard refused one or more paths",
 }
 
@@ -712,17 +713,19 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
 }
 
 // Unlike a fast-forward, following a squash replaces local history. Never clear a staged
-// move, adopt an identical draft or try a compensating checkout over a concurrent edit.
+// move or adopt an identical draft.
 function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered }) {
   const { branch, tracking } = upstream
   const ref = `refs/heads/${branch}`
   const remote = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
   if (isLinkedCheckout(root) || upstream.merge !== ref || tracking !== `refs/remotes/origin/${branch}` ||
       !(remote.status === 0 ? remote.stdout.trim() === tracking : remote.status === 1 && branch === "main") ||
-      ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key])) return { state: "diverged" }
-  const published = publishedCrewBatch({ root, env, git, head, target, delivered })
-  if (!published) return { state: "diverged" }
+      ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
+    return { state: "diverged", reason: "publication_unverified" }
+  const published = publishedCrewBatch({ root, env, git, head, target, branch, delivered })
+  if (published === "local") return { state: "diverged" }
   if (published === "upstream_changed") return { state: "behind", reason: published }
+  if (published !== "published" && published !== "settled") return { state: "diverged", reason: "publication_unverified" }
   const moved = { state: "behind", reason: "moved" }
   const dirty = { state: "behind", reason: "local_changes", paths: [] }
   // Let Git refresh file stamps in `status`: an editor can restore the original
@@ -739,12 +742,18 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
   const updated = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
   if (updated.status !== 0 || updated.error) return dirty
-  if (!stillAt(head) || !clean(target)) return moved
-  // Git checks both refs in the same transaction. If another writer moved either one,
-  // leave their index and files alone. The branch reflog keeps the original tip.
-  const changed = git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", "--stdin"], undefined, local,
-    `verify ${tracking} ${target}\nupdate ${ref} ${target} ${head}\n`)
-  return changed.status === 0 && !changed.error && stillAt(target) && clean(target) ? { state: "caught_up" } : moved
+  // Finish at the exact commit read-tree installed, even if another fetch has
+  // since advanced the tracking ref. A later pull can fast-forward from there.
+  if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
+  if (stillAt(target)) {
+    if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
+    return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}) }
+  }
+  // A competing commit won the branch. The same two-tree check leaves edits
+  // in place and refuses to overwrite a changed index or a working file.
+  if (matches(["symbolic-ref", "--quiet", "HEAD"], ref))
+    git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
+  return moved
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,6 +1454,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       // Replaying the individual saves after a squash can reintroduce an intermediate draft.
       if (!fastForward && !promoted && isCrewWorkspace(root)) {
         const checkout = followCrewBatch({ root, env, spawnGit, git, upstream, head, target: onto, delivered })
+        if (checkout.reason === "publication_unverified") return failedState(checkout.reason, blockedWords(checkout.reason), { checkout })
         if (checkout.state !== "diverged") return { state: "delivered", delivered: commits, skipped: [], checkout }
       }
       usedWorktree = !fastForward

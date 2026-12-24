@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { caughtUpStatus, clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -133,6 +133,18 @@ function syncFailure({ cause, root, remote, reason, paths }) {
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },
+    publication_unverified: {
+      probably: "Desk could not verify that every local save matches the published Crew files",
+      look: `compare the local files and commits with the fetched branch using ${git("status")} and ${git("diff", "HEAD", "@{upstream}")}`,
+      keepWorking: "preserve the local commits and drafts, and check the published files before relying on local results",
+      fix: null,
+    },
+    moved: {
+      probably: "the checkout or its fetched branch changed during sync",
+      look: `run ${git("status")} before continuing`,
+      keepWorking: "preserve any edits and retry sync once other writers finish",
+      fix: null,
+    },
   }
   const found = causes[cause] ?? {
     probably: "`git fetch` did not finish",
@@ -168,7 +180,7 @@ const logsChecked = new Set()
  * (`unresolved`, reason `local_changes_in_the_way`, the paths in `conflicted`). A checkout that also holds commits the remote
  * lacks stays as it is: the delivery below replays them onto the remote and then moves the checkout.
  *
- * Nothing here holds back the desk's own commits (#396): whenever local commits are not on the remote, and the remote is
+ * A Crew history that might replay published drafts over later edits is held for comparison. Otherwise, when local commits are not on the remote, and the remote is
  * not known to be unreachable or refusing this machine, the detached push worker is started to deliver them from a clean
  * copy (runtime/deliver.js), and the result says so in `unpushed: { count, delivering, reason, paths }`, `reason` being
  * the last recorded push failure, if any. `scheduleDelivery` is a test seam.
@@ -195,7 +207,7 @@ function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, schedul
   const offline = result.state === "unresolved" && OFFLINE.has(result.cause)
   // A save fetched main already holds, or one waiting unconflicted past ten minutes, is settled by the worker now rather than waiting for the next write.
   const waiting = !offline && hasActionableSave({ root, env, now, spawnGit })
-  if (refs !== null && refs.head === refs.target) {
+  if (result.cause === "publication_unverified" || (refs !== null && refs.head === refs.target)) {
     if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
     return result
   }
@@ -304,7 +316,11 @@ async function runSync({
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, ancestor: ready?.head === refs.head && ready?.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
-  if (moved.state === "caught_up") updateSyncStatus(root, env, { delivered: [], checkout: moved })
+  if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved))
+  if (moved.reason === "moved") return unresolved({ root, reason: "checkout_changed", cause: "moved", spawnGit, timeoutMs: GIT_TIMEOUT_MS })
+  if (moved.reason === "publication_unverified" || moved.reason === "upstream_changed") {
+    return unresolved({ root, reason: moved.reason, cause: "publication_unverified", spawnGit, timeoutMs: GIT_TIMEOUT_MS })
+  }
   if (moved.state === "behind" && moved.reason === "local_changes") {
     return unresolved({ root, reason: "local_changes_in_the_way", cause: "local_changes", paths: moved.paths, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
   }

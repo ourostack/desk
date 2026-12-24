@@ -128,16 +128,27 @@ const REPEAT_PUSH_MS = 330_000
 // GitHub lists at most 250 commits for one pull request, and checks that read a PR's commits fail past that.
 export const MAX_PR_COMMITS = 200
 
-// Compare the exact modes, blobs and deletions, including both sides of a rename. A patch id
-// ignores whitespace, and an identical patch upstream may since have been undone.
+// Compare whole-tree differences as NUL-delimited names: no pathspec setting
+// can reinterpret a name or make a comparison silently select nothing.
+function names(git, command, ...args) {
+  const read = git(["--no-replace-objects", command, "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", ...args])
+  if (read.status !== 0 || read.error || read.signal || read.stdout.includes("\uFFFD")) return null
+  if (!read.stdout) return []
+  return read.stdout.endsWith("\0") ? read.stdout.slice(0, -1).split("\0") : null
+}
+
+// Include both sides of a rename and paths restored to their starting bytes.
+export function batchPaths(git, base, head) {
+  return names(git, "log", "--format=", "--no-show-signature", "-m", `${base}..${head}`)
+}
+
 export function publishedChangesMatch(git, base, head, ...tips) {
-  const diff = ["--no-replace-objects", "diff-tree", "-r", "--no-renames", "--no-relative", "--ignore-submodules=none"]
-  const changed = git([...diff, "--name-only", "-z", base, head])
-  if (changed.status !== 0 || changed.error || !changed.stdout.endsWith("\0") || changed.stdout.includes("\uFFFD")) return false
-  const paths = changed.stdout.slice(0, -1).split("\0").map(file => `:(top,literal)${file}`)
+  const changes = batchPaths(git, base, head)
+  if (!changes?.length || !names(git, "diff-tree", "-r", base, head)?.length) return false
+  const touched = new Set(changes)
   return tips.every(tip => {
-    const result = git([...diff, "--quiet", head, tip, "--", ...paths])
-    return result.status === 0 && !result.error && !result.signal
+    const different = names(git, "diff-tree", "-r", "-t", head, tip)
+    return different !== null && !different.some(file => touched.has(file))
   })
 }
 

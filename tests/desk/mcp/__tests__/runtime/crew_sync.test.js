@@ -8,8 +8,8 @@ import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
-import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 const mine = "desks/red/work/plan/task.md"
@@ -28,7 +28,7 @@ function save(root, file, text) {
   return git(root, "rev-parse", "HEAD")
 }
 
-async function crew() {
+async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {}) {
   const home = await mkTempRoot("desk-crew-sync-")
   const root = join(home, "team")
   const peer = join(home, "peer")
@@ -47,7 +47,8 @@ async function crew() {
   git(root, "push", "-qu", "origin", "main")
   git(home, "clone", "-q", "origin", peer)
   const onto = git(root, "rev-parse", "HEAD")
-  for (const text of ["Draft", "Reviewed"]) recordToolCommit(root, env, save(root, mine, text))
+  if (changeShared) recordToolCommit(root, env, save(root, shared, "A change"))
+  for (const text of drafts) recordToolCommit(root, env, save(root, mine, text))
   git(peer, "fetch", "-q", root, "main")
   git(peer, "merge", "-q", "--squash", "FETCH_HEAD")
   git(peer, "commit", "-qm", "Update Desk cards (#1)")
@@ -225,6 +226,106 @@ test("an equivalent patch with different bytes is not delivery proof (#3229)", a
   assert.equal(catchUpBehind({ root, env }).state, "diverged")
   assert.equal(git(root, "rev-parse", "HEAD"), local)
   assert.equal(readFileSync(join(root, mine), "utf8"), "Keep  both spaces\n")
+  const sync = await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("cannot replay an unknown save") })
+  const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(sync.state, "unresolved")
+  assert.equal(worker.result, "blocked")
+  assert.equal(worker.unpushed, null)
+  assert.equal(readSyncStatus({ root, env }).blocked, true)
+  assert.equal(readSyncStatus({ root, env }).unpushed, null)
+})
+
+test("an unpublished restoration is visible even when absent from the local net diff (#3229)", async () => {
+  const { root, env, onto, merge } = await crew({ changeShared: true })
+  const head = save(root, shared, "Cobalt: waiting")
+  recordToolCommit(root, env, head)
+  assert.equal(git(root, "diff", "--name-only", onto, head), mine)
+  const match = publishedChangesMatch(runner(spawnSync, root), onto, head, merge)
+  const result = catchUpBehind({ root, env })
+  assert.equal(match, false)
+  assert.equal(result.state, "diverged")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+})
+
+test("Git pathspec settings cannot hide a changed published card (#3229)", async () => {
+  const { root, peer, onto, env } = await crew()
+  save(peer, mine, "Different bytes")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const head = git(root, "rev-parse", "HEAD")
+  for (const key of ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]) {
+    const spawnGit = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, env: { ...opts.env, [key]: "1" } })
+    assert.equal(publishedChangesMatch(runner(spawnGit, root), onto, head, "origin/main"), false, key)
+    assert.equal(catchUpBehind({ root, env, spawnGit }).state, "diverged")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+})
+
+test("a newer fetch during checkout cannot strand the old target in the index (#3229)", async () => {
+  const { root, peer, env } = await crew()
+  const pinned = git(root, "rev-parse", "origin/main")
+  save(peer, shared, "Latest result")
+  let raced = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!raced && args.includes("update-ref")) {
+      raced = true
+      git(peer, "push", "-q")
+      git(root, "fetch", "-q")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const sync = await syncWorkspace({ root, env, spawnGit, scheduleDelivery: () => assert.fail("nothing to publish") })
+  assert.ok(raced)
+  assert.equal(sync.state, "unresolved")
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(git(root, "rev-parse", "HEAD"), pinned)
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Latest result")
+})
+
+test("a merged single-save PR with an obsolete pending flag and no remaining save catches up (#3229)", async () => {
+  const { root, env, peer } = await crew({ drafts: ["Reviewed"] })
+  const head = git(root, "rev-parse", "HEAD")
+  assert.equal(git(root, "cherry", "origin/main"), `- ${head}`)
+  const sync = () => syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("do not republish the save") })
+  const publication = { head, source_head: head, base: "main", pending_checks: true }
+  updateSyncStatus(root, env, { publication: { ...publication, base: "other" }, unmerged_saves: [] })
+  assert.equal((await sync()).state, "unresolved")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  updateSyncStatus(root, env, { publication })
+  const result = await sync()
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  assert.equal(result.state, "synced")
+  assert.ok(!readSyncStatus({ root, env }).publication?.pending_checks)
+})
+
+test("a third save cannot replay a squash over a teammate's later edit (#3229)", async () => {
+  const { root, env, peer, merge } = await crew()
+  const prior = git(root, "rev-parse", "HEAD")
+  const head = save(root, "desks/red/work/other/task.md", "Third save")
+  recordToolCommit(root, env, head)
+  const receipt = { head: prior, branch: `desk/publish/${prior}`, base: "main", url: "https://github.example/example/team/pull/1" }
+  updateSyncStatus(root, env, {
+    publication: { ...receipt, source_head: prior, pending_checks: true },
+    unmerged_saves: [{ ...receipt, local: true, since: "2026-12-01T00:00:00Z" }],
+  })
+  const theirs = save(peer, mine, "Newer than both drafts")
+  git(peer, "push", "-q")
+  const spawnGit = (cmd, args, opts) => {
+    if (cmd === "gh") {
+      assert.equal(args[1], "view")
+      return { status: 0, stdout: JSON.stringify({ state: "MERGED", baseRefName: "main", headRefOid: prior, mergeCommit: { oid: merge } }) }
+    }
+    assert.ok(!args.includes("push") && !args.includes("cherry-pick"), "must hold this mixed history before replay")
+    return spawnSync(cmd, args, opts)
+  }
+  const worker = await runPushWorker({ root, env, spawnGit, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(worker.result, "blocked")
+  assert.equal(git(root, "rev-parse", "origin/main"), theirs)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "show", "HEAD:desks/red/work/other/task.md"), "Third save")
+  assert.equal(git(root, "status", "--porcelain"), "")
 })
 
 for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
@@ -246,6 +347,8 @@ for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["ad
   assert.ok(raced)
   assert.equal(result.state, "behind")
   if (race === "commit" || step === "read-tree") assert.equal(git(root, "rev-parse", "HEAD"), expected)
-  if (race === "commit") assert.equal(git(root, "show", "HEAD:late"), "Late commit")
-  else assert.equal(git(root, "show", `:${shared}`), "Late edit")
+  if (race === "commit") {
+    assert.equal(git(root, "show", "HEAD:late"), "Late commit")
+    assert.equal(git(root, "status", "--porcelain"), "")
+  } else assert.equal(git(root, "show", `:${shared}`), "Late edit")
 })
