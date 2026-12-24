@@ -13,7 +13,7 @@ The human supplies intent, constraints, authority and endpoint. The agent owns e
 
 ## Alignment, then ownership
 
-Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A start request, target access or no reply channel isn't go. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. See `interaction-style` §6.
+Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A start request, target access or no reply channel isn't go. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates (`interaction-style` §6). Agent storage retention has go; verify space freed.
 
 ## Delivery and sign-off
 
@@ -31,7 +31,7 @@ Record the answer later with task_signoff, never in this turn. A child agent nev
 
 ## Authority
 
-The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Run agent retention unasked; verify space freed. Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
+The human's verb and surface owner set scope; an instruction not to write overrides capture (`interaction-style` "Authorization is scope"). Never widen your own permissions (`preflight-actions`). Product, HX, performance, CI and test calls are yours: decide, record, ship each small change live as you go (`work-orchestration`). Deploy, sign in and merge yourself (`interaction-style` "Fix the tooling"). Verify child claims; never paste expiring auth URLs. Never reset people's credentials: add yours or ask.
 
 Before asking them to act (test, click, send, sign in) or saying "unverified", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and exact error. As them, message others, spend, delete or use their secrets only on explicit ask.
 
