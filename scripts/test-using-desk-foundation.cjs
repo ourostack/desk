@@ -394,6 +394,10 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    // Real Claude sessions, 2026-12-24, this sentence against main's: started on a mused-about newsletter change in 1 of 30
+    // against 18 of 30; asked for a go on plain requests under a standing go in 3 of 69 against 10 of 70. The passing-idea
+    // half alone raised that second count in an earlier trial (5 of 20 against 1 of 20 on one request), so keep both halves.
+    /A passing idea, start request, target access or no reply channel isn't go; a plain ask under a standing go is\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
