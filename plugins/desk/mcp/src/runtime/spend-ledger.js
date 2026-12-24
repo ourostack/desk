@@ -165,12 +165,11 @@ function tightestOf(observations, now) {
   }
   const lowest = (all) => all.reduce((low, o) => (o.remaining < low.remaining ? o : low))
   const tight = windows.map((seen) => {
-    const usedValues = seen.filter((o) => Number.isInteger(o.limit)).map((o) => Math.max(0, o.limit - o.remaining))
-    const used = usedValues.length > 0 ? Math.max(...usedValues) : null
-    const effective = lowest(seen.map((o) => ({ remaining: used !== null && Number.isInteger(o.limit) ? Math.min(o.remaining, Math.max(0, o.limit - used)) : o.remaining, reset: o.reset, limit: o.limit })))
+    const used = Math.max(0, ...seen.filter((o) => Number.isInteger(o.limit)).map((o) => o.limit - o.remaining)) // a short rate file has no ceiling
+    const effective = lowest(seen.map((o) => ({ ...o, remaining: Number.isInteger(o.limit) ? Math.min(o.remaining, Math.max(0, o.limit - used)) : o.remaining })))
     return { effective, used, reset: seen.at(-1).reset }
   })
-  const { used, reset } = tight.reduce((top, w) => ((w.used ?? -1) > (top.used ?? -1) ? w : top))
+  const { used, reset } = tight.reduce((top, w) => (w.used > top.used ? w : top))
   return { rate: lowest(windows.flat()), effective: lowest(tight.map((w) => w.effective)), used, reset }
 }
 

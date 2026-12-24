@@ -344,6 +344,24 @@ test("answers about another API resource or a window already reset do not change
   assert.deepEqual(rate("personal").slice(0, 3), [4000, RESET, 5000])
 })
 
+test("the work PAT reserve goes by the more used of GitHub's two counts, whichever resets later", async (t) => {
+  for (const [used, reset] of [[[200, 4300], RESET + 900], [[4300, 200], RESET]]) {
+    const { dir, env } = ledger(t)
+    writeFileSync(path.join(dir, "work.rate"), `${15000 - used[0]} ${RESET} 15000 ${NOW}\n`)
+    writeFileSync(path.join(dir, `work.rate.obs.${RESET + 900}`), `${15000 - used[1]} ${RESET + 900} 15000\n`)
+    const fetchFn = ledgeredFetch(async () => assert.fail("held before sending"), { env, login: () => "ari_microsoft", now: clockNow })
+    const until = new Date(reset * 1000).toISOString().slice(11, 16)
+    await assert.rejects(fetchFn("https://api.github.com/repos/o/r/issues/1", auth()), new RegExp(`Wait until ${until}Z .*has used 4300 of the 5000`, "u"))
+  }
+})
+
+test("a spent count whose window has reset holds nothing", async (t) => {
+  const { dir, env } = ledger(t)
+  writeFileSync(path.join(dir, "personal.rate"), `0 ${NOW - 1} 5000 ${NOW - 30}\n`)
+  const fetchFn = ledgeredFetch(async () => answer(200, {}, quota(4999)), { env, login: () => "ari", now: clockNow })
+  assert.equal((await fetchFn("https://api.github.com/repos/o/r/issues/1", auth())).status, 200)
+})
+
 test("a hosts.yml with no signed-in user gives no account", (t) => {
   const { root } = ledger(t)
   writeFileSync(path.join(root, "hosts.yml"), "github.com:\n    git_protocol: https\n")
