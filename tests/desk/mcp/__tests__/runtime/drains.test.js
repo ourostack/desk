@@ -12,10 +12,11 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import {
-  ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
+  ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, drainReport, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
 } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
+import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
@@ -1633,7 +1634,7 @@ test("cause tracking starts with a complete inventory, never with ordinary marke
   assert.equal(seeded.freshness, "fresh")
   assert.deepEqual(seeded.causes.map(c => c.number), [3])
   assert.equal(seeded.sources.inventory.coverage, "complete")
-  assert.equal(JSON.parse(readFileSync(w.file)).version, 1)
+  assert.equal(JSON.parse(readFileSync(w.file)).version, 2)
   assert.equal(w.state().causeState, undefined)
   assert.throws(() => parseDrainConfig(JSON.stringify({ drains: [{ ...tracked, causeOfferSeconds: 0 }] })), /causeOfferSeconds/u)
 })
@@ -1676,15 +1677,17 @@ test("cause deadlines start with the first offer, include every issue beyond the
   const offered = await w.run("poll", 60)
   const wake = offered.wakes[0]
   assert.match(wake.message, /and 2 more/u)
-  assert.equal(wake.causeState.causes.length, 22)
-  assert.deepEqual(wake.causeState, offered.causeState[DRAIN.repo])
-  const firstCause = wake.causeState.causes[0]
+  const inventory = offered.causeState[wake.repo]
+  assert.equal(inventory.causes.length, 22)
+  assert.equal(wake.causeState.causes, undefined)
+  assert.equal(wake.causeState.freshness, inventory.freshness)
+  const firstCause = inventory.causes[0]
   assert.equal(firstCause.firstObservedAt, "2026-11-13T06:00:00.000Z")
   assert.equal(firstCause.firstOfferDeadline, "2026-11-13T06:03:00.000Z")
-  assert.equal(wake.causeState.causes[21].firstOfferDeadline, firstCause.firstOfferDeadline)
+  assert.equal(inventory.causes[21].firstOfferDeadline, firstCause.firstOfferDeadline)
   const offeredAgain = await w.run("poll", 120)
   assert.equal(offeredAgain.wakes[0].id, wake.id)
-  assert.equal(offeredAgain.wakes[0].causeState.causes[0].firstOfferDeadline, firstCause.firstOfferDeadline)
+  assert.equal(offeredAgain.causeState[wake.repo].causes[0].firstOfferDeadline, firstCause.firstOfferDeadline)
   assert.equal(JSON.parse((await cli(wake.done.slice(2), { now: () => NOW + 120_000 })).out).changed, true)
   w.api.changedIssues = async () => ({ notModified: true })
   w.api.quota = () => ({ at: "2026-11-13T06:03:00Z", remaining: 1, limit: 5000, reset: NOW / 1000 + 600 })
@@ -1779,7 +1782,7 @@ test("cause tracking leaves unknown sidecar versions and damaged data intact wit
   const w = await causeWorld()
   await w.run("poll", 0)
   w.issues = [issue(1, T(0))]
-  for (const text of ['{"version":2,"drains":{}}', '{"version":1,"drains":{"acme/widgets":{}}}', "{"]) {
+  for (const text of ['{"version":3,"drains":{}}', '{"version":1,"drains":{}}', '{"version":2,"drains":{"acme/widgets":{}}}', "{"]) {
     writeFileSync(w.file, text)
     const result = await w.run("poll", 60)
     assert.equal(result.wakes[0].events[0].number, 1)
@@ -1825,21 +1828,180 @@ test("cause tracking ignores stale success and failure receipts, including a del
   assert.equal((await w.run("status", 60)).causeState, undefined)
 })
 
-test("cause deferrals survive a delivery during the read even when the ordinary poll yields to that ack", async () => {
+for (const time of [60, 120]) test(`cause deferrals survive a delivery during the read ${time - 60}s after the offer`, async () => {
   const w = await causeWorld()
   await w.run("poll", 0)
   w.issues = [issue(1, T(1))]
   const wake = (await w.run("poll", 60)).wakes[0]
   w.issues = [issue(1, T(2))]
   w.comments = async () => {
-    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + 121_000 })
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + time * 1000 })
     throw new Error("offline")
   }
-  const result = await w.run("poll", 120)
+  const result = await w.run("poll", time)
   assert.deepEqual(result.wakes, [])
   assert.deepEqual(w.state().pending, [])
   assert.deepEqual(result.causeState[DRAIN.repo].deferred, [1])
+  assert.equal(result.causeState[DRAIN.repo].sources.changes.coverage, "unknown")
   assert.equal((await w.report("status", 180)).freshness, "stale")
+})
+
+for (const retry of [180, 240]) test(`cause offers on a retry at ${retry}s survive a delayed save, delivery and full sync`, async () => {
+  const drain = { ...tracked, everySeconds: 120 }
+  const w = await causeWorld([issue(1, T(0))], drain)
+  await w.run("poll", 0)
+  const stored = readDrainStates(w.paths.state)
+  w.issues.push(issue(2, T(1)))
+  // Stop the optional save after the ordinary batch lands. Replay that save after the next poll delivers it.
+  w.api.openIssues = async () => { w.configure(DRAIN); return w.issues }
+  const original = await w.run("poll", 120)
+  const states = readDrainStates(w.paths.state)
+  const replay = () => drainReport(w.paths, [drain], states, NOW + 120_000, {
+    stored, moved: new Set(), wakes: original.wakes, configured: () => readDrainConfig(w.paths.config),
+    observations: new Map([[drain.repo, causeObservation({ full: true, issues: w.issues }, [])]]),
+  })
+  w.configure(drain)
+  w.api.openIssues = async () => w.issues
+  const again = await w.run("poll", retry)
+  assert.equal(again.wakes[0].id, original.wakes[0].id)
+  if (retry === 180) assert.equal(again.causeState[drain.repo].sources.inventory.coverage, "unknown")
+  ackWake({ paths: w.paths, repo: drain.repo, wake: again.wakes[0].id, now: NOW + (retry + 1) * 1000 })
+  replay()
+  const complete = await w.report("poll", 360)
+  const second = complete.causes.find(c => c.number === 2)
+  assert.equal(second.firstObservedAt, "2026-11-13T06:02:00.000Z")
+  assert.equal(second.firstOfferDeadline, "2026-11-13T06:04:00.000Z")
+  assert.equal(second.overdue, true)
+  w.configure()
+  await w.run("poll", 370)
+  w.configure(drain)
+  const replaced = await w.report("poll", 420)
+  const saved = readFileSync(w.file, "utf8")
+  replay()
+  assert.equal(readFileSync(w.file, "utf8"), saved)
+  assert.equal(replaced.causes[1].firstOfferDeadline, null)
+})
+
+test("cause coverage cannot cross a disabled poll, account change or removal", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  w.configure(DRAIN)
+  w.issues = [issue(2, T(2))]
+  await w.run("poll", 60)
+  w.configure(tracked)
+  w.api.changedIssues = async () => ({ notModified: true })
+  const gap = await w.report("poll", 120)
+  assert.equal(gap.sources.changes.coverage, "unknown")
+  assert.deepEqual(gap.causes, [])
+  delete w.api.changedIssues
+  const reseed = await w.report("poll", 180)
+  assert.deepEqual(reseed.causes.map(c => c.number), [2])
+  assert.equal(reseed.causes[0].overdue, false)
+  w.configure({ ...tracked, account: "other" })
+  assert.equal((await w.report("status", 181)).freshness, "unknown")
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.report("poll", 240)).causes, [])
+})
+
+test("cause deadlines from a removed repository cannot follow a newly configured drain", async () => {
+  const w = await causeWorld()
+  await w.run("poll", 0)
+  w.issues = [issue(2, T(1))]
+  const issued = await w.run("poll", 60)
+  assert.equal(issued.wakes[0].events[0].number, 2)
+  w.configure()
+  await w.run("poll", 120)
+  w.configure(tracked)
+  assert.deepEqual((await w.report("status", 240)).causes, [])
+  const readded = await w.report("poll", 300)
+  assert.equal(readded.causes[0].firstOfferDeadline, null)
+  assert.equal(readded.causes[0].firstObservedAt, "2026-11-13T06:05:00.000Z")
+})
+
+test("cause coverage stays unknown if a runner that does not stamp polls moved the ordinary cursor", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  const state = w.state()
+  state.cursor = T(9)
+  state.lastPollAt = state.lastOkAt = "2026-11-13T06:02:00.000Z"
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+  w.api.changedIssues = async () => ({ notModified: true })
+  const unseen = await w.report("poll", 180)
+  assert.equal(unseen.sources.changes.coverage, "unknown")
+  assert.equal(unseen.lastCompleteAt, null)
+})
+
+test("cause offers before a seed stay provisional until a full read confirms the issue is open", async () => {
+  const w = await causeWorld([], DRAIN)
+  await w.run("poll", 0)
+  w.configure(tracked)
+  w.api.changedIssues = async () => ({ issues: [issue(2, T(3)), issue(3, T(4))] })
+  const out = await w.run("poll", 60)
+  assert.deepEqual(out.causeState[DRAIN.repo].causes, [])
+  ackWake({ paths: w.paths, repo: DRAIN.repo, wake: out.wakes[0].id, now: NOW + 61_000 })
+  w.issues = [issue(2, T(3))]
+  const seeded = await w.report("poll", 3600)
+  assert.deepEqual(seeded.causes.map(c => c.number), [2])
+  assert.equal(seeded.causes[0].firstObservedAt, "2026-11-13T06:01:00.000Z")
+  assert.equal(seeded.causes[0].firstOfferDeadline, "2026-11-13T06:03:00.000Z")
+  assert.equal(seeded.causes[0].overdue, true)
+})
+
+test("cause retirement rejects an old reopen or equal conflicting revision and allows a later reopen", async () => {
+  const w = await causeWorld([issue(1, T(5))])
+  await w.run("poll", 0)
+  const revision = (minute, state, seconds) => {
+    w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(minute)), state }] })
+    return w.report("poll", seconds)
+  }
+  assert.deepEqual((await revision(55, "closed", 60)).causes, [])
+  const old = await revision(35, "open", 120)
+  assert.deepEqual(old.causes, [])
+  assert.equal(old.sources.changes.coverage, "unknown")
+  assert.deepEqual((await revision(55, "open", 180)).causes, [])
+  const reopened = await revision(56, "open", 240)
+  assert.equal(reopened.causes[0].number, 1)
+  const conflict = await revision(56, "closed", 300)
+  assert.equal(conflict.sources.changes.coverage, "unknown")
+  assert.deepEqual(conflict.causes, reopened.causes)
+})
+
+test("cause tracking refuses damaged timelines or duplicate identities without overwriting the evidence", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  const good = readFileSync(w.file)
+  for (const breakEntry of [
+    entry => entry.causes.push(entry.causes[0]),
+    entry => { entry.deferred = [1, 1] },
+    entry => { entry.causes[0].firstObservedAt = "2099-12-31T00:00:00.000Z" },
+    entry => { entry.lastCompleteAt = null },
+    entry => { entry.gap = true },
+    entry => { entry.cycle = "delta"; entry.evaluatedAt = "2026-11-13T06:00:10.000Z" },
+    entry => { entry.cycle = "unsupported" },
+    entry => { entry.causes[0].firstOfferDeadline = T(3) },
+    entry => { entry.lastCheckedAt = T(1) },
+  ]) {
+    const data = JSON.parse(good)
+    breakEntry(data.drains[DRAIN.repo])
+    const text = JSON.stringify(data)
+    writeFileSync(w.file, text)
+    assert.equal((await w.report("status", 60)).freshness, "unknown")
+    w.issues = [issue(2, T(1))]
+    const polled = await w.run("poll", 120)
+    assert.equal(polled.wakes[0].events[0].number, 2)
+    assert.equal(readFileSync(w.file, "utf8"), text)
+  }
+})
+
+test("cause tracking keeps a deferral even with a duplicate sibling in the listing", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(1)), issue(2, T(2)), issue(2, T(2))]
+  w.comments = async () => { throw new Error("offline") }
+  const result = await w.run("poll", 60)
+  assert.match(result.errors[0].error, /#1/u)
+  assert.deepEqual(result.causeState[DRAIN.repo].deferred, [1])
+  assert.equal(result.causeState[DRAIN.repo].sources.changes.coverage, "unknown")
 })
 
 test("cause state keeps a newer inventory when an older poll returns last, and ignores a callback after opt-out", async () => {
@@ -1853,7 +2015,7 @@ test("cause state keeps a newer inventory when an older poll returns last, and i
   const current = await w.report("status", 120)
   assert.deepEqual(current.causes.map(c => c.number), [2])
   assert.equal(current.evaluatedAt, "2026-11-13T06:02:00.000Z")
-  assert.equal(old.wakes[0].causeState.causes[0].number, 2)
+  assert.equal(old.causeState[old.wakes[0].repo].causes[0].number, 2)
   await poll(130, async () => {
     await poll(130, async () => [issue(3, T(2))])
     return []

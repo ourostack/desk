@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
-import { causeObservation, causeReport, causeSummary } from "./drain-causes.js"
+import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -931,7 +931,7 @@ export function drainStatusLines(drains, states, now, causeState = {}) {
 
 export function drainReport(paths, drains, states, now, poll) {
   const enabled = drains.filter(drain => drain.causeOfferSeconds)
-  const causeState = enabled.length ? causeReport(`${paths.state}.causes.json`, enabled, states, now, FULL_SYNC_MS, poll) : undefined
+  const causeState = enabled.length ? causeReport(paths.state, enabled, states, now, FULL_SYNC_MS, poll) : undefined
   return { status: drainStatusLines(drains, states, now, causeState), ...(causeState && { causeState }) }
 }
 
@@ -954,6 +954,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
     else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
     else observations.set(drain.repo, await pollDrain(drain, polled, { connect, now, desk }) ?? { cycle: "failed" })
+    stampPoll(drain, polled[drain.repo], stored[drain.repo], now)
   }
   const { states, moved } = savePolled(paths.state, stored, polled)
   const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
@@ -968,8 +969,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
-  const report = drainReport(paths, drains, states, now, { observations, moved, wakes, configured: () => readDrainConfig(paths.config) })
-  for (const wake of wakes) if (report.causeState?.[wake.repo]) wake.causeState = report.causeState[wake.repo]
+  const report = drainReport(paths, drains, states, now, { observations, moved, stored, wakes, configured: () => readDrainConfig(paths.config) })
+  for (const wake of wakes) {
+    const info = report.causeState?.[wake.repo]
+    if (info) wake.causeState = { freshness: info.freshness, lastCompleteAt: info.lastCompleteAt }
+  }
   return { at: new Date(now).toISOString(), wakes, errors, calls, ...report }
 }
 
