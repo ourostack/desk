@@ -435,6 +435,26 @@ test("a heartbeat that cannot be published says so and is still shown locally", 
   assert.equal(signed.findings[0].kind, "own_heartbeat_unpublished")
 })
 
+test("a disconnected keeper reports uncertainty about a stale shared copy, but keeps independent SSH and work evidence", async () => {
+  const dir = scratch("keeper-disconnected-")
+  const ids = { shared: newId(), direct: newId(), fresh: newId(), missing: newId() }
+  const peers = Object.entries(ids).map(([host, id]) => ({ host, publicKey: id.publicKey, ...(host === "direct" ? { ssh: "direct" } : {}) }))
+  const result = await keepersCheck({
+    config: { host: "observer", repo: path.join(dir, "offline"), peers }, heartbeatDir: dir, now: NOW, identity: newId(),
+    endings: [wait("work/a", -10)],
+    read: (_, host) => host === "missing" ? null : signHeartbeat({ identity: ids[host], host, now: host === "fresh" ? NOW : NOW - 3_600_000 }),
+    reconcileImpl: async () => ({
+      mode: "act", managed: [], counts: { human_gate: 1 },
+      entries: [{ card: "work/b", result: "human_gate", gate: { kind: "mfa", attempt: { command: ["fixture"], error: "confirmation required" } } }],
+    }),
+  })
+  assert.deepEqual(result.findings.map(f => [f.kind, f.peer]), [
+    ["wait_expired", undefined], ["human_gate", undefined], ["own_heartbeat_unpublished", "observer"],
+    ["peer_unverifiable", "shared"], ["peer_silent", "direct"], ["peer_unverifiable", "missing"],
+  ])
+  assert.match(result.findings[3].why, /shared.*last signed heartbeat.*independent/iu)
+})
+
 test("a heartbeat or key that is not ed25519, not timed or not signed is refused with its reason", { skip: process.platform === "win32" }, () => {
   const id = newId()
   const good = JSON.parse(signHeartbeat({ identity: id, host: "mini", now: NOW }))
