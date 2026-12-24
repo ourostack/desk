@@ -1,0 +1,1 @@
+Agents no longer hand a person a sign-in just because the page asks for a password. They open the page's other sign-in options first, and when it can email a code to a mailbox the machine already reads, they use that code themselves.
