@@ -45,7 +45,7 @@ import { isDeepStrictEqual } from "node:util"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
-import { clearCheckout, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
+import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -460,20 +460,46 @@ export function readSyncStatus({ root, env }) {
 }
 
 function changedBlock(current, observed) {
-  return current?.blocked === true && ["blocked", "at", "reason", "error", "error_detail", "unpushed", "publication", "paths", "blocking", "partial_delivery", "quarantine", "pending_isolations"]
+  return !isDeepStrictEqual(current?.crew_delivery, observed?.crew_delivery) ||
+    current?.blocked === true && ["blocked", "at", "reason", "error", "error_detail", "unpushed", "publication", "paths", "blocking", "partial_delivery", "quarantine", "pending_isolations"]
     .some(key => !isDeepStrictEqual(current[key], observed?.[key]))
 }
 
+function verifiedRefusal(status) {
+  const { crew_delivery: delivery, publication, unpushed } = status
+  const target = status.blocked_count_target ?? delivery.target
+  return status.blocked && status.reason === "publication_blocked" && !delivery.candidate && unpushed > 0 &&
+    status.blocked_count_source === crewCountSource(delivery, { head: delivery.head, target }, unpushed) &&
+    (isDeepStrictEqual(publication, delivery.prefix) ||
+      delivery.batches.some(batch => batch.head === publication?.head && batch.merge === publication.merge))
+}
+
+function changedCheckout(current, observed) {
+  if (changedBlock(current, observed)) return true
+  if (!current?.crew_delivery) return false
+  if (["blocked", "unmerged_saves", "publication", "delivered", "checkout", "partial_delivery", "quarantine", "pending_isolations"]
+    .some(key => !isDeepStrictEqual(current[key], observed[key]))) return true
+  // Session end can recount an unchanged refusal against a newer fetch. Both
+  // counts must still identify the same saves before we retire the checkpoint.
+  if (current.blocked_count_source === observed.blocked_count_source && current.blocked_count_target === observed.blocked_count_target) return false
+  return !verifiedRefusal(current) || !verifiedRefusal(observed)
+}
+
+const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
+
 export function caughtUpStatus(current, checkout, observed) {
-  if (changedBlock(current, observed)) return {}
+  if (changedCheckout(current, observed)) return {}
   const settled = checkout.settled && current?.publication?.head === checkout.settled &&
     isDeepStrictEqual(current.publication, observed?.publication)
   const merged = checkout.followed && current?.publication?.source_head === checkout.followed && current.publication.merge &&
     isDeepStrictEqual(current.publication, observed?.publication)
-  const resolved = current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
+  const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
+  const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
+  const resolved = setAside || refused || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
-    delivered: [], checkout, ...(settled ? { publication: null } : {}),
-    ...(resolved ? { blocked: false, reason: null, unpushed: 0, error: null, error_detail: null } : {}),
+    delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
+    ...(setAside ? { paths: [], blocking: [] } : {}),
+    ...(resolved ? { blocked: false, reason: null, ...blockedCount(0), error: null, error_detail: null } : {}),
   }
 }
 
@@ -571,6 +597,14 @@ function deliveredSoFar(root, env) {
   return Array.isArray(recorded) ? recorded : []
 }
 
+// Git's patch IDs can count a squash's old drafts or hide a whitespace change.
+// A save reply must use the same proof as the worker, without moving the checkout.
+function crewQueue(root, env, spawnGit, status) {
+  if (!status?.crew_delivery && status?.checkout?.followed === status?.publication?.source_head) return null
+  if (!(status?.crew_delivery || status?.publication?.source_head) || !isCrewWorkspace(root)) return null
+  return catchUpBehind({ root, env, spawnGit, inspectOnly: true, delivered: deliveredSoFar(root, env) })
+}
+
 // The delivered list as the record holds it at write time, plus `added`, without repeats, keeping the newest DELIVERED_CAP.
 function deliveredWith(current, added) {
   const recorded = Array.isArray(current?.delivered) ? current.delivered : []
@@ -622,10 +656,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
   if (settledPublication !== null) pushedAt = new Date().toISOString()
-  const unverified = checkout => {
+  const unverified = (checkout, observedDelivery) => {
     const error = checkout?.detail ?? "Git replacements or grafts could change the Crew history"
-    const blocked = recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "publication_unverified", unpushed: null, error })
-    return { ...blocked, detail: error, recover: checkout?.recovery?.token }
+    const blocked = recordBlocked({ root, env, spawnGit, fileProblem, pushedAt, reason: "publication_unverified", unpushed: null, error, observedDelivery })
+    return blocked.preserved ? blocked : { ...blocked, detail: error, recover: checkout?.recovery?.token }
   }
   if (settled.historyHeld) return unverified()
 
@@ -635,15 +669,19 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const crew = isCrewWorkspace(root)
     const behind = checkout.state === "behind"
     const after = updateSyncStatus(root, env, current => {
-      if (changedBlock(current, observed)) return {}
+      if (changedCheckout(current, observed)) return {}
       if (checkout.settled || (checkout.followed && current.blocked && !pushedAt)) return caughtUpStatus(current, checkout, observed)
       if (crew && current.blocked && !pushedAt && (checkout.state === "current" || !current.publication?.merge) &&
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        unpushed: 0, error: null, error_detail: null, pending_read_retry: undefined, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
+        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined,
+        last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
+        ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
+          crew_delivery: { ...current.crew_delivery, candidate: { ...current.crew_delivery.candidate, merge: checkout.confirmed } },
+        } : {}),
         ...(checkout.state === "current" && current.checkout?.state === "behind" ? { checkout } : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current.pending_isolations)
@@ -653,7 +691,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
     })
     if (after?.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed ?? null, preserved: true }
-    return behind && crew ? { result: "behind", reason: checkout.reason, unpushed: 0 } : { result: "ok" }
+    return behind && crew ? { result: "behind", reason: checkout.reason, unpushed: 0,
+      ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const statusBefore = readSyncStatus({ root, env })
@@ -703,8 +742,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
       }
-      if (checkout.reason === "publication_unverified") return unverified(checkout)
-      return finishCheckout(checkout, statusBefore, { confirmedMerged })
+      if (checkout.reason === "publication_unverified") return unverified(checkout, statusBefore)
+      if (!checkout.pending) return finishCheckout(checkout, statusBefore, { confirmedMerged })
     }
     const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
@@ -712,21 +751,31 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // checks are still pending, keep qualifying that PR instead of spawning a competing duplicate PR while it finishes;
     // as soon as it merges on a retry, the loop immediately delivers any queued local commits on top of the merged main.
     const tracked = statusBefore?.publication
-    const settledPending = tracked
+    const settledPending = tracked && !tracked.merge
       ? settled.pending?.find((item) => item.url === tracked.url || item.replaces === tracked.url)
       : undefined
     if (settledPending !== undefined) {
       const publication = { ...settledPending.publication, source_head: tracked.source_head ?? headBeforeDeliver }
-      updateSyncStatus(root, env, (current) => ({
-        blocked: true, reason: "publication_blocked", unpushed: pending.commits.length,
-        error: settledPending.error, publication,
-        ...sloBreachPatch(current, publication),
-        at: new Date().toISOString(),
-      }))
-      return { result: "blocked", reason: "publication_blocked", unpushed: pending.commits.length }
+      const queue = crewQueue(root, env, spawnGit, statusBefore)
+      const unpushed = queue?.waiting ?? pending.commits.length
+      let changed
+      const after = updateSyncStatus(root, env, current => {
+        changed = !isDeepStrictEqual(current, statusBefore)
+        return changed ? {} : {
+          blocked: true, reason: "publication_blocked", ...blockedCount(unpushed, queue),
+          error: settledPending.error, publication,
+          ...sloBreachPatch(current, publication),
+          at: new Date().toISOString(),
+        }
+      })
+      if (changed) {
+        if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
+        continue
+      }
+      return { result: "blocked", reason: "publication_blocked", unpushed }
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
-    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout)
+    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
       if (await upstreamBack({ root, spawnGit, clock })) continue
@@ -780,14 +829,15 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           ? { quarantine: outcome.quarantine }
           : {}
     const retireSet = new Set(Array.isArray(outcome.retire_pending) ? outcome.retire_pending : [])
-    const recordedPublication = outcome.publication ? { ...outcome.publication, source_head: headBeforeDeliver } : null
+    const recordedPublication = outcome.publication ? { ...outcome.publication, source_head: outcome.crew?.head ?? headBeforeDeliver } : null
     const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
     settledPublication = null
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       checkout: outcome.checkout ?? null,
-      publication: recordedPublication,
+      publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
+      ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
       ...quarantinePatch,
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
@@ -795,13 +845,26 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         : {}),
     })
     const unreadable = outcome.reason === "pending_unreadable"
-    if (!unreadable) updateSyncStatus(root, env, deliveryPatch)
+    let observedDelivery
+    if (!unreadable) {
+      let changed
+      const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
+      const after = updateSyncStatus(root, env, current => {
+        changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
+        return changed ? {} : deliveryPatch(current)
+      })
+      if (changed) {
+        if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
+        continue
+      }
+      if (outcome.crew && after && (outcome.state !== "delivered" || outcome.skipped.length)) observedDelivery = JSON.parse(JSON.stringify(after))
+    }
     if (outcome.state === "partial") {
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.
       const headNow = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
       if (headNow !== "" && headNow !== outcome.quarantine.base_head && round + 1 < MAX_ROUNDS) continue
       return recordBlocked({
-        root, env, spawnGit, fileProblem, pushedAt,
+        root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
         reason: outcome.reason,
         paths: partialPaths,
         blocking: outcome.blocking,
@@ -839,7 +902,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
     return recordBlocked({
-      root, env, spawnGit, fileProblem, pushedAt,
+      root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
       reason: outcome.state === "failed" ? outcome.reason : "conflict",
       paths,
       blocking,
@@ -869,14 +932,19 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 }
 
 function recordBlocked({
-  root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null,
+  root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
   partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, unpushed, fixAttempt, retryPendingRead, checkpoint,
 }) {
   // null when Git could not list them: an unreadable count is never recorded as zero.
-  const count = unpushed !== undefined ? unpushed : (undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
-  updateSyncStatus(root, env, (current) => {
+  const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
+  const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null : (queue?.waiting ?? queue?.pending?.length ??
+    undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
+  let changed
+  const after = updateSyncStatus(root, env, (current) => {
+    changed = observedDelivery && !isDeepStrictEqual(current, observedDelivery)
+    if (changed) return {}
     const failure = {
-      blocked: true, reason, unpushed: count, error, error_detail: errorDetail, at: new Date().toISOString(),
+      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
       pending_read_retry: retryPendingRead || undefined,
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
@@ -891,6 +959,7 @@ function recordBlocked({
       }),
     }
   })
+  if (changed) return { result: "blocked", reason: after.reason ?? reason, unpushed: after.unpushed ?? null, preserved: true }
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
   if (retryPendingRead) return { result: "blocked", reason: "deadline", unpushed: null }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
@@ -898,7 +967,7 @@ function recordBlocked({
     const problemReason = detail !== "" ? `${reason}: ${detail}` : reason
     fileProblem({ root, env, reason: problemReason, host: hostFromEnv(env), fixAttempt })
   }
-  return { result: "blocked", reason, unpushed: count }
+  return { result: "blocked", reason, unpushed: count, ...(queue?.pending ? { recover: queue.recovery.token } : {}) }
 }
 
 function defaultFindNewerSyncPushScript({ env }) {
@@ -1168,7 +1237,7 @@ function recoverCrew({ root, env, spawnGit, input }) {
   const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
   const recovery = { token: input["recover-crew"], current }
   const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
-  const { backup, commits, files } = checkout
+  const { backup, commits, files, unpublished } = checkout
   if (!backup || checkout.state !== "caught_up") {
     const problem = checkout.reason === "local_changes" ? "Local changes or a checkout error prevented the update"
       : checkout.reason === "moved" ? "The Crew checkout, fetched tip or publication record changed"
@@ -1176,10 +1245,10 @@ function recoverCrew({ root, env, spawnGit, input }) {
     throw held(checkout.detail ?? problem, backup, checkout.fix)
   }
   updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
-    ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed }, before), last_pull: null } : {})
+    ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
     result: "caught_up", backup, commits, files,
-    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review unverified commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
+    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review ${unpublished ? "unpublished" : "unverified"} commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
   }
 }
 
@@ -1200,10 +1269,10 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       name: "sync-push.js",
       summary: "Push waiting commits, or recover a checkout without pushing.",
       effect: "private",
-      output: "the sync result; Crew recovery includes the backup ref, unverified commits and files",
+      output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Use the local:fetched commit pair from sync. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unverified commits and files." },
+        "recover-crew": { type: "string", description: "Use the local:fetched commit pair from sync. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
       },
@@ -1243,7 +1312,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const reason = outcome.reason ?? after?.checkout?.reason
           throw new Error(deskFailure({
             code: "sync_push_checkout_behind",
-            thing: "sync-push.js: checkout is still behind",
+            thing: outcome.published ? "sync-push.js: Crew saves published, but the checkout is still behind" : "sync-push.js: checkout is still behind",
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
               : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
               : "the checkout changed during sync",
@@ -1273,7 +1342,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const unpushed = outcome.unpushed ?? null
           const detail = text(status?.error_detail) ?? stripEmbeddedRecovery(text(status?.error) ?? outcome.reason)
           const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
-          const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
+          const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
           const deliveredWhat = (status?.last_delivered_paths_count ?? 0) > 0 ? `${status.last_delivered_paths_count} admissible path(s)` : "admissible changes"
           const probably = partial
@@ -1281,14 +1350,16 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             : `${detail}${countClause}${blockingClause}`.trim()
           const tasks = owningTasksOf(blocking)
           const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the reported cause"
-          throw new Error(redactCredentialLikeText(deskFailure({
+          const message = redactCredentialLikeText(deskFailure({
             code: "sync_push_publication_blocked",
             thing: partial ? "sync-push.js: workspace publication partially delivered, remaining work blocked" : "sync-push.js: workspace publication blocked",
             probably,
             look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
-          })))
+          }))
+          // These two verified Git IDs would otherwise be redacted as long tokens.
+          throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
         }
         if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
@@ -1336,18 +1407,24 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
   const existing = readSyncStatus({ root, env })
   if (existing?.worktree_pr && isLinkedCheckout(root) &&
       run(spawnGit, root, ["rev-parse", "--verify", "HEAD"]).stdout.trim() === existing.worktree_pr.head) return { state: "clean" }
-  const left = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
-  if (left === null || left.length === 0) return { state: "clean" }
+  const queue = crewQueue(root, env, spawnGit, existing)
+  const unknown = queue?.reason === "publication_unverified"
+  const count = unknown ? null : queue === "published" || queue === "settled" ? 0 : queue?.waiting ?? queue?.pending?.length ??
+    undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length
+  if (count === undefined || count === 0) return { state: "clean" }
 
-  const reason = existing?.blocked && typeof existing.reason === "string" ? existing.reason : "unpushed_at_session_end"
+  const reason = unknown ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason : "unpushed_at_session_end"
   // Decided against the record as it is at the write, so a block another writer just recorded is kept.
-  updateSyncStatus(root, env, (current) => (current?.blocked === true ? {} : { blocked: true, reason: "unpushed_at_session_end", paths: current?.paths ?? [], unpushed: left.length, at: new Date().toISOString() }))
+  const counted = blockedCount(count, queue)
+  updateSyncStatus(root, env, current => current.blocked
+    ? (queue && isDeepStrictEqual(current, existing) ? counted : {})
+    : { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() })
 
   const diagnostic = formatDeskProblem({
     mechanism: "desk-sync",
     symptom: "commits still unpushed at session end",
-    broke: `${left.length} local commit(s) not on the remote with no successful push recorded (${reason})`,
-    means: "this desk's latest work is committed locally but has not reached the remote; another session or machine won't see it yet",
+    broke: unknown ? `Desk could not verify the Crew publication: ${queue.detail}` : `${count} local commit(s) not on the remote with no successful push recorded (${reason})`,
+    means: unknown ? "Preserve local saves until you can verify which changes reached the remote" : "this desk's latest work is committed locally but has not reached the remote; another session or machine won't see it yet",
     fix: "not auto-repaired here — the background push worker retries on the next Desk write and at the next session start",
     file: "not filed: session end is a safety net, not itself evidence of a defect",
     tell: "Run desk_status and check its sync section before assuming this work is shared elsewhere.",
@@ -1372,6 +1449,19 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     let recorded = state === "present" ? readSyncStatus({ root, env }) : null
     if (state === "unreadable") recorded = { blocked: true, reason: "status_unreadable" }
     else if (unrecorded !== undefined && recorded?.blocked !== true && !(Date.parse(recorded?.last_push_at ?? "") > unrecorded.at)) recorded = { blocked: true, reason: "push_not_started", error: unrecorded.error }
+    const crew = crewQueue(root, env, spawnGit, recorded)
+    if (crew?.reason === "publication_unverified" && !recorded.blocked)
+      recorded = { ...recorded, blocked: true, reason: crew.reason, error: crew.detail }
+    const count = crew?.waiting ?? crew?.pending?.length
+    if (count) {
+      const why = recorded.blocked ? ` The last push stopped because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
+      return {
+        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`,
+        desk_unpushed: count,
+        ...(recorded.blocked ? { desk_push_blocked: recorded.reason } : {}),
+        ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
+      }
+    }
     if (recorded?.blocked !== true) {
       if (unrecorded !== undefined) unrecordedStartFailures.delete(root)
       return { desk_note: note }
@@ -1379,7 +1469,7 @@ export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, no
     const listed = undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })
     // A desk with no push target has nothing to be blocked on; an unreadable list is not an empty one.
     if (listed === null && upstreamAbsent(root, spawnGit)) return { desk_note: note }
-    const left = recorded.reason === "publication_unverified" ? null : listed?.length ?? null
+    const left = recorded.reason === "publication_unverified" || crew?.reason === "publication_unverified" ? null : listed?.length ?? null
     // A stale record with nothing actually left local says nothing: the next push clears it.
     if (left === 0 && !hasPendingLocal) {
       unrecordedStartFailures.delete(root)

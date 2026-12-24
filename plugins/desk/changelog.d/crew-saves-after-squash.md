@@ -1,0 +1,1 @@
+New Crew saves now reach teammates after a verified squash merge, even when another writer’s drafts keep the checkout behind. The next sync sends the waiting saves without replaying earlier drafts over teammates’ edits. The save reply counts waiting saves, and local recovery lists unpublished changes for review.

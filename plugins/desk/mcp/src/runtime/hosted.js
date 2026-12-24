@@ -197,7 +197,7 @@ export function withHostedStartup({ callTool, pull, instructions, waitMs = START
       result = await callTool(call)
     }
     if (call?.name !== "desk_status" || result?.isError) return result
-    for (let waited = Date.now() - began; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {
+    for (let waited = Date.now() - began; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited = Math.max(waited + pollMs, Date.now() - began)) {
       await sleep(pollMs)
       result = await callTool(call)
     }
