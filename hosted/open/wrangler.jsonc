@@ -3,6 +3,7 @@
 //   KEY          random; turns email and network addresses into codes that can't be read back
 //   OUR_PEOPLE   comma-separated addresses and @domains that are ours: counted apart, and never news
 //   NEWS_SECRET  signs what is sent to NEWS_URL
+//   GITHUB_SECRET, GITHUB_KEY  the client secret and private key of the GitHub App GITHUB_APP
 {
   "name": "ouro-desk-open",
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
@@ -24,6 +25,10 @@
     "ENTRA_URL": "https://ourobot.ciamlogin.com/de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",
+    "GITHUB_URL": "https://github.com",
+    "GITHUB_API": "https://api.github.com",
+    "GITHUB_APP": "desk-by-ouro",
+    "GITHUB_CLIENT": "Iv23liyQRcBD6z59Ft8D",
     "NEWS_URL": "https://events.ouro.bot/v1/hooks/slugger/desk"
   },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },

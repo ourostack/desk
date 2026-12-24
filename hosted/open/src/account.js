@@ -1,11 +1,10 @@
-// The page where someone takes a copy of their desk, adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
+// The page where someone takes a copy of their desk, moves it to GitHub (move.js), adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
 import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
-import { button, escapeHtml, form, go, named, show } from "./html.js";
+import { ACCOUNT, back, button, escapeHtml, form, go, named, show } from "./html.js";
+import { askToMove, how, move, whereItIs } from "./move.js";
 import { FORGET, toSignIn, whoIsHere } from "./signin.js";
 import { spacesOf } from "./spaces.js";
 
-export const ACCOUNT = "/account";
-const back = `<a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Go back</a>`;
 const DOWNLOAD = button("Download a copy", "copy", true);
 const READY = 5 * 60_000;
 // What a page shown after signing in lets its buttons do, for as long as READY.
@@ -21,7 +20,7 @@ export async function account(request, env) {
   if (pressed.has("here")) return show("You're signed out here", `<p>Claude can still open your desk wherever it's connected.</p><p><a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Sign in again</a></p>`, { headers: new Headers({ "set-cookie": FORGET }) });
   // They may have pressed Delete twice, and the first press did it.
   if (!person && pressed.has("yes")) return show("You're signed out of this page", `<p>If you just deleted your desk, it's being erased. If not, nothing changed, so sign in and try again.</p>${form(ACCOUNT, [], button("Sign in"))}`);
-  if (!person) return ["add", "one", "copy", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
+  if (!person) return ["add", "one", "copy", "github", "ours", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
   if (pathname === `${ACCOUNT}/desk.zip`) {
     const link = { ...Object.fromEntries(searchParams), step: "copy" };
     return (await passes(env, person.id, link)) ? copy(env, person) : show("This download has run out", `<p>It works for five minutes. Ask for another one.</p>${form(ACCOUNT, [], DOWNLOAD + back)}`, { status: 410 });
@@ -37,14 +36,17 @@ export async function account(request, env) {
     return show("You're signed out everywhere", "<p>To use your desk again, open Claude's connector settings, find Desk and press <strong>Connect</strong>.</p>");
   }
   if (pressed.has("delete")) return again("delete");
-  return whole(env, person, searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
+  if (pressed.has("github")) return how(env, person);
+  if (pressed.has("ours")) return move(env, person, null);
+  const behind = searchParams.has("behind") && " Where it was before couldn't be read, so anything changed only there isn't here. Check that before you delete that repository.";
+  return whole(env, person, searchParams.has("moved") ? `Done. Your desk is on GitHub now.${behind || ""}` : searchParams.has("back") ? `Done. We keep your desk again.${behind || " The repository on GitHub is still there, so delete it there if you don't want it."}` : searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
 }
 
 // Otherwise the new way they are about to use would open, or make, another desk.
 const signInFirst = (headers) => show("Sign in again first", `<p>It's been a while, so we signed you out of this page. Sign in the way you already do, then try again.</p>${form(ACCOUNT, [], button("Sign in"))}`, { headers });
 
 async function whole(env, person, done) {
-  const ways = await waysIn(env, person);
+  const [ways, where] = await Promise.all([waysIn(env, person), whereItIs(env, person)]);
   return show(
     "Your desk",
     (done && `<p class="ouro-lede">${done}</p>`) +
@@ -52,6 +54,7 @@ async function whole(env, person, done) {
       `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p><p>To add one, sign in the new way first, then the way you do now. For an address Ouro hasn't seen, choose Create one.</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
       `<h2>Lost a phone or computer?</h2><p>Sign out everywhere, and Claude can't open your desk until you connect it again. Your notes stay.</p>${form(ACCOUNT, [], button("Sign out everywhere", "out", true))}` +
       `<h2>On a shared computer?</h2><p>This page stays signed in for an hour. Claude isn't affected.</p>${form(ACCOUNT, [], button("Sign out here", "here", true))}` +
+      where +
       `<h2>Delete your desk</h2><p>You'll sign in again, and see what goes before anything does.</p>${form(ACCOUNT, [], button("Delete my desk", "delete", true))}`,
   );
 }
@@ -73,6 +76,7 @@ async function askFirst(env, person, yes, headers) {
       (alone.length ? `<li>Erased too, because only you are in it: ${titles(alone)}.</li>` : "") +
       (shared.length ? `<li>You leave ${titles(shared)}. What's there stays with the others.</li>` : "") +
       `<li>Your Ouro sign-in, which holds your email address, is deleted too, unless you use it for something else from Ouro.</li>` +
+      (person.github ? `<li>${escapeHtml(person.github.name)} stays on GitHub. If you don't want it, delete it there.</li>` : "") +
       `<li>Copies in our provider's backups go later.</li></ul>` +
       form(ACCOUNT, yes, DOWNLOAD + button("Delete my desk", "yes") + back),
     { headers },
@@ -81,10 +85,11 @@ async function askFirst(env, person, yes, headers) {
 
 /** They signed in, saw what `step` does, and pressed its button. */
 async function agreed(env, person, asked) {
-  if (!(await passes(env, person.id, asked))) return show("That took a while", `<p>So nothing changed. For safety, that page works for five minutes.</p>${form(ACCOUNT, [], button("Sign in and try again", { delete: "delete", keep: "one", add: "add" }[asked.step] ?? "again") + back)}`, { status: 410 });
+  if (!(await passes(env, person.id, asked))) return show("That took a while", `<p>So nothing changed. For safety, that page works for five minutes.</p>${form(ACCOUNT, [], button("Sign in and try again", { delete: "delete", keep: "one", add: "add", github: "github" }[asked.step] ?? "again") + back)}`, { status: 410 });
   if (asked.step === "delete") return remove(env, person);
   if (!asked.way) return go(ACCOUNT);
   const way = JSON.parse(asked.way);
+  if (asked.step === "github") return move(env, person, way);
   if (asked.step === "keep") {
     await keepOneWay(env, person, way);
     return go(`${ACCOUNT}?one`);
@@ -101,7 +106,7 @@ async function remove(env, person) {
 /** What someone sees when their account page, or something on it, fails. */
 export const failed = (headers) => show("That didn't work", `<p>Something went wrong on our side. Your account page shows how things are now.</p><p><a class="ouro-button" href="${ACCOUNT}">Open your account page</a></p>`, { status: 503, headers });
 
-/** What happens after someone signs in for a `step` that needs it: in the `new` way they are adding, and otherwise as they already do. `way` is the one to `add`. */
+/** What happens after someone signs in for a `step` that needs it: in the `new` way they are adding, and otherwise as they already do. `way` is the one to `add`, or the repository on `github`. */
 export async function signedInFor(request, env, person, { desk, step, way }, headers) {
   const here = await whoIsHere(request, env);
   if (!here) return signInFirst(headers);
@@ -122,6 +127,7 @@ export async function signedInFor(request, env, person, { desk, step, way }, hea
     return show("Your copy is ready", `<p>It has all your notes, so keep it somewhere only you can open. This page works for five minutes. On a shared computer, sign out on your account page when you're done.</p><div class="ouro-button-row"><a class="ouro-button" href="${escapeHtml(file)}">Download</a>${back}</div>`, { headers });
   }
   if (step === "delete") return askFirst(env, here, Object.entries(await pass(env, desk, step)), headers);
+  if (step === "github") return askToMove(env, here, way, Object.entries(await pass(env, desk, step, JSON.stringify(way))), headers);
   const { tid, oid, email } = step === "keep" ? person : way;
   const yes = Object.entries(await pass(env, desk, step, JSON.stringify({ tid, oid, email })));
   return step === "keep"

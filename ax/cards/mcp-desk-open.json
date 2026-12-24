@@ -55,6 +55,11 @@
           "fix": "Tell the person it is still being saved. The service retries by itself, so don't save it again."
         },
         {
+          "code": "github-waiting",
+          "means": "The desk is kept in the person's own GitHub repository, which didn't take the note, so it isn't safely saved yet.",
+          "fix": "Tell the person it is still being saved, and give them the account page's address from the reply in case Desk can't reach GitHub. Don't save it again."
+        },
+        {
           "code": "desk-full",
           "means": "The desk holds as much as it can, so nothing was saved.",
           "fix": "Tell the person their desk is full and that everything on it can still be found."
