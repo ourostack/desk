@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { removeTreeSync } from "../../desk/mcp/__tests__/_remove_tree.js"
 
 export const WINDOWS = process.platform === "win32"
 export const PLUGINS = ["desk", "superpowers", "plain-language", "crew"]
@@ -157,13 +158,21 @@ export function deskStateDir(home) {
 }
 
 // Playwright's CLI socket exceeds macOS's 103-byte limit under the app's TMPDIR.
-const socketRoots = new Set()
+const socketRoots = new Map()
 function browserSocketRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pw-"))
   if (!socketRoots.size) process.once("exit", () => {
-    for (const dir of socketRoots) fs.rmSync(dir, { recursive: true, force: true })
+    for (const [dir, owned] of socketRoots) {
+      try {
+        const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+        if (current?.isDirectory() && current.dev === owned.dev && current.ino === owned.ino) removeTreeSync(dir)
+      } catch (error) {
+        console.error("Could not remove a browser socket directory:", error.code)
+        process.exitCode ||= 1
+      }
+    }
   })
-  socketRoots.add(root)
+  socketRoots.set(root, fs.lstatSync(root, { bigint: true }))
   return root
 }
 
