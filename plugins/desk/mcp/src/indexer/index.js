@@ -67,6 +67,9 @@ export async function rebuildIndex(deskRoot, opts = {}) {
       }
     }
     const stored = db.prepare("SELECT mtime, size FROM docs WHERE path = ?")
+    const newest = db.prepare("SELECT MAX(id) FROM chunks").pluck()
+    // All of a transaction's new sections at once: FTS5 writes its pending terms out after every statement, so a row at a time costs twice the whole build.
+    const makeSearchable = db.prepare("INSERT INTO chunks_fts(rowid, text) SELECT id, text FROM chunks WHERE id > ?")
     const remove = db.prepare("DELETE FROM docs WHERE path = ? AND mtime = ? AND size = ?")
     // Only the row this run saw is dropped: another session may have indexed a newer copy since.
     const drop = (rel) => {
@@ -84,6 +87,7 @@ export async function rebuildIndex(deskRoot, opts = {}) {
       do {
         const files = batch.splice(0, WRITE)
         await write(db, opts.signal, () => {
+          const before = newest.get() ?? 0
           gone.splice(0).forEach(drop)
           for (const file of files) {
             const rel = file.path
@@ -100,7 +104,10 @@ export async function rebuildIndex(deskRoot, opts = {}) {
             indexOneDoc(db, doc, summary)
             summary.docs_indexed += 1
           }
+          makeSearchable.run(before)
         })
+        // A tool call beside the build reads its files between two transactions, not after the batch.
+        await new Promise((resolve) => setImmediate(resolve))
       } while (batch.length > 0)
     }
     await populateFileUpdatedAt(deskRoot, undated, opts.signal)

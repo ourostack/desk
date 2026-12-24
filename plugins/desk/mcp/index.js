@@ -366,7 +366,6 @@ export async function main({
     output,
     serverVersion,
     instructions: hostedInstructionsText,
-    serverIcons: hosted && hasText(env.DESK_MCP_ICON_URL) ? [{ src: env.DESK_MCP_ICON_URL }] : undefined,
     callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, cwd, launch, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
     onHandshake: () => {
       handshakeMs = Math.round(performance.now())

@@ -20,7 +20,7 @@ import { validateAdmissionAuthority, verifyAdmissionAuthority } from "../activat
 import { createAdmission, exceptionOutcome } from "./admission.js"
 import { redactMachineText } from "./argv-safe-reason.js"
 import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS } from "./front-door.js"
-import { hostedRefusal } from "./hosted.js"
+import { hostedRefusal, isHosted } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
@@ -656,12 +656,14 @@ export function createDeskSession(deps) {
     let engine
     try {
       engine = context.runtimeServer.createSearchEngine({
-        deskRoot, semantic: policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
+        deskRoot, semantic: isHosted(env) ? "unsupported" : policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
         // A registered Crew can temporarily lose its roster. Never warm a workspace-wide index in that gap.
         filesOnly: Boolean(context.person) || startupChangesNothing(env) ||
           readMachineDesks({ root: context.root.worktree?.primary ?? deskRoot, homeDir: env.HOME, env, machineOnly: true })
             .some(desk => desk.current && desk.kind === "crew"),
-        ...(context.root.worktree ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)), linkedWorktree: true } : {}),
+        linkedWorktree: Boolean(context.root.worktree),
+        // On Linux, Node's recursive watcher lists the whole folder again at every write in it, so hosted Desk's index, built afresh on each wake, is kept out of the desk it watches.
+        ...(context.root.worktree || isHosted(env) ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)) } : {}),
       })
     } catch (error) {
       return searchUnavailableOutcome(error)
