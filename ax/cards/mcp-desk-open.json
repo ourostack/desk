@@ -3,8 +3,8 @@
   "errors": [
     {
       "code": "unknown-door",
-      "means": "The service has only desk_save, desk_search and space_share, and the name called is none of them.",
-      "fix": "Call desk_save, desk_search or space_share."
+      "means": "The service has only desk_save, desk_search, space_share and desk_account, and the name called is none of them.",
+      "fix": "Call desk_save, desk_search, space_share or desk_account."
     }
   ],
   "doors": [
@@ -129,6 +129,19 @@
           "code": "share-failed",
           "means": "Something failed inside the service, so the space or the copies may be only partly done.",
           "fix": "Call space_share with nothing filled in to see their spaces before trying again."
+        }
+      ]
+    },
+    {
+      "id": "mcp:open desk_account",
+      "group": "desk-open-notes",
+      "when": "A person asks their Claude to download, delete or sign out of their hosted desk at my.ouro.bot, or to add another way in",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "wrong-input",
+          "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
+          "fix": "Correct the input the reply names, then call again."
         }
       ]
     }

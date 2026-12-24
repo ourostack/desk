@@ -1,17 +1,17 @@
 // my.ouro.bot: a private desk for anyone, inside the Claude they already have.
 import { env as settings } from "cloudflare:workers";
-import { OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
+import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
 import { tellSlugger } from "./news.js";
 import { pages } from "./pages.js";
-import { eraseEmpty } from "./spaces.js";
+import { eraseClosed, eraseEmpty } from "./spaces.js";
 import { api } from "./tools.js";
 
 export { Desk } from "./desk.js";
 
 const DAY = 86_400;
 
-const provider = new OAuthProvider({
+const signIn = {
   apiRoute: "/mcp",
   apiHandler: api,
   defaultHandler: pages,
@@ -32,13 +32,14 @@ const provider = new OAuthProvider({
   async tokenExchangeCallback({ grantType, props, env }) {
     if (grantType === "refresh_token" && !(await openAccount(env, props))) throw new OAuthError("invalid_grant", { description: "This desk was signed out" });
   },
-});
+};
+const provider = new OAuthProvider(signIn);
 
 export default {
   fetch: (request, env, ctx) => provider.fetch(request, env, ctx),
   async scheduled(_event, env) {
     // One that fails is tried again in five minutes, and doesn't stop the others.
-    const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseEmpty(env)]);
+    const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseClosed(env, getOAuthApi(signIn, env)), eraseEmpty(env)]);
     for (const { reason } of done) if (reason) console.error(reason);
   },
 };

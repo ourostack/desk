@@ -100,6 +100,16 @@ export function notReady(pathname, code = "starting") {
   return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": code } });
 }
 
+// What the gateway says to an MCP call that carries no sign-in, said here so that it wakes nothing: Claude makes such a call each time someone
+// opens it with a connector that needs signing in again. Undefined for a call that carries one, which only the gateway can judge.
+export function signInFirst(request, resource) {
+  if (request.headers.get("authorization")) return undefined;
+  const { origin, pathname } = new URL(resource);
+  const message = "Missing Authorization header";
+  const challenge = `Bearer error="invalid_token", error_description="${message}", resource_metadata="${origin}/.well-known/oauth-protected-resource${pathname}"`;
+  return Response.json({ error: "invalid_token", error_description: message }, { status: 401, headers: { "www-authenticate": challenge } });
+}
+
 export const isPerson = (request) => request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
 
 // Answers a browser, showing the starting page while the gateway wakes. `forward` sends a request to the Durable Object. It runs in the Worker,

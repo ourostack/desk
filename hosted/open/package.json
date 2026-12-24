@@ -5,7 +5,7 @@
   "type": "module",
   "description": "my.ouro.bot: a private desk for anyone, on Cloudflare Workers.",
   "scripts": {
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/*.test.js\"",
     "actions": "node ../../plugins/desk/mcp/src/lib/ouro-actions/ouro-actions.mts generate src/desk.actions.mts src/generated --targets mcp,actions"
   },
   "dependencies": {
