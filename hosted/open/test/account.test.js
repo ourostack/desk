@@ -197,6 +197,10 @@ test("a sign-in left waiting for the owner connects nobody's Claude without aski
   assert.match(asked.html, /Connect this desk to Claude\?[\s\S]*choose Not now/);
   assert.match((await web.press(asked, "Not now")).html, /Nothing was connected/);
   assert.match((await web.press(asked, "Connect")).html, /already used/, "and the question can't be answered again");
+  const later = await web.press(await web.visit((await client(service)).address), "Continue");
+  const phone = await open(who);
+  assert.match((await phone.web.press(phone.page, "Sign out everywhere")).html, /signed out everywhere/);
+  assert.match((await web.press(later, "Connect")).html, /nothing was connected/, "signing out everywhere takes the question back");
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {

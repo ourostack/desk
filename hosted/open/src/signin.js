@@ -122,8 +122,12 @@ export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   const pressed = await request.formData();
-  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page.</p>", { headers });
-  if (data.known) return Date.now() - data.at < 5 * 60_000 ? finish(env, wanted, null, data.known, headers) : startAgain("That took a while, so nothing was connected.", headers);
+  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page and go back to Claude.</p>", { headers });
+  if (data.known) {
+    // Signing out everywhere, or deleting the desk, takes this question back too.
+    const still = Date.now() - data.at < 5 * 60_000 && (await openAccount(env, { account: data.known.account, since: data.at }));
+    return still ? finish(env, wanted, null, data.known, headers) : startAgain("That took a while, or the desk was signed out, so nothing was connected.", headers);
+  }
   if (pressed.has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
   const made = await makeDesk(env, data.newcomer, request);
