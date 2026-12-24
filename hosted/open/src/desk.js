@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { githubRemote } from "./github.js";
-import { changed, contentOf, statusOf, titleOf, undone } from "./notes.js";
+import { changed, contentOf, marked, marksOf, statusOf, titleOf, undone } from "./notes.js";
 import { FULL, MAIN, openRepo } from "./repo.js";
 import { zip } from "./zip.js";
 
@@ -19,12 +19,19 @@ const WANTED = "(?2 = '' OR notes.status = ?2 OR (?2 = 'open' AND notes.status =
 // Two files in one of these can stand for each other. In different ones they can't, because different people see them.
 const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
 // Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
-const INDEX = "2";
+const INDEX = "3";
 const RETRY = 60_000;
 // How long the same small change, asked for again, is taken for one whose answer was lost.
 const REPEAT = 10 * RETRY;
 const WHOLE = 5;
 const LISTED = 100;
+// Someone's own note of how they like things. The Desk plugin reads the same one.
+const LIKES = "AGENTS.md";
+// All of it goes with every search, so it can hold only so much.
+const LIKED = 4000;
+// Where the Desk plugin leaves notes for someone, in their own part.
+const INBOX = "_inbox/";
+const TOLD = 5;
 const REPLY = 60_000;
 // Characters. Claude can save less than half of this in one note, but on GitHub they can put a file of any size there.
 const LONGEST = 1_000_000;
@@ -66,7 +73,7 @@ export class Desk extends DurableObject {
       this.sql.exec("UPDATE facts SET value = '' WHERE name = 'indexed'");
       this.#fact("index", INDEX);
     }
-    this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT, marks TEXT NOT NULL)");
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the repository didn't have when this store took what is there, until they are committed on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
@@ -77,16 +84,23 @@ export class Desk extends DurableObject {
     this.repo = openRepo(this.sql);
   }
 
-  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long or full. */
+  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
   save(change) { return this.#next(() => this.#save(change)); }
 
-  /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
-  async search({ words = "", note, status = "", known, root = "" }) {
+  /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
+  async search({ words = "", note, status = "", known, root = "", shared, me }) {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
     if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
-    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, unsent: this.#fact("sent") !== this.#fact("indexed") };
+    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), unsent: this.#fact("sent") !== this.#fact("indexed") };
+  }
+
+  #forThem(root, shared, me = null) {
+    const [whose, who] = shared ? ["lower(json_extract(marks, '$.for')) = lower(?2)", me] : ["substr(name, 1, length(?2)) = ?2", root + INBOX];
+    const told = this.sql.exec(`SELECT name, title, status, marks FROM notes WHERE ${HERE} AND ${whose} AND status IS NOT 'done' ORDER BY id LIMIT ?3`, root, who, TOLD).toArray().map(this.#shown(root));
+    const likes = shared ? undefined : this.#note(root + LIKES)?.body.trim();
+    return { told, ...(likes && { likes: likes.slice(0, LIKED), more: likes.length > LIKED }) };
   }
 
   #find(words, note, root, status) {
@@ -97,17 +111,17 @@ export class Desk extends DurableObject {
     }
     const terms = words.match(/[\p{L}\p{N}]+/gu)?.slice(0, 30) ?? [];
     let found = terms.length
-      ? this.sql.exec(`SELECT notes.name, notes.title, notes.body, notes.version, notes.status FROM words JOIN notes ON notes.id = words.rowid WHERE words MATCH ?3 AND ${HERE} AND ${WANTED} ORDER BY bm25(words, 4, 1) LIMIT 30`, root, status, terms.map((term) => `"${term}"`).join(" OR ")).toArray()
+      ? this.sql.exec(`SELECT notes.name, notes.title, notes.body, notes.version, notes.status, notes.marks FROM words JOIN notes ON notes.id = words.rowid WHERE words MATCH ?3 AND ${HERE} AND ${WANTED} ORDER BY bm25(words, 4, 1) LIMIT 30`, root, status, terms.map((term) => `"${term}"`).join(" OR ")).toArray()
       : [];
     const pairs = pairsOf(terms);
     if (pairs.length) {
       const names = new Set(found.map(({ name }) => name));
-      found = [...found, ...this.sql.exec(`SELECT name, title, body, version, status, ${pairs.map((_, at) => `(instr(body, ?${at + 3}) > 0)`).join(" + ")} AS hits FROM notes WHERE ${HERE} AND ${WANTED} AND hits > 0 ORDER BY hits DESC, id DESC LIMIT 30`, root, status, ...pairs).toArray().filter(({ name }) => !names.has(name))];
+      found = [...found, ...this.sql.exec(`SELECT name, title, body, version, status, marks, ${pairs.map((_, at) => `(instr(body, ?${at + 3}) > 0)`).join(" + ")} AS hits FROM notes WHERE ${HERE} AND ${WANTED} AND hits > 0 ORDER BY hits DESC, id DESC LIMIT 30`, root, status, ...pairs).toArray().filter(({ name }) => !names.has(name))];
     }
     found = found.map(this.#shown(root));
     let room = REPLY;
     const notes = found.filter(({ body }, at) => at < WHOLE && ((room -= body.length) > 0 || at === 0));
-    if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ name, title, status: is, saved }) => ({ name, title, status: is, saved })), total };
+    if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ body, version, ...one }) => one), total };
     return { state: terms.length ? "nothing" : "listed", notes: [], others: this.#names(root, status), total };
   }
 
@@ -233,21 +247,24 @@ export class Desk extends DurableObject {
     this.sql.exec("INSERT OR REPLACE INTO facts VALUES (?, ?)", name, value);
   }
 
-  #shown = (root) => (note) => ({ ...note, name: nameOf(note.name, root), saved: this.sql.exec("SELECT name AS who, at FROM saved WHERE path = ?", note.name).toArray()[0] });
-  #note = (path) => this.sql.exec("SELECT name, title, body, version FROM notes WHERE name = ?", path).toArray()[0];
-  #names = (root, status = "") => this.sql.exec(`SELECT name, title, status FROM notes WHERE ${HERE} AND ${WANTED} ORDER BY id DESC LIMIT ?3`, root, status, LISTED).toArray().map(this.#shown(root));
+  #shown = (root) => (note) => ({ ...note, marks: JSON.parse(note.marks ?? "{}"), name: nameOf(note.name, root), saved: this.sql.exec("SELECT name AS who, at FROM saved WHERE path = ?", note.name).toArray()[0] });
+  #note = (path) => this.sql.exec("SELECT name, title, body, version, marks FROM notes WHERE name = ?", path).toArray()[0];
+  #names = (root, status = "") => this.sql.exec(`SELECT name, title, status, marks FROM notes WHERE ${HERE} AND ${WANTED} ORDER BY id DESC LIMIT ?3`, root, status, LISTED).toArray().map(this.#shown(root));
 
-  async #save({ title, text, note, version, forget, find, add, status, folder, who = null, by = null, known, root = "" }) {
+  async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
     await this.#ready(known);
     if (this.#fact("github")) {
       await this.#look();
       await this.#ready();
     }
-    const old = note && this.#note(pathOf(note.normalize("NFC"), root));
+    let old = note && this.#note(pathOf(note.normalize("NFC"), root));
+    // The first thing they say about how they like things starts that note, as a small change like the ones after it.
+    const first = !old && !shared && add && note === LIKES;
+    if (first) old = { name: root + LIKES, body: "# How I like things\n" };
     if (note && !old) return { state: "missing", others: this.#names(root) };
     if (old?.version === TOO_LONG && !forget) return { state: "long" };
     // One piece, more at the end or a status needs no version, because it is made to the note as it is now.
-    const small = old && !forget && (find || text === undefined) ? { find, text, add, status } : null;
+    const small = old && !forget && (find || text === undefined) ? { find, text, add, ...marks } : null;
     const change = small && JSON.stringify(small);
     let content = null;
     if (small) {
@@ -256,7 +273,10 @@ export class Desk extends DurableObject {
       if (lately && !Object.keys(left).length) return { state: this.#fact("sent") === (await this.repo.head()) ? "again" : "waiting", name: nameOf(old.name, root), version: old.version };
       content = changed(old.body, left);
       if (content === null) return { state: "unclear", note: this.#shown(root)(old) };
-    } else if (!forget) content = contentOf(text, title, old, status);
+    } else if (!forget) content = contentOf(text, title, old, marks);
+    // Who said it is Desk's to write: the one who made the note, whatever its text says and whoever changes it later.
+    if (content && shared) content = marked(content, { by: (old ? marksOf(old.body).by : by) ?? "" });
+    if (small && !shared && old.name === root + LIKES && content.length > Math.max(LIKED, old.body.length)) return { state: "wordy", note: this.#shown(root)(old), most: LIKED };
     if (content?.length > LONGEST) return { state: "long" };
     // First, because whoever never got the answer to a save asks again with the version from before it.
     const same = content && (old ? old.body === content && old : this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3`, root, await versionOf(content), content).toArray()[0]);
@@ -287,7 +307,7 @@ export class Desk extends DurableObject {
     // Joining a repository that had moved on can have given the note another name, or made a small change to newer text.
     const exact = saved && this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3 ORDER BY name = ?4 DESC`, root, saved.version, content, path).toArray()[0];
     const kept = exact ?? (small && this.#note(path));
-    return { state: sent ? "saved" : "waiting", name: nameOf(kept?.name ?? path, root), version: kept?.version ?? saved?.version, was: old && statusOf(old.body), bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+    return { state: sent ? "saved" : "waiting", name: nameOf(kept?.name ?? path, root), version: kept?.version ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
   }
 
   #credit = (path, name, at) => this.sql.exec("INSERT OR REPLACE INTO saved VALUES (?, ?, ?)", path, name, at);
@@ -307,7 +327,7 @@ export class Desk extends DurableObject {
       this.sql.exec("DELETE FROM notes WHERE id = ?", old.id);
     }
     if (!note) return;
-    const { id } = this.sql.exec("INSERT INTO notes (name, title, body, version, status) VALUES (?, ?, ?, ?, ?) RETURNING id", name, note.title, note.body, note.version, statusOf(note.body)).one();
+    const { id } = this.sql.exec("INSERT INTO notes (name, title, body, version, status, marks) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", name, note.title, note.body, note.version, statusOf(note.body), JSON.stringify(marksOf(note.body))).one();
     this.sql.exec("INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, note.title, note.body);
   }
 
