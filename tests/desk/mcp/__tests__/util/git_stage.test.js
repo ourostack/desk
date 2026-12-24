@@ -871,7 +871,7 @@ function raceAt(when, { always = false } = {}) {
       count += 1
       seeded = false
     }
-    if (verb[0] === "update-index" && verb.includes("--index-info")) seeded = true
+    if (verb[0] === "mktree") seeded = true
     return spawnSync(command, args, options)
   }
   return { spawn, theirs: () => theirs }
@@ -880,7 +880,7 @@ function raceAt(when, { always = false } = {}) {
 const publishing = (verb) => verb[0] === "commit" || verb[0] === "update-ref"
 const afterSeeding = (verb, seeded) => seeded
 
-for (const [label, when] of [["after the private index is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
+for (const [label, when] of [["after the tree is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
   test(`#632: another writer's commit ${label} stands, and this call qualifies again on top of it by itself`, async () => {
     const root = await stagedChange()
     const entries = indexEntries(root, ["a.txt"], spawnSync)
@@ -896,7 +896,7 @@ for (const [label, when] of [["after the private index is built", afterSeeding],
   })
 }
 
-for (const [label, when] of [["after the private index is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
+for (const [label, when] of [["after the tree is built", afterSeeding], ["at the call that would publish the commit", publishing]]) {
   test(`#632: a branch another writer keeps moving ${label} is held after the retries, with the capture, and nothing is committed over it`, async () => {
     const root = await stagedChange()
     const before = headOf632(root)
@@ -1227,7 +1227,7 @@ test("#1734: a budget spent before the built-tree comparison says the call was n
   const root = await stagedChange()
   const before = headOf632(root)
   let built = null
-  const budget = spendsTheBudget(t, (verb) => (verb[0] === "ls-tree" && built !== null && verb.includes(built) ? "ran" : null), (verb, answer) => { if (verb[0] === "write-tree") built = answer.stdout.trim() })
+  const budget = spendsTheBudget(t, (verb) => (verb[0] === "ls-tree" && built !== null && verb.includes(built) ? "ran" : null), (verb, answer) => { if (verb[0] === "mktree") built = answer.stdout.trim() })
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", budget.spawn)
   assert.equal(result.ok, false)
   assert.match(result.stderr, /Git could not compare it with HEAD \(git diff-tree: the time budget was spent before this step, so it was not run\)/u)
@@ -1241,7 +1241,7 @@ test("#1734: a cut-off read of the built tree names ls-tree and the timeout", as
   const spawn = (command, args, options) => {
     if (args[2] === "ls-tree" && built !== null && args.includes(built)) return cutOff()
     const answer = spawnSync(command, args, options)
-    if (args[2] === "write-tree") built = answer.stdout.trim()
+    if (args[2] === "mktree") built = answer.stdout.trim()
     return answer
   }
   const result = commitIndexPaths(root, ["a.txt"], indexEntries(root, ["a.txt"], spawnSync), "save", spawn)
@@ -1537,12 +1537,11 @@ test("a commit that landed and was cut off is read back as committed when the re
 test("#2223: failed post-hook write-tree and failed stripspace report their own Git failures instead of claiming hook mutations or empty messages", async () => {
   const root = await stagedChange()
   const entries = indexEntries(root, ["a.txt"], spawnSync)
-  let writes = 0
-  const failSecondWriteTree = (command, args, options) => {
-    if (args[2] === "write-tree" && ++writes === 2) return cutOff()
+  const failWriteTree = (command, args, options) => {
+    if (args[2] === "write-tree") return cutOff()
     return spawnSync(command, args, options)
   }
-  const writeTreeFailed = commitIndexPaths(root, ["a.txt"], entries, "save", failSecondWriteTree)
+  const writeTreeFailed = commitIndexPaths(root, ["a.txt"], entries, "save", failWriteTree)
   assert.equal(writeTreeFailed.ok, false)
   assert.match(writeTreeFailed.stderr, /git write-tree after pre-commit failed: ETIMEDOUT/u)
   assert.doesNotMatch(writeTreeFailed.stderr, /pre-commit hook changed/u)
@@ -1583,7 +1582,7 @@ test("#1820: commitIndexPaths passes its explicit larger budget through to inter
   }
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", spy, undefined, { budgetMs: 60_000 })
   assert.equal(result.ok, true, result.stderr)
-  for (const verb of ["read-tree", "update-index", "write-tree", "ls-tree", "diff-tree", "rev-parse"]) {
+  for (const verb of ["read-tree", "mktree", "write-tree", "ls-tree", "diff-tree", "rev-parse"]) {
     assert.ok(timeouts.get(verb) > 10_000 && timeouts.get(verb) <= 60_000, `${verb} timeout=${timeouts.get(verb)}`)
   }
 })
@@ -1621,7 +1620,7 @@ test("#2154: budget exhaustion before branchNow reports budget exhaustion withou
   const root = await stagedChange()
   const before = headOf632(root)
   const entries = indexEntries(root, ["a.txt"], spawnSync)
-  const budget = spendsTheBudget(t, (verb) => (verb[0] === "update-index" ? "ran" : null))
+  const budget = spendsTheBudget(t, (verb) => (verb[0] === "mktree" ? "ran" : null))
   const result = commitIndexPaths(root, ["a.txt"], entries, "save", budget.spawn)
   assert.deepEqual(budget.past(), [], "no Git call runs past the budget")
   assert.equal(budget.dispatched("update-ref"), 0)
@@ -1702,4 +1701,24 @@ echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest >
   assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
   assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
   assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")
+})
+
+test("a commit's tree is the one Git's own index writes, whichever folders its files come, go or change kind in", async () => {
+  const root = await mkTempRepo()
+  const put = async (name, body) => { await fs.mkdir(path.join(root, path.dirname(name)), { recursive: true }); await fs.writeFile(path.join(root, name), body) }
+  for (const name of ["a/b/c.md", "a/b/d.md", "a/keep.md", "empties/x/y.md", "file-to-folder", "folder-to-file/z.md", "top.md"]) await put(name, `${name}\n`)
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-q", "-m", "base"])
+  for (const gone of ["a/b/c.md", "empties", "file-to-folder", "folder-to-file"]) await fs.rm(path.join(root, gone), { recursive: true })
+  for (const name of ["a/b/d.md", "a/new/deep/e.md", "file-to-folder/f.md", "folder-to-file"]) await put(name, "changed\n")
+  await fs.chmod(path.join(root, "top.md"), 0o755)
+  git(root, ["add", "-A"])
+  const paths = ["a", "empties", "file-to-folder", "folder-to-file", "top.md"]
+  const all = commitIndexPaths(root, paths, indexEntries(root, paths, spawnSync), "everything", spawnSync)
+  assert.equal(all.ok, true, all.stderr)
+  assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), git(root, ["write-tree"]))
+  git(root, ["rm", "-rq", "."])
+  const none = commitIndexPaths(root, paths, [], "nothing left", spawnSync)
+  assert.equal(none.ok, true, none.stderr)
+  assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), git(root, ["write-tree"]))
 })

@@ -359,12 +359,13 @@ function readIndexEntries(dirs, active) {
 // True only when pure JS can prove Desk's unmodified pre-commit done-evidence guard would pass for `env`'s index:
 // non-desk repos and conflict-resolution states pass directly; otherwise every changed/added task card is verified
 // against HEAD so a tool commit that moves a card into `status: done` without `evidence:` always runs the real hook.
-function fastPreCommitDoneGuardPasses(dirs, branch, active, env) {
+// `change` is what the commit alters, `{ entries, gone }`, from a caller that knows it; without it the index says.
+function fastPreCommitDoneGuardPasses(dirs, branch, active, env, change) {
   if (!statSync(path.join(dirs.top, "_meta"), { throwIfNoEntry: false })?.isDirectory()) return true
   if (!statSync(path.join(dirs.top, "_archive"), { throwIfNoEntry: false })?.isDirectory() &&
       !statSync(path.join(dirs.top, "desks"), { throwIfNoEntry: false })?.isDirectory()) return true
   if (["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].some((state) => statSync(path.join(dirs.gitDir, state), { throwIfNoEntry: false }) !== undefined)) return true
-  const index = readIndexFile(env.GIT_INDEX_FILE ?? path.join(dirs.gitDir, "index"), dirs, active)
+  const index = change?.entries ?? readIndexFile(env.GIT_INDEX_FILE ?? path.join(dirs.gitDir, "index"), dirs, active)
   if (index === null) return false
   const stagedCards = index.filter((entry) => entry.stage === 0 && isCardPath(entry.path))
   if (stagedCards.length === 0) return true
@@ -379,6 +380,7 @@ function fastPreCommitDoneGuardPasses(dirs, branch, active, env) {
   if (headEntries === null) return false
   const headMap = new Map(headEntries.map((entry) => [entry.path, entry.sha]))
   const indexPaths = new Set(index.map((entry) => entry.path.toLowerCase()))
+  const holds = (cardPath) => change ? !change.gone.includes(cardPath) : indexPaths.has(cardPath.toLowerCase())
   const headWasDone = (cardPath) => {
     const oldSha = headMap.get(cardPath)
     if (oldSha === undefined) return false
@@ -395,7 +397,7 @@ function fastPreCommitDoneGuardPasses(dirs, branch, active, env) {
     if (same === true) continue
     if (same === null) return false
     const counterpart = cardCounterpartPath(entry.path)
-    if (!indexPaths.has(counterpart.toLowerCase()) && headWasDone(counterpart) === true) continue
+    if (!holds(counterpart) && headWasDone(counterpart) === true) continue
     return false
   }
   return true
@@ -416,6 +418,7 @@ function readLooseObject(commonDir, sha) {
   return String(data.length) === sizeText ? { type, data } : null
 }
 
+// `paths` null lists this one folder, its folders included.
 function walkTree(commonDir, data, prefix, paths, out) {
   let offset = 0
   while (offset < data.length) {
@@ -427,7 +430,8 @@ function walkTree(commonDir, data, prefix, paths, out) {
     const sha = data.subarray(nul + 1, nul + 21).toString("hex")
     offset = nul + 21
     const entryPath = prefix ? `${prefix}/${name}` : name
-    if (mode === "040000") {
+    if (paths === null) out.push({ mode, type: mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob", sha, path: entryPath })
+    else if (mode === "040000") {
       if (paths.some((p) => entryPath === p || entryPath.startsWith(`${p}/`) || p.startsWith(`${entryPath}/`))) {
         const sub = readLooseObject(commonDir, sha)
         if (sub === null || sub.type !== "tree" || !walkTree(commonDir, sub.data, entryPath, paths, out)) return false
@@ -627,10 +631,11 @@ export function fastGitAnswer(root, args, input, env) {
       const obj = readLooseObject(dirs.commonDir, args[2])
       return obj?.type === "blob" ? { ...answer(""), stdout: obj.data.toString("utf8") } : null
     }
-    if (args.length >= 6 && args[0] === "ls-tree" && args[1] === "-r" && args[2] === "-z" &&
-        SHA1.test(args[3]) && args[4] === "--" && !hasEnvVar(active, "GIT_ICASE_PATHSPECS") && atRepoTop(root, dirs)) {
-      const paths = args.slice(5)
-      if (!paths.every(isPlainPath)) return null
+    const oneFolder = args.length === 4 && args[0] === "ls-tree" && args[1] === "-z" && args[2] === "--full-tree" && SHA1.test(args[3])
+    if (oneFolder || (args.length >= 6 && args[0] === "ls-tree" && args[1] === "-r" && args[2] === "-z" &&
+        SHA1.test(args[3]) && args[4] === "--" && !hasEnvVar(active, "GIT_ICASE_PATHSPECS") && atRepoTop(root, dirs))) {
+      const paths = oneFolder ? null : args.slice(5)
+      if (!oneFolder && !paths.every(isPlainPath)) return null
       const entries = readTreeEntries(dirs, args[3], paths, active)
       if (entries === null) return null
       return { ...answer(""), stdout: entries.map((e) => `${e.mode} ${e.type} ${e.sha}\t${e.path}\0`).join("") }
@@ -661,7 +666,7 @@ export function fastGitAnswer(root, args, input, env) {
       if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
       if (args[3] === "pre-commit" && env?.[TOOL_COMMIT_ENV] && hookStat.isFile() &&
           statSync(path.join(dirs.commonDir, "hooks", CHAINED_NAME), { throwIfNoEntry: false }) === undefined &&
-          readText(hookFile) === hookScript() && fastPreCommitDoneGuardPasses(dirs, branch, active, env)) {
+          readText(hookFile) === hookScript() && fastPreCommitDoneGuardPasses(dirs, branch, active, env, input)) {
         return { ...answer(""), stdout: "", skipped: true }
       }
       return null

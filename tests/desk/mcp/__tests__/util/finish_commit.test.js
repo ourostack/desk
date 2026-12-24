@@ -494,15 +494,14 @@ test("a captured folder with a renamed file is finished as the rename, never as 
   assert.equal(git(root, ["diff", "--cached", "--name-only"]), "", "the shared index agrees with HEAD")
 })
 
-test("a private index that does not build exactly the captured tree is held before the compare-and-swap, and nothing moves", () => {
+test("a tree that is not exactly the captured one is held before the compare-and-swap, and nothing moves", () => {
   const root = docsRepo()
   git(root, ["rm", "-q", "docs/old.md"])
   const committed = capturedFailure(root, ["docs"], "tidy docs")
   const before = snapshot(root, ["docs"])
-  // Git drops the removals it was given: the tree it builds still holds docs/old.md.
-  const lossy = (cmd, args, opts) => args[2] === "update-index" && opts?.input
-    ? spawnSync(cmd, args, { ...opts, input: opts.input.split("\0").filter((r) => r && !r.startsWith("0 ")).map((r) => `${r}\0`).join("") })
-    : spawnSync(cmd, args, opts)
+  // The tree Git builds still holds docs/old.md.
+  const old = git(root, ["rev-parse", "HEAD:docs/old.md"]).trim()
+  const lossy = (cmd, args, opts) => spawnSync(cmd, args, args[2] === "mktree" && opts.input.includes("\tkeep.md") ? { ...opts, input: `${opts.input}100644 blob ${old}\told.md\0` } : opts)
   const refs = []
   const spy = (cmd, args, opts) => { if (args[2] === "update-ref" || args[2] === "hook") refs.push(args[2]); return lossy(cmd, args, opts) }
   const answer = finish(root, ["docs"], "tidy docs", committed, { commit: true, spawnGit: spy })
@@ -813,10 +812,10 @@ test("each step that builds the commit and fails before any hook runs is held or
   const cases = {
     "the repository prefix cannot be read": [answered("rev-parse", no, { when: (args) => args.includes("--show-prefix") }), "unknown"],
     "HEAD's leaves cannot be read again": [answered("ls-tree", no, { nth: 2 }), "unknown"],
+    "a folder of HEAD's cannot be read": [answered("ls-tree", no, { nth: 3 }), "held"],
+    "mktree fails": [answered("mktree", no), "held"],
+    "the built tree cannot be read": [answered("ls-tree", no, { nth: 4 }), "held"],
     "read-tree fails": [answered("read-tree", no), "held"],
-    "update-index fails": [answered("update-index", no), "held"],
-    "write-tree fails": [answered("write-tree", no), "held"],
-    "the built tree cannot be read": [answered("ls-tree", no, { nth: 3 }), "held"],
     "the built tree cannot be compared with HEAD": [answered("diff-tree", no), "held"],
   }
   for (const [label, [spawnGit, state]] of Object.entries(cases)) {
@@ -828,11 +827,11 @@ test("each step that builds the commit and fails before any hook runs is held or
   }
 })
 
-test("a private index that gains an entry outside the captured paths is held before the compare-and-swap", () => {
+test("a tree that gains an entry outside the captured paths is held before the compare-and-swap", () => {
   const { root, committed } = readyChange()
   const before = snapshot(root, ["notes.md"])
   const sha = git(root, ["rev-parse", ":notes.md"]).trim()
-  const widened = (cmd, args, opts) => spawnSync(cmd, args, args[2] === "update-index" ? { ...opts, input: `${opts.input}100644 ${sha}\textra.md\0` } : opts)
+  const widened = (cmd, args, opts) => spawnSync(cmd, args, args[2] === "mktree" ? { ...opts, input: `${opts.input}100644 blob ${sha}\textra.md\0` } : opts)
   const answer = finish(root, ["notes.md"], "save notes", committed, { commit: true, spawnGit: widened })
   assert.equal(answer.state, "held", answer.reason)
   assert.match(answer.reason, /outside the captured paths: extra\.md/u)
