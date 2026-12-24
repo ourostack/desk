@@ -1003,7 +1003,7 @@ export function ackWake({ paths, repo, session: expected, wake, error, now }) {
   const refused = terminal || (error && UNRESUMABLE.test(error))
   let session
   if (state && (expected || refused)) {
-    if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `the custom state file does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
+    if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `--state alone does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     session = drain && sessionOf(drain, state)
     // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.

@@ -2637,6 +2637,29 @@ test("a legacy refusal naming only custom state cannot count against the default
   assert.equal(readFileSync(w.file, "utf8"), causes)
 })
 
+test("an explicit legacy --state remains ambiguous when it matches the acknowledging home's default", async () => {
+  const w = await world([], { drain: tracked })
+  const origin = { XDG_STATE_HOME: path.dirname(w.paths.config) }
+  const other = { XDG_STATE_HOME: path.join(origin.XDG_STATE_HOME, "other") }
+  const { config, state } = drainPaths({ env: other })
+  mkdirSync(path.dirname(config), { recursive: true })
+  writeFileSync(config, JSON.stringify({ drains: [{ ...tracked, session: "other" }] }))
+  const poll = () => cli(["poll", "--config", w.paths.config, "--state", state], { env: origin, connect: w.connect })
+  await poll()
+  w.issues.push(issue(1, T(1)))
+  const { wakes: [wake] } = JSON.parse((await poll()).out)
+  const snapshot = () => [state, `${state}.causes.json`].map(file => readFileSync(file, "utf8"))
+  const before = snapshot()
+  for (const env of [origin, other]) {
+    const refusal = await cli(["ack", "--repo", wake.repo, "--wake", wake.id, "--state", state, "--error", "history_preserved"], { env })
+    assert.equal(refusal.code, 1)
+    assert.match(refusal.err, /Fix: .*--config/u)
+    assert.deepEqual(snapshot(), before)
+  }
+  assert.equal((await cli([...wake.done.slice(2), "--error", "history_preserved"], { env: other })).code, 0)
+  matches(readDrainStates(state)[wake.repo].unresumable, { session: DRAIN.session, count: 1 })
+})
+
 test("a legacy refusal still works for default files and can retry after the config is restored", async () => {
   const w = await world([])
   const env = { XDG_STATE_HOME: path.dirname(w.paths.state) }

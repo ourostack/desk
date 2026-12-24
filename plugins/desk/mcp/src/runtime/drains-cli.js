@@ -132,10 +132,9 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         session: { type: "string", placeholder: "<id>", description: "The session named in the wake. If it changed, the events stay pending." },
         config: CONFIG,
       }), (input) => {
-        const defaults = drainPaths({ env })
-        const paths = pathsOf(defaults, input)
-        // Older polls printed only --state, even with a custom config. The default may name a different session.
-        if (!input.config && !input.session && paths.state !== defaults.state) paths.config = null
+        const paths = pathsOf(drainPaths({ env }), input)
+        // An older poll's explicit --state can match this home's default even when the poll used another config.
+        if (input.state !== undefined && !input.config && !input.session) paths.config = null
         const acked = ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now() })
         return input.error ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
       }),
