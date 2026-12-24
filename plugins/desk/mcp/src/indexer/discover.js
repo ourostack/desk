@@ -321,7 +321,8 @@ export function isIndexable(relPath) {
   // Every other Markdown file inside a track (a task's runbook, notes or evidence, at any depth) is desk context too.
   if (inTrack(segments) && base.endsWith(".md")) return true
 
-  return false
+  // A Crew member's own desk also holds plain notes in no track (`desks/<alias>/notes/dentist.md`): what they save there, they can find.
+  return rawSegments[0] === "desks" && rawSegments.length > 2 && !/^[_.]/u.test(segments[0]) && base.endsWith(".md")
 }
 
 /**
