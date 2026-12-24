@@ -73,11 +73,11 @@ function subcommand(args) {
   return args[at]
 }
 
-export function runner(spawnGit, cwd, { retryTimedOutExit = false } = {}) {
+export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjects = false } = {}) {
   return (args, timeout = GIT_TIMEOUT_MS, extraEnv = {}, input = undefined) => {
     const fast = spawnGit === spawnSync && input === undefined ? fastGitAnswer(cwd, args) : null
     if (fast !== null) return { status: fast.status, stdout: fast.stdout, stderr: "", signal: null, error: null, retried: false }
-    const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv }, spawn: spawnGit })
+    const env = remoteIdentityEnv({ root: cwd, args, env: { ...gitEnv(), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let result = once(timeout)
     let retried = false
@@ -540,14 +540,14 @@ function sharedObjectLanded(git, stderr) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null }) {
+export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null, originalObjects = false }) {
   // Git can show a replacement's tree under the original ID, but a push transmits the original object.
   // Keep such replays linear. Otherwise pin the original view for the whole merge, even if a ref appears mid-pick.
   if (mergeHead !== null) {
     const replacements = git(["replace", "--list"])
     if (replacements.status !== 0 || replacements.error || replacements.stdout || replacements.stderr) mergeHead = null
   }
-  const view = mergeHead === null ? {} : { GIT_NO_REPLACE_OBJECTS: "1" }
+  const view = mergeHead === null && !originalObjects ? {} : { GIT_NO_REPLACE_OBJECTS: "1" }
   const read = args => git(args, undefined, view)
   const added = addWorktree(git, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
@@ -688,7 +688,7 @@ function failure(result, reason) {
 }
 
 // A Crew checkout must not compare one history and then install or publish another.
-function crewHistoryHeld(root, git) {
+export function crewHistoryHeld(root, git) {
   if (!isCrewWorkspace(root)) return false
   const replacements = git(["replace", "--list"])
   return replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== ""
@@ -1463,7 +1463,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       if (!fastForward && !promoted && isCrewWorkspace(root)) {
         const checkout = followCrewBatch({ root, env, spawnGit, git, upstream, head, target: onto, delivered })
         if (checkout.reason === "publication_unverified") return failedState(checkout.reason, blockedWords(checkout.reason), { checkout })
-        if (checkout.state !== "diverged") return { state: "delivered", delivered: commits, skipped: [], checkout }
+        if (checkout.state !== "diverged") return { state: "nothing", delivered: commits, skipped: [], checkout }
       }
       usedWorktree = !fastForward
       // Pending publication PRs must stay replayable: recovery cannot rebase a merge commit.

@@ -14,7 +14,7 @@ import { localMember } from "../desk/crew-member.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { ghLogins } from "../desk/gh-logins.js"
 import { readToolCommits } from "../util/tool-commits.js"
-import { deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
+import { crewHistoryHeld, deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
@@ -278,7 +278,7 @@ export function hasActionableSave({ root, env, now, spawnGit }) {
 // reads only; anything unreadable is "not proven", so the save stays named.
 function onFetchedMain({ root, save, spawnGit }) {
   try {
-    const git = runner(spawnGit, root)
+    const git = runner(spawnGit, root, { originalObjects: true })
     const upstream = upstreamOf(git)
     if (upstream === null) return false
     const main = git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
@@ -350,7 +350,7 @@ function isForeignSave({ save, scope, root, spawnGit }) {
   if (scope.mode === "crew") {
     if (author !== null && !scope.ownLogins.has(author)) return true
     try {
-      const git = runner(spawnGit, root)
+      const git = runner(spawnGit, root, { originalObjects: true })
       const upstream = upstreamOf(git)
       const main = upstream === null ? "" : git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
       const files = prChangedPaths(git, save.head, main)
@@ -713,10 +713,13 @@ function sizeOf({ git, save, view, root }) {
 
 function settle({ root, env, spawnGit, clock, errors }) {
   const outcome = { closed: [], rebased: [], waiting: [], merged: [], pending: [], errors }
-  const git = runner(spawnGit, root)
+  // Settlement can retire a receipt or close a PR before delivery starts. Check
+  // here, and keep reading original objects if a replacement appears mid-run.
+  const git = runner(spawnGit, root, { originalObjects: true })
+  let list = entries(readSyncStatus({ root, env }))
+  if (crewHistoryHeld(root, git)) return { ...outcome, historyHeld: true, waiting: list.map(save => save.url) }
   const upstream = upstreamOf(git)
   const scope = ownPublicationScope({ root, env })
-  let list = entries(readSyncStatus({ root, env }))
   let repo = null
   if (upstream !== null) {
     try { repo = repository(git(["remote", "get-url", upstream.remote]).stdout.trim()) } catch { repo = null }
@@ -858,7 +861,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
   const unread = []
-  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread })
+  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
   removeWorktree(git, paths)
   if (built.error !== undefined) {
     mark([], "could not build rebase worktree")

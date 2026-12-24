@@ -10,6 +10,7 @@ import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runti
 import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 const mine = "desks/red/work/plan/task.md"
@@ -135,6 +136,22 @@ test("the worker recognizes the published batch instead of replaying intermediat
   assert.equal(git(root, "rev-parse", "HEAD"), before)
   assert.equal(git(root, "rev-parse", "origin/main"), before)
   assert.equal(readFileSync(join(root, mine), "utf8"), "Reviewed")
+})
+
+test("an untracked draft after a squash keeps both the worker and CLI from saying up to date (#3229)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, "draft.md", "Unfinished")
+  const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  const cli = await pushCli(root, env)
+  assert.doesNotMatch(cli.output, /up to date|someone changed the same files/iu)
+  assert.match(cli.output, /behind.*local changes|behind.*uncommitted/isu)
+  assert.equal(cli.code, 1)
+  assert.equal(worker.result, "behind")
+  assert.equal(worker.reason, "local_changes")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "?? draft.md")
+  assert.equal(readFileSync(join(root, "draft.md"), "utf8"), "Unfinished")
 })
 
 for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {
@@ -362,6 +379,75 @@ test("a newer publication block survives a legacy receipt recovery (#3229)", asy
   assert.equal(status.blocked, true)
   assert.equal(status.publication.url, newer.url)
   assert.equal(status.error, "Newer block")
+})
+
+for (const [drafts, fetched] of [[["Reviewed"], true], [["Draft", "Reviewed"], true], [["Reviewed"], false]]) test(`a newer publication block survives ${drafts.length}-save worker recovery and subsequent sync (fetched: ${fetched}) (#3229)`, async () => {
+  const { root, env, onto } = await crew({ drafts })
+  if (!fetched) git(root, "update-ref", "refs/remotes/origin/main", onto)
+  const head = git(root, "rev-parse", "HEAD")
+  const publication = { head, source_head: head, base: "main", url: "https://github.example/example/team/pull/1" }
+  const newer = { ...publication, url: "https://github.example/example/team/pull/2" }
+  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", publication })
+  let raced = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!raced && args.includes("update-ref")) {
+      raced = true
+      updateSyncStatus(root, env, { publication: newer, error: "Newer block", unpushed: 3 })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const run = () => runPushWorker({ root, env, spawnGit, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  const first = await run()
+  assert.ok(raced)
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  const after = await statusOf(root, env)
+  await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("no new save") })
+  const next = await run()
+  for (const status of [after, await statusOf(root, env)]) {
+    assert.equal(status.blocked, true)
+    assert.equal(status.publication.url, newer.url)
+    assert.equal(status.error, "Newer block")
+    assert.equal(status.unpushed, 3)
+  }
+  assert.equal(first.result, "blocked")
+  assert.equal(next.result, "blocked")
+})
+
+for (const replacement of ["graft", "content", "mid-view"]) test(`settlement leaves the open PR and its receipt alone with a ${replacement} replacement (#3229)`, async () => {
+  const { root, env, onto } = await crew()
+  const head = save(root, "desks/red/work/other/task.md", "Only in the open PR")
+  const target = git(root, "rev-parse", "origin/main")
+  const replaceContent = () => git(root, "replace", target, git(root, "commit-tree", `${head}^{tree}`, "-p", onto, "-m", "Different view"))
+  if (replacement === "graft") git(root, "replace", "--graft", target, head)
+  if (replacement === "content") replaceContent()
+  const receipt = { head, branch: `desk/publish/${head}`, base: "main", url: "https://github.example/example/team/pull/1", local: true, since: "2026-12-01T00:00:00Z" }
+  updateSyncStatus(root, env, { unmerged_saves: [receipt] })
+  const effects = []
+  let viewed = false
+  const spawnGit = (cmd, args, opts) => {
+    if (cmd === "gh") {
+      if (args[1] === "view") {
+        if (!viewed && replacement === "mid-view") replaceContent()
+        viewed = true
+        return { status: 0, stdout: JSON.stringify({ state: "OPEN", headRefOid: head, baseRefOid: onto }) }
+      }
+      effects.push(args.slice(0, 2))
+      return { status: 0, stdout: "[]" }
+    }
+    if (args.includes("push")) effects.push("push")
+    return spawnSync(cmd, args, opts)
+  }
+  const worker = await runPushWorker({ root, env, spawnGit, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  const settlement = settleSaves({ root, env, spawnGit })
+  assert.deepEqual(effects, [])
+  assert.equal(viewed, replacement === "mid-view")
+  assert.equal(worker.result, "blocked")
+  const [remaining] = readSyncStatus({ root, env }).unmerged_saves
+  assert.equal(remaining?.head, head)
+  assert.equal(remaining.url, receipt.url)
+  assert.deepEqual(settlement.waiting, [receipt.url])
+  assert.equal(git(root, "--no-replace-objects", "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "rev-parse", "origin/main"), target)
 })
 
 test("a replacement graft cannot qualify an unpublished Crew HEAD for fast-forward (#3229)", async () => {
