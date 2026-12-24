@@ -1089,6 +1089,57 @@ test("macOS shell guard reads child events through both shipped hooks without ru
   }
 })
 
+const pluginCheck = `export HOME="$PWD/home"
+agent-cli plugin check
+agent-cli plugin list
+agent-cli plugin cache info`
+
+test("macOS plugin inspections warn once about an indirect sign-in helper without changing permissions", () => {
+  for (const command of [
+    pluginCheck,
+    `HOME=./private-fixture /fixture/agent-cli plugin check --json`,
+    `env HOME="$PRIVATE_FIXTURE" agent-cli plugins list`,
+    `export HOME=./private-fixture && cd fixture && agent-cli plugin cache info`,
+    `HOME=./private-fixture; export HOME; agent-cli plugin list`,
+    `export HOME=./private-fixture; HOME="$HOME" agent-cli plugin list`,
+    `export HOME=./private-fixture; git status; agent-cli plugin list`,
+  ]) {
+    const options = { platform: "darwin", homeDir: "/fixture/normal" }
+    const copilot = decide(copilotCall(command), options)
+    const claude = decide(claudeCall(command), options)
+    assert.deepEqual(copilot, { type: "progress", message: claude.systemMessage }, command)
+    assert.deepEqual(claude, { systemMessage: copilot.message }, command)
+    assert.match(copilot.message, /mock.*disposable Mac test account/iu)
+    assert.match(copilot.message, /sign-in helper/iu)
+    assert.match(copilot.message, /HOME.*Library\/Keychains/u)
+    assert.doesNotMatch(copilot.message, /fixture|PWD|agent-cli|nothing ran/iu)
+    assert.deepEqual(decide(copilotCall(command), { ...options, platform: "linux" }), {})
+    assert.deepEqual(decide(claudeCall(command), { ...options, phase: "post" }), {})
+  }
+})
+
+test("macOS plugin advice stays quiet for unrelated tests, unchanged HOME and examples, and yields to denials", () => {
+  const offline = () => ({ status: 1, stdout: "", stderr: "" })
+  const inspect = (command) => decide(copilotCall(command), { platform: "darwin", homeDir: "/fixture/normal", env: {}, spawnGit: offline, spawnGh: offline })
+  for (const command of [
+    `HOME=./scratch node --test plugin.test.js`,
+    `export HOME="$PWD/home"; node --test`,
+    `HOME=./scratch node --test && agent-cli plugin list`,
+    `export HOME=./scratch | cat; agent-cli plugin list`,
+    `export HOME=./scratch; export HOME=/fixture/normal; agent-cli plugin list`,
+    `HOME="$HOME" agent-cli plugin check`,
+    `HOME=/fixture/normal agent-cli plugin cache info`,
+    `export HOME=./scratch; printf "agent-cli plugin list"; echo plugin check`,
+    `cat <<'DOC'\n${pluginCheck}\nDOC`,
+    `HOME=./scratch node plugin list`,
+    `HOME=./scratch agent-cli plugin cache clear`,
+  ]) assert.deepEqual(inspect(command), {}, command)
+  assert.deepEqual(decide(claudeCall(pluginCheck, undefined, "PowerShell"), { platform: "darwin" }), {})
+  assert.equal(inspect(`${pluginCheck}\n${edgeCapture}`).permissionDecision, "deny")
+  assert.equal(inspect(`${pluginCheck}\n${keychainProbe}`).permissionDecision, "deny")
+  assert.equal(inspect(`${pluginCheck}\ngit push --force origin main`).permissionDecision, "deny")
+})
+
 test("refuses gh CI watchers that poll faster than once a minute, on every host and shell", () => {
   const hosts = [
     (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),

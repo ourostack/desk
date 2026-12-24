@@ -1,1 +1,3 @@
 On macOS, the [Bash guard](hooks/lib/git-guard.cjs) in Claude Code and Copilot CLI now stops inline Playwright launches that change the browser's `HOME` and direct inline Python calls to native Keychain item APIs. Both can open a dialog on the person's screen. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain tests or use a disposable Mac test account.
+
+The guard also warns when a plugin check, listing or cache inspection runs under a changed `HOME`. Even read-only commands can start a sign-in helper. The warning leaves permissions unchanged and doesn't stop the command.

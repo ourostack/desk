@@ -634,6 +634,11 @@
       "effect": "write",
       "errors": [
         {
+          "code": "plugin-home-warning",
+          "means": "A macOS Bash call changes HOME for a plugin inspection that may start a sign-in helper. This warning doesn't block the command.",
+          "fix": "Mock the sign-in helper or run the plugin test in a disposable Mac test account."
+        },
+        {
           "code": "macos-keychain-prompt",
           "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS.",
           "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account."
@@ -686,6 +691,11 @@
       "when": "Before Copilot CLI runs bash or powershell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
+        {
+          "code": "plugin-home-warning",
+          "means": "A macOS Bash call changes HOME for a plugin inspection that may start a sign-in helper. This warning doesn't block the command.",
+          "fix": "Mock the sign-in helper or run the plugin test in a disposable Mac test account."
+        },
         {
           "code": "macos-keychain-prompt",
           "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS.",

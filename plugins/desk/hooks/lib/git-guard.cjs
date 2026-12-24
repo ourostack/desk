@@ -21,6 +21,7 @@
 //      10 seconds) let a few parallel watchers drain the account's shared GitHub API quota for every agent on it
 //      (2026-10-01 and 2026-11-29: core quota at 0, every gh call failing with HTTP 403).
 //   5. On macOS, refuses inline Bash scripts that give Playwright a different HOME or call native Keychain APIs.
+//      Warns when a plugin inspection might start a sign-in helper under a changed HOME.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -119,6 +120,9 @@ const BROWSER_HOME_DENIAL =
 const KEYCHAIN_TEST_DENIAL =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "Never test against, change or reset a person's Keychain. Nothing ran.";
+const PLUGIN_HOME_WARNING =
+  "Use a mock sign-in helper or a disposable Mac test account for plugin tests. Even read-only commands can start a sign-in helper. " +
+  "A changed HOME may lack Library/Keychains and trigger a reset prompt. Never reset a person's Keychain.";
 
 const CREDENTIAL_PRINT_DENIAL =
   "Ask the tool for one setting instead, such as npm config get registry or git config --get remote.origin.url. " +
@@ -3397,22 +3401,37 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
   return false;
 }
 
-function macKeychainDenial(command, home) {
-  for (const { tokens, heredocs } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
+function isPluginInspection(name, argv) {
+  if (!/^plugins?$/u.test(argv[1]?.value) || SAFE_PATH_TOOL_NAMES.has(name) || EXEC_COMMANDS.has(name) || EXEC_COMMAND_RE.test(name)) return false;
+  return ["check", "list"].includes(argv[2]?.value) || (argv[2]?.value === "cache" && argv[3]?.value === "info");
+}
+
+function inspectMacKeychain(command, home) {
+  let changedHome = false;
+  let warn = false;
+  for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
     const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
     const name = baseCommandName(argv[0]?.value);
+    const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
+    const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
+    const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
+    const override = !inherits && assignment.value !== `HOME=${home}`;
+    // Only simple shell assignments persist. Inferred state can warn, never deny a later command.
+    if (name === "export" || (!argv.length && tokens.every((t) => ENV_ASSIGN_RE.test(t.value)))) {
+      if (!inherits && !["|", "|&", "&"].includes(separator)) changedHome = override;
+      continue;
+    }
+    if ((inherits ? changedHome : override) && isPluginInspection(name, argv)) warn = true;
+
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
     if (!python && name !== "node") continue;
     const source = inlineSource(argv.slice(1), heredocs, python);
     if (!source) continue;
     const code = scriptTokens(source, python);
-    if (python && callsNativeKeychain(code)) return KEYCHAIN_TEST_DENIAL;
-    const assignment = tokens.slice(0, tokens.length - argv.length).findLast((t) => t.value.startsWith("HOME="));
-    const override = assignment && assignment.value !== `HOME=${home}` &&
-      !(assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
-    if (overridesBrowserHome(code, override, home)) return BROWSER_HOME_DENIAL;
+    if (python && callsNativeKeychain(code)) return { denial: KEYCHAIN_TEST_DENIAL };
+    if (overridesBrowserHome(code, override, home)) return { denial: BROWSER_HOME_DENIAL };
   }
-  return null;
+  return { warn };
 }
 
 function postToolFailed(payload) {
@@ -3452,12 +3471,15 @@ function decide(payload, options = {}) {
       return formatDeny(host, CREDENTIAL_PRINT_DENIAL);
     }
     const platform = options.platform ?? process.platform;
+    let advisory = {};
     if (phase === "pre" && !isPowerShell && platform === "darwin" &&
-        (command.includes("SecItem") || (command.includes("HOME") && command.includes("launch")))) {
-      const denial = macKeychainDenial(command, options.homeDir ?? (options.env ?? process.env).HOME);
+        (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
+      const { denial, warn } = inspectMacKeychain(command, options.homeDir ?? (options.env ?? process.env).HOME);
       if (denial) return formatDeny(host, denial);
+      // Display only. An explicit "allow" could bypass approval, and other denials must still win.
+      if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
     }
-    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
+    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return advisory;
     if (phase === "post" && postToolFailed(payload)) return {};
 
     const env = options.env ?? process.env;
@@ -3472,7 +3494,7 @@ function decide(payload, options = {}) {
     };
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
-    if (invocations.length === 0) return {};
+    if (invocations.length === 0) return advisory;
 
     if (phase === "pre") {
       for (const inv of invocations) {
@@ -3489,7 +3511,7 @@ function decide(payload, options = {}) {
         }
       }
       if (warnings.length > 0) return formatWarning(host, "pre", warnings.join("\n"));
-      return {};
+      return advisory;
     }
 
     // phase === "post": catches `git add -A` when preceded by commands in the same shell call that may have created files.
