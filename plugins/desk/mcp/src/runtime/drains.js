@@ -967,7 +967,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
+    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, "--session", session, ...ackFlags] }
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
@@ -995,13 +995,23 @@ function unresumableStreak(state, session, error, now) {
 }
 
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
-export function ackWake({ paths, repo, wake, error, now }) {
+export function ackWake({ paths, repo, session: expected, wake, error, now }) {
   const states = readDrainStates(paths.state)
   const state = states[repo]
-  if (state && error && (SESSION_GONE.test(error) || OVER_CAP.test(error) || UNRESUMABLE.test(error))) {
+  const terminal = error && (SESSION_GONE.test(error) || OVER_CAP.test(error))
+  const refused = terminal || (error && UNRESUMABLE.test(error))
+  let session
+  if (state && (expected || refused)) {
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-    const session = sessionOf(drain ?? {}, state)
-    const gone = SESSION_GONE.test(error) || OVER_CAP.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
+    session = drain && sessionOf(drain, state)
+    // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.
+    if ((expected && session !== expected) || (!session && !terminal)) {
+      const why = session ? `the session for ${repo} changed after this wake was made` : `${paths.config} has no drain for ${repo}`
+      throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
+    }
+  }
+  if (state && refused) {
+    const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
     if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
