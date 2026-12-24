@@ -47,10 +47,11 @@ function refreshLauncher(env) {
 
 const CONFIG = { type: "string", description: "The config file to read instead of the default." }
 const STATE = { type: "string", description: "The state file to keep instead of the default." }
+const KEEPER_STATE = { type: "string", description: "The state file for single-session wakes only. Shared delivery uses delivery.queue." }
 const WAKE = { type: "string", required: true, description: "The id of the wake that was delivered, as poll printed it." }
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
 const READ = { effect: "private", readOnly: true }
-const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
+const ACK = (kind, flags, state = STATE) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state } })
 const identityDir = (home) => path.join(home, "keeper-identity")
 const identityError = (error) => {
   /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
@@ -94,12 +95,12 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     const paths = pathsOf(keeperPaths({ env }), input)
     let config
     try { config = readKeeperConfig(paths.config) } catch (error) {
-      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
     }
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -194,10 +195,10 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Reconcile configured cards with observed lanes, publish heartbeat and print the remaining keeper wake. Reconciliation and lane launches are off by default.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner. Card reconciliation and launches default to off.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
-      command("keepers ack", ACK("keeper", {}), (input) => {
+      command("keepers ack", ACK("keeper", {}, KEEPER_STATE), (input) => {
         const paths = pathsOf(keeperPaths({ env }), input)
         return ackKeepers({ paths, wake: input.wake, error: input.error, now: now() })
       }),
