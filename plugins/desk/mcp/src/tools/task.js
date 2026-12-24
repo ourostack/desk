@@ -48,7 +48,7 @@ import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
-import { appendProgressNote, localDate, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendProgressNote, finishNextStep, localDate, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -1308,6 +1308,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A backwards move without a reason is refused here, before anything is written or requested.
   const returnReason = checkReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason })
   let delivered = null
+  let replacedNextStep = null
   let report = null
   let deliveryCheck = null
   // The card as it is now (read after the refresh's network wait): this call's step, the refreshed cells and the done check all apply to it, so nothing another session wrote meanwhile is lost.
@@ -1384,6 +1385,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   if (section !== undefined) newBody = replaceSection(newBody, section.heading, section.markdown)
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
+  else if (delivered !== null) {
+    // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
+    const before = nextStepOf(newBody)
+    newBody = finishNextStep(newBody)
+    if (before !== null && before !== nextStepOf(newBody)) replacedNextStep = before
+  }
   if (note !== undefined) newBody = appendProgressNote(newBody, note, localDate())
   if (typeof body_append === "string" && body_append.length > 0) {
     const sep = newBody.endsWith("\n\n") || newBody.length === 0 ? "" : "\n\n"
@@ -1441,6 +1448,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const cardBytes = (await fs.stat(filePath)).size
   if (cardBytes > CARD_WARN_BYTES) result.card_size_warning = `This card is ${Math.round(cardBytes / 1024)} KB. Boot reads only the first 64 KB of a card, so move older history into the task's iteration folder and shorten the card (task_update with replace_section).`
   if (delivered !== null) Object.assign(result, delivered)
+  if (replacedNextStep !== null) result.replaced_next_step = replacedNextStep
   Object.assign(result, reportResult(report, delivered === null))
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result.step_note))
@@ -1876,6 +1884,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     let finalStatus = null
     let cardBody = ""
     let delivered = null
+    let replacedNextStep = null
     let report = null
     if (await pathExists(filePath)) {
       if (sourceCardBytes === null || !(await fs.readFile(filePath)).equals(sourceCardBytes))
@@ -1914,6 +1923,17 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         if (await writeDerivedCells(filePath, archiveBump.derived))
           search?.noteChange(relPath(deskRoot, filePath))
       }
+      if (finalStatus === "done") {
+        const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
+        const body = expected.slice(head.length)
+        const finished = finishNextStep(body)
+        if (finished !== body) {
+          replacedNextStep = nextStepOf(body)
+          expected = head + finished
+          await writeFileAtomic(filePath, expected)
+          search?.noteChange(relPath(deskRoot, filePath))
+        }
+      }
       if (linkPlan) {
         const linked = await relinkCardLinks({ plan: linkPlan, text: expected, cardFile: filePath, cardRel: `${track}/_archive/${slug}/task.md` })
         if (linked !== expected) search?.noteChange(relPath(deskRoot, filePath))
@@ -1948,6 +1968,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     if (!commit) {
       if (delivered !== null) Object.assign(result, delivered)
+      if (replacedNextStep !== null) result.replaced_next_step = replacedNextStep
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))

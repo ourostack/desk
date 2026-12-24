@@ -794,3 +794,36 @@ test("task_archive compares against committed HEAD status so uncommitted working
   const legacyRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "legacy-done" }, schedulePush: () => {} })
   assert.equal(legacyRes.status, "archived")
 })
+
+test("finishing a card replaces a next step that waited on someone, and the answer hands the old one back", async () => {
+  const wait = "Waiting for Alex to accept or send back."
+  const card = (root, ...rest) => fs.readFile(path.join(root, "t", ...rest, "task.md"), "utf8")
+
+  // task_update moves it to done.
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "parked", title: "T", body: `Intro\n\n**Next step:** ${wait}` } })
+  const updated = await task_update({ deskRoot: root, input: { track: "t", slug: "parked", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.equal(updated.replaced_next_step, wait)
+  assert.match(await card(root, "parked"), /\*\*Next step:\*\* None\. This task is done and waits on nobody\./u)
+  assert.doesNotMatch(await card(root, "parked"), /Waiting for Alex/u)
+
+  // task_archive finishes it.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "straight", title: "T", body: `**Next step:** ${wait}` } })
+  const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "straight", evidence: DONE_EVIDENCE } })
+  assert.equal(archived.replaced_next_step, wait)
+  assert.match(await card(root, "_archive", "straight"), /\*\*Next step:\*\* None\. This task is done and waits on nobody\./u)
+
+  // A next step given in the same call stands, and a card without one gets none.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "given", title: "T", body: `**Next step:** ${wait}` } })
+  const given = await task_update({ deskRoot: root, input: { track: "t", slug: "given", next_step: "Nothing.", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.equal(given.replaced_next_step, undefined)
+  assert.match(await card(root, "given"), /\*\*Next step:\*\* Nothing\./u)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "bare", title: "T", body: "Intro" } })
+  await task_update({ deskRoot: root, input: { track: "t", slug: "bare", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.doesNotMatch(await card(root, "bare"), /Next step/u)
+
+  // A cancelled card keeps its own.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "dropped", title: "T", body: `**Next step:** ${wait}` } })
+  await task_archive({ deskRoot: root, input: { track: "t", slug: "dropped", outcome: "cancelled" } })
+  assert.match(await card(root, "_archive", "dropped"), /Waiting for Alex/u)
+})

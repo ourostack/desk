@@ -78,6 +78,18 @@ export function replaceNextStep(body, text) {
   return replaced ? out.join(eol) : appendParagraph(body, paragraph, eol)
 }
 
+/** What a finished card's next step says, so an old wait never outlives the work. */
+export const FINISHED_NEXT_STEP = "None. This task is done and waits on nobody."
+
+/**
+ * The body of a card that is finishing: a next step it still carries, such as a wait for someone's answer, gives way to
+ * `FINISHED_NEXT_STEP`. A card with no next step is returned as it was.
+ */
+export function finishNextStep(body) {
+  const { lines, fenced } = scan(body)
+  return lines.some((line, index) => !fenced[index] && line.startsWith(NEXT_STEP_MARKER)) ? replaceNextStep(body, FINISHED_NEXT_STEP) : body
+}
+
 /**
  * The body with `- <date>: <note>` added at the end of its `## Progress log` section (the first such heading outside
  * a fenced code block); the section is created at the end of the card when it is missing.
