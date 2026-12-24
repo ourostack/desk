@@ -1,0 +1,96 @@
+name: Brief evaluation comparison
+
+on:
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+    secrets:
+      BRIEF_EVAL_COPILOT_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline commit
+        required: true
+      candidate:
+        description: Candidate commit
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    name: ${{ matrix.arm }} brief evaluations
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [after]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install evaluation runtime
+        run: npm install --global @github/copilot@1.0.129
+      - name: Prepare source arm
+        env:
+          ARM: ${{ matrix.arm }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          cp evals/goal-first-briefs.json "$RUNNER_TEMP/goal-first-briefs.json"
+          if [ "$ARM" = before ]; then
+            git checkout --detach "$BASELINE"
+            cp "$RUNNER_TEMP/goal-first-briefs.json" evals/goal-first-briefs.json
+          fi
+          npm ci --prefix plugins/desk/mcp
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const cp = require("node:child_process");
+          for (const name of ["goal-first-briefs", "child-execution-contracts", "engineering-v2-kernel", "human-experience-defaults", "remote-resume"]) {
+            const file = `evals/${name}.json`;
+            const suite = JSON.parse(fs.readFileSync(file, "utf8"));
+            const output = cp.execFileSync("node", ["scripts/skill-evals.cjs", "fingerprint", file], {encoding: "utf8"});
+            suite.reviewedSourceFingerprint = JSON.parse(output).sourceFingerprint;
+            fs.writeFileSync(file, JSON.stringify(suite, null, 2) + "\n");
+          }
+          NODE
+      - name: Check source contracts
+        continue-on-error: true
+        run: node scripts/test-desk-contracts.cjs
+      - name: Run repository behavior evaluations
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.BRIEF_EVAL_COPILOT_TOKEN }}
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/brief-results"
+          failed=0
+          for suite in goal-first-briefs child-execution-contracts engineering-v2-kernel human-experience-defaults remote-resume; do
+            node scripts/skill-evals.cjs run "$suite" --subject-model claude-opus-5.6 --judge-model gpt-6.1-sol --suite-timeout-seconds 1200 --keep "$RUNNER_TEMP/brief-results/$suite" 2>&1 | tee "$RUNNER_TEMP/brief-results/$suite.log"
+            status=${PIPESTATUS[0]}
+            echo "$suite: exit $status" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$status" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
+      - name: Retain evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: brief-evals-${{ matrix.arm }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/brief-results
+            evals/receipts
+          retention-days: 7
