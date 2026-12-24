@@ -1,0 +1,1 @@
+[Schedule alerts](docs/schedules.md#when-the-session-is-archived-or-deleted) can now reach an owner on another Mac. Each alert has its own `occurrence` so Shepherd can recognize a retry and still deliver the waiting prompt to the successor.

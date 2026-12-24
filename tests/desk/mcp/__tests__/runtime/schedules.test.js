@@ -687,6 +687,34 @@ test("an archived session alerts the owner once, without spending the prompt, th
   assert.deepEqual((await poll(181)).wakes, [])
 })
 
+test("a remote owner can distinguish a retried alert from its prompt and other blocked runs", async () => {
+  const entry = { ...WATCHDOG, alertSession: "owner" }
+  const w = await world([entry, { ...entry, name: "other" }])
+  const poll = minute => w.poll(NOW + minute * MIN)
+  await poll(0)
+  const [prompt, other] = (await poll(60)).wakes
+  for (const wake of [prompt, other]) w.ack(wake.name, wake.id, NOW + 60 * MIN, `session ${SESSION} is archived`)
+  const [alert, sibling] = (await poll(61)).wakes
+  assert.equal(alert.session, entry.alertSession)
+  assert.match(alert.occurrence, /^[A-Za-z0-9._:-]{1,128}$/u)
+  assert.notEqual(alert.occurrence, prompt.occurrence)
+  assert.notEqual(alert.occurrence, sibling.occurrence)
+  assert.deepEqual((await poll(62)).wakes, [])
+  w.ack(entry.name, alert.id, NOW + 63 * MIN, "the app is closed")
+  const [retry] = (await poll(64)).wakes
+  assert.equal(retry.occurrence, alert.occurrence)
+  w.ack(entry.name, retry.id, NOW + 64 * MIN)
+  assert.deepEqual((await poll(65)).wakes, [])
+
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...entry, session: "successor" }] }))
+  const [waiting] = (await poll(66)).wakes
+  assert.equal(waiting.occurrence, prompt.occurrence)
+  w.ack(entry.name, waiting.id, NOW + 66 * MIN)
+  const [next] = (await poll(126)).wakes
+  w.ack(entry.name, next.id, NOW + 126 * MIN, "session successor is archived")
+  assert.notEqual((await poll(127)).wakes[0].occurrence, alert.occurrence)
+})
+
 test("only the send outcome, not a title or fallback description, makes an alert's delivery uncertain", async () => {
   const w = await world([{ ...WATCHDOG, alertSession: "22222222" }])
   await w.poll(NOW)
@@ -729,6 +757,7 @@ test("a refused alert waits for a replacement owner and never uses a runner's un
   writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "new-owner" }] }))
   const [retry] = (await w.poll(due + 3 * MIN)).wakes
   assert.equal(retry.session, "new-owner")
+  assert.equal(retry.occurrence, alert.occurrence)
   assert.equal(w.ack("watchdog", alert.id, due + 3 * MIN).changed, false)
   assert.equal(w.ack("watchdog", retry.id, due + 3 * MIN).changed, true)
 })
@@ -755,6 +784,7 @@ test("without a distinct keeper, saved refusals wait for an explicitly designate
     writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "operator" }] }))
     const [alert] = (await w.poll(NOW + 120 * MIN)).wakes
     assert.equal(alert.session, "operator")
+    assert.match(alert.occurrence, /^[A-Za-z0-9._:-]{1,128}$/u)
     assert.equal(alert.role, undefined)
     assert.notEqual(alert.id, prompt.id)
     writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session: "live", when: gateOf(1) }] }))
