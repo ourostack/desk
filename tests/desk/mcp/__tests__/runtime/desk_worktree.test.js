@@ -20,6 +20,7 @@ import { removeTree } from "../_remove_tree.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { withWorktreePublication } from "../../../../../plugins/desk/mcp/src/runtime/worktree-publication.js"
 import { recordedPublication } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { assertRoute } from "../tools/_route_around.js"
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
 const KILLED_RECOVERY = fileURLToPath(new URL("./_killed_recovery.mjs", import.meta.url))
@@ -678,19 +679,174 @@ for (const after of [false, true]) test(`a racing card edit ${after ? "after" : 
   assert.equal(fired, true)
   assert.equal(provider.pushes.length, 0)
   assert.match(readFileSync(file, "utf8"), /Another edit/u)
-  assert.equal(after ? answer.status : answer.code, after ? "commit_unknown" : "desk_worktree_blocked")
+  assert.equal(after ? answer.status : answer.code, after ? "commit_failed" : "desk_worktree_blocked")
+})
+
+const finish = { ...task, status: "done", evidence: { kind: "ci_run", ref: "https://ci.example.invalid/runs/42" }, log: "Finished once." }
+
+function advanceDuringWrite({ options, provider, origin }, file) {
+  const reviewer = join(options.homeDir, "reviewer")
+  git(options.homeDir, "clone", "-q", origin, reviewer)
+  git(reviewer, "config", "user.name", "Reviewer")
+  git(reviewer, "config", "user.email", "reviewer@example.test")
+  writeFileSync(join(reviewer, file), "parallel edit\n")
+  git(reviewer, "add", file)
+  git(reviewer, "commit", "-qm", "Parallel change")
+  const recheck = provider.remoteChecks + 2
+  provider.onCheck = pass => {
+    if (pass !== recheck) return
+    git(reviewer, "push", "-q", "origin", "main")
+    provider.main = git(reviewer, "rev-parse", "HEAD")
+  }
+  return reviewer
+}
+
+function noDelivery(result) {
+  for (const key of ["signoff", "signoff_packet", "signoff_note", "delivery_check", "archive_due", "archive_next_action", "desk_pr", "desk_pushed"])
+    assert.equal(result[key], undefined, key)
+}
+
+async function runRoute(argv, env, code, expected) {
+  let output = ""
+  const stream = { write: text => { output += text } }
+  assert.equal(await runSyncPushCli({ argv: argv.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail }), code, output)
+  assert.match(output, expected)
+}
+
+test("task_update publishes the original card and log when only unrelated files advance on main", async t => {
+  const f = fixture(t)
+  const { provider, options, lane, origin, base } = f
+  advanceDuringWrite(f, "other/work")
+  let saved
+  provider.onPush = head => { saved = recordedPublication({ root: lane, env: options.env, head }) }
+  const result = await wireUpdate(options, lane, finish)
+  assert.equal(result.status, "updated", JSON.stringify(result))
+  const head = git(origin, "rev-parse", branch)
+  assert.equal(result.desk_pr.head, head)
+  assert.equal(git(origin, "rev-parse", `${head}^`), base)
+  assert.equal(saved.head, head)
+  assert.equal(saved.baseHead, base)
+  assert.deepEqual(provider.pushes, [`${head}:refs/heads/${branch}`])
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.match(git(origin, "show", `${branch}:${card}`), /status: done/u)
+  assert.match(git(origin, "show", `main:${card}`), /status: processing/u)
+  assert.equal(git(origin, "show", "main:other/work"), "parallel edit")
+  assert.equal(git(origin, "show", `${branch}:track/existing/log.md`).split("Finished once.").length, 2)
+  assert.equal(readSyncStatus({ root: lane, env: options.env }).worktree_pr.head, head)
+})
+
+test("a conflicting main keeps the exact staged commit and refuses to publish it over the other writer", async t => {
+  const f = fixture(t)
+  const { provider, options, lane, origin, call, base } = f
+  advanceDuringWrite(f, card)
+  const result = await call("task_update", finish)
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  noDelivery(result)
+  assert.match(result.next, /not published.*do not repeat/iu)
+  const route = result.commit.route_around
+  assertRoute(route)
+  assert.equal(route.not_published, true)
+  assert.equal(git(lane, "diff", "--cached", route.publication), "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  const commands = route.steps.map(step => step.argv)
+  assert.ok(commands.some(args => args.includes("ls-remote") && args.includes(`refs/heads/${branch}`)))
+  assert.ok(commands.some(args => args.includes("list") && args.includes("--state") && args.includes("all") && args.includes(branch)))
+  assert.ok(commands.some(args => args.includes("fetch") && args.includes("refs/heads/main")))
+  assert.ok(commands.some(args => args.includes("diff") && args.includes("FETCH_HEAD") && args.includes(route.publication)))
+  await runRoute(commands.find(args => args.includes("--publish-saved")), options.env, 1, /main.*changed|changed.*main/iu)
+  assert.equal(git(origin, "show", `main:${card}`), "parallel edit")
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("an unrelated advance preserves the existing PR and holds a changed content policy", async t => {
+  const f = fixture(t)
+  const { call, provider, origin, lane } = f
+  const first = await call("task_update", { ...task, note: "First" })
+  const reviewer = advanceDuringWrite(f, "other/work")
+  const second = await call("task_update", { ...task, log: "Second" })
+  assert.equal(second.desk_pr?.url, first.desk_pr.url, JSON.stringify(second))
+  assert.equal(git(lane, "rev-parse", "HEAD^"), first.desk_pr.head)
+  assert.equal(provider.creates, 1)
+  git(lane, "fetch", "-q", "origin")
+  git(lane, "switch", "-qc", "after-review", "origin/main")
+  mkdirSync(join(reviewer, ".desk"))
+  writeFileSync(join(reviewer, ".desk/content-home.json"), "{}")
+  git(reviewer, "add", ".desk/content-home.json")
+  git(reviewer, "commit", "-qm", "New purpose policy")
+  const recheck = provider.remoteChecks + 2
+  provider.onCheck = pass => {
+    if (pass !== recheck) return
+    git(reviewer, "push", "-q", "origin", "main")
+    provider.main = git(origin, "rev-parse", "main")
+  }
+  const held = await call("task_update", { ...task, note: "Not admitted under new policy" })
+  assert.equal(held.status, "commit_failed", JSON.stringify(held))
+  assert.match(held.commit.reason, /policy/iu)
+  assert.equal(provider.pushes.length, 2)
 })
 
 test("a remote advance during the write holds the card without pushing or adopting the newer change", async t => {
-  const { provider, call, origin, lane, base } = fixture(t)
+  const { provider, call, origin, lane, base, options: { env } } = fixture(t)
   provider.onCheck = pass => {
     if (pass === 2) git(origin, "update-ref", `refs/heads/${branch}`, `${base}^`)
   }
   const result = await call("task_update", { ...task, note: "racing" })
-  assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
   assert.equal(git(origin, "rev-parse", branch), git(origin, "rev-parse", `${base}^`))
   assert.equal(provider.pushes.length, 0)
+  const route = result.commit.route_around
+  const resume = route.steps.find(step => step.argv.includes("--publish-saved")).argv
+  await runRoute(resume, env, 1, /remote/iu)
+  git(origin, "update-ref", "-d", `refs/heads/${branch}`)
+  provider.history = true
+  await runRoute(resume, env, 1, /pull request/iu)
+  delete provider.history
+  await runRoute([...resume, "--recover-publication", route.publication], env, 1, /choose either/iu)
+  await runRoute([...resume, "--recover-crew", `${base}:${base}`], env, 1, /only one/iu)
+  await runRoute(resume, { ...env, DESK_PUBLICATION: "deferred" }, 1, /checkout/iu)
+  const staged = git(lane, "ls-files", "--stage")
+  const draft = join(lane, "track/existing/draft")
+  writeFileSync(draft, "another writer")
+  await runRoute(resume, env, 1, /index or files/iu)
+  assert.equal(readFileSync(draft, "utf8"), "another writer")
+  assert.equal(git(lane, "ls-files", "--stage"), staged)
+  await fs.unlink(draft)
+  await runRoute(resume, env, 0, /pull request.*17/iu)
+  assert.deepEqual(provider.pushes, [`${route.publication}:refs/heads/${branch}`])
+  assert.equal(git(lane, "rev-parse", "HEAD"), route.publication)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(readSyncStatus({ root: lane, env }).worktree_pr.head, route.publication)
+  assert.equal(recordedPublication({ root: lane, env, head: route.publication }), null)
+})
+
+test("a second advance holds the commit; a lost saved push cannot be dispatched twice", async t => {
+  const f = fixture(t)
+  const { options: { env }, call, provider, origin, lane, base } = f
+  const reviewer = advanceDuringWrite(f, "other/work")
+  provider.onRead = () => {
+    git(reviewer, "commit", "--allow-empty", "-qm", "Moved again")
+    git(reviewer, "push", "-q", "origin", "main")
+    provider.main = git(origin, "rev-parse", "main")
+  }
+  const result = await call("task_update", finish)
+  delete provider.onRead
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  const { publication, steps } = result.commit.route_around
+  const resume = steps.find(step => step.argv.includes("--publish-saved")).argv
+  const recover = steps.find(step => step.argv.includes("--recover-publication")).argv
+  assert.equal(provider.pushes.length, 0)
+  await runRoute(recover, env, 1, /no matching/iu)
+  provider.lost = true
+  await runRoute(resume, env, 1, /failed/iu)
+  assert.equal(git(origin, "rev-parse", branch), publication)
+  assert.equal(git(lane, "rev-parse", "HEAD"), base)
+  await runRoute(resume, env, 1, /no matching/iu)
+  await runRoute(recover, env, 0, /nothing was pushed/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), publication)
+  assert.equal(provider.pushes.length, 1)
+  assert.equal(provider.creates, 1)
 })
 
 test("files staged while Desk checks the PR cannot enter the card capture", async t => {
@@ -716,6 +872,9 @@ test("a linked write stops before push if Desk cannot persist the checkout recor
   })
   syncBuiltinESMExports()
   const result = await call("task_update", { ...task, note: "preserve this" })
+  assert.equal(result.status, "commit_failed")
+  assert.equal(result.commit.route_around.not_published, true)
+  assert.doesNotMatch(JSON.stringify(result), /--publish-saved|may have merged/u)
   assert.match(result.commit?.reason ?? "", /could not save the checkout record/iu, JSON.stringify(result))
   assert.equal(git(lane, "diff", "--cached", "--name-only"), card)
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
@@ -725,12 +884,14 @@ test("a linked write stops before push if Desk cannot persist the checkout recor
 test("a lost provider response leaves the staged write for inspection and cannot replay it", async t => {
   const { provider, call, lane, origin, base, options: { env } } = fixture(t)
   provider.lost = true
-  const input = { ...task, note: "once only" }
+  const input = { ...finish, note: "once only" }
   const result = await call("task_update", input)
   assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  noDelivery(result)
+  assert.doesNotMatch(JSON.stringify(result.commit), /--publish-saved|not_published/u)
   assert.match(result.commit.reason, /do not repeat/iu)
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
-  assert.equal(git(lane, "diff", "--cached", "--name-only"), card)
+  assert.equal(git(lane, "diff", "--cached", result.commit.route_around.publication), "")
   assert.equal((await call("task_update", input)).code, "desk_worktree_blocked")
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)

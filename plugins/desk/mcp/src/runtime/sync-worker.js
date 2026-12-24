@@ -1162,7 +1162,7 @@ function recoverCrew({ root, env, spawnGit, input }) {
     keepWorking: backup ? `the old tip is saved at ${backup}; preserve any drafts` : "keep the local commits and drafts",
     fix: fix ?? "resolve the cause and run session-sync.js on this Crew to check the latest tips before retrying",
   }))
-  if (input["recover-publication"] !== undefined) throw held("Choose only one checkout to recover")
+  if (input["recover-publication"] !== undefined || input["publish-saved"] !== undefined) throw held("Choose only one checkout to recover")
   assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
   const before = readSyncStatus({ root, env })
   const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
@@ -1198,21 +1198,23 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
     about: ["The detached push worker: pushes the desk's unpushed commits once the debounce has passed and prints what it did (delivered, up to date, behind, skipped, handed off, or blocked)."],
     command: defineCommand({
       name: "sync-push.js",
-      summary: "Push waiting commits, or recover a checkout without pushing.",
+      summary: "Push waiting commits, publish a saved card change or recover a checkout without pushing.",
       effect: "private",
       output: "the sync result; Crew recovery includes the backup ref, unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
         "recover-crew": { type: "string", description: "Use the local:fetched commit pair from sync. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unverified commits and files." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
+        "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },
       },
       text: (result) => result.text,
       run: async (input) => {
         const root = input.root
         if (input["recover-crew"] !== undefined) return recoverCrew({ root, env, spawnGit, input })
-        if (input["recover-publication"] !== undefined) {
-          const save = recordedPublication({ root, env, head: input["recover-publication"] })
+        const publishSaved = input["publish-saved"] !== undefined
+        if (publishSaved || input["recover-publication"] !== undefined) {
+          const save = recordedPublication({ root, env, head: input["publish-saved"] ?? input["recover-publication"], pending: publishSaved })
           const top = run(spawnGit, root, ["rev-parse", "--show-toplevel"])
           const held = (fix) => new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_recovery_held", thing: "sync-push.js: feature checkout recovery stopped",
@@ -1220,11 +1222,12 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             keepWorking: "preserve the staged files and do not repeat the write",
             fix,
           })))
+          if (publishSaved && input["recover-publication"] !== undefined) throw held("Choose either --publish-saved or --recover-publication.")
           if (top.status !== 0 || save?.checkout?.top !== top.stdout.trim())
             throw held("Check the original checkout and publication ID: Desk has no matching pending publication here.")
           if (save.kind === "linked") {
             let text
-            try { text = recoverWorktreePublication({ root, env, save, spawnGit }) } catch (error) { throw held(error.message) }
+            try { text = recoverWorktreePublication({ root, env, save, spawnGit, publishSaved }) } catch (error) { throw held(error.message) }
             return { result: "reconciled", text }
           }
           const reason = recoverCardPublication({ save, spawnGit })

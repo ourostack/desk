@@ -188,8 +188,34 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   }
 }
 
+function unpublishedRoute({ root, paths, committed }) {
+  const { head, branch, base, repo } = committed.notPublished
+  const git = ["git", "-C", committed.linkedRoot]
+  const sync = [process.execPath, SYNC_PUSH_SCRIPT, "--root", committed.linkedRoot]
+  const fetch = [...git, "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", `refs/heads/${base}`]
+  const compare = ["git", "-C", root, "diff", "--exit-code", "--no-ext-diff", head, "FETCH_HEAD", "--", ...paths.map(file => `:(literal)${file}`)]
+  return {
+    publication: head, not_published: true,
+    summary: `Desk saved ${head} locally but stopped before pushing ${branch}. Keep the staged files and do not repeat the write.`,
+    steps: [
+      { step: "Compare the staged files with the saved commit. If they differ or a check fails, preserve the files and stop.", argv: [...git, "diff", "--cached", "--exit-code", head] },
+      { step: `Check the remote default and ${branch}. Stop if the default is not ${base} or another writer changed the branch.`, argv: [...git, "ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`] },
+      { step: "Check open, closed and merged pull requests. If one already contains this commit, inspect it instead of pushing again.", argv: ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url,state,headRefOid,baseRefName,isCrossRepository"] },
+      { step: `Fetch the current ${base} for comparison.`, argv: fetch },
+      { step: `Exit 0: ${base} already matches the saved files. Do not push. Exit 1: inspect the differences. Preserve conflicting edits.`, argv: compare },
+      ...(committed.recoverable ? [
+        { step: `Only if the change is missing and the checks agree: publish this exact commit through a pull request to ${base}. Desk rechecks the files and branch before pushing.`, argv: [...sync, "--publish-saved", head] },
+        { step: "If confirmation was lost, check the branch and pull request again. Verify the exact open or merged pull request without pushing.", argv: [...sync, "--recover-publication", head] },
+      ] : [{ step: "Keep the saved commit and staged files. Desk could not record a safe checkout for publication. Resolve the reported checkout or storage problem before proceeding." }]),
+    ],
+    committed_locally_when: { argv: [...git, "merge-base", "--is-ancestor", head, "HEAD"], expect: "exits 0 when the checkout includes the saved commit" },
+    published_when: { argv: [fetch, compare], expect: `After the pull request merges, both commands exit 0 and ${base} matches the saved files.` },
+  }
+}
+
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
+  if (committed.notPublished) return { status: "failed", reason: committed.stderr, route_around: unpublishedRoute({ root, paths, committed }) }
   if (committed.publication) {
     const head = committed.publication
     const check = ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths]
@@ -232,6 +258,7 @@ export const UNFINISHED = Object.freeze({ COMMIT: "commit", PULL_REQUEST: "pull_
 
 // `where` names the route's field in the result, so the sentence points at it.
 export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
+  if (route.not_published) return `Saved locally, not published. Do not repeat the write. Follow ${where}.steps to check the remote and use the saved commit.`
   if (route.publication) return `The publication may have merged. Do not repeat the write. Follow ${where}.steps to check this checkout.`
   if (kind === UNFINISHED.PULL_REQUEST) return `The change is on a pull request that has not merged: run ${where}.steps now, in order, then read back that it merged.`
   if (kind === UNFINISHED.UNOPENED_CARD) return `The lesson is recorded but its improvement card isn't written yet: run ${where}.steps now, in order, then read back that the card is open.`

@@ -246,14 +246,16 @@ export function savesFor({ root, env, now }) {
 
 // A sync status writer can replace its entire snapshot. Keep mandatory
 // pre-push evidence in an exclusive per-head file that those writers never replace.
-const linkedRecord = (root, env, head) => `${syncStatusPath({ root, env })}.${head}.checkout`
+// Only a stopped preflight writes a .ready record. Resuming must create the exclusive .checkout
+// record and consume .ready before sending anything, so a timeout can never authorize a second push.
+const linkedRecord = (root, env, head, pending) => `${syncStatusPath({ root, env })}.${head}.${pending ? "ready" : "checkout"}`
 
 // Settling a PR can remove it from unmerged_saves before its checkout has caught up.
-export function rememberCheckout({ root, env, publication, checkout }) {
+export function rememberCheckout({ root, env, publication, checkout, pending }) {
   if (!publication || !checkout.branch) return false
   try {
     if (publication.kind === "linked") {
-      const file = linkedRecord(root, env, publication.head)
+      const file = linkedRecord(root, env, publication.head, pending)
       assertNotRealStateUnderTest(path.dirname(file), { env })
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
       writeFileSync(file, JSON.stringify({ ...publication, checkout }), { flag: "wx", mode: 0o600, flush: true })
@@ -265,10 +267,10 @@ export function rememberCheckout({ root, env, publication, checkout }) {
   } catch { return false }
 }
 
-export function recordedPublication({ root, env, head }) {
+export function recordedPublication({ root, env, head, pending }) {
   if (!OBJECT_ID.test(head)) return null
-  const linked = readCheckedObject(linkedRecord(root, env, head))
-  if (linked.state !== "none") {
+  const linked = readCheckedObject(linkedRecord(root, env, head, pending))
+  if (pending || linked.state !== "none") {
     const save = linked.value
     return save?.kind === "linked" && save.head === head && save.branch === save.checkout?.branch &&
       OBJECT_ID.test(save.parent) && OBJECT_ID.test(save.baseHead) ? save : null
@@ -277,8 +279,8 @@ export function recordedPublication({ root, env, head }) {
   return save?.head === head && save.branch === `desk/publish/${head}` ? save : null
 }
 
-export function clearCheckout({ root, env, save }) {
-  if (save.kind === "linked") return unlinkSync(linkedRecord(root, env, save.head))
+export function clearCheckout({ root, env, save, pending }) {
+  if (save.kind === "linked") return unlinkSync(linkedRecord(root, env, save.head, pending))
   updateSyncStatus(root, env, (current) => {
     const { [save.head]: removed, ...remaining } = current.checkout_recoveries
     return { checkout_recoveries: remaining, [KEY]: entries(current).filter((item) => item.url !== save.url) }

@@ -1,0 +1,1 @@
+If another change reaches `main` while `task_update` is saving a card in a linked worktree, Desk can send the same commit for review when the changes are unrelated. If Desk stops before pushing, the reply says “not published” and shows how to check `main` and publish the saved commit without repeating the update. An unconfirmed write no longer prompts for signoff or archiving.
