@@ -6,10 +6,15 @@ import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
 import { memberAt, settingsFor } from "./crews.js";
 import { answerPerson, createGateway, isPerson, notReady, signInFirst } from "./gateway.js";
 
+// The desks only Hosted Desk's own check uses (infra/save-check.mjs): its own, and the Crew called "check" in CREWS.
+const MADE_UP = ["check", "crew:check"];
+
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    const room = ctx.id.name === "check" ? { givesWay: true } : { makeRoom: () => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName("check")).giveWay() };
+    const room = MADE_UP.includes(ctx.id.name)
+      ? { givesWay: true }
+      : { makeRoom: () => Promise.all(MADE_UP.map((name) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).giveWay())) };
     this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env), ...room });
     if (ctx.container.running) this.gateway.keep();
   }
