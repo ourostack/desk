@@ -44,16 +44,14 @@ async function watch(env, { all }, now) {
   // Someone let straight in to an app, with nothing to type, can be on the second list alone, which Microsoft has only in beta. A sign-in to Desk is on both.
   const lists = await Promise.all([all(from), all(`${MICROSOFT}/beta${from} and signInEventTypes/any(t: t eq 'nonInteractiveUser')`)]);
   const times = (list) => list.map(({ createdDateTime }) => Date.parse(createdDateTime));
+  const people = new Map();
+  for (const { userId, appId } of lists.flat()) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
+  await env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))).run();
   // An empty list may be one that has stopped working, so it doesn't count as having looked.
   if (lists.some((list) => !list.length)) return { since: now, visits: [] };
   // A new record starts with the oldest sign-in on both lists: nothing shows that Microsoft was keeping one before that.
   const since = last && now - last.until < LOOK_BACK - LATE ? last.since : Math.max(now - LOOK_BACK, ...lists.map((list) => times(list).reduce((a, b) => Math.min(a, b))));
-  const people = new Map();
-  for (const { userId, appId } of lists.flat()) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))),
-    env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now),
-  ]);
+  await env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now).run();
   return { since, visits: lists.map((list) => times(list.filter(({ appId }) => appId === env.ENTRA_CLIENT))) };
 }
 

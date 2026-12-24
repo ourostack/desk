@@ -34,7 +34,7 @@ function world() {
       const [, since, silent] = /^createdDateTime ge (\S+)( and signInEventTypes.any.t: t eq 'nonInteractiveUser'.)?$/.exec(url.searchParams.get("$filter"));
       if (Boolean(silent) !== url.pathname.startsWith("/beta/")) return json({}, 400);
       const from = Date.parse(since);
-      const found = [state.before, ...signIns].filter(({ app, at, listed = 0, on = app === "desk" ? "both" : "typed" }) => (on === "both" || on === (silent ? "silent" : "typed")) && listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
+      const found = (silent && state.silence ? [] : [state.before, ...signIns]).filter(({ app, at, listed = 0, on = app === "desk" ? "both" : "typed" }) => (on === "both" || on === (silent ? "silent" : "typed")) && listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
       // One a page, so that a job reading only the first page fails here.
       const at = Number(url.searchParams.get("page") ?? 0);
       url.searchParams.set("page", at + 1);
@@ -258,4 +258,13 @@ test("Either of Microsoft's lists missing around the time they left deletes nobo
     assert.equal(w.deleted.size, 0);
     assert.equal(w.rows("SELECT * FROM kept").length, 1);
   }
+});
+
+test("What one list shows is remembered while the other is empty", async () => {
+  const w = world();
+  w.signIns.push({ person: "someone", app: "another Ouro app", at: w.now - DAY });
+  w.state.silence = true;
+  await w.run();
+  assert.deepEqual(w.rows("SELECT person FROM seen WHERE elsewhere = 1"), [{ person: "someone" }]);
+  assert.deepEqual(w.rows("SELECT * FROM watched"), []);
 });
