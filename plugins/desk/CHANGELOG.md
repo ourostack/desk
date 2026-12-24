@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1500 — 2026-12-24
+
+On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
+
+Opening a task with `task_focus` or `desk_context` now says which pull requests and issues the card names have merged or closed on GitHub, and when. A card that still says "waiting for the merge" no longer misleads the next agent. Desk changes nothing on the card.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1499 — 2026-12-24
 
 A save on a desk with tens of thousands of files is faster: its commit reads and writes only the folders it changes.

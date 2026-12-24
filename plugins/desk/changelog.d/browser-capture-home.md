@@ -1,1 +1,0 @@
-On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
