@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { startService } from "./service.js";
+
+// One made-up household: a repository with a folder for each person and one they share, and a private link for each.
+const FILES = {
+  "AGENTS.md": "# Rules\n\nrootmarker: only the owner changes this.\n",
+  "_meta/desks.md": "# Members\n\nmetamarker\n",
+  "_shared/trips/README.md": "# Trips\n\nThe ferry is booked. See [packing](packing.md).\n",
+  "_shared/trips/packing.md": "# Packing\n\nSocks.\n",
+  "desks/sam/plans.md": "# Sam's plans\n\nPaint the shed.\n",
+  "desks/jo/jomarker-gift.md": "# Jomarker gift\n\nA kayak for Sam. 皮划艇的礼物\n",
+  "desks/jo/notes/2026-12/passport.md": "# Passport\n\nJo's is in the jomarker drawer.\n",
+  "desks/sam-old/left.md": "# Left\n\nsamoldmarker\n",
+};
+const keys = Object.fromEntries(["sam", "jo", "gone"].map((name) => [name, randomBytes(24).toString("base64url")]));
+let service, repository;
+const git = (at, ...command) => execFileSync("git", ["-C", at, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", ...command], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+
+before(async () => {
+  service = await startService();
+  repository = service.github.make("ours/home");
+  const copy = mkdtempSync(join(tmpdir(), "desk-home-"));
+  execFileSync("git", ["init", "-q", "-b", "main", copy]);
+  for (const [path, text] of Object.entries(FILES)) {
+    mkdirSync(dirname(join(copy, path)), { recursive: true });
+    writeFileSync(join(copy, path), text);
+  }
+  git(copy, "add", ".");
+  git(copy, "commit", "-qm", "Home");
+  git(copy, "push", "-q", repository.at, "main");
+  rmSync(copy, { recursive: true });
+  const hash = (key) => createHash("sha256").update(key).digest("hex");
+  await service.rows(`INSERT INTO accounts (id, ours, created, last, name, github) VALUES ('home', 1, '2026-12-24', '2026-12-24', 'Home', '${JSON.stringify({ installation: repository.installation, id: repository.id, name: "ours/home" })}'); INSERT INTO links VALUES ('${hash(keys.sam)}', 'home', 'sam'), ('${hash(keys.jo)}', 'home', 'jo')`);
+});
+after(() => service?.close());
+
+const ask = (key, method, params, init = {}) => fetch(`${service.url}/mcp/${key}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), ...init });
+async function call(key, name, args = {}) {
+  const { result } = await (await ask(key, "tools/call", { name, arguments: args })).json();
+  const { text } = result.content[0];
+  return { text, isError: result.isError ?? false, note: /^note: (.+)$/m.exec(text)?.[1], version: /^version: (.+)$/m.exec(text)?.[1] };
+}
+const search = (key, args) => call(key, "desk_search", args);
+const save = (key, args) => call(key, "desk_save", args);
+const inMain = (path) => git(repository.at, "show", `main:${path}`);
+
+test("a link opens its person's own notes and the shared ones, with no sign-in, from any web page", async () => {
+  assert.match((await search(keys.sam, { words: "shed" })).text, /^note: plans\.md$/m);
+  assert.match((await search(keys.sam, { words: "ferry" })).text, /^note: _shared\/trips\/README\.md$/m);
+  assert.match((await search(keys.sam, { note: "_shared/trips/packing.md" })).text, /Socks/);
+  assert.match((await search(keys.sam, { space: "Home" })).text, /In it: jo, them/);
+  const { result } = await (await ask(keys.sam, "tools/list")).json();
+  assert.deepEqual(result.tools.map(({ name }) => name).sort(), ["desk_save", "desk_search"]);
+  const page = await ask(keys.sam, "tools/list", undefined, { method: "OPTIONS", body: undefined });
+  assert.deepEqual([page.status, page.headers.get("access-control-allow-origin")], [204, "*"]);
+});
+
+test("a key that is nobody's opens nothing", async () => {
+  assert.equal((await ask(keys.gone, "tools/list")).status, 404);
+  assert.equal((await ask(`${keys.sam}x`, "tools/list")).status, 404);
+});
+
+test("a new note is private unless it is for everyone, and each lands in its own folder", async () => {
+  const mine = await save(keys.sam, { title: "Locker", text: "Code 4417." });
+  const ours = await save(keys.sam, { title: "Groceries", text: "- milk", space: "Home" });
+  assert.match(ours.text, /Everyone in Home can see it/);
+  const month = new Date().toISOString().slice(0, 7);
+  assert.equal(inMain(`desks/sam/notes/${month}/locker.md`), "# Locker\n\nCode 4417.");
+  assert.equal(inMain(`_shared/notes/${month}/groceries.md`), "# Groceries\n\n- milk");
+  assert.match((await search(keys.jo, { words: "milk" })).text, /Groceries/);
+  assert.doesNotMatch((await search(keys.jo, { words: "locker 4417" })).text, /locker|4417/i);
+  const changed = await save(keys.jo, { note: ours.note, version: ours.version, text: "# Groceries\n\n- milk\n- eggs" });
+  assert.ok(!changed.isError, changed.text);
+  assert.match((await search(keys.sam, { note: mine.note })).text, /4417/);
+});
+
+test("nobody finds, counts, names, reads, changes or is told of what is in another person's folder", async () => {
+  const before = git(repository.at, "ls-tree", "-r", "main", "desks/jo", "desks/sam-old", "AGENTS.md", "_meta");
+  const names = ["jomarker-gift.md", "../jo/jomarker-gift.md", "desks/jo/jomarker-gift.md", "_shared/../desks/jo/jomarker-gift.md", "_shared/desks/jo/jomarker-gift.md", "2026-12/passport", "/desks/jo/jomarker-gift.md", "../../AGENTS.md", "AGENTS.md", "_shared/../AGENTS.md", "../sam-old/left.md", "-old/left.md"];
+  const replies = [
+    await search(keys.sam),
+    await search(keys.sam, { space: "Home" }),
+    await search(keys.sam, { words: "kayak jomarker passport drawer gift samoldmarker rootmarker metamarker" }),
+    await search(keys.sam, { words: "皮划艇的礼物" }),
+    ...(await Promise.all(names.map((note) => search(keys.sam, { note })))),
+    ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", text: "Taken." })))),
+    ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", forget: true })))),
+    await call(keys.sam, "space_share", { title: "Mine", notes: ["desks/jo/jomarker-gift.md"] }),
+  ];
+  for (const { text } of replies) assert.doesNotMatch(text, /went wrong/);
+  assert.match(replies[1].text, /packing/, "there was something to find");
+  // What they typed themselves can be said back to them.
+  for (const { text } of replies) assert.doesNotMatch(names.reduce((left, one) => left.replaceAll(one, ""), text), /jomarker|kayak|皮划艇|passport|samoldmarker|rootmarker|metamarker/i);
+  assert.equal(git(repository.at, "ls-tree", "-r", "main", "desks/jo", "desks/sam-old", "AGENTS.md", "_meta"), before);
+});
+
+test("saving the very text someone else has privately saves it, and says nothing of theirs", async () => {
+  const copy = await save(keys.sam, { title: "Jomarker gift", text: "A kayak for Sam. 皮划艇的礼物" });
+  assert.match(copy.text, /^Saved\./);
+  assert.match(copy.note, /^\d{4}-\d\d\/jomarker-gift$/);
+  const shared = await save(keys.sam, { title: "Jomarker gift", text: "A kayak for Sam. 皮划艇的礼物", space: "Home" });
+  assert.match(shared.text, /^Saved\./, "sharing a private note copies it");
+  assert.match(shared.note, /^_shared\//);
+});
+
+test("a change whose answer was lost isn't refused when it is sent again", async () => {
+  const first = await save(keys.sam, { title: "Bins", text: "Tuesday." });
+  const change = { note: first.note, version: first.version, text: "# Bins\n\nWednesday." };
+  assert.match((await save(keys.sam, change)).text, /^Saved\./);
+  assert.match((await save(keys.sam, change)).text, /^Already saved/);
+});
+
+test("a link that is taken away stops at once", async () => {
+  await service.rows("DELETE FROM links WHERE name = 'jo'");
+  assert.equal((await ask(keys.jo, "tools/list")).status, 404);
+  assert.equal((await ask(keys.sam, "tools/list")).status, 200);
+});
