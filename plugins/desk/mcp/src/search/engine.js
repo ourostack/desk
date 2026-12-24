@@ -287,12 +287,14 @@ export function createSearchEngine(options) {
     }
   }
   // `changed` is a desk-relative path with either separator. A change that cannot be placed (null, or a path that leaves the desk) reads the whole desk again.
-  function noteChange(changed) {
+  function noteChange(changed, { folder = false } = {}) {
     const rel = typeof changed === "string" && !path.win32.isAbsolute(changed) && !path.posix.isAbsolute(changed) ? changed.replaceAll("\\", "/") : null
     if (rel === null || rel.split("/").includes("..")) {
       fullScan = true
     } else if (IGNORED.has(rel.split("/")[0])) {
       return
+    } else if (folder) {
+      fullScan = true
     } else if (rel.endsWith(".md")) {
       changedFiles.add(rel)
     } else {
@@ -303,25 +305,36 @@ export function createSearchEngine(options) {
   }
 
   // A vanished folder can look like a file, even one ending in .md. Check the first indexed path at or after its prefix.
-  async function movesFiles(paths, files) {
+  async function movesFiles(paths, files, activeOnly = false) {
     let next
     const hadChildren = (rel) => {
       next ??= db.prepare("SELECT path FROM docs WHERE path >= ? ORDER BY path LIMIT 1").pluck()
       return next.get(`${rel}/`)?.startsWith(`${rel}/`)
     }
-    for (const rel of files) if (hadChildren(rel)) return true
-    for (const rel of paths) {
+    let newCard
+    for (const rel of files) {
+      if (activeOnly && isArchived(rel)) continue
+      if (hadChildren(rel)) return true
+      if (files.size + paths.size > 1 && rel.endsWith("/task.md") && !hadChildren(path.posix.dirname(rel))) newCard = rel
+    }
+    // Before the first index write a watcher can name just a vanished folder and the new card. A second
+    // named file that still exists is an ordinary save. Leave archived paths for the full refresh to inspect.
+    const candidates = newCard ? [...paths, ...files] : paths
+    for (const rel of candidates) {
+      if (rel === newCard) continue
+      if (activeOnly && isArchived(rel)) return true
       if (rel.split("/").at(-1) === ".gitignore") return true
       const found = await stat(path.join(deskRoot, rel)).catch(() => null)
-      if (found === null ? !rel.split("/").at(-1).includes(".") || hadChildren(rel) : found.isDirectory()) return true
+      if (found === null) {
+        if (newCard || !rel.split("/").at(-1).includes(".") || hadChildren(rel)) return true
+      } else if (found.isDirectory()) return true
     }
     return false
   }
 
   function refresh() {
-    refreshing ??= (async () => {
-      activeRefresh?.controller.abort()
-      activeRefresh = null
+    if (refreshing !== null) return refreshing
+    refreshing = (async () => {
       ++recoveryGeneration
       directFiles = false
       dirty = false
@@ -370,6 +383,8 @@ export function createSearchEngine(options) {
       if (dirty && indexFailure !== null) return refresh()
       embedInBackground()
     })()
+    activeRefresh?.controller.abort({ replacement: refreshing })
+    activeRefresh = null
     return refreshing
   }
 
@@ -389,23 +404,24 @@ export function createSearchEngine(options) {
   // pass cannot remove a restored file or put an excluded one back after a newer pass.
   function refreshActive() {
     if (activeRefresh?.revision === revision && !watcherFailed) return activeRefresh.pending
-    activeRefresh?.controller.abort()
     const controller = new AbortController()
     const { signal } = controller
     const pending = (async () => {
-      const files = [...changedFiles].filter((rel) => !isArchived(rel))
-      const scan = fullScan || watcherFailed || await movesFiles([...otherPaths], files)
+      const files = new Set(changedFiles)
+      const scan = fullScan || watcherFailed || await movesFiles(new Set(otherPaths), files, true)
       signal.throwIfAborted()
       // A full refresh must still see a move even after this pass removes the old folder's last indexed child.
       if (scan) fullScan = true
       await rebuildIndex(deskRoot, {
-        db, tombstones: { pluginRoot: deskPluginRoot() }, activeOnly: true, signal, ...(scan ? {} : { changed: files }),
+        db, tombstones: { pluginRoot: deskPluginRoot() }, activeOnly: true, signal, ...(scan ? {} : { changed: [...files].filter((rel) => !isArchived(rel)) }),
       })
     })().catch((error) => {
-      if (signal.aborted) return activeRefresh?.pending ?? refreshing
+      // The replacement may already have failed and left the queue. Its callers must see that failure too.
+      if (signal.aborted) return signal.reason.replacement
       activeRefresh = null
       throw error
     })
+    activeRefresh?.controller.abort({ replacement: pending })
     activeRefresh = { revision, controller, pending }
     return pending
   }

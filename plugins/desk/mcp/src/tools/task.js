@@ -1774,8 +1774,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       } catch {
         // Missing or unreadable legacy cards retain the existing idempotent archive result.
       }
-      search?.noteChange(relPath(deskRoot, srcDir))
-      search?.noteChange(relPath(deskRoot, archiveDir))
+      search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+      search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       return withArchiveFocus(statusContext, { track, slug }, {
         status: "already_archived",
@@ -1907,8 +1907,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       },
     })
     await prepared.afterMove()
-    search?.noteChange(relPath(deskRoot, srcDir))
-    search?.noteChange(relPath(deskRoot, archiveDir))
+    search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+    search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
     if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])

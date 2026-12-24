@@ -375,3 +375,17 @@ test("looking at one file opens only the folders above it, and still obeys their
   assert.equal(await readablePath(root, "work/plan/private.md", {}), false)
   assert.ok(!opened.some((dir) => dir.startsWith("_archive") || dir === "work/other"), String(opened))
 })
+
+test("active reads prune other members and archives before looking for ignore rules", async () => {
+  const root = await mkTempRoot("desk-active-person-")
+  const card = "desks/ann/work/plan/task.md"
+  const excluded = ["desks/ann/work/_archive/old", "desks/ben/work/plan"]
+  await fs.mkdir(path.dirname(path.join(root, card)), { recursive: true })
+  await fs.writeFile(path.join(root, card), "# Plan")
+  // Entering either folder to read its rules would fail the search.
+  for (const dir of excluded) await fs.mkdir(path.join(root, dir, ".gitignore"), { recursive: true })
+  for (const changed of [null, [card, ...excluded.map((dir) => `${dir}/task.md`)]]) {
+    const files = await listFiles(root, { activeOnly: true, person: "ann", changed })
+    assert.deepEqual(files.map((file) => file.path), [card])
+  }
+})

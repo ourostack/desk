@@ -9,6 +9,7 @@ import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
+import { moveTaskAlone } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
 import { fixtureModel } from "./_model_fixture.js"
 import { removeTree } from "../_remove_tree.js"
@@ -318,6 +319,70 @@ for (const name of ["old.v1", "old.md"]) {
     assert.deepEqual([active, await hits("all")], [moved, moved])
   })
 }
+
+for (const source of ["old.v1", "old.md", "_archive/old.v1", "_archive/old.md"]) {
+  test(`moving ${source} before its first index write finds the whole task`, async (t) => {
+    const deskRoot = await desk({
+      [`food/${source}/task.md`]: `---\ntrack: food\nstatus: drafting\n---\n${SOUP}`,
+      [`food/${source}/recipe.md`]: SOUP,
+      "food/_archive/other/task.md": CAR,
+    })
+    const reading = holdRead(t, path.join(deskRoot, "food", source, "recipe.md"))
+    const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+    const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+    const first = hits("all")
+    await reading.started
+    if (source.startsWith("_archive/")) {
+      await moveTaskAlone({ deskRoot, search: engine, input: { track: "food", slug: path.basename(source), to_slug: "new", unarchive: true } })
+    } else {
+      await fs.rename(path.join(deskRoot, "food", source), path.join(deskRoot, "food/new"))
+      engine.noteChange(`food/${source}`)
+      engine.noteChange("food/new/task.md")
+      reading.resume()
+    }
+    const active = await hits()
+    if (source.startsWith("_archive/")) assert.ok(reading.paused())
+    reading.resume()
+    await first
+    const moved = ["food/new/recipe.md", "food/new/task.md"]
+    assert.deepEqual([active, await hits("all")], [moved, moved])
+  })
+}
+
+test("a failed replacement startup read also fails the search it superseded", async (t) => {
+  const { deskRoot, engine, hits, archive, first } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const earlier = hits()
+  await recipe.started
+  await writeFile(deskRoot, "food/.gitignore", "recipe.md\n")
+  const { readFile } = fs
+  const denied = t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === path.join(deskRoot, "food/.gitignore")) throw Object.assign(new Error("denied"), { code: "EACCES" })
+    return readFile(file, ...args)
+  })
+  engine.noteChange("food/.gitignore")
+  await assert.rejects(hits(), { code: "exclusion_rules_unavailable" })
+  recipe.resume()
+  await assert.rejects(earlier, { code: "exclusion_rules_unavailable" })
+  assert.ok(archive.paused())
+  denied.mock.restore()
+  assert.deepEqual(await hits(), ["food/new/task.md"])
+  archive.resume()
+  await first
+})
+
+test("saving two named files in a new task does not reread unrelated folders", async (t) => {
+  const deskRoot = await desk({ "food/old/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await engine.reindex()
+  await fs.mkdir(path.join(deskRoot, "food/old/.gitignore"))
+  for (const file of ["garden/new/task.md", "garden/new/recipe.md"]) {
+    await writeFile(deskRoot, file, GARDEN)
+    engine.noteChange(file)
+  }
+  const { results } = await engine.lexical({ query: "flowers" })
+  assert.deepEqual(results.map((r) => r.path).sort(), ["garden/new/recipe.md", "garden/new/task.md"])
+})
 
 for (const change of ["move back", "exclusion", "exclusion seen only by the full refresh"]) {
   test(`a late startup read cannot undo a newer ${change}`, async (t) => {
