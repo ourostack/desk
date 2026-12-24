@@ -60,6 +60,7 @@ function healthyCloud(env = "test") {
     ],
     provider: { id: APPLE_PROVIDER_ID, "@odata.type": "#microsoft.graph.appleManagedIdentityProvider", keyId: "KEYIDAAAAA", certificateData: BODY_A },
     patchFailure: null,
+    azure: { state: "Enabled", spendingLimit: "On", spent: 3 },
     vault: {
       // Each key carries the Key ID and fingerprint the import read from it (review C1).
       [`apple-siwa-key-a-${env}`]: { value: KEY_A, tags: { "imported-at": iso(NOW - 40 * DAY), "key-id": "KEYIDAAAAA", fingerprint: fingerprint(KEY_A) } },
@@ -121,6 +122,11 @@ function fakeAz(cloud) {
     }
     const joined = args.join(" ");
     if (joined.startsWith("account show")) return tsv(cloud.tenantId);
+    if (args[0] === "rest" && opt(args, "--url").startsWith("https://management.azure.com/")) {
+      const { state, spendingLimit, spent } = cloud.azure;
+      if (!opt(args, "--url").includes("/budgets/")) return json({ state, subscriptionPolicies: { spendingLimit } });
+      return json({ properties: { amount: 150, ...(spent === undefined ? {} : { currentSpend: { amount: spent, unit: "USD" } }) } });
+    }
     if (args[0] === "rest") {
       const result = graph(opt(args, "--method"), opt(args, "--url"), input ? JSON.parse(input) : undefined);
       return result === null ? { stdout: "" } : json(result);
@@ -490,7 +496,7 @@ test("a passing run exits 0, prints one ok line per check and writes no alert", 
   const alertFile = join(dir, "alert.md");
   const { code, stdout, stderr } = await cli(["--env", "prod", "--alert-file", alertFile]);
   assert.equal(code, 0, stderr);
-  assert.deepEqual(stdout.trim().split("\n").filter((line) => /^(ok|FAIL) /.test(line)).map((line) => line.split(":")[0]), ["ok graph-tenant", "ok entra-client-secret", "ok apple-secret-age"]);
+  assert.deepEqual(stdout.trim().split("\n").filter((line) => /^(ok|FAIL) /.test(line)).map((line) => line.split(":")[0]), ["ok graph-tenant", "ok entra-client-secret", "ok apple-secret-age", "ok azure-credit"]);
   assert.equal(stderr, "");
   assert.equal(existsSync(alertFile), false);
 });
@@ -508,6 +514,22 @@ test("a failing read is an alert with a fixed phrase, and the other checks still
 // --- The workflow -----------------------------------------------------------------------------------------------
 
 const workflow = readFileSync(new URL("../../.github/workflows/identity-checks.yml", import.meta.url), "utf8");
+
+test("prod's run also watches the Azure subscription both tenants bill to, and test's doesn't", async (t) => {
+  const { go: test } = setup(t);
+  assert.deepEqual((await test()).results.map(({ check }) => check), ["graph-tenant", "entra-client-secret", "apple-secret-age"]);
+  const { go, cloud } = setup(t, { env: "prod" });
+  const seen = async (azure) => {
+    cloud.azure = { state: "Enabled", spendingLimit: "On", spent: 3, ...azure };
+    return (await go()).results.find(({ check }) => check === "azure-credit").code;
+  };
+  assert.equal(await seen({}), "ok");
+  assert.equal(await seen({ state: "Disabled", spent: 150 }), "off");
+  assert.equal(await seen({ spent: 74.99 }), "ok");
+  assert.equal(await seen({ spent: 75 }), "low");
+  assert.equal(await seen({ spendingLimit: "CurrentPeriodOff" }), "no-limit");
+  assert.equal(await seen({ spent: undefined }), "unreadable");
+});
 
 test("the workflow runs daily at 06:00 UTC for both envs in the identity environment, from main only", () => {
   assert.match(workflow, /^ {4}- cron: "0 6 \* \* \*"$/m);

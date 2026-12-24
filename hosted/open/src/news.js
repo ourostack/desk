@@ -1,7 +1,15 @@
-// What Slugger is told: the first people to turn up, saves that stop landing, and what the month costs. A number, never who.
+// What Slugger is told: the first people to turn up, saves that stop landing, signing in that stops working, and what the month costs. A number, never who.
 const GB = 1e9;
 const MONEY = [10, 25, 50];
 const PEOPLE = [1, 2, 3, 5, 10, 25, 50, 100];
+
+// The sentence each kind arrives as in Slugger's events log, after the word "desk".
+const SAID = {
+  people: (n) => `${n} ${n === 1 ? "person has" : "people have"} signed up`,
+  saves_failing: (n) => `${n} saves today are late or failed`,
+  sign_in_failing: (n) => `${n} sign-ins didn't work today`,
+  estimated_cost: (n) => `about $${n} spent this month, an estimate`,
+};
 
 /** The last of `steps`, or of its last one doubled again and again, that `number` has reached; 0 before the first. */
 export function reached(steps, number) {
@@ -19,11 +27,12 @@ export function cost({ saves, bytes, signIns }) {
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, saves, bytes, signIns] = (
+  const [people, landed, late, down, refused, signedIn, saves, bytes, signIns] = (
     await env.DB.batch([
       env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE ours = 0"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
+      ...["error_sign_in_down", "error_sign_in", "signed_in"].map((name) => env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = ?").bind(today, name)),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'signed_in'").bind(`${month}-01`),
@@ -33,6 +42,8 @@ export async function tellSlugger(env) {
   const step = reached(PEOPLE, people);
   if (step) news.push([`people-${step}`, "people", people]);
   if (late >= 3 && late * 10 >= landed) news.push([`saves-${today}`, "saves_failing", late]);
+  // A single refused sign-in can be someone's old page, so those count only when most are refused.
+  if (down >= 3 || (refused >= 3 && refused > signedIn)) news.push([`sign-in-${today}`, "sign_in_failing", down + refused]);
   const dollars = cost({ saves, bytes, signIns });
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);
@@ -46,6 +57,6 @@ async function send(env, { name, what, number }) {
   const text = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", text.encode(env.NEWS_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, text.encode(body))).toHex();
-  const headers = { "content-type": "application/json", "x-desk-event": what, "x-desk-delivery": name, "x-hub-signature-256": `sha256=${signature}` };
+  const headers = { "content-type": "application/json", "x-desk-event": SAID[what](number), "x-desk-delivery": name, "x-hub-signature-256": `sha256=${signature}` };
   return fetch(env.NEWS_URL, { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) }).then(({ ok }) => ok, () => false);
 }

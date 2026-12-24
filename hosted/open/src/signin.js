@@ -32,8 +32,16 @@ export async function ask(request, env) {
   );
 }
 
+/** Whether Ouro's sign-in answers at all. Only signing in needs it: Claude's own access is renewed here, without it. */
+const answers = (env) => fetch(`${env.ENTRA_URL}/discovery/v2.0/keys`, { signal: AbortSignal.timeout(5000) }).then(({ ok }) => ok, () => false);
+async function notWorking(env, headers) {
+  await count(env, false, "error_sign_in_down");
+  return show("Signing in isn't working right now", "<p>This is a fault on our side, and nothing was connected. If Claude already has your desk, it still works there. Please try again later.</p>", { status: 503, headers });
+}
+
 // To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one.
 export async function toSignIn(env, wanted, headers, back) {
+  if (!(await answers(env))) return notWorking(env, headers);
   const verifier = random();
   const nonce = random();
   const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back }, headers });
@@ -54,10 +62,13 @@ async function identity(env, code, { verifier: proof, nonce }) {
 export async function cameBack(request, env) {
   const oauth = env.OAUTH_PROVIDER;
   const { request: wanted, data, headers } = await oauth.finishUpstream(request);
-  const code = new URL(request.url).searchParams.get("code");
+  const said = new URL(request.url).searchParams;
+  const code = said.get("code");
+  if (said.has("error") && said.get("error") !== "access_denied") await count(env, false, "error_sign_in");
   if (!code || !data.verifier) return startAgain("Signing in stopped before it finished, so nothing was connected.", headers);
   const person = await identity(env, code, data).catch(() => null);
   if (!person) {
+    if (!(await answers(env))) return notWorking(env, headers);
     await count(env, false, "error_sign_in");
     return startAgain("We couldn't confirm that sign-in.", headers);
   }

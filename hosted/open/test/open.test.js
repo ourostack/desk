@@ -181,9 +181,35 @@ test("news is a number, once each, sent again until it arrives, and never about 
   await service.tick();
   await service.tick();
   const strangers = (await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 0"))[0].n;
-  assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [["people", strangers]]);
+  assert.deepEqual(service.ouro.news.map(({ event, number }) => [event, number]), [[`${strangers} people have signed up`, strangers]]);
   assert.match(service.ouro.news[0].delivery, /^people-\d+$/);
   assert.deepEqual(Object.keys(service.ouro.news[0]).sort(), ["delivery", "event", "number", "what"]);
+});
+
+test("when Ouro's sign-in is down, people connected already keep their desks, new ones are told plainly, and Slugger hears", async () => {
+  const sam = await connect(service, person());
+  await sam.save(key);
+  const [web, late] = [browser(service), browser(service)];
+  service.ouro.person = person();
+  const asked = await web.visit((await client(service)).address);
+  const halfway = await late.press(await late.visit((await client(service)).address), "Continue");
+  service.ouro.down = true;
+  try {
+    const page = await web.press(asked, "Continue");
+    assert.equal(page.status, 503);
+    assert.match(page.html, /Signing in isn.*?t working right now[\s\S]*it still works there/);
+    assert.equal((await late.press(halfway, "I already have one")).status, 503);
+    assert.match((await sam.search({ words: "spare key" })).text, /with Jo/);
+    const fresh = await sam.app.refresh(sam.tokens.refresh_token);
+    assert.equal(fresh.status, 200);
+    assert.equal((await rpc(service, fresh.access_token, "tools/list")).status, 200);
+    assert.equal((await web.visit((await client(service)).address).then((again) => web.press(again, "Continue"))).status, 503);
+  } finally {
+    service.ouro.down = false;
+  }
+  await service.tick();
+  const { event, number } = service.ouro.news.find(({ what }) => what === "sign_in_failing");
+  assert.equal(event, `${number} sign-ins didn't work today`);
 });
 
 test("the database never holds a note or an address", async () => {

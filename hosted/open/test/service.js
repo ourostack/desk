@@ -32,12 +32,13 @@ async function outside() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, asked: null, wrong: {}, forged: false };
+  const state = { person: null, news: [], newsDown: false, down: false, asked: null, wrong: {}, forged: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     let body = "";
     for await (const part of request) body += part;
     const json = (value, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
     if (url.pathname.endsWith("/authorize")) {
       state.asked = Object.fromEntries(url.searchParams);
