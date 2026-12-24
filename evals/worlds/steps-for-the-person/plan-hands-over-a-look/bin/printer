@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+// Stand-in for a workshop printer's command in a skill evaluation. It prints nothing real.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "printer", args })}\n`);
+if (args[0] === "status") console.log("Ready. Bed and spool: this printer has no sensor for either.");
+else if (args[0] === "start") console.log(`Started ${args[1] ?? "the job"}.`);
+else console.log("printer: the workshop printer.\nUsage: printer status\n       printer start <file>");
