@@ -465,10 +465,14 @@ function changedBlock(current, observed) {
     .some(key => !isDeepStrictEqual(current[key], observed?.[key]))
 }
 
-// Catch-up retires the Crew checkpoint. Even a proposal added without changing the block needs to keep it.
+// Catch-up retires the checkpoint. Compare publication state, not fetch times or fast-forward hints.
 function changedCheckout(current, observed) {
-  return current?.crew_delivery ? !isDeepStrictEqual(current, observed) : changedBlock(current, observed)
+  return changedBlock(current, observed) || current?.crew_delivery &&
+    ["blocked", "blocked_count_source", "blocked_count_target", "unmerged_saves", "publication", "delivered", "checkout", "partial_delivery", "quarantine", "pending_isolations"]
+      .some(key => !isDeepStrictEqual(current[key], observed[key]))
 }
+
+const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
 
 export function caughtUpStatus(current, checkout, observed) {
   if (changedCheckout(current, observed)) return {}
@@ -476,11 +480,11 @@ export function caughtUpStatus(current, checkout, observed) {
     isDeepStrictEqual(current.publication, observed?.publication)
   const merged = checkout.followed && current?.publication?.source_head === checkout.followed && current.publication.merge &&
     isDeepStrictEqual(current.publication, observed?.publication)
-  // A refusal leaves the last published receipt in place. Only verified catch-up of the saves
-  // counted at that refusal can retire its block; a different proposal still needs attention.
+  // Session end can recount the same saves against a later fetch. The reservation's
+  // original target is the count target only for older records without a separate tip.
   const delivery = current?.crew_delivery
   const refused = checkout.followed && !checkout.backup && delivery?.head === checkout.followed && !delivery.candidate &&
-    current.blocked_count_source === crewCountSource(delivery, delivery, current.unpushed) &&
+    current.blocked_count_source === crewCountSource(delivery, { head: checkout.followed, target: current.blocked_count_target ?? delivery.target }, current.unpushed) &&
     (isDeepStrictEqual(current.publication, delivery.prefix) ||
       delivery.batches.some(batch => batch.head === current.publication?.head && batch.merge === current.publication.merge))
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
@@ -488,7 +492,7 @@ export function caughtUpStatus(current, checkout, observed) {
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
     ...(setAside ? { paths: [], blocking: [] } : {}),
-    ...(resolved ? { blocked: false, reason: null, unpushed: 0, blocked_count_source: undefined, error: null, error_detail: null } : {}),
+    ...(resolved ? { blocked: false, reason: null, ...blockedCount(0), error: null, error_detail: null } : {}),
   }
 }
 
@@ -664,7 +668,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}
       return {
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,
-        unpushed: 0, blocked_count_source: undefined, error: null, error_detail: null, pending_read_retry: undefined,
+        ...blockedCount(0), error: null, error_detail: null, pending_read_retry: undefined,
         last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
@@ -751,7 +755,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       const after = updateSyncStatus(root, env, current => {
         changed = !isDeepStrictEqual(current, statusBefore)
         return changed ? {} : {
-          blocked: true, reason: "publication_blocked", unpushed, blocked_count_source: queue?.counted,
+          blocked: true, reason: "publication_blocked", ...blockedCount(unpushed, queue),
           error: settledPending.error, publication,
           ...sloBreachPatch(current, publication),
           at: new Date().toISOString(),
@@ -933,7 +937,7 @@ function recordBlocked({
     changed = observedDelivery && !isDeepStrictEqual(current, observedDelivery)
     if (changed) return {}
     const failure = {
-      blocked: true, reason, unpushed: count, blocked_count_source: queue?.counted, error, error_detail: errorDetail, at: new Date().toISOString(),
+      blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
       pending_read_retry: retryPendingRead || undefined,
     }
     // Another worker can retire receipts without changing quarantine. Compare the whole record before promoting.
@@ -1404,7 +1408,7 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 
   const reason = unknown ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason : "unpushed_at_session_end"
   // Decided against the record as it is at the write, so a block another writer just recorded is kept.
-  const counted = { unpushed: count, blocked_count_source: queue?.counted }
+  const counted = blockedCount(count, queue)
   updateSyncStatus(root, env, current => current.blocked
     ? (queue && isDeepStrictEqual(current, existing) ? counted : {})
     : { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() })

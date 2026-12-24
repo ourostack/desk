@@ -299,7 +299,10 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
       const delivery = proof.confirmed ? { ...checkpoint, candidate: { ...checkpoint.candidate, merge: proof.confirmed } } : checkpoint
       proof.counted = crewCountSource(delivery, { head, target }, 0)
     }
-    if (checkpoint && inspectOnly && result.waiting !== undefined) result.counted = crewCountSource(checkpoint, { head, target }, result.waiting)
+    if (checkpoint && inspectOnly && result.waiting !== undefined) {
+      result.counted = crewCountSource(checkpoint, { head, target }, result.waiting)
+      result.countedTarget = target
+    }
     proof.observed = status
     if (checkpoint && (result === "published" || result.recovery))
       proof.retire = [...checkpoint.batches, ...(checkpoint.candidate ? [checkpoint.candidate] : [])]

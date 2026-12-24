@@ -2777,6 +2777,15 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
     ? { status: 1, stdout: "", stderr: "refused by hook" } : standIn(cmd, args, opts))
   assert.equal(refused.reason, "publication_blocked")
   assert.equal((await statusOf(root, env)).unpushed, 1)
+  if (retry === "prior proposal") updateSyncStatus(root, env, { blocked_count_target: undefined })
+  if (retry === "session") {
+    save(peer, "unrelated.md", "Teammate")
+    git(peer, "push", "-q")
+    assert.equal(await fetchAhead({ root, env }), "fetched")
+    assert.equal((await statusOf(root, env)).unpushed, null)
+    assert.equal(finalUnpushedCheck({ root, env }).state, "unpushed")
+    assert.equal((await statusOf(root, env)).unpushed, 1)
+  }
   const published = save(peer, other, "Waiting")
   git(peer, "push", "-q")
   const dirty = retry === "dirty"
@@ -2790,6 +2799,7 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
   const resume = (cmd, args, opts) => {
     assert.ok(!args.includes("push"))
     if (newer && args.includes("update-ref")) updateSyncStatus(root, env, newer)
+    if (retry === "worker" && args.includes("update-ref")) updateSyncStatus(root, env, { fetchedAt: 1234, ffReady: null })
     return standIn(cmd, args, opts)
   }
   const result = retry === "session"
@@ -2816,6 +2826,7 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
   assert.equal(sync.blocked, false, JSON.stringify({ result, sync, published }))
   assert.equal(readSyncStatus({ root, env }).unpushed, 0)
   assert.equal(finalUnpushedCheck({ root, env }).state, "clean")
+  if (retry === "worker") assert.equal(readSyncStatus({ root, env }).fetchedAt, 1234)
   if (dirty) {
     assert.equal(result.result, "behind")
     assert.equal(sync.unpushed, 0)
