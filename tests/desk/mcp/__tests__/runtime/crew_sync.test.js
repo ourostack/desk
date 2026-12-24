@@ -1658,6 +1658,7 @@ test("a conflicting save stays local, counts exclude the squash, and recovery ke
   const result = await work()
   assert.equal(result.reason, "conflict")
   assert.equal(result.unpushed, 1)
+  assert.equal((await statusOf(root, env)).unpushed, 1)
   assert.equal(result.recover, `${git(root, "rev-parse", "HEAD")}:${remote("rev-parse", "main")}`)
   assert.equal(remote("show", `main:${other}`), "Independent")
   assert.equal(remote("show", "main:notes.txt"), "Peer")
@@ -1698,6 +1699,7 @@ test("a failed Crew push keeps its proof, leaves both drafts alone and retries j
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
   assert.equal(blocked.reason, "auth_failed")
   assert.equal(blocked.unpushed, 1)
+  assert.equal((await statusOf(root, env)).unpushed, 1)
   assert.equal(remote("rev-parse", "main"), before)
   assert.equal(readSyncStatus({ root, env }).publication.merge, publication.merge)
   assert.equal(deskPushNote({ root, env, note: "queued" }).desk_unpushed, 1)
@@ -1819,7 +1821,7 @@ for (const stop of ["after acceptance", "with a lost response", "before sending"
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
 })
 
-test("a worker verifies a direct push with a lost reply before reporting the dirty checkout (#3287 R3c)", async () => {
+test("a worker verifies a direct push with a lost reply and desk_status never reuses its count for the next reservation (#3287 R3c R7d)", async () => {
   const { root, env, peer, work, local, remote } = await publishedCrew()
   write(root, heldFile, "Draft")
   save(peer, mine, "Peer")
@@ -1847,9 +1849,33 @@ test("a worker verifies a direct push with a lost reply before reporting the dir
   assert.equal(readSyncStatus({ root, env }).crew_delivery.candidate.merge, accepted)
   assert.equal(readSyncStatus({ root, env }).unpushed, 0)
   assert.equal((await statusOf(root, env)).unpushed, 0)
-  const { crew_delivery } = readSyncStatus({ root, env })
+  const { crew_delivery, checkout } = readSyncStatus({ root, env })
   updateSyncStatus(root, env, { crew_delivery: { ...crew_delivery, candidate: { ...crew_delivery.candidate, merge: later } } })
   assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  assert.equal((await statusOf(root, env)).unpushed, null)
+  updateSyncStatus(root, env, { crew_delivery })
+
+  const next = local(other, "New save")
+  assert.equal((await statusOf(root, env)).unpushed ?? null, null)
+  assert.throws(() => deliver({ root, env, spawnGit(cmd, args, opts) {
+    if (args.includes("push")) throw new Error("Stopped after reservation")
+    return spawnSync(cmd, args, opts)
+  } }), /Stopped after reservation/u)
+  assert.equal(readSyncStatus({ root, env }).crew_delivery.head, next)
+  assert.equal(remote("ls-tree", "main", other), "")
+  const reserved = await statusOf(root, env)
+  assert.equal(reserved.unpushed, null, JSON.stringify(reserved))
+  assert.equal((await work()).result, "behind")
+  assert.equal(remote("show", `main:${other}`), "New save")
+  assert.equal(remote("show", `main:${mine}`), "Newest teammate edit")
+  assert.equal(readFileSync(join(root, heldFile), "utf8"), "Draft")
+  assert.equal((await statusOf(root, env)).unpushed, 0)
+  // A stale checkout or the interval before a partial push records its block
+  // cannot vouch for this candidate's count either.
+  for (const previous of [checkout, { state: "behind", reason: "skipped_commits" }]) {
+    updateSyncStatus(root, env, { checkout: previous })
+    assert.equal((await statusOf(root, env)).unpushed, null)
+  }
 })
 
 test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287 R3c)", async () => {
@@ -2397,6 +2423,7 @@ test("a protected Crew settles a delayed squash and publishes later saves only t
   const blocked = await work(standIn)
   assert.equal(blocked.reason, "publication_blocked")
   assert.equal(blocked.unpushed, 2)
+  assert.equal((await statusOf(root, env)).unpushed, 2)
   assert.deepEqual(picks, [first, second])
   const head = local("new.md", "Third")
   assert.equal(deskPushNote({ root, env, note: "queued" }).desk_unpushed, 3)
@@ -2419,6 +2446,7 @@ test("a protected Crew settles a delayed squash and publishes later saves only t
   assert.equal(remote("show", "main:new.md"), "Third")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(readSyncStatus({ root, env }).publication.source_head, head)
+  assert.equal((await statusOf(root, env)).unpushed, 0)
   assert.equal(fixture.pushes, 2)
   write(root, heldFile, `Original ${heldFile}`)
   assert.equal((await work(standIn)).result, "ok")

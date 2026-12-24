@@ -63,15 +63,21 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
-  // Git's ahead count includes the old squash. Only report the worker's
-  // separate delivery count while this is still the checkout it verified.
+  // A new reservation can retain the previous checkout and its zero count.
+  // A later fetched tip is evidence only for the commit that checkout confirmed.
   const delivery = recorded?.crew_delivery
   const refs = delivery && readUpstreamRefs(deskRoot)
+  const behind = refs && refs.head === delivery.head && recorded.checkout?.state === "behind"
+  const merge = delivery?.candidate?.merge
+  const verified = behind && merge && ["local_changes", "moved"].includes(recorded.checkout.reason) &&
+    (!delivery.candidate.direct || delivery.candidate.head === merge) &&
+    (recorded.checkout.confirmed
+      ? recorded.checkout.confirmed === merge && refs.target === recorded.checkout.target
+      : refs.target === merge)
   return {
     blocked: false,
-    ...(refs && refs.head === delivery.head && recorded.checkout?.state === "behind" &&
-      (refs.target === delivery.candidate?.merge || refs.target === recorded.checkout.target)
-      ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed } : {}),
+    ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
+      : behind ? { unpushed: null } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
