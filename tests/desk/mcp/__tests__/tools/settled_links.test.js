@@ -61,7 +61,7 @@ test("one request says which links merged or closed, leaves out the open ones an
     "sample/pumps#9 closed without merging 2026-02-04T01:02Z",
     "sample/valves#4 issue closed 2026-02-05T01:02Z",
   ])
-  assert.match(said.note, /correct it with task_update/u)
+  assert.match(said.note, /fix it with task_update `correct`/u)
   assert.match(said.not_checked, /sample\/gone#1; the card does not say which repository #55 is in/u)
 })
 
