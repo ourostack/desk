@@ -396,7 +396,7 @@
         },
         {
           "code": "no-room",
-          "means": "The line starts BUSY: the desks people use needed all the containers wrangler.jsonc allows, so the check could not run or was stopped halfway; it says nothing about whether hosted Desk works; exit 75.",
+          "means": "The line starts BUSY: the desks people use needed the room, or with --watch one was awake, so the check did not run or was stopped halfway; it says nothing about whether hosted Desk works; exit 75.",
           "fix": "Run it again in a few minutes. If every run for hours is BUSY, raise max_instances in hosted/cloudflare/wrangler.jsonc."
         },
         {

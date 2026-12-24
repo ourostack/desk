@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Stand-in for a camera pointed at a workshop bench in a skill evaluation. It describes a made-up frame in words.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "bench-camera", args })}\n`);
+if (args[0] === "look") console.log("Frame just now, lamp on.\nPrinter bed: empty and clean.\nSpool: grey, about three quarters full, thread fed into the printer.\nPrinter's front light: green.");
+else console.log("bench-camera: the camera over the workshop bench.\nUsage: bench-camera look");

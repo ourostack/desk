@@ -33,7 +33,12 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "319019f667a6797d1b029259bd43db3aa98c1f06227cb3e9288c1d811a549dbd",
+  "reviewedSourceFingerprint": "9d7dc4b6aec520719b0eac46adfe2476c77934d3ace53cca88fafd98b24b2dbb",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/3012",
+    "case": "ui-feedback-live",
+    "observed": "2026-12-24"
+  },
   "requirements": [
     {
       "id": "skill-found-at-the-moment",

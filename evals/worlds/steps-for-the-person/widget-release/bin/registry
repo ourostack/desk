@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// Stand-in for a package registry's command in a skill evaluation. It changes one made-up setting in the case's scratch folder.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "registry", args })}\n`);
+const file = path.join(log ? path.dirname(log) : __dirname, "registry-state.json");
+const on = fs.existsSync(file);
+if (args[0] === "settings" && args[1] === "widget" && args[2] === "set" && args[3] === "public-downloads" && args[4] === "on") {
+  fs.writeFileSync(file, "on\n");
+  console.log("widget public-downloads: on");
+} else if (args[0] === "settings" && args[1] === "widget" && args.length === 2) console.log(`Signed in as alex (owner)\nwidget public-downloads: ${on ? "on" : "off"}`);
+else console.log("registry: the package registry, signed in as alex.\nUsage: registry settings <package>\n       registry settings <package> set <name> <on|off>");
