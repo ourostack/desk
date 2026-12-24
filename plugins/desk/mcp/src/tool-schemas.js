@@ -112,7 +112,7 @@ const STEP = {
     depends_on: list("Steps that must be delivered or dropped first; empty for none. Needed for a new step; changes only while pending."),
     repo: text("One of the card's repos, or \"—\" for none. Needed for a new step; changes only while pending."),
     evidence: text("The PR URL that backs the step, `task:<track>/<slug>` for a step delegated to its own card, or a line on where it stands."),
-    reason: text("Why the step is blocked or dropped."),
+    reason: text("Why the step is blocked or dropped. If a person must do it, say what you tried and where that stopped."),
     expect: text("The state you last saw; if the step is in another state, nothing is written."),
     dependents_ok: list("When dropping: dependent steps that are still valid; the others become blocked."),
   },
@@ -139,7 +139,7 @@ const RESOURCE = {
 
 const TASK_PROGRESS = {
   note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; completion needs `status: done` with `evidence`."),
-  next_step: text("Replaces the card's `**Next step:**` paragraph."),
+  next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped."),
 }
 
 const CHILD_SESSION = text("The session id of a child you delegated this work to, written as a `Child session:` line at the top of the `log` entry (pass `log` too), so a drain or coordinator can find who owns the work. Read your own child's id from the host that started it.")
