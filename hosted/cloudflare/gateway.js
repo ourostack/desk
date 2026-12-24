@@ -85,8 +85,8 @@ function containerEnv(env) {
   return out;
 }
 
-// Cloudflare's words, given to monitor(), when as many containers run as wrangler.jsonc's max_instances allows.
-const NO_ROOM = /no container instance that can be provided/i;
+// How Cloudflare refuses a start when max_instances containers already run. It says so some ten seconds after the start.
+const NO_ROOM = /maximum number of running container instances exceeded/i;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -193,11 +193,12 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
   }
 
   // True once the gateway answers, waiting at most `waitMs`. A container that exits
-  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again, unless `gaveWay` says not to.
+  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again, unless `gaveWay` says not to. The check's
+  // own desk doesn't ask twice for room, because a desk people use may be asking for it too.
   async function ready(waitMs, gaveWay) {
     const deadline = Date.now() + waitMs;
     for (;;) {
-      if (await gaveWay()) return false;
+      if ((givesWay && refused) || (await gaveWay())) return false;
       const reason = await Promise.race([problem(), pause(Math.min(PROBE_MS, deadline - Date.now())).then(() => "no answer yet")]);
       if (reason === undefined) return true;
       if (Date.now() + PROBE_EVERY_MS >= deadline) {
@@ -223,6 +224,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
     await storage.put("gaveWay", { ...(await recent("gaveWay")), ...(await recent("runs")) });
     await storage.put("runs", {});
     stop("a desk people use needs the room");
+    while (container.running) await pause(PROBE_EVERY_MS);
   }
 
   async function fetch(request) {
@@ -232,6 +234,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
     const gaveWay = async () => Boolean(run) && run in (await recent("gaveWay"));
     if (run && !(await gaveWay())) await storage.put("runs", { ...(await recent("runs")), [run]: Date.now() });
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
+    if (givesWay) refused = false;
     if (!(await ready(START_WAIT_MS, gaveWay))) return notReady(url.pathname, givesWay && (refused || (await gaveWay())) ? "busy" : undefined);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
     url.protocol = "http:";
