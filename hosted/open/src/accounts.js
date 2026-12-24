@@ -11,8 +11,8 @@ export async function code(env, value) {
 }
 
 /** Adds one to today's `name`. A count that fails is lost, so it never fails what it counts. */
-export function count(env, ours, name) {
-  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), Number(Boolean(ours)), name).run().catch(console.error);
+export function count(env, ours, name, many = 1) {
+  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET count = count + excluded.count").bind(day(), Number(Boolean(ours)), name, many).run().catch(console.error);
 }
 
 /** How many sign-ins in a row were started since anyone last came back signed in. It's the one sign of trouble we have when they are left on Microsoft's own page. */
