@@ -55,17 +55,17 @@ Plan delivery milestones as well as task dependencies. The target is the smalles
 
 When the ready set can produce an independently usable artifact, complete that milestone's review and authorized publish, install and consuming-surface smoke. Qualification can continue afterward and must not block an independently usable slice. Record the remaining criteria and keep the milestone's readiness claim narrow.
 
-Do not optimize for one final reveal. Replan when a consumer is waiting while unrelated tail work gates a safe usable milestone. If an intermediate artifact cannot be safe or coherent, record the exact coupling that requires atomic delivery.
+Do not optimize for one final reveal. Local branches, completed nodes and review receipts are engineering progress, not delivered value. Replan when a consumer is waiting while unrelated tail work gates a safe usable milestone. If an intermediate artifact cannot be safe or coherent, record the exact coupling that requires atomic delivery.
 
 Only a current, unsatisfied `needs-human-approval` is a hard exception. A producer may use `needs reviewer gate` only when it explicitly permits machine review. Superseded records do not revoke existing go. Mechanical reviews go to the authorized reviewer. A nested worker returns its brief and evidence to the parent rather than self-certifying or waiting for the parent's entire task to finish.
 
-Before any fan-out, the root identifies dependencies, write sets, exclusive resources, the integration fold, the evidence each child must return, and the final synthesis it will own.
+Before any fan-out, the root identifies dependencies, write sets, exclusive resources, the integration fold, the evidence each child must return, and the final synthesis it will own. If those stay implicit, the work is not ready to split.
 
 Every child brief carries the outcome, scope, authority, source, write set, dependencies, success evidence, prohibited actions, cleanup and return contract, because children are not assumed to rerun startup hooks. A child gains no new authority and no new durable task identity. A child's early-return framing is input, not authority; re-dispatch it or finish in the root, which retains final accountability.
 
 Every brief for a change that builds or fixes something asks: "How would a person first notice this broke? Add the check that notices first." A fix's pull request names that check on its `Caught by:` line, which `gh ouro-pr` requires. When it touches something people or agents use, the brief carries what "Every seat" settled and asks for the walk's evidence back.
 
-Every child brief carries one line `Desk-Task: <track>/<slug>` naming the task the child's work serves, or `Desk-Task: none` when it serves none: the factory credits a child's work to a task only through that line or the task the parent held when it spawned the child. No hook adds or checks the line, so copy it into every brief. A child that dispatches its own child copies the line from its own brief.
+Every child brief carries one line `Desk-Task: <track>/<slug>` naming the task the child's work serves, or `Desk-Task: none` when it serves none: the factory credits a child's work to a task only through that line or the task the parent held when it spawned the child. No hook adds or checks the line on any host: the line in the brief is the whole mechanism, so copy it into every brief. A child that dispatches its own child copies the line from its own brief.
 
 Every pull request a child opens names its opener: `Desk-Session: <the child's session id>` and `Desk-Parent-Session: <the coordinator's id>` on their own lines in the body, beside the Desk-Task line. The mapper's `briefRules` carries this as a rule, with the coordinator's id filled in, so a drain can read an orphaned pull request's owner off it.
 
@@ -108,11 +108,11 @@ This section consumes the cross-repository plan's Markdown DAG, whose table cont
 8. A candidate-changing repair invalidates affected descendants and re-enters at the same owner.
 ```
 
-Stable table order is the DAG's own row order, never an inferred priority. Ready nodes with overlapping write sets or contended exclusive resources run one at a time, as do those with missing conflict data. This relaxation of unconditional cross-node serialization is Desk's own approved concurrency policy, not an upstream source change.
+Stable table order means the DAG's row order, not inferred priority. Reserve complete writes and resources before dispatch; overlaps, contention, missing conflict data or unavailable parallelism serialize the ready set. This concurrency policy is Desk's, not an upstream Superpowers change.
 
 For dispatch, `superpowers:using-git-worktrees` gives each node in a code repository its own worktree, so no two share a writer; `superpowers:dispatching-parallel-agents` fans independent nodes out; `superpowers:subagent-driven-development` and `superpowers:executing-plans` carry out one dispatched node's own implement/fix loop; `superpowers:verification-before-completion` runs before any acceptance. One coherent task's implement/fix loop stays sequential; independent non-conflicting nodes may run concurrently in stable table order.
 
-The same Superpowers implementation owner keeps correcting until the candidate is green or a concrete blocker is named, then handles the affected re-review. Rounds on look and wording are capped ("Choosing and briefing agents"); fixing defects is not, and finished work is never abandoned over a round count.
+Accept a candidate only after spec/targeted proof and completed `superpowers:requesting-code-review` finding disposition against its branch, recording the reviewed head. The same implementation owner corrects until green or a concrete blocker, then handles affected re-review. The cap on look and wording below never caps defect fixes or abandons finished work.
 
 ## Waste judgment
 
@@ -157,25 +157,27 @@ Work that waits on approval from someone outside the operator's authority follow
 
 ## Choosing and briefing agents
 
-Choose each subagent's model deliberately, by the work's need for capability. Pick from whatever model family the host offers rather than inheriting the default, and reserve the most capable, most expensive tier for work that needs it, usually the root agent's own synthesis and judgment. Use the smallest, fastest tier for mechanical retrieval or lookup work and a mid tier for real engineering, analysis, drafting or review. A launch mode that copies the parent's context and model (for example, a fork) is fine when inheriting the full context is genuinely worth the top-tier cost; make that a conscious choice, not a default.
+Choose each subagent's model by capability needed, from the host's available families: smallest and fastest for mechanical retrieval, mid tier for engineering, analysis, drafting or review, strongest for demanding synthesis and judgment. Inherit the parent's model and context (for example, a fork) only when that context is worth the cost, not by default.
 
-Choose reasoning effort per task as well: medium to start, lower where a wrong answer is quick to spot, higher for hard problems or when work comes back shallow. The same level means different things on different models, so when the model changes, try levels again on sample work instead of carrying the old setting over.
+Choose effort per task: start medium, lower for easily checked work, higher for hard problems or shallow results. Retest levels on sample work when the model changes; their names do not transfer calibration.
 
 When the operator has recorded a model preference for a kind of work (for example, one model for design), run that work on it, delegating to a child on that model when yours differs; the root may still plan and orchestrate. The preference outranks the tiering above for that work.
 
-A child brief gives the goal and why, how the result will be judged, and the real limits: time, permissions, what others are changing. Give steps only where order matters. Pass on the actual drawing, screenshot or sketch by path, and ask the child to open it and say where it disagrees with the brief; a description loses what the person drew. Say that fixing the cause of the task's own problem is in scope, wherever in the authorized repositories it lives.
+A brief gives the goal and why, acceptance evidence and real limits (time, permissions, concurrent changes). Leave the method open except where order matters. Pass the original drawing, screenshot or sketch by attachment or accessible path; ask the child to open it and flag conflicts, not rely on a description. Include root-cause fixes within the authorized repositories.
 
 Say how much checking the work needs:
 
-- **Ordinary work:** the tests for the change once, and the full suite once at the end.
-- **A migration, or a bug that is hard to reproduce:** as much as it takes to be sure; name the risks to rule out.
-- **Something people will look at:** a fresh reviewer who didn't build it, fixes, then a second round with another fresh reviewer. Two rounds at most.
+- **Ordinary:** targeted tests once, full suite once at the end; rerun only for changes, failures or unresolved concerns.
+- **Migrations or hard-to-reproduce bugs:** name risks and check as needed.
+- **Visible work:** fresh reviewer, fixes, then another fresh reviewer; two look-and-wording rounds at most. Required checks, defect fixes and affected re-review still stand.
 
-Weigh another agent's objection on its evidence. Check it; if it holds, change course, and if it doesn't, answer with what you found and carry on. Real permission limits and a person's instructions still stand, and no agent's argument lifts them. Put this in the brief of any child that will meet other agents.
+Brief children meeting other agents to weigh objections on evidence: correct valid findings; answer disproven ones with evidence and carry on. Human instructions, required approvals and tool safeguards still stand.
 
-A child brief bounds the work and leaves the method to the child; a handoff to a peer that owns its task is not a brief. A handoff never tells that agent how to do its work. Put yourself in its shoes: it owns its task and its method, and you do not know its state. Do not presume what it has done, where it stopped or what blocks it. Say what you would want to hear in its position: what your own side changed and intends to touch, what was decided, where the edges are, what you would like from it, and how to reach you. No step lists, no commands. Keep the message short and point to the task card.
+A peer handoff is not a child brief: the peer owns its task and method. Do not assume its progress or blockers. Share your changes and intended write set, decisions, boundaries, request and reply route, with a task-card link. Keep it short, without step lists or commands.
 
-**Cross-session feedback requires an ownership ACK; misrouted recipients forward instead of dropping.** When you send feedback or a handoff to another session whose ownership is not already established, ask explicitly for an ownership ACK confirming either `taken` and where it is tracked, or `wrong owner` and who owns it. Never treat queue acceptance as confirmation that the session owns the work. A session that receives out-of-scope feedback must never drop it silently in its own thread: reply `wrong owner` to the sender and forward the feedback to the actual coordinator or owner.
+**Cross-session feedback requires an ownership ACK; misrouted recipients forward instead of dropping.** When you send feedback or a handoff to another session whose ownership is not already established, ask explicitly for an ownership ACK confirming either `taken` and where it is tracked, or `wrong owner` and who owns it. Never treat queue acceptance as confirmation that the session owns the work; unlike routine status acknowledgements (which remain waste), an ownership ACK proves the handoff landed with its real owner. A session that receives out-of-scope feedback must never drop it silently in its own thread: reply `wrong owner` to the sender and forward the feedback to the actual coordinator or owner.
+
+A ruling on a card is not delivery: send it to the session it names and get confirmation before releasing the prior owner.
 
 Every child brief carries three prohibitions: never start anything that opens a visible window, tab or interactive sign-in (`az login`, `az account get-access-token`, MSAL or MCP device-code or browser auth, `open <url>`) as a side route; use Desk's managed browser, and if a step still blocks, name the exact blocking screen or error in the return, never ask the person to do it. Never test on the person's real data or account, not even read-only; use synthetic data shaped like theirs. The one exception is a single check the person themselves asked for unprompted (see evidence-discipline): quote their request in the brief and scope the child to that check alone. Before returning, close every tab, window, browser context and process it or its own children opened, and check for leftovers itself; the person never cleans up after an agent.
 

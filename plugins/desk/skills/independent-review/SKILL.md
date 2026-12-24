@@ -25,7 +25,7 @@ If no authorized reviewer can run, keep review open and name the missing permiss
 
 ## Disposition and re-review
 
-Give each finding a stable identity and a source reference. The implementation owner records whether it is accepted, fixed, rejected with evidence, explicitly deferred under the approved scope, or blocked. A finding is a claim to weigh on its evidence: reject one that doesn't hold up, record why, and carry on. It is not permission to broaden the task or change its endpoint.
+Give each finding a stable identity and source reference. The implementation owner records it as accepted, fixed, rejected with evidence, explicitly deferred under approved scope, or blocked. Weigh objections on evidence: reject disproven claims, record why and carry on. Findings never expand scope, authority or the approved endpoint.
 
 One implementation owner handles all remediation and re-review findings. Fix accepted in-scope findings through the selected Superpowers method, preserving test-first discipline and the required changed-production coverage.
 

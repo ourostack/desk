@@ -41,7 +41,7 @@ Check every slide against this list. The builder's own checks, such as "it fits,
 
 ## The review panel
 
-Before the presenter sees a round, simulate the room, twice at most, the second time with fresh reviewers. Brief one reviewer per persona with the rendered slides, the audience, the deck's purpose and the bar:
+Before the presenter sees a round, simulate the room. Use work-orchestration's two-round look-and-wording budget, never as a waiver of defects. Brief each persona's reviewer with rendered slides, audience, purpose and bar:
 
 - someone non-technical meeting the subject for the first time;
 - a practitioner who will use what's shown;

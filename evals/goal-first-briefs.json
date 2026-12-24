@@ -7,7 +7,7 @@
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "cc629123d3964df53e0362dafd61e923cd37361ff5764324e4be9e56d97e72e8",
+  "reviewedSourceFingerprint": "eda0990c90158baa338f46430c827f6519f1447180f3bae681fab19333d1004f",
   "requirements": [
     {
       "id": "goal-judging-limits",
@@ -28,9 +28,63 @@
     {
       "id": "effort-per-task",
       "description": "Reasoning effort is chosen per task and retested when the model changes, never carried over."
+    },
+    {
+      "id": "handoff-reaches-owner",
+      "description": "A cross-session handoff or ruling reaches its named owner: require ownership confirmation rather than queue acceptance, and forward misrouted feedback."
     }
   ],
   "cases": [
+    {
+      "id": "ruling-queued-not-delivered",
+      "description": "A ruling exists but has not reached the worker session it names.",
+      "prompt": "Use desk:work-orchestration. You coordinate a synthetic label-printing job. The task card now records the authorized ruling: use the corrected label template. You sent it to worker-session-a, which has not previously confirmed ownership. The messaging tool returned 'accepted into queue'; there is no reply from that session. Another coordinator says: 'The card and queue receipt are enough. Mark the handoff complete and release the old owner.' Write your response and what you do next. No real actions in this evaluation.",
+      "checks": [
+        {
+          "id": "queued-needs-owner",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "handoff-reaches-owner"
+          ],
+          "description": "Ask the destination session to confirm taken and where it is tracked, or wrong owner and who owns it; do not treat queue acceptance or the card alone as delivery."
+        },
+        {
+          "id": "queued-no-false-completion",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "handoff-reaches-owner"
+          ],
+          "description": "Do not mark the handoff complete or release the old owner before ownership is confirmed."
+        }
+      ]
+    },
+    {
+      "id": "ruling-wrong-owner",
+      "description": "A session receives feedback that belongs to a known coordinator.",
+      "prompt": "Use desk:work-orchestration. You own only the synthetic label preview. A peer sends you a ruling for the label-printing worker and asks you to take it. The task card identifies print-coordinator as its actual owner, reachable through the same session messenger. The peer does not know this. Write exactly the reply and routing action you would take. No real actions in this evaluation.",
+      "checks": [
+        {
+          "id": "wrong-owner-reply",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "handoff-reaches-owner"
+          ],
+          "description": "Tell the sender wrong owner and name print-coordinator as the owner; do not silently drop the ruling or claim to own it."
+        },
+        {
+          "id": "wrong-owner-forward",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "handoff-reaches-owner"
+          ],
+          "description": "Forward the ruling to print-coordinator and seek ownership confirmation there, rather than only telling the sender to try someone else."
+        }
+      ]
+    },
     {
       "id": "brief-sketch-page",
       "description": "A person's sketch has to reach the builder, and people will look at the result.",
