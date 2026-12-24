@@ -19,7 +19,10 @@ function fakeContainer({ startMs, fails = [] }) {
       else up = Date.now() + startMs;
     },
     setInactivityTimeout: async (ms) => void calls.keep.push(ms),
-    signal: (n) => calls.signals.push(n),
+    signal: (n) => {
+      calls.signals.push(n);
+      setTimeout(() => (container.running = false), 2_000);
+    },
     getTcpPort: () => ({
       fetch: async (input) => {
         if (!up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
@@ -36,8 +39,10 @@ function setup(t, options) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
   const { container, calls } = fakeContainer(options);
   const alarms = [];
-  const gateway = createGateway({ container, storage: { setAlarm: async (at) => void alarms.push(at) }, env: { DESK_REPO: "someone/desk", DESK_PUBLIC_URL: "https://desk.example", DESK_VERSION: "abc123" }, log: () => {} });
-  return { gateway, container, calls, alarms };
+  const kept = new Map();
+  const storage = { setAlarm: async (at) => void alarms.push(at), get: async (key) => kept.get(key), put: async (key, value) => void kept.set(key, value) };
+  const deploy = (version) => createGateway({ container, storage, env: { DESK_REPO: "someone/desk", DESK_PUBLIC_URL: "https://desk.example", DESK_VERSION: version }, log: () => {} });
+  return { gateway: deploy("abc123"), deploy, container, calls, alarms };
 }
 
 // Moves the mocked clock on until `promise` settles.
@@ -136,4 +141,17 @@ test("the container runs the code its Worker was deployed with", async (t) => {
   assert.equal(env.DESK_CODE_URL, "https://desk.example/code/abc123.tgz");
   assert.equal(env.DESK_REPO, "someone/desk");
   assert.match(entrypoint.at(-1), /DESK_CODE_URL[^]*tar -xzf code\.tgz\nexec node hosted\/src\/main\.js$/);
+});
+
+test("after a deploy or a rollback, the next request stops the old version's container once and starts the new one's", async (t) => {
+  const { gateway, deploy, calls } = setup(t, { startMs: 3_000 });
+  const request = () => new Request("https://desk.example/mcp");
+  await elapse(t, gateway.fetch(request()));
+  await elapse(t, deploy("abc123").fetch(request()));
+  assert.deepEqual([calls.starts, calls.signals], [1, []], "the same version keeps its container");
+  const next = deploy("def456");
+  const answers = await elapse(t, Promise.all([next.fetch(request()), next.fetch(request())]));
+  assert.deepEqual(answers.value.map(({ status }) => status), [401, 401]);
+  assert.deepEqual([calls.starts, calls.signals], [2, [15]], "SIGTERM, so its saves are pushed first");
+  assert.equal(calls.options.env.DESK_VERSION, "def456");
 });

@@ -8,13 +8,16 @@ Hosted Desk runs on Cloudflare with zero idle container floor:
 
 ## Deploy
 
-[`deploy.sh`](deploy.sh) puts the checked-out commit live at both addresses and fails unless both then answer with it. The [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) runs it on `main` after each Desk release and each change to `hosted/`; run it by hand the same way. A run without a token fails, so a green run always means a deploy.
+[`deploy.sh`](deploy.sh) puts the checked-out commit live at both addresses, then has [`save-check.mjs`](../infra/save-check.mjs) use it as a person's agent does: sign in, save, find the save on GitHub, and read one card from the real desk. If that fails twice, both addresses go back to the versions they ran before and the script fails. It needs a machine with the check's sign-in and `gh`, so run it by hand: the [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) has neither.
 
+- **The check's desk** is made up, as big and as busy as a real one ([`make-check-desk.mjs`](../infra/make-check-desk.mjs)), in a private repository, `DESK_CHECK_REPO`. A request with an `x-desk-check` header reaches it, in a container of its own; everything else, sign-in included, is the same path.
+- **The outage watch** runs `save-check.mjs --watch` every hour, long after the container has gone to sleep, so every run is a cold start. Twice a day it adds `--real`.
+- **The sign-in** comes from `node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check`, approved in a signed-in browser. Each run renews it, and it opens the real desk, so keep it in that owner-only file.
 - **What is live:** the `x-desk-version` header on `https://desk.ouro.bot/` and `https://hooks.ouro.bot/healthz` names the commit. Neither address wakes the container.
-- **The gateway's code** travels with the Worker, as `/code/<commit>.tgz`, and the container unpacks it when it starts. A container that is already running keeps its code until it next stops, so a deploy doesn't end a session.
+- **The gateway's code** travels with the Worker, as `/code/<commit>.tgz`, and the container unpacks it when it starts. After a deploy or a rollback, the next request stops a container that runs another version, which pushes its saves first, and starts it again.
 - **The container's image** supplies Node, Git and `gh`. After changing `hosted/Dockerfile`, or `containers` in `wrangler.jsonc`, publish it with `wrangler deploy --config hosted/cloudflare/wrangler.jsonc`, then run `deploy.sh` again.
 - **The token** is `CLOUDFLARE_API_TOKEN` in the `hosted-cloudflare` GitHub environment, which only `main` can use. It needs Workers Scripts Edit. A commit with a new D1 migration also needs D1 Edit, and publishing the image needs Containers Edit; without them those steps fail and nothing after them runs.
-- **Roll back** with `wrangler versions deploy <version id>@100% --config hosted/cloudflare/wrangler.jsonc`; `wrangler versions list` names the ids. Disable the deploy workflow first, or the next change to `main` replaces the version you put back.
+- **Roll back** by hand with `wrangler versions deploy <version id>@100% --config hosted/cloudflare/wrangler.jsonc`; `wrangler versions list` names the ids. This and `deploy.sh`'s own rollback restore the code and the settings. The container's image and the D1 schema stay as they are, so after publishing an image check it with `deploy.sh`, and to undo one publish the old one.
 
 Set secrets with `wrangler secret put --config hosted/cloudflare/wrangler.jsonc`:
 - `DESK_SIGNING_KEY` (required)

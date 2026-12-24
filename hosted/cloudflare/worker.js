@@ -56,7 +56,8 @@ export default {
     }
     // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
     if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
-    const forward = gateway("primary");
+    // Hosted Desk's own check takes the same path as a person's agent, sign-in included, to a made-up desk in a container of its own.
+    const forward = gateway(request.headers.has("x-desk-check") ? "check" : "primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
   },
 };

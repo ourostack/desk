@@ -34,5 +34,6 @@ test("a Crew's container gets its own repository, no key, and nothing of the mai
   assert.equal(settings.DESK_CREW, "on");
   assert.doesNotMatch(JSON.stringify(settings), new RegExp(`private|accounts|cloudflare|${key("a")}|${key("c")}`));
   assert.equal(settingsFor("primary", env), env);
+  assert.deepEqual(settingsFor("check", { DESK_REPO: "someone/desk", DESK_CHECK_REPO: "made/up", A: "1" }), { DESK_REPO: "made/up", DESK_CHECK_REPO: "made/up", A: "1" });
   assert.equal(settingsFor(undefined, env), env);
 });
