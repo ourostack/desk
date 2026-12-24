@@ -1648,7 +1648,7 @@ try {
       };
       const { dir, run, calls } = runFixture(withStandIn);
       assert.equal(run(["fixture", ...fake, "--concurrency", "1"], { FAKE_MODE: "standin" }).status, 0);
-      assert.equal(calls()[0].pathFirst, path.join(dir, "evals", "worlds", "fixture", "case-1", "bin"), "the world's bin is first on the subject's PATH");
+      assert.equal(calls()[0].pathFirst, path.join(path.dirname(path.dirname(calls()[0].gh)), "bin"), "the case's copy of the world's bin is first on the subject's PATH");
       assert.match(calls()[1].prompt, /Commands the stand-ins received, in order \(argv as JSON\):\n- gh \["api","repos\/x\/pulls\/1\/comments"\]/u, "the judge sees the argv the stand-in received");
 
       const quiet = runFixture(withStandIn);
@@ -1957,6 +1957,7 @@ try {
   }
 
   require("./test-core-meeting-capture-model-choice.cjs");
+  require("./test-skill-evals-isolation.cjs");
   console.log("Skill eval tests passed.");
 } finally {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
