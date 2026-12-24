@@ -454,6 +454,16 @@ test("a Crew member finds the plain notes on their own desk, and never another m
   }
 })
 
+test("a desk of one's own finds a plain note in any folder, and leaves the repository's own files alone", async () => {
+  const fixture = await machine()
+  const studio = path.join(fixture.env.HOME, "here")
+  await writeFile(studio, "notes/keys.md", "cinnabar keys")
+  await writeFile(studio, "README.md", "cinnabar readme")
+  await writeFile(studio, "_scratch/keys.md", "cinnabar scratch")
+  const { results } = await desk_search({ ...fixture, input: { query: "cinnabar", desks: "current" } })
+  assert.deepEqual(results.map((hit) => hit.path), ["notes/keys.md"])
+})
+
 test("reading one file says who last changed it and what they changed", async () => {
   const fixture = await machine(registry + crew)
   const team = path.join(fixture.env.HOME, "team")

@@ -1,0 +1,1 @@
+**Search finds plain notes.** `desk_search` and its newest-first list now include a note saved outside any track, such as `notes/dentist.md`, and any loose note on a Crew member's own desk. Before, Desk saved it and then said there was nothing there.
