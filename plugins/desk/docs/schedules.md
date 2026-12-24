@@ -40,7 +40,9 @@ Create `schedules.d/` beside `schedules.json`. Give each installer one file, for
 
 One `schedule poll` reads `schedules.json` first if present, then the visible files ending in `.json` directly inside `schedules.d/` in filename order. No original file is required. Desk ignores hidden files, other extensions and nested contents. Use a real directory and regular files: a link in place of the directory or a matching file fails the command.
 
-`--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`. A different filename or a file directly inside `schedules.d/` selects only that file. For example, `schedule status --config <path>/schedules.d/builds.json` inspects just that owner and reports an error if it is missing. If you poll a separate set, give it a separate `--state` file: a poll removes state for schedules outside its set. The wake's `done` command carries any `--config` and `--state` overrides so `schedule ack` can find the current file and record the receipt.
+`--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`. Windows matches these paths and the `.json` extension regardless of case. A different filename outside `schedules.d/` still defines an entire independent set, so give it its own `--state` file.
+
+`schedule status --config <path>/schedules.d/builds.json` inspects just that owner and reports an error if it is missing. Polling one owner updates only the names in that file, even with a shared `--state`. Use the full collection for the runner: only a full poll checks names across owners and removes state for deleted schedules. A wake's `done` command carries the poll's `--config` and `--state` overrides. `schedule ack` checks the offer against the latest state before recording the receipt.
 
 Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Fix the named files and run `schedule status` again. The runner can still acknowledge a previous delivery.
 

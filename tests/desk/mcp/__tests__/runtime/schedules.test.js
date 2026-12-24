@@ -8,7 +8,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleStates, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
+import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const SESSION = "cfb84353-ea6b-42e2-96ba-de795561431e"
@@ -165,6 +165,13 @@ function ownerFile(dir, name, schedules) {
   return file
 }
 
+function interleaveReads(t, onRead) {
+  const read = fs.readFileSync
+  t.mock.method(fs, "readFileSync", (file, ...args) => onRead(file, () => read(file, ...args)))
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+}
+
 test("schedule status and poll find both owners with or without the original file, in filename order", async () => {
   const env = { XDG_STATE_HOME: await mkTempRoot("desk-schedule-owners-") }
   const paths = schedulePaths({ env })
@@ -280,18 +287,15 @@ test("a copy-first move during a poll cannot prune the pending slot, even into a
   const [wake] = (await w.poll(due)).wakes
   w.ack(wake.name, wake.id, due, "held: busy")
   const pending = readScheduleStates(w.paths.state)
-  const read = fs.readFileSync
   let move, reads
-  t.mock.method(fs, "readFileSync", (file, ...args) => {
+  interleaveReads(t, (file, read) => {
     if (file === old && move && --reads === 0) {
       ownerFile(w.dir, move, [WATCHDOG])
       ownerFile(w.dir, "z.json", [])
       move = null
     }
-    return read(file, ...args)
+    return read()
   })
-  syncBuiltinESMExports()
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
   for (const [target, onRead] of [["a.json", 1], ["new.json", 1], ["during-recheck.json", 2]]) {
     if (onRead === 2) {
       // A different owner's removal triggers a second read. The moving job is present only on the first.
@@ -318,6 +322,121 @@ test("a copy-first move during a poll cannot prune the pending slot, even into a
   ownerFile(w.dir, "z.json", [])
   await w.poll(due + 4 * MIN)
   assert.deepEqual(readScheduleStates(w.paths.state), {}, "genuine removal still forgets the schedule")
+})
+
+test("an owner-only poll keeps another owner's pending receipt with implicit or explicit shared state", async () => {
+  const env = { XDG_STATE_HOME: await mkTempRoot("desk-schedule-partial-") }
+  const paths = schedulePaths({ env })
+  const dir = path.dirname(paths.config)
+  const owner = ownerFile(dir, "a.json", [WATCHDOG])
+  ownerFile(dir, "b.json", [{ ...WATCHDOG, name: "other" }])
+  const poll = async (minute, ...args) => {
+    const result = await cli(["schedule", "poll", ...args], { env, now: () => NOW + minute * MIN })
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out).wakes
+  }
+  await poll(0)
+  const [a, b] = await poll(60)
+  const before = readScheduleStates(paths.state).other
+  for (const flags of [[], ["--state", paths.state]]) {
+    const selected = await poll(61, "--config", owner, ...flags)
+    assert.deepEqual(selected.map(w => w.id), [a.id])
+    assert.deepEqual(readScheduleStates(paths.state).other, before)
+  }
+  const receipt = await cli(b.done.slice(2), { env, now: () => NOW + 62 * MIN })
+  assert.equal(JSON.parse(receipt.out).changed, true)
+  assert.deepEqual(await poll(63), [a])
+  assert.equal(readScheduleStates(paths.state).other.lastSentAt, new Date(NOW + 62 * MIN).toISOString())
+  ownerFile(dir, "b.json", [])
+  await poll(64)
+  assert.deepEqual(Object.keys(readScheduleStates(paths.state)), ["watchdog"])
+})
+
+test("an owner gate cannot roll back a concurrent receipt, removal or newer poll", async () => {
+  const w = await world([])
+  const owner = ownerFile(w.dir, "a.json", [{ ...WATCHDOG, when: ["gate"] }])
+  const other = { ...WATCHDOG, name: "other", everyMinutes: 5 }
+  ownerFile(w.dir, "b.json", [other, { ...other, name: "removed" }])
+  await w.poll(NOW)
+  const [wake] = (await w.poll(NOW + 5 * MIN)).wakes
+  const now = NOW + 60 * MIN
+  const outer = await pollSchedules({ paths: { ...w.paths, config: owner }, now, ackCommand: [], gate: async () => {
+    assert.equal(w.ack(wake.name, wake.id, now).changed, true)
+    ownerFile(w.dir, "b.json", [other])
+    await pollSchedules({ paths: w.paths, now, ackCommand: [], gate: () => ({ exit: 1, stdout: "", stderr: "" }) })
+    return { exit: 0, stdout: "stale", stderr: "" }
+  } })
+  assert.deepEqual(outer.wakes, [])
+  const saved = readScheduleStates(w.paths.state)
+  assert.equal(saved.other.lastSentAt, new Date(now).toISOString())
+  assert.equal(saved.removed, undefined)
+  assert.match(saved.watchdog.lastGate.result, /skipped/u)
+})
+
+test("an archived receipt cannot undo another owner's delivery during the repair lookup", async t => {
+  const w = await world()
+  const owner = ownerFile(w.dir, "b.json", [{ ...WATCHDOG, name: "other" }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [a, b] = (await w.poll(due)).wakes
+  let delivered
+  interleaveReads(t, (file, read) => {
+    if (file === owner && !delivered) delivered = w.ack(b.name, b.id, due)
+    return read()
+  })
+  assert.equal(w.ack(a.name, a.id, due, `session ${SESSION} was archived`).changed, true)
+  assert.equal(delivered.changed, true)
+  const states = readScheduleStates(w.paths.state)
+  assert.equal(states.other.lastSentAt, new Date(due).toISOString())
+  assert.match(states.watchdog.targetGone.fix, /schedules\.json/u)
+  assert.equal(w.ack(b.name, b.id, due + MIN).changed, false)
+  assert.deepEqual((await w.poll(due + MIN)).wakes, [])
+})
+
+test("a late failure racing a successful receipt for the same wake cannot reopen it", async t => {
+  const w = await world()
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [wake] = (await w.poll(due)).wakes
+  let entered = false
+  interleaveReads(t, (file, read) => {
+    const text = read()
+    if (file === w.paths.state && !entered) {
+      entered = true
+      assert.equal(w.ack(wake.name, wake.id, due).changed, true)
+    }
+    return text
+  })
+  assert.equal(w.ack(wake.name, wake.id, due + MIN, "held: busy").changed, false)
+  assert.equal(entered, true)
+  assert.deepEqual((await w.poll(due + 2 * MIN)).wakes, [])
+})
+
+test("Windows treats mixed-case schedule paths as the same collection, owner and keeper location", async () => {
+  const w = await world()
+  const config = path.join(w.dir, "Schedules.json")
+  writeFileSync(config, JSON.stringify({ schedules: [WATCHDOG] }))
+  ownerFile(w.dir, "other.JSON", [{ ...WATCHDOG, name: "other" }])
+  const dir = path.join(w.dir, "Schedules.d")
+  mkdirSync(dir, { recursive: true })
+  const direct = path.join(dir, "direct.json")
+  writeFileSync(direct, JSON.stringify({ schedules: [{ ...WATCHDOG, name: "direct" }] }))
+  writeFileSync(path.join(w.dir, "keepers.json"), JSON.stringify({ session: "owner-session" }))
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  try {
+    assert.ok(readScheduleConfig(config).some(schedule => schedule.name === "other"))
+    assert.throws(() => readScheduleConfig(path.join(dir, "missing.json")), /missing\.json.*cannot be read/u)
+    const paths = { ...w.paths, config: direct }
+    const poll = minute => pollSchedules({ paths, now: NOW + minute * MIN, ackCommand: [] })
+    await poll(0)
+    const [wake] = (await poll(60)).wakes
+    const refused = ackSchedule({ paths, name: wake.name, wake: wake.id, now: NOW + 60 * MIN, error: `session ${SESSION} was deleted` })
+    assert.match(refused.reason, /schedules\.d\/direct\.json/iu)
+    assert.equal((await poll(61)).wakes[0].session, "owner-session")
+  } finally {
+    Object.defineProperty(process, "platform", platform)
+  }
 })
 
 test("direct --config selects one owner and the wake's receipt retains its source, state and keeper", async () => {

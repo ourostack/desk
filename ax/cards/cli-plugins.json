@@ -186,7 +186,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts, checking gates and alerting the owner when a schedule's session is gone",
+      "when": "Collecting timed prompts and checking gates across owners, or polling one schedules.d file without clearing other schedules' state",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule file is malformed or two entries share a name, so no schedule ran", "fix": "Correct the named entry or keep the name in only one of the listed files, then run schedule status" },

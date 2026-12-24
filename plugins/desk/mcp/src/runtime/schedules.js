@@ -11,7 +11,8 @@ import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
 import { readKeeperConfig } from "./keepers.js"
-import { readStates, savePolled, writeStates } from "./poll-state.js"
+import { foldPath, samePath } from "./native-path.js"
+import { readStates, recordReceipt, savePolled } from "./poll-state.js"
 
 const MINUTE_MS = 60_000
 const GATE_OUTPUT_CAP = 2048
@@ -20,7 +21,7 @@ const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
-const isOwnerFile = file => path.basename(path.dirname(file)) === OWNER_DIR
+const isOwnerFile = file => samePath(path.basename(path.dirname(file)), OWNER_DIR)
 
 export function schedulePaths(options) {
   const home = drainsHome(options)
@@ -102,7 +103,7 @@ function ownerFiles(folder, selected) {
     if (info && !info.isDirectory()) throw new Error("expected a directory, not a file or link")
     if (selected) return [selected]
     if (!info) return []
-    return readdirSync(folder).filter(name => !name.startsWith(".") && name.endsWith(".json")).sort()
+    return readdirSync(folder).filter(name => !name.startsWith(".") && foldPath(name).endsWith(".json")).sort()
   } catch (error) {
     throw problem("desk_schedules_config_unreadable", "schedules config", `${folder} cannot be read (${error.message})`, "check the directory and its permissions", "use a readable directory for schedules.d and run the command again")
   }
@@ -113,7 +114,7 @@ export function readScheduleConfig(file) {
   const base = path.basename(file)
   const selected = isOwnerFile(file) ? base : null
   const schedules = selected ? [] : readScheduleFile(file)
-  if (!selected && base !== DEFAULT_SOURCE) return schedules.map(entry => ({ ...entry, source: base }))
+  if (!selected && !samePath(base, DEFAULT_SOURCE)) return schedules.map(entry => ({ ...entry, source: base }))
   const folder = selected ? path.dirname(file) : path.join(path.dirname(file), OWNER_DIR)
   let source = OWNER_DIR
   try {
@@ -367,7 +368,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   // names absent from both reads; use the newer one for delivery, even if another owner moves meanwhile.
   const seen = new Set(schedules.map(schedule => schedule.name))
   const known = Object.keys(stored)
-  if (known.some(name => !seen.has(name))) {
+  const partial = isOwnerFile(paths.config)
+  if (!partial && known.some(name => !seen.has(name))) {
     for (const name of known) if (seen.has(name)) polled[name] = stored[name]
     schedules = readScheduleConfig(paths.config)
   }
@@ -450,7 +452,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       done: done(id),
     })
   }
-  const { states, moved } = savePolled(paths.state, stored, polled)
+  const { states, moved } = savePolled(paths.state, stored, polled, undefined, { partial })
   for (const name of moved) wakes.delete(name)
   const errors = schedules.filter(({ name }) => states[name].lastError).map(({ name }) => ({ name, error: states[name].targetGone ? alertMessage(name, states[name], now) : states[name].lastError }))
   return { at: nowIso, wakes: [...wakes.values()], errors, status: scheduleStatusLines(schedules, states, now) }
@@ -458,7 +460,11 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
 
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
 export function ackSchedule({ paths, name, wake, error, now }) {
-  const states = readScheduleStates(paths.state)
+  const source = error || wake.startsWith("alert-") ? receiptSource(paths, name) : undefined
+  return recordReceipt(paths.state, states => applyReceipt(states, { name, wake, error, now, source }))
+}
+
+function applyReceipt(states, { name, wake, error, now, source }) {
   const state = states[name]
   if (!state || state.offered !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (state.targetGone) {
@@ -472,15 +478,13 @@ export function ackSchedule({ paths, name, wake, error, now }) {
       state.targetGone.alertedAt = new Date(now).toISOString()
     }
     delete state.offered
-    const source = receiptSource(paths, name)
     refreshFix(state, name, source)
-    writeStates(paths.state, states)
     return { ok: true, changed: true, reason: alertStatus(state, source) }
   }
   if (error) {
     state.lastError = `the prompt was not delivered: ${error}`
     if (state.offeredSession) recordGone(state, state.offeredSession)
-    if (state.targetGone) refreshFix(state, name, receiptSource(paths, name))
+    if (state.targetGone) refreshFix(state, name, source)
   } else {
     clearOffer(state)
     states[name] = {
@@ -490,7 +494,6 @@ export function ackSchedule({ paths, name, wake, error, now }) {
       ...(state.whenEveryMinutes ? { notBefore: new Date(now + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
     }
   }
-  writeStates(paths.state, states)
   if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }
 }
