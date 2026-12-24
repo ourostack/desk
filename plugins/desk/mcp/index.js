@@ -360,7 +360,7 @@ export async function main({
       failed(error)
     }
   }
-  const hostedInstructionsText = hosted ? hostedInstructions({ root: hostedRoot, pluginRoot: env.DESK_PLUGIN_ROOT }) : undefined
+  const hostedInstructionsText = hosted ? hostedInstructions({ root: hostedRoot, pluginRoot: env.DESK_PLUGIN_ROOT, person: env.DESK_PERSON }) : undefined
   frontDoor = startFrontDoor({
     input,
     output,
