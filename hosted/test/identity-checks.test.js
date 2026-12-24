@@ -519,15 +519,17 @@ test("prod's run also watches the Azure subscription both tenants bill to, and t
   const { go: test } = setup(t);
   assert.deepEqual((await test()).results.map(({ check }) => check), ["graph-tenant", "entra-client-secret", "apple-secret-age"]);
   const { go, cloud } = setup(t, { env: "prod" });
-  const seen = async (azure) => {
+  const seen = async (azure, at = NOW) => {
     cloud.azure = { state: "Enabled", spendingLimit: "On", spent: 3, ...azure };
-    return (await go()).results.find(({ check }) => check === "azure-credit").code;
+    return (await go({ now: () => new Date(at).getTime() })).results.find(({ check }) => check === "azure-credit").code;
   };
   assert.equal(await seen({}), "ok");
   assert.equal(await seen({ state: "Disabled", spent: 150 }), "off");
   assert.equal(await seen({ spent: 74.99 }), "ok");
   assert.equal(await seen({ spent: 75 }), "low");
-  assert.equal(await seen({ spendingLimit: "CurrentPeriodOff" }), "no-limit");
+  assert.equal(await seen({ spendingLimit: "Off" }), "no-limit");
+  assert.equal(await seen({ spendingLimit: "CurrentPeriodOff" }, "2026-12-25T06:00:00Z"), "ok");
+  assert.equal(await seen({ spendingLimit: "CurrentPeriodOff" }, "2026-12-26T06:00:00Z"), "no-limit");
   assert.equal(await seen({ spent: undefined }), "unreadable");
 });
 

@@ -441,7 +441,9 @@ async function checkAzureCredit(ctx) {
     const spent = properties.currentSpend.amount / properties.amount;
     if (!Number.isFinite(spent)) return result("azure-credit", "unreadable");
     if (spent >= 0.5) return result("azure-credit", "low");
-    return result("azure-credit", subscriptionPolicies.spendingLimit === "On" ? "ok" : "no-limit");
+    // A limit lifted for one billing month comes back when the next one starts, on the 24th. Allow Azure two days for it.
+    const lifted = subscriptionPolicies.spendingLimit === "CurrentPeriodOff" && ![26, 27, 28].includes(new Date(ctx.now).getUTCDate());
+    return result("azure-credit", lifted || subscriptionPolicies.spendingLimit === "On" ? "ok" : "no-limit");
   } catch (error) {
     return result("azure-credit", "unreadable", [], detailOf(ctx, error));
   }
