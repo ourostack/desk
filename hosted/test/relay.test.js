@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import express from "express";
 import { createRelay } from "../src/relay.js";
 
@@ -30,7 +32,9 @@ async function start(t, { beforeSpawn, childEnv = {}, ...options } = {}) {
     },
   });
   const app = express();
+  const sent = [];
   app.all("/mcp", express.json(), (req, res) => {
+    for (const { params } of [req.body ?? []].flat()) if (params?.arguments) sent.push(new WeakRef(params.arguments));
     // x-test-account makes the token an Ouro account's, with no GitHub login.
     const account = req.get("x-test-account");
     const extra = account ? { accountId: account } : { login: req.get("x-test-login") ?? "arimendelow" };
@@ -44,7 +48,7 @@ async function start(t, { beforeSpawn, childEnv = {}, ...options } = {}) {
     server.closeAllConnections();
     server.close();
   });
-  return { relay, url, children, spawned };
+  return { relay, url, children, spawned, sent };
 }
 
 // POSTs one JSON-RPC message and resolves once the reply's headers arrive.
@@ -108,6 +112,22 @@ test("tools/list and tools/call round-trip through the child", async (t) => {
   assert.deepEqual(list.messages[0].result.tools.map((tool) => tool.name), ["echo", "hang"]);
   const call = await post(url, callTool(3, "echo", { text: "hi" }), { sessionId });
   assert.deepEqual(call.messages, [{ jsonrpc: "2.0", id: 3, result: { content: [{ type: "text", text: "arimendelow:hi" }] } }]);
+});
+
+test("a call's arguments are freed once Desk has them, alone or in a batch, while Desk still works on it", async (t) => {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc");
+  const { url, sent } = await start(t);
+  const sessionId = await open(url);
+  const held = [
+    await send(url, callTool(2, "hang", { text: "one" }), { sessionId }),
+    await send(url, [callTool(3, "hang", { text: "two" }), callTool(4, "echo", { text: "three" })], { sessionId }),
+  ];
+  const echoed = await held[1].body.getReader().read();
+  assert.match(Buffer.from(echoed.value).toString(), /arimendelow:three/, "every message of a batch reaches Desk whole");
+  await new Promise((resolve) => setImmediate(resolve));
+  gc();
+  assert.deepEqual(sent.map((ref) => ref.deref()), [undefined, undefined, undefined]);
 });
 
 test("two sessions get two children", async (t) => {

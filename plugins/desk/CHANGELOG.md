@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1473 — 2026-12-24
+
+Desk's MCP server moves to current packages, including the MCP SDK 1.32, `cross-spawn`, `js-yaml` and `zod`. This clears every open security alert on its lockfile. The two critical ones, in `cross-spawn` and `proxy-addr`, sat in code Desk doesn't call.
+
+Desk's MCP server now vendors Ouro UI v1.3.1355, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1472 — 2026-12-24
+
+A schedule can now be alert-only. With `"alertOnly": true`, its wake carries a fixed notification naming the schedule, the occurrence and the due time, and never the schedule's prompt or the gate's raw output: a gate that says go contributes one sanitized line of at most 160 printable characters, and a gate that fails contributes only whether it exited, timed out or could not run. This is for sessions, such as ones on another Mac, that must be told something is due without being handed an instruction. Schedules without it are unchanged ([schedules](docs/schedules.md#alert-only-schedules)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1471 — 2026-12-24
 
 The first save or read of a new hosted chat works. Opening the desk takes some 16 seconds there, but Desk answered "still admitting, call desk_status, then retry" after 10. Hosted Desk now waits for the desk to open, for up to 45 seconds, and then makes the call.

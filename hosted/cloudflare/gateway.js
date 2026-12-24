@@ -117,13 +117,15 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
 
+  // The version to run is the calling Worker's: after a deploy or a rollback this object can outlive its own version, whose code is no longer served.
+  let wanted = env.DESK_VERSION;
   // The version whose code the container runs, kept in storage because it outlives this object. A container that runs another version, after a
   // deploy or a rollback, is stopped the way an idle one is, saves pushed first, and started again with this version's code.
   let started;
   let leaving = false;
   async function runsAnotherVersion() {
     const stored = started ?? (await storage.get("version"));
-    return container.running && (started ?? stored) !== env.DESK_VERSION;
+    return container.running && (started ?? stored) !== wanted;
   }
 
   // One look at the gateway: undefined when it answers, otherwise why it doesn't.
@@ -135,8 +137,9 @@ export function createGateway({ container, storage, env, log = console.log }) {
         return "stopping the version that ran before";
       }
       if (!container.running) {
-        container.start(startOptions(env));
-        started = env.DESK_VERSION;
+        container.start(startOptions({ ...env, DESK_VERSION: wanted }));
+        leaving = false;
+        started = wanted;
         log("container starting");
         await storage.put("version", started);
       }
@@ -166,6 +169,7 @@ export function createGateway({ container, storage, env, log = console.log }) {
 
   async function fetch(request) {
     const url = new URL(request.url);
+    wanted = request.headers.get("x-desk-version") ?? wanted;
     await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
     if (!(await ready(START_WAIT_MS))) return notReady(url.pathname);
     // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
