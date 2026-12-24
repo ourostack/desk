@@ -12,8 +12,9 @@ function fakeContainer({ startMs, fails = [], hangs = false }) {
   let up = 0;
   const container = {
     running: false,
-    start() {
+    start(options) {
       calls.starts += 1;
+      calls.options = options;
       container.running = true;
       if (fails.includes(calls.starts)) setTimeout(() => (container.running = false), 1_000);
       else up = Date.now() + startMs;
@@ -37,7 +38,7 @@ function setup(t, options) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
   const { container, calls } = fakeContainer(options);
   const alarms = [];
-  const gateway = createGateway({ container, storage: { setAlarm: async (at) => void alarms.push(at) }, env: { DESK_REPO: "someone/desk" }, log: () => {} });
+  const gateway = createGateway({ container, storage: { setAlarm: async (at) => void alarms.push(at) }, env: { DESK_REPO: "someone/desk", DESK_PUBLIC_URL: "https://desk.example", DESK_VERSION: "abc123" }, log: () => {} });
   return { gateway, container, calls, alarms };
 }
 
@@ -126,4 +127,13 @@ test("the container is kept past the idle stop, so SIGTERM always reaches it wit
   assert.equal(container.running, true);
   await gateway.alarm();
   assert.deepEqual(calls.signals, [15]);
+});
+
+test("the container runs the code its Worker was deployed with", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 1_000 });
+  await elapse(t, gateway.fetch(new Request("https://desk.example/mcp")));
+  const { env, entrypoint } = calls.options;
+  assert.equal(env.DESK_CODE_URL, "https://desk.example/code/abc123.tgz");
+  assert.equal(env.DESK_REPO, "someone/desk");
+  assert.match(entrypoint.at(-1), /DESK_CODE_URL[^]*tar -xzf code\.tgz\nexec node hosted\/src\/main\.js$/);
 });

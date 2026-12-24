@@ -30,22 +30,22 @@ async function configure(dir, git) {
   await git(["-C", dir, "config", "pull.rebase", "true"]);
 }
 
-// The media a desk's evidence folders fill up with. The container's disk
-// cannot hold them (they are most of a desk's size and grow every day), so the
-// clone leaves them out with a sparse checkout: they stay in Git, Desk's moves
-// and staging keep them (`--sparse`), and Desk's hosted instructions tell the
-// agent which files are not on disk here (runtime/hosted.js). Text, including
-// JSON and logs, stays, because an agent reads it.
-const MEDIA = ["png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "mov", "webm", "mp3", "m4a", "wav", "pdf", "zip", "gz", "tgz", "pptx", "docx", "xlsx"];
-export const LEFT_OUT = MEDIA.flatMap((ext) => [`*.${ext}`, `*.${ext.toUpperCase()}`]);
+// What the clone checks out: the desk's Markdown (cards, logs, lessons) and its settings, which is all Desk's tools read. Evidence files, most of
+// a desk and growing every day, stay in Git: Desk's moves and staging keep them (`--sparse`), and its hosted instructions tell the agent they
+// aren't on disk here (runtime/hosted.js). The last pattern that matches a path decides.
+export const CHECKED_OUT = ["/*", "!*.*", "*.md", "/_meta/**", "/.*", "/.*/**"];
+
+// Git lists every file it wants in one request, and splits that request once it outgrows this buffer (1 MB by default). GitHub answered split
+// ones with "HTTP 400" and "not our ref", which failed starts. This holds over a million files.
+const POST_BUFFER = "http.postBuffer=67108864";
 
 // Clones https://github.com/<repo>.git into `dir` when `dir` is absent or
 // empty. The clone is partial (no blobs until Git needs them), which keeps the
 // first start short; Desk's push, with its replay onto origin, works the same
 // on it, and Git fetches any missing blob through the credential helper.
-// It checks out everything but LEFT_OUT. An existing clone is not re-cloned
+// It checks out CHECKED_OUT. An existing clone is not re-cloned
 // (Desk's own boot syncs it); its credential settings and its sparse patterns
-// are written again, so they follow this gateway's install and LEFT_OUT.
+// are written again, so they follow this gateway's install and CHECKED_OUT.
 export async function ensureClone({ dir, repo, git = runGit }) {
   const present = existsSync(dir) && readdirSync(dir).length > 0;
   if (present && !existsSync(join(dir, ".git"))) {
@@ -54,12 +54,11 @@ export async function ensureClone({ dir, repo, git = runGit }) {
   if (!present) {
     await git(["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`, "clone", "--quiet", "--no-checkout", "--filter=blob:none", `https://github.com/${repo}.git`, dir]);
   }
-  // Non-cone patterns: everything, then each left-out kind. On an existing
-  // clone this also removes left-out files that are unchanged on disk.
+  // On an existing clone this also removes left-out files that are unchanged on disk.
   try {
     await configure(dir, git);
-    await git(["-C", dir, "sparse-checkout", "set", "--no-cone", "/*", ...LEFT_OUT.map((pattern) => `!${pattern}`)]);
-    if (!present && (await hasCommit(dir, git))) await git(["-C", dir, "checkout", "--quiet", (await git(["-C", dir, "symbolic-ref", "--short", "HEAD"])).trim()]);
+    await git(["-C", dir, "sparse-checkout", "set", "--no-cone", ...CHECKED_OUT]);
+    if (!present && (await hasCommit(dir, git))) await git(["-c", POST_BUFFER, "-C", dir, "checkout", "--quiet", (await git(["-C", dir, "symbolic-ref", "--short", "HEAD"])).trim()]);
   } catch (error) {
     // A fresh clone that never checked out would look present next start, with every file staged as deleted: empty the directory (it may be a
     // volume mount, so it stays) so the next start clones again.

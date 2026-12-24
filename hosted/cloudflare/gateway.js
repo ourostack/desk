@@ -41,6 +41,25 @@ const FORWARDED_ENV_KEYS = [
   "DESK_LEGACY_CUTOFF",
 ];
 
+// The gateway's code comes with the Worker (deploy.sh puts it among the assets), so one deploy changes both and neither can run beside another
+// version's half. The image supplies Node, Git and gh. A failed download ends the container, and ready() starts it again.
+const RUN_CODE = `set -e
+mkdir -p /tmp/app && cd /tmp/app
+node -e 'fetch(process.env.DESK_CODE_URL, { signal: AbortSignal.timeout(20000) }).then((r) => { if (!r.ok) throw new Error("gateway code: HTTP " + r.status); return require("node:stream/promises").pipeline(r.body, process.stdout); })' > code.tgz
+tar -xzf code.tgz
+exec node hosted/src/main.js`;
+
+function startOptions(env) {
+  const code = env.DESK_VERSION
+    ? { DESK_VERSION: env.DESK_VERSION, DESK_CODE_URL: `${env.DESK_PUBLIC_URL.replace(/\/+$/, "")}/code/${env.DESK_VERSION}.tgz`, DESK_PLUGIN_DIR: "/tmp/app/plugins/desk" }
+    : {};
+  return {
+    enableInternet: true,
+    env: { ...containerEnv(env), ...code },
+    ...(env.DESK_VERSION ? { entrypoint: ["/usr/bin/tini", "--", "sh", "-c", RUN_CODE] } : {}),
+  };
+}
+
 function containerEnv(env) {
   const out = {
     NODE_ENV: "production",
@@ -64,7 +83,7 @@ export function createGateway({ container, storage, env, log = console.log }) {
   async function problem() {
     try {
       if (!container.running) {
-        container.start({ enableInternet: true, env: containerEnv(env) });
+        container.start(startOptions(env));
         log("container starting");
       }
       const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");

@@ -1,14 +1,16 @@
 name: Hosted Desk Cloudflare deploy
 
-# Deploys the Hosted Desk webhook receiver (`ouro-desk-hooks`, Cloudflare Worker + D1)
-# and the Hosted Desk MCP gateway (`ouro-desk-hosted`, Cloudflare Worker + scale-to-zero Container)
-# to Cloudflare Workers on Mendelow Studio.
+# Puts main live at desk.ouro.bot and hooks.ouro.bot (hosted/cloudflare/deploy.sh), after each Desk release and each change to hosted/.
+# A run that can't deploy fails: a green run means both addresses answered with this commit.
 
 on:
   workflow_run:
     workflows: ["Desk release"]
     types: [completed]
     branches: [main]
+  push:
+    branches: [main]
+    paths: ["hosted/**", ".github/workflows/hosted-deploy-cloudflare.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -22,16 +24,21 @@ jobs:
     name: Deploy Hosted Desk to Cloudflare
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      (github.event_name != 'workflow_run' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Holds CLOUDFLARE_API_TOKEN and allows only main.
+    environment: hosted-cloudflare
     permissions:
       contents: read
     steps:
+      # The whole history: deploy.sh compares the live commit's D1 migrations with this one's.
       - name: Check out main
         uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Set up Node
@@ -39,43 +46,12 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check Cloudflare deploy token
-        id: cf
+      - name: Deploy and check what answers
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::notice::CLOUDFLARE_API_TOKEN is not set; verifying Cloudflare bundles with --dry-run."
-            echo "live=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "live=true" >> "$GITHUB_OUTPUT"
+            echo "::error::Nothing was deployed: the hosted-cloudflare environment has no CLOUDFLARE_API_TOKEN (hosted/cloudflare/README.md, Deploy)."
+            exit 1
           fi
-
-      - name: Dry-run hooks Worker bundle
-        if: steps.cf.outputs.live != 'true'
-        run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/desk-hooks" --config hosted/cloudflare/wrangler.hooks.jsonc
-
-      - name: Apply D1 migrations and deploy hooks Worker
-        if: steps.cf.outputs.live == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          npx --yes wrangler@4.170.0 d1 migrations apply ouro-desk-hosted --remote --config hosted/cloudflare/wrangler.hooks.jsonc
-          npx --yes wrangler@4.170.0 deploy --config hosted/cloudflare/wrangler.hooks.jsonc
-
-      - name: Deploy Hosted Desk Worker + Container
-        if: steps.cf.outputs.live == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          npx --yes wrangler@4.170.0 deploy --config hosted/cloudflare/wrangler.jsonc
-
-      - name: Verify live /healthz and OAuth metadata
-        if: steps.cf.outputs.live == 'true'
-        env:
-          DESK_PUBLIC_URL: ${{ vars.DESK_CF_PUBLIC_URL }}
-        run: |
-          base="${DESK_PUBLIC_URL:-https://desk.ouro.bot}"
-          curl -fsS "${base%/}/healthz" | grep -qx "ok"
-          curl -fsS "${base%/}/.well-known/oauth-authorization-server" | grep -q '"authorization_endpoint"'
-          curl -fsS "https://hooks.ouro.bot/healthz" | grep -qx "ok"
+          hosted/cloudflare/deploy.sh

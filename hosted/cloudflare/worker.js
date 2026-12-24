@@ -1,5 +1,5 @@
 // Cloudflare Worker + Durable Object Container router for Hosted Desk (`ouro-desk-hosted`).
-// Runs the exact `hosted/Dockerfile` gateway on scale-to-zero Cloudflare Containers (bills active seconds only) and
+// Runs the gateway on scale-to-zero Cloudflare Containers (bills active seconds only), with the code this Worker was deployed with, and
 // serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
@@ -33,7 +33,8 @@ export function frontDoorResponse(env) {
   });
   return new Response(html, {
     status,
-    headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },
+    // The deployed commit, so a deploy and the outage watch can tell what is live without waking the container.
+    headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "x-desk-version": env.DESK_VERSION ?? "unknown" },
   });
 }
 
@@ -43,6 +44,8 @@ export default {
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
+    // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
+    if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
     const id = env.DESK_GATEWAY.idFromName("primary");
     const stub = env.DESK_GATEWAY.get(id);
     return stub.fetch(request);

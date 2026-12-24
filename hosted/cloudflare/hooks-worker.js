@@ -93,7 +93,7 @@ export function createHooksWorkerHandler({ store: injectedStore, identity: injec
       const { pathname } = url;
 
       if (request.method === "GET" && pathname === "/healthz") {
-        return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
+        return new Response("ok", { status: 200, headers: { "content-type": "text/plain", "x-desk-version": env.DESK_VERSION ?? "unknown" } });
       }
 
       try {
