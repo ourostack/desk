@@ -32,7 +32,7 @@ async function outside() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, down: false, asked: null, wrong: {}, forged: false };
+  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     let body = "";
@@ -41,6 +41,7 @@ async function outside() {
     if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
     if (url.pathname.endsWith("/authorize")) {
+      if (state.stuck) return response.end("Microsoft's own page, with an error");
       state.asked = Object.fromEntries(url.searchParams);
       const code = randomUUID();
       codes.set(code, { ...state.asked, person: state.person });

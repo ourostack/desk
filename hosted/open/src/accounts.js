@@ -11,9 +11,13 @@ export async function code(env, value) {
 }
 
 /** Adds one to today's `name`. A count that fails is lost, so it never fails what it counts. */
-export function count(env, ours, name) {
-  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), Number(Boolean(ours)), name).run().catch(console.error);
+export function count(env, ours, name, when = day()) {
+  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1").bind(when, Number(Boolean(ours)), name).run().catch(console.error);
 }
+
+/** How many people in a row were sent to Ouro's sign-in since anyone last came back signed in. It's the one sign of trouble we have when they are left on Microsoft's own page. */
+export const sentToSignIn = (env) => count(env, false, "unfinished", "in a row");
+export const finishedSignIn = (env) => env.DB.prepare("DELETE FROM counts WHERE name = 'unfinished'").run().catch(console.error);
 
 const isOurs = (env, email) => (env.OUR_PEOPLE ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? email.endsWith(one) : email === one));
 

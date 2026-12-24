@@ -7,7 +7,8 @@ const PEOPLE = [1, 2, 3, 5, 10, 25, 50, 100];
 const SAID = {
   people: (n) => `${n} ${n === 1 ? "person has" : "people have"} signed up`,
   saves_failing: (n) => `${n} saves today are late or failed`,
-  sign_in_failing: (n) => `${n} sign-ins didn't work today`,
+  sign_in_down: (n) => `Ouro sign-in is not answering, and ${n} people were turned away today`,
+  sign_in_unfinished: (n) => `${n} people in a row went to sign in and none finished`,
   estimated_cost: (n) => `about $${n} spent this month, an estimate`,
 };
 
@@ -27,12 +28,13 @@ export function cost({ saves, bytes, signIns }) {
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, down, refused, signedIn, saves, bytes, signIns] = (
+  const [people, landed, late, down, unfinished, saves, bytes, signIns] = (
     await env.DB.batch([
       env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE ours = 0"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
-      ...["error_sign_in_down", "error_sign_in", "signed_in"].map((name) => env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = ?").bind(today, name)),
+      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = 'error_sign_in_down'").bind(today),
+      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE name = 'unfinished'"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'signed_in'").bind(`${month}-01`),
@@ -42,8 +44,9 @@ export async function tellSlugger(env) {
   const step = reached(PEOPLE, people);
   if (step) news.push([`people-${step}`, "people", people]);
   if (late >= 3 && late * 10 >= landed) news.push([`saves-${today}`, "saves_failing", late]);
-  // A single refused sign-in can be someone's old page, so those count only when most are refused.
-  if (down >= 3 || (refused >= 3 && refused > signedIn)) news.push([`sign-in-${today}`, "sign_in_failing", down + refused]);
+  if (down >= 3) news.push([`down-${today}`, "sign_in_down", down]);
+  // Some people give up, so it takes a run of them. A stranger can fake the run, at the price of one message a day.
+  if (unfinished >= 6) news.push([`unfinished-${today}`, "sign_in_unfinished", unfinished]);
   const dollars = cost({ saves, bytes, signIns });
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);

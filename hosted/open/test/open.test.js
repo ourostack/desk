@@ -208,8 +208,27 @@ test("when Ouro's sign-in is down, people connected already keep their desks, ne
     service.ouro.down = false;
   }
   await service.tick();
-  const { event, number } = service.ouro.news.find(({ what }) => what === "sign_in_failing");
-  assert.equal(event, `${number} sign-ins didn't work today`);
+  assert.match(service.ouro.news.find(({ what }) => what === "sign_in_down").event, /not answering, and 3 people were turned away today/);
+});
+
+test("Slugger hears when people keep going to sign in and none come back, until someone does", async () => {
+  const { address } = await client(service);
+  const news = async () => (await service.tick(), service.ouro.news.find(({ what }) => what === "sign_in_unfinished"));
+  const stuck = async (times) => {
+    service.ouro.stuck = true;
+    for (let time = 0; time < times; time += 1) {
+      const web = browser(service);
+      assert.match((await web.press(await web.visit(address), "Continue")).html, /Microsoft's own page/);
+    }
+    service.ouro.stuck = false;
+  };
+  await connect(service, person());
+  await stuck(5);
+  await connect(service, person());
+  await stuck(5);
+  assert.equal(await news(), undefined);
+  await stuck(1);
+  assert.equal((await news()).event, "6 people in a row went to sign in and none finished");
 });
 
 test("the database never holds a note or an address", async () => {
