@@ -983,6 +983,33 @@ test("a failed backup or interrupted update leaves the old Crew checkout usable 
   assert.equal(git(root, "rev-parse", ref), head)
 })
 
+for (const change of ["publication record", "tracked file"]) test(`recovery stops when a ${change} changes after index installation (#3274)`, async () => {
+  const { root, env, head, target, recover, ref } = await mixedSquash()
+  const incoming = git(root, "rev-parse", `${target}:${shared}`)
+  let intervened = false
+  const spawnGit = (cmd, args, opts) => {
+    // Intervene at the branch check only once the live index holds the incoming card.
+    if (!intervened && args.includes("symbolic-ref") && args.at(-1) === "HEAD" && git(root, "rev-parse", `:${shared}`) === incoming) {
+      assert.equal(git(root, "rev-parse", "HEAD"), head)
+      intervened = true
+      if (change === "publication record") updateSyncStatus(root, env, { partial_delivery: true })
+      else write(root, shared, "Another writer's draft")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await pushCli(root, env, { recover, spawnGit })
+  assert.equal(result.code, 1, result.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "rev-parse", ref), head)
+  if (change === "publication record") {
+    assert.equal(readSyncStatus({ root, env }).partial_delivery, true)
+    assert.equal(git(root, "status", "--porcelain"), "")
+    assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: old decision")
+  } else {
+    assert.equal(readFileSync(join(root, shared), "utf8"), "Another writer's draft")
+  }
+})
+
 test("recovery refuses stale tips, incomplete publication, the wrong branch, unreadable evidence and active Git operations (#3274)", async () => {
   const { root, env, head, target, recover, ref, publication, onto } = await mixedSquash()
   const stop = async (match, options = {}) => {
@@ -1327,6 +1354,19 @@ test("a branch switch after the index update leaves both branches alone and a st
   text = ""
   assert.equal(await runSyncPushCli({ argv: ["--root", root], env, io, runWorker: async () => ({ result: "ok" }) }), 1)
   assert.match(text, /published.*changed.*upstream/u)
+})
+
+test("an empty, unreadable or fully restored range cannot prove publication (#3274)", async () => {
+  const { root, onto, merge } = await crew({ drafts: ["Published"] })
+  const head = git(root, "rev-parse", "HEAD")
+  const read = runner(spawnSync, root)
+  assert.equal(publishedChangesMatch(read, onto, head, merge), true)
+  assert.equal(publishedChangesMatch(read, head, head, merge), false)
+  const unreadable = (cmd, args, opts) => args.includes("log") ? { status: 1 } : spawnSync(cmd, args, opts)
+  assert.equal(publishedChangesMatch(runner(unreadable, root), onto, head, merge), false)
+  save(root, mine, "Only here")
+  const restored = save(root, mine, "Published")
+  assert.equal(publishedChangesMatch(read, head, restored, merge), false)
 })
 
 test("an unpublished restoration is visible even when absent from the local net diff (#3229)", async () => {
