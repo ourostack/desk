@@ -1,1 +1,0 @@
-Push workers running at once on the same desk now all end well when one of them cleans up. A worker whose private replay worktree could not be added, because a sibling's `git worktree prune` removed Git's emptied worktree folder at that moment, now tries again instead of reporting the publication as blocked.
