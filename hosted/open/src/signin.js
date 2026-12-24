@@ -92,7 +92,12 @@ export async function cameBack(request, env) {
   const known = await whoIs(env, person);
   await count(env, known.ours ?? known.newcomer?.ours, "signed_in");
   if (known.closed) return show("This desk is closed", "<p>It was deleted, and is being erased. Within the hour you can start a new one the same way.</p>", { status: 403, headers });
-  if (known.account) return finish(env, wanted, back, known, headers);
+  if (known.account) {
+    if (back) return finish(env, null, back, known, headers);
+    // Asked now, because someone else can have pressed Connect in their own Claude and left Ouro's sign-in waiting on this screen.
+    const { state, headers: sent } = await oauth.beginUpstream(wanted, { data: { known, at: Date.now() }, headers });
+    return show("Connect this desk to Claude?", `<p>That Claude can then find, add and change everything on your desk. If you didn't just press Connect in your own Claude, choose Not now.</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + button("Not now", "no", true))}`, { headers: sent });
+  }
   const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
   const next = await oauth.beginUpstream(wanted, { data: { newcomer, back }, headers });
@@ -116,7 +121,10 @@ export async function cameBack(request, env) {
 export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
-  if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
+  const pressed = await request.formData();
+  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page.</p>", { headers });
+  if (data.known) return Date.now() - data.at < 5 * 60_000 ? finish(env, wanted, null, data.known, headers) : startAgain("That took a while, so nothing was connected.", headers);
+  if (pressed.has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;
