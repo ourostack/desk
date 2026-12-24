@@ -169,7 +169,7 @@ test("Ouroboros/autonomous-agent packaging has a flattened bundle disposition", 
     "plugins/desk/activation/README.md#ouroboros-autonomous-agent",
   ], "Ouroboros evidence_command_or_doc")
   assert.match(evidenceRow.fallback_behavior, /\$DESK/u)
-  assert.match(evidenceRow.fallback_behavior, /bundle Desk \+ Superpowers/u)
+  assert.match(evidenceRow.fallback_behavior, /Desk is built into Ouroboros/u)
 })
 
 test("Ouroboros activation docs define the evidence anchor and disposition", () => {
@@ -178,22 +178,16 @@ test("Ouroboros activation docs define the evidence anchor and disposition", () 
 
   assert.match(section, /supported-flattened/u)
   assert.match(section, /host-native-plugin-install/u)
-  assert.match(section, /bundles Desk \+ Superpowers/u)
+  assert.match(section, /Desk is built into Ouroboros/u)
   assert.match(section, /\$DESK/u)
 })
 
-test("Ouroboros docs specify bundle.json plugin closure and $DESK preamble binding", () => {
-  const readme = readText("plugins", "desk", "README.md")
-  const section = sectionBetween(readme, "### Under Ouroboros")
+test("Ouroboros docs say Desk is built in and how an agent adds another plugin", () => {
+  const section = sectionBetween(readText("plugins", "desk", "README.md"), "### Under Ouroboros")
 
-  assert.match(section, /bundle\.json/u)
+  assert.match(section, /has Desk built in/u)
+  assert.match(section, /`agent\.json`/u)
   assert.match(section, /"plugins"\s*:\s*\[/u)
-  assert.match(section, /"desk"/u)
-  assert.match(section, /"superpowers"/u)
-  assert.match(section, /"plain-language"/u)
-  // The bundle closure is the selected three roots; Ponytail is no longer part of it.
-  assert.doesNotMatch(section, /"ponytail-upstream"/u)
-  assert.match(section, /preamble/u)
   assert.match(section, /\$DESK\s*=\s*~\/AgentBundles\/<agent>\.ouro\/desk\//u)
   assert.doesNotMatch(section, /npm install/u)
 })
@@ -272,31 +266,7 @@ test("Ouroboros/generic stdio packaging validation accepts current artifacts", (
   )
 })
 
-test("Ouroboros packaging validation rejects missing bundle metadata and DESK binding", () => {
-  const missingBundleJson = clone(currentOuroborosStdioPackagingInput())
-  missingBundleJson.ouroborosReadmeSection =
-    missingBundleJson.ouroborosReadmeSection.replace("bundle.json", "agent metadata")
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(missingBundleJson),
-    ["Ouroboros docs must define bundle.json plugin metadata"],
-  )
-
-  const missingDeskPlugin = clone(currentOuroborosStdioPackagingInput())
-  missingDeskPlugin.ouroborosReadmeSection =
-    missingDeskPlugin.ouroborosReadmeSection.replace("\"desk\"", "\"notes\"")
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(missingDeskPlugin),
-    ["Ouroboros bundle metadata must include desk plugin"],
-  )
-
-  const missingWorkSuitePlugin = clone(currentOuroborosStdioPackagingInput())
-  missingWorkSuitePlugin.ouroborosReadmeSection =
-    missingWorkSuitePlugin.ouroborosReadmeSection.replace("\"superpowers\"", "\"workflow\"")
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(missingWorkSuitePlugin),
-    ["Ouroboros bundle metadata must include superpowers plugin"],
-  )
-
+test("Ouroboros packaging validation rejects a missing DESK binding or plugin source", () => {
   const missingDeskBinding = clone(currentOuroborosStdioPackagingInput())
   missingDeskBinding.ouroborosReadmeSection =
     missingDeskBinding.ouroborosReadmeSection.replace(
@@ -318,130 +288,6 @@ test("Ouroboros packaging validation rejects missing bundle metadata and DESK bi
   assert.deepEqual(
     validateOuroborosStdioPackagingContract(missingBundleSource),
     ["Ouroboros evidence must reference bundle metadata sources"],
-  )
-
-  const malformedBundleWithProse = clone(currentOuroborosStdioPackagingInput())
-  malformedBundleWithProse.ouroborosReadmeSection =
-    malformedBundleWithProse.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"plugins\": [",
-        "    \"notes\",",
-        "    \"superpowers\"",
-        "  ]",
-        "}",
-        "```",
-        "",
-        "The word \"desk\" appears in prose but not in bundle metadata.",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(malformedBundleWithProse),
-    ["Ouroboros bundle metadata must include desk plugin"],
-  )
-
-  const malformedWorkSuiteBundleWithProse = clone(currentOuroborosStdioPackagingInput())
-  malformedWorkSuiteBundleWithProse.ouroborosReadmeSection =
-    malformedWorkSuiteBundleWithProse.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"plugins\": [",
-        "    \"desk\",",
-        "    \"workflow\"",
-        "  ]",
-        "}",
-        "```",
-        "",
-        "The word \"superpowers\" appears in prose but not in bundle metadata.",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(malformedWorkSuiteBundleWithProse),
-    ["Ouroboros bundle metadata must include superpowers plugin"],
-  )
-
-  const malformedJsonBundle = clone(currentOuroborosStdioPackagingInput())
-  malformedJsonBundle.ouroborosReadmeSection =
-    malformedJsonBundle.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"plugins\": [\"desk\",",
-        "}",
-        "```",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(malformedJsonBundle),
-    ["Ouroboros bundle metadata must be valid JSON"],
-  )
-
-  const malformedJsonBeforeValidJson = clone(currentOuroborosStdioPackagingInput())
-  malformedJsonBeforeValidJson.ouroborosReadmeSection =
-    malformedJsonBeforeValidJson.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"plugins\": [\"desk\",",
-        "}",
-        "```",
-        "",
-        "Later unrelated JSON must not rescue malformed bundle metadata:",
-        "",
-        "```json",
-        "{ \"plugins\": [\"desk\", \"superpowers\"] }",
-        "```",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(malformedJsonBeforeValidJson),
-    ["Ouroboros bundle metadata must be valid JSON"],
-  )
-
-  const bundleWithoutPluginsArray = clone(currentOuroborosStdioPackagingInput())
-  bundleWithoutPluginsArray.ouroborosReadmeSection =
-    bundleWithoutPluginsArray.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"metadata\": [\"desk\", \"superpowers\"]",
-        "}",
-        "```",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(bundleWithoutPluginsArray),
-    [
-      "Ouroboros bundle metadata must include desk plugin",
-      "Ouroboros bundle metadata must include superpowers plugin",
-    ],
-  )
-
-  const bundleWithNonStringPlugin = clone(currentOuroborosStdioPackagingInput())
-  bundleWithNonStringPlugin.ouroborosReadmeSection =
-    bundleWithNonStringPlugin.ouroborosReadmeSection.replace(
-      /```json[\s\S]*?```/u,
-      [
-        "```json",
-        "{",
-        "  \"plugins\": [",
-        "    \"desk\",",
-        "    42",
-        "  ]",
-        "}",
-        "```",
-      ].join("\n"),
-    )
-  assert.deepEqual(
-    validateOuroborosStdioPackagingContract(bundleWithNonStringPlugin),
-    ["Ouroboros bundle metadata must include superpowers plugin"],
   )
 })
 
@@ -486,7 +332,7 @@ test("Ouroboros packaging validation rejects evidence row drift", () => {
     [
       "Ouroboros evidence must record supported-flattened disposition",
       "Ouroboros evidence must mark host-native-plugin-install unsupported",
-      "Ouroboros evidence fallback must describe bundled Desk and Superpowers",
+      "Ouroboros evidence fallback must say Desk is built in",
       "Ouroboros evidence fallback must describe $DESK binding",
     ],
   )
@@ -501,7 +347,7 @@ test("Ouroboros packaging validation rejects evidence row drift", () => {
   assert.deepEqual(
     validateOuroborosStdioPackagingContract(missingFallback),
     [
-      "Ouroboros evidence fallback must describe bundled Desk and Superpowers",
+      "Ouroboros evidence fallback must say Desk is built in",
       "Ouroboros evidence fallback must describe $DESK binding",
     ],
   )
@@ -1563,9 +1409,6 @@ test("Ouroboros/generic stdio packaging validation reports missing rows without 
     [
       "Ouroboros host support row is required",
       "Ouroboros evidence row is required",
-      "Ouroboros docs must define bundle.json plugin metadata",
-      "Ouroboros bundle metadata must include desk plugin",
-      "Ouroboros bundle metadata must include work-suite plugin",
       "Ouroboros preamble must bind $DESK to ~/AgentBundles/<agent>.ouro/desk/",
       "Generic stdio host support row is required",
       "Generic stdio evidence row is required",
@@ -1586,9 +1429,6 @@ test("Ouroboros/generic stdio packaging validation reports missing rows without 
     [
       "Ouroboros host support row is required",
       "Ouroboros evidence row is required",
-      "Ouroboros docs must define bundle.json plugin metadata",
-      "Ouroboros bundle metadata must include desk plugin",
-      "Ouroboros bundle metadata must include work-suite plugin",
       "Ouroboros preamble must bind $DESK to ~/AgentBundles/<agent>.ouro/desk/",
       "Generic stdio host support row is required",
       "Generic stdio evidence row is required",
