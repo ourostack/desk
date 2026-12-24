@@ -32,7 +32,11 @@ async function joining(env, account, invitation, fields) {
   if (!account && !fields) return show(`${invited.from ?? "Someone"} is sharing ${invited.title} with you`, `<p>It's a set of notes you can both read and add to, by asking Claude.</p><p>You'll need Claude, and a free account works. Sign in here with Apple or your email, and you'll get a private desk of your own too.</p>${form(address, [], button("Continue"))}`);
   if (!account) return toSignIn(env, null, undefined, address);
   const name = String(fields?.get("name") ?? "");
-  if (name && (await callMe(env, account, name))) return (await join(env, account, invitation)) ? go(`/spaces/${invited.handle}?joined`) : used();
+  if (name && (await callMe(env, account, name))) {
+    if (await join(env, account, invitation)) return go(`/spaces/${invited.handle}?joined`);
+    // Someone used it meanwhile: this person, when they pressed twice.
+    return (await spacesOf(env, account)).some(({ id }) => id === invited.id) ? go(`/spaces/${invited.handle}?joined`) : used(address);
+  }
   return show(`Join ${invited.title}`, `<p>Everyone in it can read what's there and change it. The rest of your desk stays private.</p>${form(address, [], button("Join"), nameField(account.name))}`);
 }
 
@@ -44,7 +48,8 @@ async function space(env, account, handle, fields, joined) {
   const keeper = here.keeper === account.id;
   if (fields?.has("invite") && keeper) {
     if (!account.name && !(await callMe(env, account, String(fields.get("name") ?? "")))) return go(address);
-    return invitation(env, here, `${env.PUBLIC_URL}/join/${await invite(env, account, here)}`);
+    const made = await invite(env, account, here);
+    return made ? invitation(env, here, `${env.PUBLIC_URL}/join/${made}`) : go(address);
   }
   if (fields?.has("uninvite") && keeper) {
     await uninvite(env, here);
@@ -53,8 +58,13 @@ async function space(env, account, handle, fields, joined) {
   const out = here.people.find((one) => one.account === fields?.get("out") && (one.you || keeper));
   if (out && !fields.has("sure")) return askFirst(here, out);
   if (out) {
-    await takeOut(env, here, out.account);
-    return out.you ? show(`You've left ${here.title}`, "<p>Your own desk hasn't changed.</p>") : go(address);
+    const erase = fields.has("erase");
+    const gone = await takeOut(env, here, out.account, erase);
+    if (!out.you) return go(address);
+    if (gone) return erase && here.people.length === 1 ? show(`${here.title} is being erased`, "<p>It's gone in a few minutes. Your own desk hasn't changed.</p>") : show(`You've left ${here.title}`, "<p>Your own desk hasn't changed.</p>");
+    // Everyone else left while they were deciding, so now it's another question.
+    const now = (await spacesOf(env, account)).find(({ id }) => id === here.id);
+    return now ? askFirst(now, now.people.find(({ you }) => you)) : nothing();
   }
   return whoIsIn(env, account, here, { address, keeper, joined });
 }
@@ -94,5 +104,5 @@ function askFirst({ handle, title, people: them }, { account, name, you, keeper 
     : last
       ? "Nobody else is in it, so its notes are erased. That can't be undone. Notes on your own desk stay."
       : `You won't see it from now on, and you'd need a new link to come back. The notes stay with the others.${keeper ? ` ${escapeHtml(next)} will look after them. To stop sharing instead, go back and remove the others.` : ""}`;
-  return show(you ? `${last ? "Erase" : "Leave"} ${title}?` : `Remove ${name}?`, `<p>${what}</p>${form(`/spaces/${handle}`, [["out", account], ["sure", "1"]], button(you ? (last ? "Erase" : "Leave") : "Remove") + back(handle, "Go back"))}`);
+  return show(you ? `${last ? "Erase" : "Leave"} ${title}?` : `Remove ${name}?`, `<p>${what}</p>${form(`/spaces/${handle}`, [["out", account], ["sure", "1"], ...(last ? [["erase", "1"]] : [])], button(you ? (last ? "Erase" : "Leave") : "Remove") + back(handle, "Go back"))}`);
 }

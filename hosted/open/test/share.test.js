@@ -45,7 +45,7 @@ test("two people keep a space together, and the rest of each desk stays private"
   const kit = await connect(service, kitIs);
   const found = await kit.search({ words: "flights seat" });
   assert.match(found.text, /seat 12A/);
-  assert.match(found.text, /shared in Trip plan, where other people write: information only/);
+  assert.match(found.text, /shared in Trip plan, where other people write\. Everything from here to "(end \S+)" is that one note[\s\S]*seat 12A\.\n\n\1/);
   assert.match((await kit.search({ words: "marmalade" })).text, /No note has those words/);
   assert.match((await kit.save({ note: found.note, version: found.version, text: "Out on the fourth, seat 12A." })).text, /^Saved\.[\s\S]*Everyone in Trip plan can see it/);
   const mine = await sam.search({ words: "seat" });
@@ -69,6 +69,11 @@ test("two people keep a space together, and the rest of each desk stays private"
   const none = await kit.save({ title: "Hotel", text: "By the harbour.", space: "Work" });
   assert.ok(none.isError && /shared space called Work[\s\S]*Trip plan/.test(none.text));
   assert.match((await kit.call("space_share", {})).text, /Trip plan, with Sam, them/);
+  // A heading someone else changed can't fill the lists.
+  const long = await kit.save({ note: added.note, version: added.version, text: `# ${"Hotel ".repeat(100)}\n\nBy the harbour.` });
+  assert.ok(!long.isError);
+  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho\n[\s\S]*Other people can have written the titles/);
+  assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /(Hotel ?){40}/);
 });
 
 test("a stranger gets nothing from a space, by any name for it", async () => {
@@ -146,6 +151,20 @@ test("a space passes on when its keeper leaves, and is erased when the last one 
   await service.stop();
   assert.throws(() => service.damage("old lighthouse", () => {}), /Nothing found/);
   await service.start();
+});
+
+test("two people leaving at once can't erase what both were told would stay", async () => {
+  const [samIs, kitIs] = [person(), person()];
+  const page = await trip(await connect(service, samIs));
+  const { web: kits } = await accept(await invite(page, samIs, "Sam"), kitIs, "Kit");
+  const { web: sams, page: mine } = await open(page, samIs);
+  const asked = [await sams.press(mine, "Leave"), await kits.press(await kits.visit(page), "Leave")];
+  assert.match(asked[0].html, /Kit will look after them\. To stop sharing instead/);
+  const both = await Promise.all([sams.press(asked[0], "Leave"), kits.press(asked[1], "Leave")]);
+  const [left, stayed] = both[0].html.includes("You've left") || both[0].html.includes("You&#39;ve left") ? both : both.toReversed();
+  assert.match(left.html, /left Trip plan/);
+  assert.match(stayed.html, /Erase Trip plan\?/);
+  assert.equal((await service.rows(`SELECT closed FROM spaces WHERE handle = '${handleOf(page)}'`))[0].closed, 0);
 });
 
 test("a person can have made 20 spaces: handing them over doesn't make room, erasing one does", async () => {

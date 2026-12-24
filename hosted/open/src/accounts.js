@@ -62,9 +62,13 @@ export async function visited(env, { id, ours, created, last }) {
 }
 
 /** Counts a save the repository of `place` (their own desk, or a space) took, and keeps how big it is now and the commit it sent. */
-export async function savedNote(env, { ours }, { id, handle, saved }, { bytes, commit }) {
-  const { meta } = await env.DB.prepare(`UPDATE ${handle ? "spaces" : "accounts"} SET bytes = ?1, saved = 1, sent = ?4 WHERE id = ?2 AND saved = ?3`).bind(bytes, id, saved, commit).run();
-  await Promise.all([count(env, ours, "save"), !saved && meta.changes && !handle && count(env, ours, "first_save")]);
+export async function savedNote(env, { ours }, { id, handle }, { bytes, commit }) {
+  const table = handle ? "spaces" : "accounts";
+  const [first] = await env.DB.batch([
+    env.DB.prepare(`UPDATE ${table} SET saved = 1 WHERE id = ? AND saved = 0`).bind(id),
+    env.DB.prepare(`UPDATE ${table} SET bytes = ?, sent = ? WHERE id = ?`).bind(bytes, commit, id),
+  ]);
+  await Promise.all([count(env, ours, "save"), first.meta.changes && !handle && count(env, ours, "first_save")]);
 }
 
 /** How many times `what` has happened today, this one included. */

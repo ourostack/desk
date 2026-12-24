@@ -50,10 +50,11 @@ export async function callMe(env, account, name) {
 
 const hidden = (env, invitation) => code(env, `invitation ${invitation}`);
 
-/** Makes an invitation, good once and for a week, and returns what its link holds. */
+/** Makes an invitation, good once and for a week, and returns what its link holds, or null when `account` no longer looks after the space. */
 export async function invite(env, account, { id }) {
   const invitation = crypto.getRandomValues(new Uint8Array(24)).toBase64({ alphabet: "base64url" });
-  await env.DB.prepare("INSERT INTO invitations (code, space, ends) VALUES (?, ?, ?)").bind(await hidden(env, invitation), id, Date.now() + WEEK).run();
+  const { meta } = await env.DB.prepare("INSERT INTO invitations (code, space, ends) SELECT ?, id, ? FROM spaces WHERE id = ? AND keeper = ? AND closed = 0").bind(await hidden(env, invitation), Date.now() + WEEK, id, account.id).run();
+  if (!meta.changes) return null;
   await count(env, account.ours, "invitation_made");
   return invitation;
 }
@@ -79,14 +80,15 @@ export async function join(env, account, invitation) {
 export const waiting = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM invitations WHERE space = ? AND ends > ? AND used = 0").bind(id, Date.now()).first()).n;
 export const uninvite = (env, { id }) => env.DB.prepare("DELETE FROM invitations WHERE space = ? AND used = 0").bind(id).run();
 
-/** Takes `account` out of a space. Its invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
-export async function takeOut(env, { id }, account) {
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM members WHERE space = ? AND account = ?").bind(id, account),
-    env.DB.prepare("DELETE FROM invitations WHERE space = ?").bind(id),
+/** Takes `account` out of a space. The last one goes only when they agreed to `erase` it, because two people can leave at once; otherwise this answers false. Its invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
+export async function takeOut(env, { id }, account, erase) {
+  const [gone] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM members WHERE space = ?1 AND account = ?2 AND (?3 OR EXISTS (SELECT 1 FROM members WHERE space = ?1 AND account <> ?2))").bind(id, account, erase ? 1 : 0),
+    env.DB.prepare("DELETE FROM invitations WHERE space = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1 AND account = ?2)").bind(id, account),
     env.DB.prepare("UPDATE spaces SET keeper = (SELECT account FROM members WHERE space = ?1 ORDER BY joined LIMIT 1) WHERE id = ?1 AND keeper = ?2 AND EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id, account),
     env.DB.prepare("UPDATE spaces SET closed = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id),
   ]);
+  return Boolean(gone.meta.changes);
 }
 
 /** Erases every space that nobody is in any more. */
