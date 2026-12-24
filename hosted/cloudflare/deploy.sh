@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 version=$(git rev-parse HEAD)
-build=$(mktemp -d)
+# main.js runs only from its real path, and macOS's temporary folder is a symlink.
+build=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$build"' EXIT
 
 wrangler() { npx --yes wrangler@4.170.0 "$@"; }
