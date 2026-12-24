@@ -56,6 +56,7 @@ test("a link opens its person's own notes and the shared ones, with no sign-in, 
   assert.match((await search(keys.sam, { note: "_shared/trips/packing.md" })).text, /Socks/);
   assert.match((await search(keys.sam, { space: "Home" })).text, /In it: jo, them/);
   const { result } = await (await ask(keys.sam, "tools/list")).json();
+  assert.doesNotMatch(JSON.stringify(result), /private/, "whoever can open the repository can read it");
   assert.deepEqual(result.tools.map(({ name }) => name).sort(), ["desk_save", "desk_search"]);
   const page = await ask(keys.sam, "tools/list", undefined, { method: "OPTIONS", body: undefined });
   assert.deepEqual([page.status, page.headers.get("access-control-allow-origin")], [204, "*"]);
@@ -69,6 +70,7 @@ test("a key that is nobody's opens nothing", async () => {
 test("a new note is private unless it is for everyone, and each lands in its own folder", async () => {
   const mine = await save(keys.sam, { title: "Locker", text: "Code 4417." });
   const ours = await save(keys.sam, { title: "Groceries", text: "- milk", space: "Home" });
+  assert.match(mine.text, /others' links can't open it, but whoever looks after the desk can/);
   assert.match(ours.text, /Everyone in Home can see it/);
   const month = new Date().toISOString().slice(0, 7);
   assert.equal(inMain(`desks/sam/notes/${month}/locker.md`), "# Locker\n\nCode 4417.");

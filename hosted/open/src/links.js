@@ -23,7 +23,7 @@ async function whose(env, key) {
 
 export async function byLink(request, env, ctx, key) {
   const who = request.method === "OPTIONS" ? null : await whose(env, key);
-  const reply = who ? await answer(request, env, ctx, who.account, who.spaces) : new Response(null, { status: request.method === "OPTIONS" ? 204 : 404 });
+  const reply = who ? await answer(request, env, ctx, who.account, async () => who.spaces) : new Response(null, { status: request.method === "OPTIONS" ? 204 : 404 });
   const open = new Response(reply.body, reply);
   for (const [name, value] of Object.entries(ANY_PAGE)) open.headers.set(name, value);
   return open;

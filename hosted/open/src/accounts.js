@@ -92,6 +92,7 @@ export const forgetAccount = (env, id) => env.DB.batch([
   env.DB.prepare("INSERT INTO counts SELECT ?, ours, 'desk_deleted', 1 FROM accounts WHERE id = ? ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), id),
   env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ? FROM ways_in WHERE account = ?").bind(Date.now(), id),
   env.DB.prepare("DELETE FROM ways_in WHERE account = ?").bind(id),
+  env.DB.prepare("DELETE FROM links WHERE account = ?").bind(id),
   env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
 ]);
 

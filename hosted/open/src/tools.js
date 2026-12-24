@@ -16,7 +16,7 @@ const INSTRUCTIONS =
 
 // Someone on a private link has no page to sign in to, which is where the other tools send people.
 const BY_LINK = generated.tools.filter(({ name }) => name === "desk_save" || name === "desk_search");
-const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the notes they share with the others who have a link to the same desk. When they ask you to remember something, save it with desk_save: it is theirs alone unless they say it's for everyone. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
+const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the notes they share with the others who have a link to the same desk. When they ask you to remember something, save it with desk_save. It goes in their own part, which the others' links can't open, unless they say it's for everyone. Whoever looks after the desk can open all of it, so never tell them that nobody else can see a note, and say this before you save a password or a secret. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
 
 const WHOLE = 5;
 const REPLY = 60_000;
@@ -81,7 +81,7 @@ async function save(args, context) {
   if (args.space && !place.handle) place = oneCalled(context, args.space);
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   const { state, name, version, others, ...rest } = await keep(context, place, { ...args, note: note || undefined });
-  const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : "";
+  const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : place.link ? " It's in their own part. The others' links can't open it, but whoever looks after the desk can." : "";
   switch (state) {
     case "saved":
       return {
@@ -237,18 +237,18 @@ export const api = {
     const account = await openAccount(env, ctx.props);
     // Claude answers this by refreshing, which is refused too (index.js), and then asks the person to connect again.
     if (!account) return Response.json({ error: "invalid_token" }, { status: 401, headers: { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${env.PUBLIC_URL}/.well-known/oauth-protected-resource/mcp"` } });
-    return answer(request, env, ctx, account, await spacesOf(env, account));
+    return answer(request, env, ctx, account, () => spacesOf(env, account));
   },
 };
 
-/** Answers an MCP request from `account`, who is also in `spaces`. */
+/** Answers an MCP request from `account`. `spaces` gets the ones they are in, which only a tool needs. */
 export async function answer(request, env, ctx, account, spaces) {
   ctx.waitUntil(visited(env, account));
   // Every answer is one JSON reply, so there is no stream to open.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offeredTo(account) }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => call(params, { env, account, spaces }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => call(params, { env, account, spaces: await spaces() }));
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   return transport.handleRequest(request);
