@@ -1,0 +1,144 @@
+// What the Hosted Desk Durable Object does (worker.js wraps it): starts the gateway container when a request finds it asleep, forwards
+// requests to it, and stops it after ten idle minutes. Kept apart from worker.js so Node can test it.
+import { PAGE_HEADERS, startingPage } from "../src/auth/pages.js";
+
+const CONTAINER_PORT = 8080;
+const SLEEP_AFTER_MS = 10 * 60_000;
+// Cloudflare evicts an idle Durable Object within minutes and stops its container soon after, unless it is told how long to keep it. This
+// outlasts SLEEP_AFTER_MS, so it is always alarm() that stops the container, with SIGTERM and the time to push desk commits.
+const KEEP_MS = SLEEP_AFTER_MS + 5 * 60_000;
+// A person sees the starting page after the first wait. A client is held for the second, far longer than a start.
+const PAGE_AFTER_MS = 3_000;
+const START_WAIT_MS = 100_000;
+const PROBE_EVERY_MS = 350;
+
+const FORWARDED_ENV_KEYS = [
+  "DESK_PUBLIC_URL",
+  "DESK_SIGNING_KEY",
+  "DESK_SIGNING_KEY_PREVIOUS",
+  "DESK_SIGNING_KEY_PREVIOUS_UNTIL",
+  "DESK_CLIENT_KEY",
+  "DESK_APP_ID",
+  "DESK_APP_KEY_PEM",
+  "DESK_APP_CLIENT_ID",
+  "DESK_APP_CLIENT_SECRET",
+  "DESK_REPO",
+  "DESK_ALLOWED_LOGINS",
+  "DESK_REDIRECTS",
+  "DESK_MULTI_TENANT",
+  "DESK_SHADOW_DESK_DIR",
+  "DESK_D1_DATABASE_ID",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
+  "DESK_ENTRA_TENANT_ID",
+  "DESK_ENTRA_SUBDOMAIN",
+  "DESK_ENTRA_CLIENT_ID",
+  "DESK_ENTRA_CLIENT_SECRET",
+  "DESK_ACCOUNTS_ENDPOINT",
+  "DESK_GITHUB_SIGNIN",
+  "DESK_GITHUB_ACCOUNTS",
+  "DESK_GITHUB_LOGINS",
+  "DESK_LEGACY_CUTOFF",
+];
+
+function containerEnv(env) {
+  const out = {
+    NODE_ENV: "production",
+    PORT: String(CONTAINER_PORT),
+    DESK_PLUGIN_DIR: "/app/plugins/desk",
+    DESK_CLONE_DIR: "/data/desk",
+  };
+  for (const key of FORWARDED_ENV_KEYS) {
+    if (typeof env[key] === "string" && env[key].length > 0) out[key] = env[key];
+  }
+  return out;
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function createGateway({ container, storage, env, log = console.log }) {
+  // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
+  const keep = () => container.setInactivityTimeout(KEEP_MS);
+
+  // True once the gateway answers, waiting at most `waitMs`. A container that exits meanwhile (a failed start, or the end of the idle stop
+  // below) is started again.
+  async function ready(waitMs) {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      let reason;
+      try {
+        if (!container.running) {
+          container.start({ enableInternet: true, env: containerEnv(env) });
+          log("container starting");
+        }
+        await keep();
+        const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");
+        await probe.body?.cancel();
+        if (probe.ok) return true;
+        reason = `healthz HTTP ${probe.status}`;
+      } catch (error) {
+        reason = error?.message ?? String(error);
+      }
+      if (Date.now() + PROBE_EVERY_MS >= deadline) {
+        log(`container not ready after ${waitMs} ms: ${reason}`);
+        return false;
+      }
+      await pause(PROBE_EVERY_MS);
+    }
+  }
+
+  // Sends the starting page now and its end when the container is ready.
+  function showStarting() {
+    const page = startingPage();
+    const text = new TextEncoder();
+    const body = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(text.encode(page.opening));
+        const end = (await ready(START_WAIT_MS)) ? page.ready : page.late;
+        try {
+          controller.enqueue(text.encode(end));
+          controller.close();
+        } catch {
+          // The person closed the page.
+        }
+      },
+    });
+    return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
+  }
+
+  // A client's answer when the start outlasted its wait: JSON-RPC for /mcp, OAuth's error shape for the rest.
+  function notReady(pathname) {
+    const message = "Hosted Desk is still starting. Try again in a few seconds.";
+    const body = pathname === "/mcp"
+      ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code: "starting" } }, id: null }
+      : { error: "temporarily_unavailable", error_description: message };
+    return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": "starting" } });
+  }
+
+  async function fetch(request) {
+    const url = new URL(request.url);
+    const person = request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
+    await storage.setAlarm(Date.now() + SLEEP_AFTER_MS);
+    if (!(await ready(person ? PAGE_AFTER_MS : START_WAIT_MS))) return person ? showStarting() : notReady(url.pathname);
+    // The port speaks plain HTTP inside the private link; host, path, headers and body pass unchanged.
+    url.protocol = "http:";
+    const headers = new Headers(request.headers);
+    headers.set("x-forwarded-proto", "https");
+    try {
+      return await container.getTcpPort(CONTAINER_PORT).fetch(new Request(url, { method: request.method, headers, body: request.body, redirect: "manual", ...(request.body ? { duplex: "half" } : {}) }));
+    } catch (error) {
+      log(`forward failed: ${error?.message ?? error}`);
+      return notReady(url.pathname);
+    }
+  }
+
+  // Ten minutes after the last request: SIGTERM has the gateway push the desk before it exits (hosted/src/main.js).
+  async function alarm() {
+    if (!container.running) return;
+    await keep();
+    container.signal(15);
+    log("container stopping after 10 idle minutes");
+  }
+
+  return { fetch, alarm, keep };
+}

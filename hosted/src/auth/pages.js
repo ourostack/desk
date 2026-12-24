@@ -4,11 +4,24 @@
 export const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+// Ouro UI's plain page (ui.ouroboros.bot/docs/static-css/), so no page here writes its own layout; brand.css sets only its tokens. The heading
+// is the title without the site's name.
 const document = (title, body) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="stylesheet" href="/assets/desk.css"></head><body><header class="brand"><img src="/assets/desk-logo.png" width="80" height="80" alt=""><h1>Hosted Desk</h1></header><main>${body}</main></body></html>`;
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${escapeHtml(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">${["ouro/ouro-base", "ouro/ouro-theme", "ouro/ouro-plain", "brand"].map((name) => `<link rel="stylesheet" href="/assets/${name}.css">`).join("")}</head><body class="ouro-site"><main class="ouro-page"><img src="/assets/desk-logo.png" width="80" height="80" alt=""><h1>${escapeHtml(title.replace(/ · Hosted Desk$/, ""))}</h1>${body}</main></body></html>`;
 
 // A page holding one message, under its own `title`.
-export const page = (status, message, title, code) => ({ status, html: document(title, `<p>${escapeHtml(message)}</p>`), ...(code === undefined ? {} : { code }) });
+export const page = (status, message, title = "Hosted Desk", code) => ({ status, html: document(title, `<p>${escapeHtml(message)}</p>`), ...(code === undefined ? {} : { code }) });
+
+// What a browser gets while Hosted Desk starts (cloudflare/gateway.js). `opening` is sent at once and the response stays open; `ready` or
+// `late` ends it, and its refresh opens the same address again, so the page carries on by itself without a script.
+export function startingPage() {
+  const [opening, closing] = document(
+    "Waking up your desk · Hosted Desk",
+    `<p>Hosted Desk was asleep. This can take a minute, and the page carries on by itself.</p><progress aria-label="Starting Hosted Desk"></progress></main>`,
+  ).split("</main>");
+  const end = (seconds, note = "") => `${note}<meta http-equiv="refresh" content="${seconds}"></main>${closing}`;
+  return { opening, ready: end(0), late: end(5, "<p>It's taking longer than usual. Trying again.</p>") };
+}
 
 // Asks the person whether this client may sign in. Approve posts the sealed
 // request back to the gateway, which only then sends the browser on to sign in.
@@ -33,18 +46,18 @@ export function consentPage({ clientName, clientHost, redirectUri, consent, sign
         title,
         from +
           `<p>Connect ${escapeHtml(name)} to Hosted Desk? After you sign in with GitHub, it will be sent to ${escapeHtml(host)}.</p>` +
-          `<form method="post" action="/oauth/consent">${field}<button type="submit">Approve</button></form>`,
+          `<form method="post" action="/oauth/consent">${field}<button class="ouro-button" type="submit">Approve</button></form>`,
       ),
     };
   }
-  const github = signIn.github ? `<button type="submit" name="method" value="github">Continue with GitHub</button>` : "";
+  const github = signIn.github ? `<button class="ouro-button ouro-button-secondary" type="submit" name="method" value="github">Continue with GitHub</button>` : "";
   return {
     status: 200,
     html: document(
       title,
       from +
         `<p>Connect ${escapeHtml(name)} to Hosted Desk? After you sign in, it will be sent to ${escapeHtml(host)}.</p>` +
-        `<form method="post" action="/oauth/consent">${field}<button type="submit" name="method" value="entra">Continue with Apple or email</button>${github}</form>`,
+        `<form method="post" action="/oauth/consent">${field}<div class="ouro-button-row"><button class="ouro-button" type="submit" name="method" value="entra">Continue with Apple or email</button>${github}</div></form>`,
     ),
   };
 }
@@ -93,17 +106,21 @@ export const landingPage = ({ issuer, resource, unavailable, entra = false } = {
   };
 };
 
-// Sends a page with headers that keep it out of frames and caches, plus any
-// `headers` the page carries.
+// Keeps a page out of frames and caches, and lets it load only its own images and styles.
+export const PAGE_HEADERS = {
+  "cache-control": "no-store",
+  "x-frame-options": "DENY",
+  "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'",
+};
+
+// Sends a page with PAGE_HEADERS, plus any `headers` the page carries.
 export function sendPage(res, { status, html, code, headers = {} }) {
   res
     .status(status)
     .set({
       ...headers,
       ...(code === undefined ? {} : { "x-desk-error-code": code }),
-      "cache-control": "no-store",
-      "x-frame-options": "DENY",
-      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'",
+      ...PAGE_HEADERS,
     })
     .type("html")
     .send(html);
