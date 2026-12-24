@@ -730,7 +730,7 @@ function start(o, stderr, serve) {
   var proxy = idleMs > 0 && (!selection.node.current || o.importIndex === undefined);
   // A host can delete its worktree while the proxy sleeps. Keep the launch path for admission, but don't pin the directory or let a later child inherit a deleted cwd.
   var launchCwd = process.cwd();
-  if ((proxy || !selection.node.current) && o.chdir) o.chdir(path.parse(process.execPath).root);
+  if ((proxy || !selection.node.current) && o.chdir) o.chdir(path.parse(launchCwd).root);
   if (proxy) {
     return new Promise(function (resolve) {
       // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.

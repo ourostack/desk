@@ -10,7 +10,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
-import { startInProcess } from "../runtime/_in_process_desk.js"
+import { admitInProcess, startInProcess } from "../runtime/_in_process_desk.js"
 import { bootstrapPath, indexPath, isolatedEnv } from "./_mcp_handshake.js"
 import { openSession } from "./_mcp_session.js"
 
@@ -39,6 +39,21 @@ async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args
 
 const bound = (status) => settled(status) && status.root?.path
 const card = (root) => readFileSync(join(root, "ops", "harbor-lights", "task.md"), "utf8")
+
+test("startup preserves absolute host paths and anchors relative ones to the original project", async () => {
+  const fixture = await makeGitDesk("desk-host-paths-")
+  for (const [supplied, expected] of [[`${fixture.root}/./plugin`, `${fixture.root}/./plugin`], ["../plugin", join(fixture.root, "plugin")]]) {
+    const env = isolatedEnv(fixture, { DESK_PLUGIN_ROOT: supplied, DESK_RUNTIME_CACHE_DIR: supplied, CLAUDE_PLUGIN_DATA: supplied })
+    const { snapshot } = await admitInProcess({
+      argv: ["--root", fixture.desk], env, cwd: fixture.home,
+      runtimeInspector: null,
+      runtimeImporter: async () => { throw new Error("fixture restore failed") },
+    })
+    assert.equal(snapshot.diagnostic.runtime.runtime_cache_path, expected)
+    assert.equal(env.DESK_PLUGIN_ROOT, expected)
+    assert.equal(env.CLAUDE_PLUGIN_DATA, expected)
+  }
+})
 
 test("after a project disappears, a changed or missing saved destination cannot redirect a write", async (t) => {
   const fixture = await makeGitDesk("desk-lost-binding-")
@@ -299,7 +314,7 @@ for (const entry of [indexPath, bootstrapPath]) {
     git(fixture.desk, "config", "user.email", "desk-test@example.invalid")
     const cwd = join(fixture.root, "project")
     mkdirSync(cwd)
-    const { session, idle: waitForIdle } = await openDesk(t, fixture, cwd, { entry, args: ["--root", "../desk", "--activation-config", writeActivation(fixture)] })
+    const { session, idle: waitForIdle, processes } = await openDesk(t, fixture, cwd, { entry, args: ["--root", "../desk", "--activation-config", writeActivation(fixture)] })
     const status = await session.statusUntil(bound)
     assert.equal(status.state, "ready", JSON.stringify(status))
     assert.equal(status.root.path, fixture.desk)
@@ -310,6 +325,10 @@ for (const entry of [indexPath, bootstrapPath]) {
     assert.equal(update.isError, false, JSON.stringify(update.payload))
     assert.equal(update.payload.status, "updated", JSON.stringify(update.payload))
     const archived = await session.call("task_archive", task)
+    if (process.platform === "win32") {
+      const server = processes().findLast(row => row.argv1 === indexPath)
+      assert.equal(server.architecture, process.env.PROCESSOR_ARCHITECTURE, "the archiving server must inherit the host's processor architecture")
+    }
     assert.equal(archived.isError, false, JSON.stringify(archived.payload))
     assert.equal(archived.payload.status, "archived", JSON.stringify(archived.payload))
     assert.equal(existsSync(join(fixture.desk, "ops", "harbor-lights", "task.md")), false)

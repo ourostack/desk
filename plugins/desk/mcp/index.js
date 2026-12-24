@@ -184,8 +184,10 @@ export async function main({
   delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
-  env.DESK_PLUGIN_ROOT = hasText(env.DESK_PLUGIN_ROOT) ? path.resolve(cwd, env.DESK_PLUGIN_ROOT) : path.resolve(mcpRoot, "..")
-  if (hasText(env.CLAUDE_PLUGIN_DATA)) env.CLAUDE_PLUGIN_DATA = path.resolve(cwd, env.CLAUDE_PLUGIN_DATA)
+  if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
+  for (const key of ["DESK_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA"]) {
+    if (hasText(env[key]) && !path.isAbsolute(env[key])) env[key] = path.resolve(cwd, env[key])
+  }
   runtimeInspector = resolveRuntimeInspector({ runtimeImporter, runtimeInspector })
   const serverVersion = resolveMcpServerVersion({ env })
   const startRuntimeDiagnostic = (options) => diagnosticServerStarter({
@@ -241,8 +243,11 @@ export async function main({
   }
 
   // Only the stdio entrypoint owns the process. Keep resolving relative paths against the original folder, even if it disappears.
-  if (hasText(env.DESK_RUNTIME_CACHE_DIR)) env.DESK_RUNTIME_CACHE_DIR = path.resolve(cwd, expandHome(env.DESK_RUNTIME_CACHE_DIR, env.HOME))
-  chdir?.(path.parse(process.execPath).root)
+  if (hasText(env.DESK_RUNTIME_CACHE_DIR) && !path.isAbsolute(env.DESK_RUNTIME_CACHE_DIR)) {
+    env.DESK_RUNTIME_CACHE_DIR = path.resolve(cwd, expandHome(env.DESK_RUNTIME_CACHE_DIR, env.HOME))
+  }
+  // Windows paths rooted at a separator still depend on the launch drive.
+  chdir?.(path.parse(cwd).root)
   const launcher = launcherMode(args)
   const plainEnv = { ...env }
   const launchPluginVersion = deskVersion({ DESK_PLUGIN_ROOT: path.resolve(mcpRoot, "..") })
