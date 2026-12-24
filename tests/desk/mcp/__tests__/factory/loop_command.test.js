@@ -680,7 +680,7 @@ test("the ceiling moves with the grant: a step that runs past the old ceiling bu
   const clock = fakeClock()
   const impls = fakes([])
   const inner = impls.evaluate
-  impls.evaluate = async (env, options) => { toOneSecondBeforeCeiling(clock); await options.extendDeadline(4000); return inner(env, options) }
+  impls.evaluate = async (env, options) => { toOneSecondBeforeCeiling(clock); await options.extendDeadline(30000); return inner(env, options) }
   impls.mirror = () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: "done" }), 1500))
   await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls, clock: clock.read, ceilingMs: FAR_CEILING_MS, exit: (code) => exits.push(code), notify: () => {} })
   await new Promise((resolve) => setTimeout(resolve, 50))
