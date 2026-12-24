@@ -60,7 +60,7 @@ import { deliveryIsPublication, recoverCardPublication } from "../util/main-publ
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -1189,9 +1189,13 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           return { result: "reconciled", text: `sync-push.js: reconciled the feature checkout with published commit ${save.head}. Nothing was pushed. Continue with the next update.` }
         }
         const before = readSyncStatus({ root, env })
-        const outcome = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
+        const ran = await runWorker({ root, env, debounceMs: input["debounce-ms"] ?? DEFAULT_DEBOUNCE_MS })
         const after = readSyncStatus({ root, env })
-        if (outcome?.result === "behind" || (outcome?.result === "ok" && after?.checkout?.state === "behind")) {
+        // Workers run at once and share the record: a sibling may have moved the checkout up since one of them saw it behind, so Git decides.
+        const behind = ran?.result === "behind" || (ran?.result === "ok" && after?.checkout?.state === "behind")
+        const stillBehind = behind && !holdsUpstream({ root, spawnGit })
+        const outcome = behind && !stillBehind ? { result: "ok" } : ran
+        if (stillBehind) {
           const reason = outcome.reason ?? after?.checkout?.reason
           throw new Error(deskFailure({
             code: "sync_push_checkout_behind",

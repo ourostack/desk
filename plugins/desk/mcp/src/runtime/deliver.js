@@ -719,6 +719,14 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   return followsUpstream({ git, upstream, head, target })
 }
 
+/** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
+export function holdsUpstream({ root, spawnGit }) {
+  const git = runner(spawnGit, root)
+  const upstream = upstreamOf(git)
+  return upstream !== null && upstream.merge === `refs/heads/${upstream.branch}` &&
+    git(["merge-base", "--is-ancestor", upstream.tracking, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 0
+}
+
 // Unlike a fast-forward, following a squash replaces local history. Never clear a staged
 // move or adopt an identical draft.
 function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered }) {

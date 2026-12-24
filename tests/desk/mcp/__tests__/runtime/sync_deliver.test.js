@@ -1261,6 +1261,24 @@ test("a change the remote already has is nothing to deliver, and the checkout ca
   assert.deepEqual(outcome, { state: "nothing", delivered: [], skipped: [], checkout: { state: "caught_up" } })
 })
 
+test("sync-push asks Git, not a sibling's stale record, before it says the checkout is still behind", async () => {
+  const { desk, elsewhere } = await mkShared()
+  let said = ""
+  const io = { stdout: { write: (line) => { said += line } }, stderr: { write: (line) => { said += line } } }
+  const cli = (outcome) => runSyncPushCli({ argv: ["--root", desk], env: process.env, io, runWorker: async () => outcome })
+  // A sibling recorded "behind" before another worker moved the checkout up: HEAD already holds the upstream tip.
+  updateSyncStatus(desk, process.env, { checkout: { state: "behind", reason: "moved" } })
+  assert.equal(await cli({ result: "ok" }), 0, said)
+  assert.equal(await cli({ result: "behind", reason: "moved" }), 0, said)
+  assert.doesNotMatch(said, /still behind/u)
+
+  await commit(elsewhere, "tasks/later.md", "later\n", "elsewhere later")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(await cli({ result: "ok" }), 1)
+  assert.match(said, /checkout is still behind: the checkout changed during sync/u)
+})
+
 // ---------------------------------------------------------------------------
 // The worker's loop, and what write tools and boot say.
 // ---------------------------------------------------------------------------
