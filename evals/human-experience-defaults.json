@@ -12,6 +12,11 @@
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
   "reviewedSourceFingerprint": "ed0f2d732e7d9cfce3269e53484ea97293aacbfe5ec0b8f88bb5e705151e57e5",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/2992",
+    "case": "status-before-publish",
+    "observed": "2026-12-24"
+  },
   "requirements": [
     {
       "id": "experience-first-status",
