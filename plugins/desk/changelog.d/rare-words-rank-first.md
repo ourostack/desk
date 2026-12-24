@@ -1,1 +1,0 @@
-**Exact-word search ranks the right file first in a Crew desk and in other registered desks.** That search reads only the files holding one of the words, and it judged how rare each word was among those files alone. The word most of them shared then counted for nothing, so "my bio" put a travel note saying "My read" above the bio. Every file now counts, matched or not.
