@@ -56,10 +56,58 @@ test("a pending file retains completed timings and its running identity before t
     assert.equal(snapshot.running_files.length, 1)
     assert.equal(snapshot.running_files[0].file, "tests/desk/mcp/__tests__/ci/second.test.js")
     assert.ok(Number.isFinite(Date.parse(snapshot.running_files[0].started_at)))
+    assert.equal(snapshot.running_files[0].runner_pid, process.pid)
+    assert.ok(snapshot.running_files[0].runner_cpu_ms_at_start >= 0)
+    assert.equal(snapshot.running_files[0].worker_summary, undefined)
   } finally {
     release()
     await consuming
   }
+})
+
+test("the runner records worker summaries before file completion and still fails for a failed child", async () => {
+  const root = await mkTempRoot("file-timing-summary-")
+  const timingsPath = path.join(root, "timings.json")
+  const files = ["first", "second"].map((name) => path.join(root, `${name}.test.mjs`))
+  writeFileSync(files[0], 'import { test } from "node:test"; test("passes", () => {});\n')
+  writeFileSync(files[1], 'import { test } from "node:test"; test("fails", () => { throw Error("private fixture text") });\n')
+  const observer = path.join(root, "observer.mjs")
+  // Read the real on-disk evidence at the last point before the reporter can mark a file complete.
+  writeFileSync(observer, `import { readFileSync } from "node:fs"
+import reporter from ${JSON.stringify(reporter)}
+async function* watch(source) {
+  for await (const event of source) {
+    if (event.type === "test:complete" && event.data.name === event.data.file) {
+      console.log(JSON.stringify(JSON.parse(readFileSync(process.env.DESK_COVERAGE_TIMINGS_PATH, "utf8"))))
+    }
+    yield event
+  }
+}
+export default (source) => reporter(watch(source))
+`)
+  const env = { ...process.env, NODE_OPTIONS: "", DESK_COVERAGE_TIMINGS_PATH: timingsPath }
+  delete env.NODE_TEST_CONTEXT
+  const result = spawnSync(process.execPath, [
+    "--test", "--test-concurrency=1", `--test-reporter=${pathToFileURL(observer).href}`, ...files,
+  ], { env, encoding: "utf8", timeout: 15000 })
+  assert.equal(result.status, 1, result.stderr)
+  assert.doesNotMatch(result.stdout, /private fixture text/u)
+  const snapshots = result.stdout.trim().split(/\r?\n/u).map((line) => JSON.parse(line))
+  assert.equal(snapshots.length, files.length)
+  for (const [index, { file_seconds, running_files }] of snapshots.entries()) {
+    assert.equal(Object.keys(file_seconds).length, index)
+    assert.equal(running_files.length, 1)
+    const current = running_files[0]
+    assert.equal(path.basename(current.file), path.basename(files[index]))
+    assert.equal(current.runner_pid, result.pid)
+    assert.equal(current.worker_summary.tests, 1)
+    assert.equal(current.worker_summary.failed, index)
+    assert.ok(Number.isFinite(Date.parse(current.worker_summary.received_at)))
+    assert.ok(current.worker_summary.runner_cpu_ms >= current.runner_cpu_ms_at_start)
+  }
+  const final = await readSnapshot(timingsPath)
+  assert.deepEqual(final.running_files, [])
+  assert.equal(Object.keys(final.file_seconds).length, 2)
 })
 
 test("unconfigured reporting preserves the longest top-level duration and existing JSON schema", async () => {
@@ -350,6 +398,7 @@ test("the watchdog artifact retains the test argument after a long inline loader
     const dump = readFileSync(path.join(root, "desk-coverage-shard/stuck-process-tree.txt"), "utf8")
     const line = dump.split("\n").find((entry) => entry.includes(loader))
     assert.ok(line?.endsWith(file), "the retained process command must include the final test argument")
+    if (process.platform === "linux") assert.match(dump.split("\n")[0], /\bTIME\b/u, "compare cumulative CPU time with the reporter's last sample")
   } finally {
     if (child) {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")

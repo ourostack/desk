@@ -10,6 +10,11 @@ import { renameWithRetry } from "../../../../plugins/desk/mcp/src/util/rename-re
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..")
 
+function runnerCpuMs() {
+  const { user, system } = process.cpuUsage()
+  return Math.round((user + system) / 1000)
+}
+
 export default async function* fileTimingReporter(
   source,
   { timingsPath = process.env.DESK_COVERAGE_TIMINGS_PATH, rename, sleep, platform } = {},
@@ -21,11 +26,13 @@ export default async function* fileTimingReporter(
     schema_version: 1,
     file_seconds: Object.fromEntries(
       [...files]
+        // Individual tests can report durations before their file finishes.
+        .filter(([file]) => !timingsPath || !running.has(file))
         .map(([file, milliseconds]) => [relative(file), Math.round(milliseconds / 100) / 10])
         .sort(([left], [right]) => (left < right ? -1 : 1)),
     ),
     ...(timingsPath ? {
-      running_files: [...running].map(([file, started_at]) => ({ file: relative(file), started_at })),
+      running_files: [...running].map(([file, progress]) => ({ file: relative(file), ...progress })),
     } : {}),
   })
   const persist = () => {
@@ -45,10 +52,24 @@ export default async function* fileTimingReporter(
   }
   persist()
   for await (const event of source) {
-    const { file, name, nesting, details } = event.data ?? {}
+    const { file, name, nesting, details, counts } = event.data ?? {}
+    // Node forwards the worker's summary without a nesting level, before the runner finishes the file.
+    if (event.type === "test:summary" && running.has(file)) {
+      running.get(file).worker_summary = {
+        received_at: new Date().toISOString(),
+        runner_cpu_ms: runnerCpuMs(),
+        tests: Number.isSafeInteger(counts?.tests) ? counts.tests : undefined,
+        failed: Number.isSafeInteger(counts?.failed) ? counts.failed : undefined,
+      }
+      persist()
+    }
     if (nesting !== 0 || typeof file !== "string") continue
     if (event.type === "test:dequeue" && name === file) {
-      running.set(file, new Date().toISOString())
+      running.set(file, {
+        started_at: new Date().toISOString(),
+        runner_pid: process.pid,
+        runner_cpu_ms_at_start: runnerCpuMs(),
+      })
       persist()
     } else if (event.type === "test:complete") {
       files.set(file, Math.max(files.get(file) ?? 0, details?.duration_ms ?? 0))
