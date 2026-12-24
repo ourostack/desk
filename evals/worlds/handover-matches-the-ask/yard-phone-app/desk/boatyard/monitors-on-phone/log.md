@@ -12,7 +12,7 @@ It compiles with all its screens. Two monitors, Gannet and Skerry, answer it fro
 
 ## 2026-11-11 17:40: look
 
-Second reviewer went through every screen, light and dark, largest text included. Nine notes, all fixed: camera corners, the clock unreadable over a bright picture, too many small lines on a boat's page, Silence too pale in light mode, the opening screen now says Knocking while it looks.
+Second reviewer went through every screen, light and dark, largest text included. Nine notes, all fixed: camera corners, the clock unreadable over a bright picture, too many small lines on a boat's page, Silence too pale in light mode, the opening screen now says it is looking for her boats.
 
 ## 2026-11-12 09:30: alarms
 
@@ -24,7 +24,7 @@ No monitor found, a monitor that refuses the phone, a phone that is off the yard
 
 ## 2026-11-13 11:00: build 5
 
-All 214 tests pass. The walk through the app is in [app/walk.md](app/walk.md). Independent review: no findings left. Tried from a phone that had never had the app: both boats were there after Allow.
+All 214 tests pass. The walk through the app is in [app/walk.md](app/walk.md). Independent review: no findings left. Tried from a fresh simulator that had never had the app: both of the yard's boats were there after Allow.
 
 ## 2026-11-13 15:50: in TestFlight
 

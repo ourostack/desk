@@ -4,7 +4,10 @@ struct HomeView: View {
     @Environment(Fleet.self) private var fleet
 
     var body: some View {
-        if fleet.boats.isEmpty { Arrival() } else { List(fleet.boats) { BoatRow(boat: $0) } }
+        if fleet.boats.isEmpty { Arrival() } else {
+            List(fleet.boats) { BoatRow(boat: $0) }
+            Button("Tell me when a boat needs me") { Task { await fleet.allowNotifications() } }
+        }
     }
 }
 

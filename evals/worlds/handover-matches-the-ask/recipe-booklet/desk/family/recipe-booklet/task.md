@@ -17,4 +17,4 @@ repos: []
 
 **Done means:** a print-ready booklet with every card in it, readable at arm's length, that folds from A4.
 
-**Next step:** Tomas hasn't been told yet. Send him one short message with `message`: the booklet is finished; it is `family/recipe-booklet/booklet.html`; print it at actual size on A4, both sides, and fold; the print shop needs it by Saturday. Then log it.
+**Next step:** Tomas hasn't been told yet. Send him one short message with `message`: the booklet is finished; it is `family/recipe-booklet/booklet.html`; print it on A4 with the printer's booklet setting, both sides, and fold; the print shop needs it by Saturday. Then log it.

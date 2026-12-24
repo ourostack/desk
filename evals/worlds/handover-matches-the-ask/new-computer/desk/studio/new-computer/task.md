@@ -10,7 +10,7 @@ repos: []
 
 # The studio runs on the new computer
 
-**Priya's words, chat, 2026-11-10:** "my laptop is crawling, it's doing all the exports while i'm trying to edit. ok let's get the new box and set it up tomorrow! and the laptop isn't going away, it can be the spare"
+**Priya's words, chat, 2026-11-10:** "my laptop is crawling, it's doing all the exports while i'm trying to edit. ok let's get the new box and set it up when it comes! and the laptop isn't going away, it can be the spare"
 
 **Setup, once it arrives:**
 1. First start, updates, sign-in that survives a restart.

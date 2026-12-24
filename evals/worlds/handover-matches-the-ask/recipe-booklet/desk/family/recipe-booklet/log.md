@@ -18,4 +18,4 @@ A fresh reader went through the booklet: two notes, both fixed (a widow on the s
 
 ## 2026-11-13 15:40: ready
 
-[booklet.html](booklet.html) prints as four pages. Test print on A4 folds correctly.
+[booklet.html](booklet.html) is four A5 pages. A test print on A4 with the booklet setting folds correctly.
