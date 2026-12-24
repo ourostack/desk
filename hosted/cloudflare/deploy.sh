@@ -78,7 +78,9 @@ put_back() {
 }
 
 [ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
-git archive HEAD hosted plugins/desk | tar -x -C "$build"
+# Through a file: tar can stop reading a pipe before git has written it all, which ends the script.
+git archive -o "$build/source.tar" HEAD hosted plugins/desk
+tar -xf "$build/source.tar" -C "$build"
 config="$build/hosted/cloudflare"
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
@@ -90,7 +92,7 @@ PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/m
 gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
 kill "$gateway" || true
-grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
+grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2 || true; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
 
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"

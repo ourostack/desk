@@ -18,13 +18,14 @@ case "$*" in
   *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";; esac;;
 esac`,
   npm: "exit 0",
-  sleep: "exit 0",
+  sleep: "exec /bin/sleep 0.01",
   curl: `for url; do :; done
-case "$url" in *127.0.0.1*) [ "$FAIL" = gateway ] || printf 'ok\\n'; exit 0;; *hooks*) worker=hooks;; *) worker=desk;; esac
+case "$url" in *127.0.0.1*) [ "$FAIL" != gateway ] && [ -e "$STATE/up" ] && printf 'ok\\n'; exit;; *hooks*) worker=hooks;; *) worker=desk;; esac
 runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && runs=old;; esac
 [ "$runs" = new ] && runs=$(git rev-parse HEAD)
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
+  *main.js) touch "$STATE/up";;
   *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; [ "$FAIL" != both ];;
   *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,

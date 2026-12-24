@@ -397,7 +397,7 @@
         {
           "code": "no-room",
           "means": "The line starts BUSY: the desks people use needed all the containers wrangler.jsonc allows, so the check could not run or was stopped halfway; it says nothing about whether hosted Desk works; exit 75.",
-          "fix": "Run it again in a few minutes; if it never gets a turn, raise max_instances."
+          "fix": "Run it again in a few minutes. If every run for hours is BUSY, raise max_instances in hosted/cloudflare/wrangler.jsonc."
         }
       ],
       "confirm": "This saves a line to the made-up desk arimendelow/hosted-desk-check, and with --real it also opens the real desk without writing; go ahead?"
