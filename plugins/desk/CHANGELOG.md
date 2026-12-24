@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1492 — 2026-12-24
+
+When a flaky or broken test keeps dropping pull requests from a merge queue, the agent that opens or finds the fix now moves it to the front of the queue once its checks pass. Auto-merge and queueing bots put it at the back, behind the pull requests it would save.
+
+Desk's MCP server now vendors Ouro UI v1.3.1365, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1491 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1364, moved by Ouro Current.
