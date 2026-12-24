@@ -38,8 +38,18 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
-- If the runner cannot deliver (the session still has the last prompt queued, or the app refused), it reports the failure with `--error`, the schedule stays due and the same wake comes back with the next poll: one prompt waits, never a pile.
+- If the session is busy, the app is closed or delivery is uncertain, the runner reports the failure with `--error`. The schedule stays due and the same wake comes back with the next poll.
 - Each wake names its prompt as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
+
+## When the session is archived or deleted
+
+Change `session` in `schedules.json` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
+
+When the runner reports that the destination is gone, Desk holds the prompt and offers a separate alert with the schedule, session, elapsed wait and fix. The alert goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.json`. Shepherd resolves the `owner` role if that session is absent, is the failed destination or cannot take the alert. If neither route works, set `session` in `keepers.json` to a reachable owner. Desk retries the alert until the runner acknowledges it. That acknowledgement stops the alert and leaves the original work due.
+
+`schedule status` and the poll's `errors` give the same fix. A digest reading `schedules-state.json` should show `targetGone.fix` when present and measure the wait from `owedAt`. Polling alone cannot change a destination.
+
+Before `archive_session`, Desk's Copilot hook names the local schedules that still point to that session. When `get_session` verifies a successor's first reply, Desk offers its ID for the switch. Neither hook edits the schedule.
 
 ## Gating a schedule with `when`
 
@@ -64,15 +74,15 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
-## Running it from Ouroboros
+## Running it from Shepherd
 
-Give the always-on runtime a [wake runner](https://github.com/ourostack/ouroboros/blob/main/docs/app-sessions-sense.md#wake-runners) in the app-sessions sense's `wakeRunners`, with `"delivery": "immediate"`: a prompt lands at the next turn boundary without interrupting a turn in flight, and the runner still sends at most one prompt per session. Don't use `"enqueue"`, because it waits for the session's whole run to end, and a coordinator with a long-running background subagent counts as busy for that whole run, so a safety net can arrive hours late.
+Add a [Shepherd wake runner](https://github.com/ourostack/shepherd#wakes) to `runners` in `~/.config/shepherd/wakes.json` with `enabled` set to `true` on the file. Use `"delivery": "immediate"` so a prompt lands at the next turn boundary without interrupting a turn in flight. With `"enqueue"`, a coordinator with a long-running background subagent can wait hours for a safety net.
 
 ```json
 { "name": "schedules", "command": ["<node>", "<state>/ouroboros-skills/desk/drains/run.mjs", "schedule", "poll"], "everySeconds": 60, "delivery": "immediate" }
 ```
 
-`ouro status` then lists each schedule under the runner: its cadence, when it last landed and when it runs next.
+`shepherd wakes` shows the runner's status. Use `schedule status` for the full list.
 
 ## When a session has no Desk tools
 

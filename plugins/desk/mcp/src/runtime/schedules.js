@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
+import { readKeeperConfig } from "./keepers.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 
 const MINUTE_MS = 60_000
@@ -80,6 +81,18 @@ export function readScheduleConfig(file) {
 
 export const readScheduleStates = readStates
 
+/** The archive and verified handoff hooks only advise. The operator chooses where the work goes. */
+export function scheduleWarning(session, successor, options) {
+  try {
+    const schedules = readScheduleConfig(schedulePaths(options).config).filter(entry => entry.session === session)
+    if (!schedules.length) return ""
+    const names = schedules.map(entry => JSON.stringify(entry.name)).join(", ")
+    return `Check ${names} in schedules.json. The destination is still session ${session}. Before archiving it, offer to switch to ${successor ?? "a verified successor"}.`
+  } catch {
+    return "Check schedules.json before archiving this session. Desk could not read its schedules."
+  }
+}
+
 const clip = (text, cap) => {
   const trimmed = String(text).trim()
   return trimmed.length > cap ? `${trimmed.slice(0, cap).trimEnd()} … (cut at ${cap} characters)` : trimmed
@@ -138,13 +151,68 @@ function span(ms) {
   return minutes < 1 ? "under 1m" : minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`
 }
 
+// Only a refusal about the destination counts. A held wake, a closed app or a missing session list proves nothing.
+function recordGone(state, session) {
+  const refusal = state.lastError.replace(/^the prompt was not delivered: (?:Failed to send message: (?:invalid argument: )?)?/iu, "")
+  // Shepherd reports a short id, sometimes as `"title" (id, project-session alias)` or `id (project-session alias)`.
+  const target = (/^(?:this |the )?(?:session|workspace) (.+)$/iu.exec(refusal)?.[1] ?? "")
+    .replace(/^".+" \(([^)]+)\) /u, "$1 ")
+    .replace(/^\S+ \(?project-session ([^ )]+)\)? /u, "$1 ")
+  const [id] = target.split(" ", 1)
+  const detail = id === session || id === session.slice(0, 8) ? target.slice(id.length + 1) : target
+  const reason = /^(?:is |was |has been )?(archived(?: or missing)?|deleted|not found|does not exist|no longer exists)(?:[.!]|; fallback|$)/iu.exec(detail)?.[1]
+  if (!reason && !/^no such session\b/iu.test(refusal)) return
+  state.targetGone = { session, reason: reason ?? "not found", fix: "Change the session in schedules.json to a live successor." }
+  delete state.offered
+}
+
+function clearOffer(state) {
+  delete state.lastError
+  delete state.targetGone
+  delete state.offered
+  delete state.offeredSession
+  delete state.offeredMessage
+  delete state.owedKey
+  delete state.owedAt
+}
+
+function currentState(schedule, stored) {
+  const state = { ...stored }
+  if (!state.owedKey || state.targetGone?.session === schedule.session) return state
+  if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
+  // Older versions kept just the error. The matching wake id proves which session refused it.
+  else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session)
+  return state
+}
+
+const alertPrefix = name => `Schedule ${JSON.stringify(name)} has been blocked for `
+
+function alertMessage(name, state, now) {
+  const { session, reason, fix } = state.targetGone
+  return `${alertPrefix(name)}${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}. ${fix}`
+}
+
+function alertDestination(paths, session) {
+  try {
+    const owner = readKeeperConfig(path.join(path.dirname(paths.config), "keepers.json")).session
+    if (owner && owner !== session) return { session: owner, fallbackRole: "owner" }
+  } catch {
+    // Shepherd can still resolve the owner role when keepers.json is unavailable.
+  }
+  return { role: "owner" }
+}
+
 /** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
-    const state = states[schedule.name]
+    const state = currentState(schedule, states[schedule.name])
+    if (state.targetGone) {
+      const alert = state.targetGone.alertedAt ? "Owner notified." : state.targetGone.alertFailed ? "Owner alert failed. Check the owner session in keepers.json." : "Owner alert pending."
+      return `${alertMessage(schedule.name, state, now)} ${alert}`
+    }
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${gated}`
-    if (!state?.nextAt) return `${head}, not polled yet`
+    if (!state.nextAt) return `${head}, not polled yet`
     const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
@@ -166,20 +234,32 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
   const nowIso = new Date(now).toISOString()
   const polled = {}
   for (const schedule of schedules) {
-    const previous = stored[schedule.name]
-    const reseed = !previous?.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
-    const { lastSentAt, lastGate } = previous ?? {}
-    polled[schedule.name] = reseed
+    const previous = currentState(schedule, stored[schedule.name])
+    const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
+    const { lastSentAt, lastGate } = previous
+    polled[schedule.name] = reseed && !previous.targetGone
       ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString() }
-      : { ...previous }
+      : previous
     if (!schedule.when) {
       delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
     }
   }
-  const wakes = []
+  const wakes = new Map()
   for (const schedule of schedules) {
     const state = polled[schedule.name]
+    const done = id => [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags]
+    if (state.targetGone) {
+      if (!state.targetGone.alertedAt) {
+        const id = `alert-${state.owedKey}`
+        state.offered = id
+        wakes.set(schedule.name, {
+          id, name: `Schedule alert: ${schedule.name}`, ...alertDestination(paths, schedule.session),
+          seenAt: state.owedAt, message: alertMessage(schedule.name, state, now), replaces: alertPrefix(schedule.name), done: done(id),
+        })
+      }
+      continue
+    }
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const id = scheduleWakeId(schedule, state.nextAt)
     let message = schedule.prompt
@@ -189,10 +269,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
       const judged = judgeGate(await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S), now)
       state.lastGate = judged.record
       if (!judged.send) {
-        delete state.offered
-        delete state.offeredMessage
-        delete state.owedKey
-        delete state.owedAt
+        clearOffer(state)
         state.nextAt = new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString()
         continue
       }
@@ -204,20 +281,21 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
       state.owedAt = nowIso
     }
     state.offered = id
-    wakes.push({
+    state.offeredSession = schedule.session
+    wakes.set(schedule.name, {
       id,
       name: schedule.name,
       session: schedule.session,
       seenAt: state.owedAt,
       message,
       replaces: schedule.prompt,
-      done: [...ackCommand, "schedule", "ack", "--name", schedule.name, "--wake", id, ...ackFlags],
+      done: done(id),
     })
   }
-  const saved = savePolled(paths.state, stored, polled)
-  const { states } = saved
-  const errors = schedules.filter((schedule) => states[schedule.name].lastError).map((schedule) => ({ name: schedule.name, error: states[schedule.name].lastError }))
-  return { at: nowIso, wakes: wakes.filter((wake) => !saved.moved.has(wake.name)), errors, status: scheduleStatusLines(schedules, states, now) }
+  const { states, moved } = savePolled(paths.state, stored, polled)
+  for (const name of moved) wakes.delete(name)
+  const errors = schedules.filter(({ name }) => states[name].lastError).map(({ name }) => ({ name, error: states[name].targetGone ? alertMessage(name, states[name], now) : states[name].lastError }))
+  return { at: nowIso, wakes: [...wakes.values()], errors, status: scheduleStatusLines(schedules, states, now) }
 }
 
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
@@ -225,14 +303,21 @@ export function ackSchedule({ paths, name, wake, error, now }) {
   const states = readScheduleStates(paths.state)
   const state = states[name]
   if (!state || state.offered !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
+  if (state.targetGone) {
+    if (error) state.targetGone.alertFailed = true
+    else {
+      state.targetGone.alertedAt = new Date(now).toISOString()
+      delete state.targetGone.alertFailed
+      delete state.offered
+    }
+    writeStates(paths.state, states)
+    return { ok: true, changed: true, reason: error ? "owner alert failed; the next poll retries it" : "owner notified; the prompt still needs a live session" }
+  }
   if (error) {
     state.lastError = `the prompt was not delivered: ${error}`
+    if (state.offeredSession) recordGone(state, state.offeredSession)
   } else {
-    delete state.lastError
-    delete state.offered
-    delete state.offeredMessage
-    delete state.owedKey
-    delete state.owedAt
+    clearOffer(state)
     states[name] = {
       ...state,
       lastSentAt: new Date(now).toISOString(),
@@ -241,5 +326,6 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     }
   }
   writeStates(paths.state, states)
+  if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the schedule stays due" : "recorded the delivery and moved the next run one interval on" }
 }
