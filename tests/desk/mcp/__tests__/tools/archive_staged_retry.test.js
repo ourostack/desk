@@ -682,6 +682,6 @@ test("an archive whose metadata could not be staged, on a checkout Git no longer
   assert.equal(result.status, "archive_pending")
   const route = result.route_around
   assert.equal(route.held, true, "no capture, so the route is held")
-  assert.deepEqual(route.steps[0].argv.map((argv) => argv.slice(3, 5)), [["diff", "HEAD"], ["log", "-1"]], "it reads the paths and stops")
+  assert.deepEqual(route.steps[0].argv.map((argv) => argv.slice(3, 5)), [["diff", "--cached"], ["diff", "HEAD"], ["log", "-1"]], "it reads the index, working tree and last commit, then stops")
   assert.equal(JSON.stringify(route).includes("finish-commit"), false, "no finish step without a capture")
 })

@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
+import { argvsOf,assertRoute } from "./_route_around.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 async function unstagedMove(commitLog) {
@@ -108,6 +109,8 @@ for (const staged of [false,true]) test(`unstaged recovery keeps outside ${stage
 
 test("a competing log stage between the final archive and source reads is never overwritten",async () => {
   const f = await unstagedMove(true)
+  await fs.writeFile(path.join(f.root,"outside.txt"),"unrelated staged work\n")
+  git(f.root,"add","--","outside.txt")
   let publishing = false, index
   const result = await retry(f,{
     search:{ noteChange(file) { if (file === destination) publishing = true } },
@@ -120,7 +123,29 @@ test("a competing log stage between the final archive and source reads is never 
     },
   })
   assert.ok(index)
-  assert.equal(result.status,"archive_pending")
+  const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
+  const rendered = await callTool({deskRoot:f.root,name:"task_archive",input:{track:"t",slug:"mode-proof"}})
+  assert.equal(git(f.root,"diff","HEAD","--",`${destination}/log.md`),"")
+  for (const answer of [result,JSON.parse(rendered.content[0].text)]) {
+    assert.equal(answer.status,"archive_pending")
+    assert.match(answer.next,/Git output/u)
+    assert.doesNotMatch(answer.next,/JSON/u)
+    const route = answer.route_around
+    assertRoute(route)
+    assert.equal(route.held,true)
+    assert.match(route.steps[1].step,/stop.*change nothing/iu)
+    assert.ok(route.steps.every(step => !step.tool))
+    const reads = route.steps.flatMap(argvsOf)
+    const output = reads.map(([cmd,...args]) => {
+      assert.equal(cmd,"git")
+      assert.ok(["diff","log"].includes(args[2]))
+      const read = spawnSync(cmd,args,{encoding:"utf8"})
+      assert.equal(read.status,0,read.stderr)
+      return read.stdout
+    }).join("\n")
+    assert.match(output,/^\+peer\.txt$/mu)
+    assert.doesNotMatch(output,/outside\.txt/u)
+  }
   assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
   assert.equal(git(f.root,"ls-files","-s"),index)
 })
