@@ -165,7 +165,13 @@ try {
   const late = args.includes("--watch") ? await behind() : undefined;
   console.log(oneLine(late ? `BEHIND hosted Desk ${works}, but ${late}` : `OK hosted Desk ${works}`));
 } catch (error) {
-  const code = error.busy ? "no-room" : "desk-not-working";
-  console.log(oneLine(`${error.busy ? "BUSY" : "DOWN"} ${code}: ${error.message}`));
-  process.exitCode = error.busy ? 75 : 1;
+  if (error.busy) {
+    const code = "no-room";
+    console.log(oneLine(`BUSY ${code}: ${error.message}`));
+    process.exitCode = 75;
+  } else {
+    const code = "desk-not-working";
+    console.log(oneLine(`DOWN ${code}: ${error.message}`));
+    process.exitCode = 1;
+  }
 }

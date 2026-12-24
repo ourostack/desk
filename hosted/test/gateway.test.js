@@ -163,36 +163,6 @@ test("after a deploy or a rollback, the next request stops the old version's con
   assert.equal(calls.options.env.DESK_VERSION, "def456");
 });
 
-test("the object hands a started container, a Crew's included, this version's code, and its answers name the version", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "desk-code-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, "hosted", "src"), { recursive: true });
-  writeFileSync(join(dir, "hosted", "src", "main.js"), 'require("node:http").createServer((q, s) => s.end("from " + process.env.DESK_VERSION)).listen(process.env.PORT);');
-  execFileSync("tar", ["-czf", "sent.tgz", "hosted"], { cwd: dir });
-  const port = 20_000 + (process.pid % 20_000);
-  let child;
-  t.after(() => child?.kill());
-  const container = {
-    running: false,
-    monitor: () => new Promise(() => {}),
-    start({ entrypoint, env }) {
-      container.running = true;
-      const script = entrypoint.at(-1).replaceAll("/tmp/app", join(dir, "app"));
-      child = spawn("sh", ["-c", script], { env: { PATH: process.env.PATH, ...env, PORT: String(port) } });
-    },
-    setInactivityTimeout: async () => {},
-    getTcpPort: () => ({ fetch: (input, init) => (typeof input === "string" ? fetch(input.replace("container", `127.0.0.1:${port}`), { ...init, duplex: "half" }) : fetch(`http://127.0.0.1:${port}/`)) }),
-  };
-  const asked = [];
-  const ASSETS = { fetch: async (url) => (asked.push(url), new Response(readFileSync(join(dir, "sent.tgz")))) };
-  const storage = { setAlarm: async () => {}, get: async () => undefined, put: async () => {} };
-  const env = settingsFor("crew:birch", { DESK_VERSION: "abc123", ASSETS, CREWS: JSON.stringify({ birch: { repo: "made/birch", members: {} } }) });
-  const answer = await createGateway({ container, storage, env, log: () => {} }).fetch(new Request("https://desk.example/mcp"));
-  assert.equal(await answer.text(), "from abc123");
-  assert.equal(answer.headers.get("x-desk-version"), "abc123");
-  assert.deepEqual(asked, ["https://assets/code/abc123.tgz"]);
-});
-
 // Two desks and one place: the check's desk, and one that people use.
 function shared(t) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T00:00:00Z") });
@@ -232,4 +202,35 @@ test("the check's desk stops when the last run using it has finished", async (t)
   assert.deepEqual(check.calls.signals, [15]);
   assert.equal((await elapse(t, ask("three"))).value.status, 401, "and it starts again for the next one");
   assert.equal(check.calls.starts, 2);
+});
+
+// Last, because it uses the real clock and network, which the tests above replace.
+test("the object hands a started container, a Crew's included, this version's code, and its answers name the version", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "desk-code-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "hosted", "src"), { recursive: true });
+  writeFileSync(join(dir, "hosted", "src", "main.js"), 'require("node:http").createServer((q, s) => s.end("from " + process.env.DESK_VERSION)).listen(process.env.PORT);');
+  execFileSync("tar", ["-czf", "sent.tgz", "hosted"], { cwd: dir });
+  const port = 20_000 + (process.pid % 20_000);
+  let child;
+  t.after(() => child?.kill());
+  const container = {
+    running: false,
+    monitor: () => new Promise(() => {}),
+    start({ entrypoint, env }) {
+      container.running = true;
+      const script = entrypoint.at(-1).replaceAll("/tmp/app", join(dir, "app"));
+      child = spawn("sh", ["-c", script], { env: { PATH: process.env.PATH, ...env, PORT: String(port) } });
+    },
+    setInactivityTimeout: async () => {},
+    getTcpPort: () => ({ fetch: (input, init) => (typeof input === "string" ? fetch(input.replace("container", `127.0.0.1:${port}`), { ...init, duplex: "half" }) : fetch(`http://127.0.0.1:${port}/`)) }),
+  };
+  const asked = [];
+  const ASSETS = { fetch: async (url) => (asked.push(url), new Response(readFileSync(join(dir, "sent.tgz")))) };
+  const storage = { setAlarm: async () => {}, get: async () => undefined, put: async () => {} };
+  const env = settingsFor("crew:birch", { DESK_VERSION: "abc123", ASSETS, CREWS: JSON.stringify({ birch: { repo: "made/birch", members: {} } }) });
+  const answer = await createGateway({ container, storage, env, log: () => {} }).fetch(new Request("https://desk.example/mcp"));
+  assert.equal(await answer.text(), "from abc123");
+  assert.equal(answer.headers.get("x-desk-version"), "abc123");
+  assert.deepEqual(asked, ["https://assets/code/abc123.tgz"]);
 });
