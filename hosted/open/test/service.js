@@ -32,14 +32,16 @@ async function outside() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, asked: null, wrong: {}, forged: false };
+  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     let body = "";
     for await (const part of request) body += part;
     const json = (value, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
     if (url.pathname.endsWith("/authorize")) {
+      if (state.stuck) return response.end("Microsoft's own page, with an error");
       state.asked = Object.fromEntries(url.searchParams);
       const code = randomUUID();
       codes.set(code, { ...state.asked, person: state.person });
@@ -135,11 +137,11 @@ export async function startService({ signUps = "open" } = {}) {
   };
 }
 
-// A browser with cookies. It stops at the first page or at an address outside the service, and can post a page's form.
-export function browser(service) {
+// A browser with cookies, on a network of its own unless it's given one. It stops at the first page or at an address outside the service, and can post a page's form.
+export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`) {
   const cookies = new Map();
   const visit = async (address, init = {}) => {
-    const response = await fetch(address, { redirect: "manual", ...init, headers: { ...init.headers, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
+    const response = await fetch(address, { redirect: "manual", ...init, headers: { ...init.headers, "cf-connecting-ip": network, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
       if (value && !/max-age=0/i.test(line)) cookies.set(name, value);
@@ -185,9 +187,9 @@ export async function rpc(service, token, method, params) {
 export const person = (email = `${randomUUID()}@example.com`) => ({ oid: randomUUID(), email });
 
 /** Signs `who` in from a fresh browser and a fresh client, making their desk if they have none, and returns their tools. */
-export async function connect(service, who) {
+export async function connect(service, who, network) {
   const app = await client(service);
-  const web = browser(service);
+  const web = browser(service, network);
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
   if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");

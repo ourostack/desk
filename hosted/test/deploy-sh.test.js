@@ -18,6 +18,9 @@ case "$*" in
   *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";; esac;;
 esac`,
   npm: "exit 0",
+  // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still
+  // bash, before it becomes node, and bash runs the deploy's EXIT trap in it. Taking a moment here makes that happen every time.
+  openssl: `[ "$FAIL" = gateway ] || command -p sleep 0.5; echo 00`,
   sleep: "exit 0",
   curl: `for url; do :; done
 # Like a real gateway, it answers only once it runs: deploy.sh kills it after the answer, and a shell killed before it becomes node cleans up the build.
@@ -67,7 +70,7 @@ for (const [fail, says, log] of [
   test(`when it fails at "${fail}", both Workers run what they ran before`, (t) => {
     const result = deploy(t, fail);
     assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes(says), result.stderr);
+    assert.match(result.stderr, new RegExp(`^${says}`, "m"));
     assert.deepEqual({ hooks: result.hooks, desk: result.desk, log: result.log }, { hooks: "old", desk: "old", log });
   });
 }
