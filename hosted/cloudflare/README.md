@@ -11,7 +11,6 @@ Hosted Desk runs on Cloudflare with zero idle container floor:
 [`deploy.sh`](deploy.sh) puts the checked-out commit live at both addresses and fails unless both then answer with it. The [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) runs it on `main` after each Desk release and each change to `hosted/`; run it by hand the same way. A run without a token fails, so a green run always means a deploy.
 
 - **What is live:** the `x-desk-version` header on `https://desk.ouro.bot/` and `https://hooks.ouro.bot/healthz` names the commit. Neither address wakes the container.
-- **When it breaks:** the [live check](../../.github/workflows/hosted-live-check.yml) starts Hosted Desk twice a day as an MCP client does, and opens a `hosted-desk-alert` issue if it doesn't start or runs a commit more than a day behind `main`.
 - **The gateway's code** travels with the Worker, as `/code/<commit>.tgz`, and the container unpacks it when it starts. A container that is already running keeps its code until it next stops, so a deploy doesn't end a session.
 - **The container's image** supplies Node, Git and `gh`. After changing `hosted/Dockerfile`, or `containers` in `wrangler.jsonc`, publish it with `wrangler deploy --config hosted/cloudflare/wrangler.jsonc`, then run `deploy.sh` again.
 - **The token** is `CLOUDFLARE_API_TOKEN` in the `hosted-cloudflare` GitHub environment, which only `main` can use. It needs Workers Scripts Edit. A commit with a new D1 migration also needs D1 Edit, and publishing the image needs Containers Edit; without them those steps fail and nothing after them runs.
@@ -21,6 +20,7 @@ Set secrets with `wrangler secret put --config hosted/cloudflare/wrangler.jsonc`
 - `DESK_SIGNING_KEY` (required)
 - `DESK_CLIENT_KEY` (also set on `wrangler.hooks.jsonc`)
 - `DESK_APP_ID`, `DESK_APP_KEY_PEM`, `DESK_APP_CLIENT_ID`, `DESK_APP_CLIENT_SECRET` (for live GitHub App clone + push)
+- `CREWS` (small Crews reached by private link at `crew.ouro.bot`; see [`../README.md`](../README.md#a-small-shared-desk-by-private-link))
 - `CLOUDFLARE_API_TOKEN` (only when enabling D1-backed multi-account Entra sign-in inside the container)
 
 ## Custom domains
