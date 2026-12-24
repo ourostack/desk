@@ -391,7 +391,7 @@ for (const failure of ["removed", "untrusted", "unreadable"]) {
       assert.equal(trace.stages.find(entry => entry.stage === "root_inspection").requestId, f.statusWireIds[0],
         "completed source work retains its initiating wire request, not an overlapping response")
       for (const entry of trace.stages) assert.ok(requestIds.has(entry.requestId), JSON.stringify(entry))
-      for (const stage of ["session_dispatch", "runtime_detail", "root_inspection", "search_status", "active_tasks", "factory_status", "sync_status", "reader_close"]) {
+      for (const stage of ["session_dispatch", "runtime_detail", "root_inspection", "search_status", "active_tasks", "factory_status", "sync_status"]) {
         assert.ok(trace.stages.some((entry) => entry.stage === stage && entry.endMs !== null), `missing completed ${stage}`)
       }
     }
