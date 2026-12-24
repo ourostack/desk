@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createConnection, createServer as createRelay } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,13 +20,6 @@ const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWS_SECRET = "made-up-news-secret";
 const url64 = (bytes) => Buffer.from(bytes).toString("base64url");
-const freePort = async () => {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address();
-  server.close();
-  return port;
-};
 
 const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
 
@@ -139,30 +133,66 @@ async function outside(store) {
 export async function startService({ signUps = "open" } = {}) {
   const store = mkdtempSync(join(tmpdir(), "desk-open-"));
   const ouro = await outside(store);
-  const port = await freePort();
+  // Links and OAuth grants need one origin even when the previous Worker's port is taken.
+  let workerPort;
+  const relay = createRelay((client) => {
+    if (!workerPort) return client.destroy();
+    const worker = createConnection(workerPort, "127.0.0.1");
+    client.on("error", () => worker.destroy());
+    worker.on("error", () => client.destroy());
+    client.pipe(worker).pipe(client);
+  }).listen(0, "127.0.0.1");
+  await once(relay, "listening");
+  const { port } = relay.address();
   const url = `http://localhost:${port}`;
   const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
   const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
-  execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
   let child;
+  let closed;
   let log = "";
+  const stop = async () => {
+    if (!child) return;
+    child.kill();
+    await closed;
+  };
   const start = async () => {
-    child = spawn(...run("dev", "--local", "--test-scheduled", "--port", String(port), "--inspector-port", "0", "--local-upstream", `localhost:${port}`, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])));
+    if (child) throw new Error("The Worker is already running.");
+    const since = log.length;
+    const [command, args, options] = run("dev", "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", `localhost:${port}`, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]));
+    child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    closed = new Promise((resolve) => child.once("close", () => {
+      child = undefined;
+      workerPort = undefined;
+      resolve();
+    }));
+    child.on("error", (error) => (log += error.message));
+    child.on("message", (message) => {
+      if (typeof message === "string") {
+        try { message = JSON.parse(message); } catch { return; }
+      }
+      if (message?.event === "DEV_SERVER_READY" && Number.isInteger(message.port)) workerPort = message.port;
+    });
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (log += part));
-    for (let tries = 0; tries < 240 && child.exitCode === null; tries += 1) {
-      if (await fetch(`${url}/nothing`).then(({ status }) => status === 404, () => false)) return;
+    const signal = AbortSignal.timeout(60_000);
+    while (child && !signal.aborted) {
+      if (workerPort && await fetch(`${url}/nothing`, { signal }).then(({ status }) => status === 404, () => false)) return;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    throw new Error(`The Worker didn't start:\n${log.slice(-3000)}`);
+    await stop();
+    throw new Error(`The Worker didn't start:\n${log.slice(since).slice(-3000)}`);
   };
   // A run that fails or is stopped halfway takes its simulator with it.
-  process.once("exit", () => child.kill());
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
-  const stop = async () => {
-    if (child.exitCode !== null) return;
-    const ended = once(child, "exit");
-    child.kill("SIGTERM");
-    await ended;
+  const kill = () => child?.kill();
+  const quit = () => process.exit(1);
+  process.once("exit", kill);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, quit);
+  const close = async () => {
+    await stop();
+    process.off("exit", kill);
+    for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, quit);
+    relay.close();
+    ouro.server.close();
+    rmSync(store, { recursive: true, force: true });
   };
   const sqlite = (folder, find) => {
     const at = join(store, "v3", folder);
@@ -176,7 +206,13 @@ export async function startService({ signUps = "open" } = {}) {
     }
     throw new Error(`Nothing found in ${folder}`);
   };
-  await start();
+  try {
+    execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
+    await start();
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return {
     url,
     store,
@@ -204,11 +240,7 @@ export async function startService({ signUps = "open" } = {}) {
         cpSync(kept, stores, { recursive: true });
       };
     },
-    async close() {
-      await stop();
-      ouro.server.close();
-      rmSync(store, { recursive: true, force: true });
-    },
+    close,
   };
 }
 
