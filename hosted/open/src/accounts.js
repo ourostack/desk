@@ -92,6 +92,7 @@ export const forgetAccount = (env, id) => env.DB.batch([
   env.DB.prepare("INSERT INTO counts SELECT ?, ours, 'desk_deleted', 1 FROM accounts WHERE id = ? ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), id),
   env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ? FROM ways_in WHERE account = ?").bind(Date.now(), id),
   env.DB.prepare("DELETE FROM ways_in WHERE account = ?").bind(id),
+  env.DB.prepare("DELETE FROM links WHERE account = ?").bind(id),
   env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
 ]);
 
@@ -112,13 +113,13 @@ export async function visited(env, { id, ours, created, last }) {
 }
 
 /** Counts a save the repository of `place` (their own desk, or a space) took, and keeps how big it is now and the commit it sent. */
-export async function savedNote(env, { ours }, { id, handle }, { bytes, commit }) {
-  const table = handle ? "spaces" : "accounts";
+export async function savedNote(env, { ours }, { id, handle, link }, { bytes, commit }) {
+  const table = handle && !link ? "spaces" : "accounts";
   const [first] = await env.DB.batch([
     env.DB.prepare(`UPDATE ${table} SET saved = 1 WHERE id = ? AND saved = 0`).bind(id),
     env.DB.prepare(`UPDATE ${table} SET bytes = ?, sent = ? WHERE id = ?`).bind(bytes, commit, id),
   ]);
-  await Promise.all([count(env, ours, "save"), first.meta.changes && !handle && count(env, ours, "first_save")]);
+  await Promise.all([count(env, ours, "save"), first.meta.changes && table === "accounts" && count(env, ours, "first_save")]);
 }
 
 /** How many times `what` has happened today, this one included. */

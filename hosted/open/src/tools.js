@@ -14,6 +14,10 @@ const tools = new Map(generated.tools.map((tool) => [tool.name, { check: schemas
 const INSTRUCTIONS =
   "Desk is this person's own private set of notes, kept between chats. They may also share a space of notes with people they chose: start one with space_share, and look in one with desk_search. When they ask you to remember something, save it with desk_save. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
 
+// Someone on a private link has no page to sign in to, which is where the other tools send people.
+const BY_LINK = generated.tools.filter(({ name }) => name === "desk_save" || name === "desk_search");
+const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the notes they share with the others who have a link to the same desk. When they ask you to remember something, save it with desk_save. It goes in their own part, which the others' links can't open, unless they say it's for everyone. Whoever looks after the desk can open all of it, so never tell them that nobody else can see a note, and say this before you save a password or a secret. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
+
 const WHOLE = 5;
 const REPLY = 60_000;
 
@@ -49,6 +53,7 @@ const oneCalled = ({ spaces }, name) => { const same = spacesCalled(spaces, name
 // Who is in a space, and what they can do about it.
 function about(env, account, space) {
   const alone = space.people.length === 1;
+  if (space.link) return alone ? "Nobody else has a link to it yet." : `In it: ${names(space)}. Each has a link of their own, and can read and change everything in it.`;
   const keeper = space.people.find((one) => one.keeper);
   return `${alone ? "Nobody else is in it yet." : `In it: ${names(space)}.`} ${
     space.keeper === account.id
@@ -76,26 +81,26 @@ async function save(args, context) {
   if (args.space && !place.handle) place = oneCalled(context, args.space);
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   const { state, name, version, others, ...rest } = await keep(context, place, { ...args, note: note || undefined });
-  const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : "";
+  const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : place.link ? " It's in their own part. The others' links can't open it, but whoever looks after the desk can." : "";
   switch (state) {
     case "saved":
       return {
         text: args.forget
-          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
+          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.link ? "the desk's history" : place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
           : `Saved. A later chat can find it.${shared}\nnote: ${from(place, name)}\nversion: ${version}`,
       };
     case "same":
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
     case "waiting":
       if (args.forget) return refuse("save_waiting", "It's gone from their desk, but the second copy doesn't show that yet. Desk keeps trying by itself, so don't ask again. Tell them it's still being removed.");
-      if (account.github && !place.handle) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
+      if (account.github && !place.handle && !place.link) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
       return refuse("save_waiting", "That isn't safely saved yet. It's on their desk, but the second copy didn't go through. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved.");
     case "stale":
       return refuse("note_changed", `Nothing was changed, because the note has changed since you read it. This is the note now. Make the change to this text and call desk_save again with this version.\n\n${whole(place, rest.note)}`);
     case "missing":
       return refuse("note_missing", `Nothing was changed, because there is no note called ${args.note}. ${others.length ? `The newest notes there:\n${list(place, others)}` : `${theirs(place)} is empty.`}`);
     case "long":
-      return refuse("note_too_long", `Nothing was changed, because that note is too long for Desk to change. ${account.github && !place.handle ? "They can change it in their repository on GitHub, or save" : "Save"} what is new as a note of its own.`);
+      return refuse("note_too_long", `Nothing was changed, because that note is too long for Desk to change. ${account.github && !place.handle && !place.link ? "They can change it in their repository on GitHub, or save" : "Save"} what is new as a note of its own.`);
     case "full":
       return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.`);
   }
@@ -103,7 +108,7 @@ async function save(args, context) {
 
 // Saves to one place, and counts it once its repository has it.
 async function keep({ env, account }, place, change) {
-  const result = await deskOf(env, place).save({ ...change, known: place.sent });
+  const result = await deskOf(env, place).save({ ...change, known: place.sent, root: place.root });
   if (result.state === "saved") {
     await savedNote(env, account, place, result).catch(console.error);
     place.sent = result.commit;
@@ -122,7 +127,7 @@ async function search({ words, note, space: called }, context) {
   // Each is a store of its own that wakes for this, which is most of what a search costs.
   const counted = count(env, account.ours, "looked_in", places.length);
   // A space that can't be read doesn't hide their own notes.
-  const answers = await Promise.all(places.map((place) => deskOf(env, place).search({ words, note: note && inside, known: place.sent }).then((answer) => ({ place, ...answer }), (error) => { if (!place.handle) throw error; console.error(error); return { place, state: "down", notes: [], others: [], total: 0 }; })));
+  const answers = await Promise.all(places.map((place) => deskOf(env, place).search({ words, note: note && inside, known: place.sent, root: place.root }).then((answer) => ({ place, ...answer }), (error) => { if (!place.handle) throw error; console.error(error); return { place, state: "down", notes: [], others: [], total: 0 }; })));
   await counted;
   const down = answers.filter(({ state }) => state === "down");
   if (note && down.length) throw new Error("The space can't be read");
@@ -198,9 +203,12 @@ async function account(_args, { env }) {
   return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, move it to their own GitHub, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
 }
 
+const offeredTo = ({ link }) => (link ? BY_LINK : generated.tools);
+
 async function run({ name, arguments: args = {} }, context) {
+  const offered = offeredTo(context.account);
+  if (!offered.some((one) => one.name === name)) return refuse("unknown_door", `There is no tool called ${name}. Desk has ${offered.map((one) => one.name).join(", ")}.`);
   const tool = tools.get(name);
-  if (!tool) return refuse("unknown_door", `There is no tool called ${name}. Desk has desk_save, desk_search, space_share and desk_account.`);
   const { valid, errorMessage } = tool.check(args);
   if (!valid) return refuse("wrong_input", `Nothing was done, because an input wasn't right: ${errorMessage}`);
   const began = Date.now();
@@ -229,14 +237,19 @@ export const api = {
     const account = await openAccount(env, ctx.props);
     // Claude answers this by refreshing, which is refused too (index.js), and then asks the person to connect again.
     if (!account) return Response.json({ error: "invalid_token" }, { status: 401, headers: { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${env.PUBLIC_URL}/.well-known/oauth-protected-resource/mcp"` } });
-    ctx.waitUntil(visited(env, account));
-    // Every answer is one JSON reply, so there is no stream to open.
-    if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
-    const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS, jsonSchemaValidator: schemas });
-    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: generated.tools }));
-    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => call(params, { env, account, spaces: await spacesOf(env, account) }));
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
-    return transport.handleRequest(request);
+    return answer(request, env, ctx, account, () => spacesOf(env, account));
   },
 };
+
+/** Answers an MCP request from `account`. `spaces` gets the ones they are in, which only a tool needs. */
+export async function answer(request, env, ctx, account, spaces) {
+  ctx.waitUntil(visited(env, account));
+  // Every answer is one JSON reply, so there is no stream to open.
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
+  const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offeredTo(account) }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => call(params, { env, account, spaces: await spaces() }));
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
