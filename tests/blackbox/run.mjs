@@ -13,7 +13,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
-import { hookContext, hookEntries, runHook } from "./lib/hooks.mjs"
+import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
 import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { linuxProgress } from "./lib/progress.mjs"
@@ -75,6 +75,7 @@ const KNOWN = {
 
 const results = [] // { repeat, host, id, area, ok, ms, error, known }
 const metrics = [] // { repeat, host, name, value, unit }
+const skillIntakeHooks = []
 const parity = [] // { id, ok, detail }
 const progress = linuxProgress(process.env)
 
@@ -471,20 +472,48 @@ async function sessionStartHooks(ctx, world, shared) {
   }
 }
 
-async function postToolHooks(ctx, world) {
+async function postToolHooks(ctx, world, call) {
   if (world.host !== "copilot") return
-  await check(ctx, "hook.post_tool.skill_intake_context", "hooks", async () => {
-    const extra = {
-      toolName: "skill",
-      toolArgs: JSON.stringify({ skill: "brainstorming" }),
+  const event = EVENTS.copilot.postTool
+  const pluginRoot = world.plugins.desk
+  const status = async () => {
+    const result = await call("desk_status", { detail: true }, 2000)
+    return result.isError ? null : result.json?.search
+  }
+  const launch = (entry, skill) => runHook(entry, {
+    env: hookEnv(world, pluginRoot), cwd: world.desk,
+    payload: payloadFor(world, event, {
+      toolName: "skill", toolArgs: JSON.stringify({ skill }),
       toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' },
+    }),
+  })
+  const options = { repeat: ctx.repeat, samples: skillIntakeHooks, launch, status, entries: [] }
+  await check(ctx, "hook.post_tool.skill_intake_context", "hooks", async () => {
+    options.entries = hookEntries({ host: world.host, pluginRoot, manifestPath: hookManifest(world, "desk"), event })
+    await measureSkillIntake(options)
+  })
+
+  // Re-reading unchanged files reuses their vectors. Give the same server one new note for both controls.
+  const note = path.join(world.desk, "_meta", "tips", "blackbox-index.md")
+  let written = false
+  await check(ctx, "hook.post_tool.skill_intake_reindex", "hooks", async () => {
+    fs.writeFileSync(note, Array.from({ length: 1024 }, (_, i) => `## Plot ${i}\nWater in the morning.\n`).join("\n"), { flag: "wx" })
+    written = true
+    const response = await call("desk_doctor", { reindex: true }, 45000).catch(() => null)
+    assert(response && !response.isError, "Could not reindex the synthetic note")
+    await measureSkillIntake({ ...options, phase: "reindex", initial: response.json?.search })
+  })
+  await check(ctx, "hook.post_tool.skill_intake_idle", "hooks", async () => {
+    try {
+      const { search } = await waitFor(async () => {
+        const search = await status().catch(() => null)
+        const counts = searchCounts(search)
+        return { done: counts && counts.ready === counts.total, search, detail: counts ?? "unknown" }
+      }, { timeoutMs: 10000, label: "all synthetic sections ready" })
+      await measureSkillIntake({ ...options, phase: "idle", initial: search })
+    } finally {
+      if (written) fs.renameSync(note, path.join(world.root, "blackbox-index.md"))
     }
-    const matched = await runEvent(world, "postToolUse", extra, ["desk"])
-    assertHookOk(matched["desk#0"], "postToolUse")
-    assert(/intake/iu.test(hookContext(matched["desk#0"].stdout)), `brainstorming gave no intake context: ${matched["desk#0"].stdout.slice(0, 200)}`)
-    const other = await runEvent(world, "postToolUse", { ...extra, toolArgs: JSON.stringify({ skill: "other" }) }, ["desk"])
-    assertHookOk(other["desk#0"], "postToolUse other")
-    assert(hookContext(other["desk#0"].stdout) === "", "another skill got the intake context")
   })
 }
 
@@ -762,7 +791,7 @@ async function deskTools(ctx, world, session, shared, options) {
     assertPlainError(await call("no_such_tool", {}), "unknown tool")
   })
 
-  await postToolHooks(ctx, world)
+  await postToolHooks(ctx, world, call)
 
   // Git writes reach the remote.
   await check(ctx, "git.commits_reach_remote", "git", async () => {
@@ -1095,6 +1124,7 @@ function summarize(options, shared, wallMs) {
     },
     ok: unexpected.length === 0 && parityFailures.length === 0,
     checks: checkRows,
+    skill_intake_hooks: skillIntakeHooks,
     metrics: metricList,
     parity,
     known: KNOWN,
