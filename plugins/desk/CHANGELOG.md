@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1467 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1353, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1466 — 2026-12-24
 
 Desk no longer counts your own session as a neighbour when the startup hook exits before boot finishes. Boot identifies Copilot and Claude Code before detaching and shows the PID and start time of another session in your folder. If Desk cannot tell which session is yours, it says so instead of guessing how many others are there.
