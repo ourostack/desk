@@ -1,0 +1,34 @@
+// my.ouro.bot: a private desk for anyone. Its secrets, database and objects are its own, so nothing here can open a desk on desk.ouro.bot.
+// Secrets (`wrangler secret put`):
+//   KEY          random; turns email and network addresses into codes that can't be read back
+//   OUR_PEOPLE   comma-separated addresses and @domains that are ours: counted apart, and never news
+//   NEWS_SECRET  signs what is sent to NEWS_URL
+{
+  "name": "ouro-desk-open",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": "../public" },
+  // Cloudflare's own request logs hold addresses that can carry private names, so only this Worker's counts are kept.
+  "observability": { "enabled": false },
+  "vars": {
+    "PUBLIC_URL": "https://my.ouro.bot",
+    // "ours" lets only OUR_PEOPLE make a desk; "open" lets anyone.
+    "SIGN_UPS": "ours",
+    // Where a sign-in may be sent. ChatGPT's callback joins this list once it has been proved.
+    "CALLBACKS": "https://claude.ai/api/mcp/auth_callback https://claude.com/api/mcp/auth_callback",
+    "ENTRA_URL": "https://ourobot.ciamlogin.com/de8841c3-7799-4523-bbad-44f8a2426eaa",
+    "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
+    "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",
+    "NEWS_URL": "https://events.ouro.bot/v1/hooks/slugger/desk"
+  },
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
+  "artifacts": [{ "binding": "ARTIFACTS", "namespace": "desks" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "triggers": { "crons": ["*/5 * * * *"] }
+}

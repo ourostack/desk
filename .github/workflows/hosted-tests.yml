@@ -109,3 +109,58 @@ jobs:
             echo "Azurite tests run for the $suite store: $count of $memory" >> "$GITHUB_STEP_SUMMARY"
             if [ "$count" -lt 1 ] || [ "$count" -ne "$memory" ]; then echo "Every $suite store test must pass against Azurite as well as in memory" >&2; exit 1; fi
           done
+
+  # my.ouro.bot (hosted/open), in Cloudflare's local simulator with a made-up sign-in: its tests, then the same X-ray and action claims
+  # Desk's other MCP servers get.
+  open-tests:
+    name: Open Desk tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+          cache-dependency-path: |
+            hosted/package-lock.json
+            hosted/open/package-lock.json
+            plugins/desk/mcp/package-lock.json
+
+      - name: Install dependencies
+        run: for folder in hosted hosted/open plugins/desk/mcp; do (cd "$folder" && npm ci --no-audit --no-fund); done
+
+      - name: Run the tests
+        working-directory: hosted/open
+        run: npm test
+
+      - name: Ouro AX X-ray and action claims
+        run: |
+          set -o pipefail
+          mkdir -p xray xray-actions "$RUNNER_TEMP/home"
+          ax=plugins/desk/mcp/src/lib
+          node .github/scripts/ax-tools-list.mjs hosted/open/test/stdio.js xray
+          node $ax/ouro-ui/registry/ouro/ax/xray.ts --mcp "node $PWD/hosted/open/test/stdio.js" --inventory xray/inventory.json --conformance \
+            --home "$RUNNER_TEMP/home" --timeout 60000 --app "Open Desk" --commit "$GITHUB_SHA" --json --md xray/xray.md > xray/report.json
+          node $ax/ouro-actions/ouro-actions.mts generate hosted/open/src/desk.actions.mts "$RUNNER_TEMP/actions"
+          node $ax/ouro-actions/ouro-actions.mts check hosted/open/src/desk.actions.mts "$RUNNER_TEMP/actions" \
+            --report xray-actions/report.json --app "Open Desk" --commit "$GITHUB_SHA"
+          node -e "const s = require('./xray-actions/report.json').summary; if (s?.mustHolding !== s?.must || !s) { console.error('Not every must claim holds'); process.exit(1); }"
+
+      - name: Upload the X-ray
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-desk-open
+          path: |
+            xray/
+            xray-actions/
+          retention-days: 90

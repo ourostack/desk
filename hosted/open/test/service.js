@@ -1,0 +1,191 @@
+// The real Worker in Cloudflare's local simulator, a made-up Ouro sign-in, and a client that connects the way Claude does.
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
+const FOLDER = fileURLToPath(new URL("..", import.meta.url));
+const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
+export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+const TENANT = "00000000-0000-4000-8000-000000000001";
+const CLIENT = "00000000-0000-4000-8000-000000000002";
+const NEWS_SECRET = "made-up-news-secret";
+const url64 = (bytes) => Buffer.from(bytes).toString("base64url");
+const freePort = async () => {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  server.close();
+  return port;
+};
+
+// Ouro's sign-in: whoever `person` is signs in at once. It also takes the news, and keeps what it was sent.
+async function outside() {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { privateKey: stranger } = await generateKeyPair("RS256");
+  const codes = new Map();
+  const state = { person: null, news: [], newsDown: false, asked: null, wrong: {}, forged: false };
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, "http://x");
+    let body = "";
+    for await (const part of request) body += part;
+    const json = (value, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
+    if (url.pathname.endsWith("/authorize")) {
+      state.asked = Object.fromEntries(url.searchParams);
+      const code = randomUUID();
+      codes.set(code, { ...state.asked, person: state.person });
+      return response.writeHead(302, { location: `${state.asked.redirect_uri}?${new URLSearchParams({ code, state: state.asked.state })}` }).end();
+    }
+    if (url.pathname.endsWith("/token")) {
+      const sent = new URLSearchParams(body);
+      const asked = codes.get(sent.get("code"));
+      codes.delete(sent.get("code"));
+      if (!asked || createHash("sha256").update(sent.get("code_verifier")).digest("base64url") !== asked.code_challenge) return json({ error: "invalid_grant" }, 400);
+      const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, ...state.wrong };
+      const token = await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(state.forged ? stranger : privateKey);
+      return json({ id_token: token });
+    }
+    const signed = request.headers["x-hub-signature-256"] === `sha256=${createHmac("sha256", NEWS_SECRET).update(body).digest("hex")}`;
+    if (!signed || state.newsDown) return json({}, 503);
+    state.news.push({ ...JSON.parse(body), delivery: request.headers["x-desk-delivery"], event: request.headers["x-desk-event"] });
+    json({ ok: true }, 202);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { state, server, url: `http://127.0.0.1:${server.address().port}` };
+}
+
+export async function startService({ signUps = "open" } = {}) {
+  const store = mkdtempSync(join(tmpdir(), "desk-open-"));
+  const ouro = await outside();
+  const port = await freePort();
+  const url = `http://localhost:${port}`;
+  const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET };
+  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
+  execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
+  let child;
+  let log = "";
+  const start = async () => {
+    child = spawn(...run("dev", "--local", "--test-scheduled", "--port", String(port), "--inspector-port", "0", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])));
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (log += part));
+    for (let tries = 0; tries < 240 && child.exitCode === null; tries += 1) {
+      if (await fetch(`${url}/nothing`).then(({ status }) => status === 404, () => false)) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(`The Worker didn't start:\n${log.slice(-3000)}`);
+  };
+  const stop = async () => {
+    if (child.exitCode !== null) return;
+    const ended = once(child, "exit");
+    child.kill("SIGTERM");
+    await ended;
+  };
+  const sqlite = (folder, find) => {
+    const at = join(store, "v3", folder);
+    for (const name of readdirSync(at, { recursive: true }).filter((one) => one.endsWith(".sqlite") && !one.endsWith("metadata.sqlite"))) {
+      const db = new DatabaseSync(join(at, name));
+      try {
+        if (find(db)) return;
+      } finally {
+        db.close();
+      }
+    }
+    throw new Error(`Nothing found in ${folder}`);
+  };
+  await start();
+  return {
+    url,
+    store,
+    ouro: ouro.state,
+    log: () => log,
+    start,
+    stop,
+    tick: () => fetch(`${url}/__scheduled?cron=*`),
+    /** Rows from the service's database, the way we would look ourselves. */
+    rows: async (sql) => JSON.parse((await promisify(execFile)(...run("d1", "execute", "ouro-desk-open", "--local", "--json", "--command", sql))).stdout)[0].results,
+    /** Runs `change` on the one desk whose store has a note with `words`. The service must be stopped. */
+    damage: (words, change) =>
+      sqlite("do", (db) => {
+        const theirs = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'notes'").get().n && db.prepare("SELECT count(*) AS n FROM notes WHERE body LIKE ?").get(`%${words}%`).n;
+        if (theirs) change(db);
+        return theirs;
+      }),
+    async close() {
+      await stop();
+      ouro.server.close();
+      rmSync(store, { recursive: true, force: true });
+    },
+  };
+}
+
+// A browser with cookies. It stops at the first page or at an address outside the service, and can post a page's form.
+export function browser(service) {
+  const cookies = new Map();
+  const visit = async (address, init = {}) => {
+    const response = await fetch(address, { redirect: "manual", ...init, headers: { ...init.headers, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
+    for (const line of response.headers.getSetCookie()) {
+      const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
+      if (value && !/max-age=0/i.test(line)) cookies.set(name, value);
+      else cookies.delete(name);
+    }
+    const to = response.headers.get("location") && new URL(response.headers.get("location"), address).href;
+    if (to?.startsWith("https://")) return { left: new URL(to) };
+    if (to) return visit(to);
+    return { status: response.status, headers: response.headers, html: await response.text(), address };
+  };
+  const press = (page, label) => {
+    const [, action] = /<form method="post" action="([^"]+)"/.exec(page.html);
+    const fields = [...page.html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value]);
+    const [, attributes] = [...page.html.matchAll(/<button([^>]*)>([^<]*)</g)].find((one) => one[2] === label) ?? [];
+    if (attributes === undefined) throw new Error(`There is no "${label}" button on: ${page.html}`);
+    const name = / name="(\w+)"/.exec(attributes)?.[1];
+    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...(name ? [[name, "1"]] : [])]), headers: { origin: service.url } });
+  };
+  return { visit, press, cookies };
+}
+
+/** A client that has registered, with the address its person opens to connect. */
+export async function client(service, redirect = CLAUDE) {
+  const registered = await fetch(`${service.url}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Claude", redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) });
+  const { client_id: id } = await registered.json();
+  const verifier = url64(randomBytes(32));
+  const query = { response_type: "code", client_id: id, redirect_uri: redirect, scope: "desk", state: "claude-state", resource: `${service.url}/mcp`, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" };
+  const token = async (body) => {
+    const response = await fetch(`${service.url}/token`, { method: "POST", body: new URLSearchParams({ client_id: id, resource: `${service.url}/mcp`, ...body }) });
+    return { status: response.status, ...(await response.json()) };
+  };
+  return { address: `${service.url}/authorize?${new URLSearchParams(query)}`, exchange: (code) => token({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier }), refresh: (refresh_token) => token({ grant_type: "refresh_token", refresh_token }) };
+}
+
+export async function rpc(service, token, method, params) {
+  const response = await fetch(`${service.url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return { status: response.status, ...(response.status === 200 ? await response.json() : { body: await response.text() }) };
+}
+
+export const person = (email = `${randomUUID()}@example.com`) => ({ oid: randomUUID(), email });
+
+/** Signs `who` in from a fresh browser and a fresh client, making their desk if they have none, and returns their tools. */
+export async function connect(service, who) {
+  const app = await client(service);
+  const web = browser(service);
+  service.ouro.person = who;
+  let page = await web.press(await web.visit(app.address), "Continue");
+  if (page.html) page = await web.press(page, "Make my desk");
+  if (!page.left) throw new Error(`Not connected: ${page.html}`);
+  const tokens = await app.exchange(page.left.searchParams.get("code"));
+  const call = async (name, args) => {
+    const { result, ...rest } = await rpc(service, tokens.access_token, "tools/call", { name, arguments: args });
+    if (!result) throw new Error(JSON.stringify(rest));
+    const text = result.content[0].text;
+    return { text, isError: result.isError ?? false, note: /^note: (.+)$/m.exec(text)?.[1], version: /^version: (.+)$/m.exec(text)?.[1] };
+  };
+  return { tokens, app, save: (args) => call("desk_save", args), search: (args = {}) => call("desk_search", args), call };
+}
