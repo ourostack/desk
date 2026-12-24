@@ -1,0 +1,1 @@
+Hosted Desk now connects the first time you press Connect, even when it was asleep, and chats that open at the same time all get answers. Its first search after a wake is faster too. Every Desk also builds its word index with about half the work, and answers other calls while it builds.
