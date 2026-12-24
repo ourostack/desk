@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1483 — 2026-12-24
+
+Push workers running at once on the same desk now all end well when one of them cleans up. A worker whose private replay worktree could not be added, because a sibling's `git worktree prune` removed Git's emptied worktree folder at that moment, now tries again instead of reporting the publication as blocked.
+
+`sync-push.js` now asks Git before it reports a checkout as still behind. Push workers that run at once share one sync record, so a sibling can leave a "behind" entry there after another worker has already moved the checkout up. A checkout on its upstream's branch that already holds the upstream's fetched tip now ends well instead of exiting with `sync_push_checkout_behind`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1482 — 2026-12-24
 
 After a card pull request is squash-merged, Desk brings a clean Crew checkout up to date once it verifies the published changes. `desk_search` and `desk_recall` warn when a Crew’s local files are behind the last fetch or Desk cannot check them.
