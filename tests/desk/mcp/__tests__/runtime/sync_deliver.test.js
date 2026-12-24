@@ -15,7 +15,7 @@ import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from ".
 import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, replay, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 
 const instantClock = { sleep: () => Promise.resolve() }
@@ -85,8 +85,172 @@ async function snapshot(desk) {
 const bare = (origin, args) => git(origin, args, [`--git-dir=${origin}`])
 
 function subjectsOnOrigin(origin) {
-  return bare(origin, ["log", "--format=%s", "main"]).trim().split("\n")
+  return bare(origin, ["log", "--topo-order", "--no-merges", "--format=%s", "main"]).trim().split("\n")
 }
+
+test("publishing a card between two edits preserves their shared history even when the checkout cannot follow (#3171)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const script = "scripts/at-home.sh"
+  const task = "reports/ship/task.md"
+  await commit(desk, script, "start\nold block\nend\n", "seed script")
+  await commit(desk, task, card({ status: "processing", updated: "2026-12-22T09:00:00Z", progress: ["started"] }), "seed task")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await commit(elsewhere, "incoming.md", "remote\n", "advance upstream")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const upstream = bare(origin, ["rev-parse", "main"]).trim()
+
+  // An untracked file in the way keeps the writer on its own history after the push.
+  await write(desk, "incoming.md", "local draft\n")
+  await commit(desk, script, "start\nedited block\nend\n", "A")
+  const first = git(desk, ["rev-parse", "HEAD"]).trim()
+  let scheduled
+  const update = await task_update({ deskRoot: desk, input: { track: "reports", slug: "ship", note: "Checked the script" }, schedulePush: request => { scheduled = request } })
+  assert.equal(update.status, "updated")
+  assert.equal(scheduled.root, desk)
+  const saved = git(desk, ["rev-parse", "HEAD"]).trim()
+  const flush = () => runPushWorker({ ...scheduled, clock: instantClock, fileProblem: () => assert.fail("unexpected push failure") })
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.match(bare(origin, ["show", `main:${task}`]), /Checked the script/u)
+  assert.equal(bare(origin, ["show", `main:${script}`]), "start\nedited block\nend\n")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), saved)
+  assert.equal(await fs.readFile(path.join(desk, "incoming.md"), "utf8"), "local draft\n")
+
+  await commit(desk, script, "start\nend\n", "B")
+  const second = git(desk, ["rev-parse", "HEAD"]).trim()
+  await fs.rename(path.join(desk, "incoming.md"), path.join(desk, "draft.md"))
+  git(desk, ["merge", "--no-edit", "origin/main"])
+  assert.equal(git(desk, ["show", `HEAD:${script}`]), "start\nend\n")
+  assert.equal(git(desk, ["merge-base", second, "origin/main"]).trim(), saved)
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(bare(origin, ["show", `main:${script}`]), "start\nend\n")
+  assert.equal(bare(origin, ["show", "main:incoming.md"]), "remote\n")
+  assert.deepEqual(bare(origin, ["rev-list", "--no-merges", `${upstream}..main`]).trim().split("\n"), [second, saved, first])
+  const published = bare(origin, ["rev-parse", "main"])
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(bare(origin, ["rev-parse", "main"]), published)
+  assert.equal(await fs.readFile(path.join(desk, "draft.md"), "utf8"), "local draft\n")
+})
+
+test("publishing past a real script conflict leaves its commit and contents local (#3171)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const script = "scripts/at-home.sh"
+  await commit(desk, script, "original\n", "seed script")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await commit(elsewhere, script, "remote\n", "upstream script")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, script, "local\n", "local script")
+  const held = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(desk, "tasks/new.md", "saved\n", "desk: save")
+  const before = await dirtyOtherWork(desk)
+  const result = deliver({ root: desk })
+  assert.deepEqual(result.skipped, [{ commit: held, paths: [script] }])
+  assert.equal(bare(origin, ["show", "main:tasks/new.md"]), "saved\n")
+  assert.equal(bare(origin, ["show", `main:${script}`]), "remote\n")
+  assert.equal(git(desk, ["show", `HEAD:${script}`]), "local\n")
+  assert.deepEqual(await snapshot(desk), before)
+  assert.deepEqual(undeliveredCommits({ root: desk }), [held])
+})
+
+test("a receipt can exclude an ancestor even when every remaining pick succeeds (#3171)", async () => {
+  const { origin, desk } = await mkDiverged()
+  const excluded = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(desk, "tasks/new.md", "saved\n", "desk: save")
+  const result = deliver({ root: desk, delivered: [excluded] })
+  assert.deepEqual(result.skipped, [])
+  assert.equal(bare(origin, ["show", "main:tasks/new.md"]), "saved\n")
+  assert.equal(bare(origin, ["rev-list", "main"]).includes(excluded), false)
+  assert.equal(bare(origin, ["ls-tree", "main", "--", "tasks/mine.md"]), "")
+})
+
+test("a failed history check or merge write never pushes the private copies (#3171)", async () => {
+  const { origin, desk } = await mkDiverged()
+  const before = bare(origin, ["rev-parse", "main"])
+  for (const step of ["--boundary", "commit-tree"]) {
+    const refuse = intercept(args => args.includes(step), () => ({ status: 128, stdout: "", stderr: "failed" }))
+    assert.equal(deliver({ root: desk, spawnGit: refuse }).reason, "replay_failed")
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  }
+})
+
+test("a replacement commit can be delivered without exposing the original tree through a merge parent (#3171)", async () => {
+  const { origin, desk } = await mkDiverged({ deskFile: "held.txt", deskContent: "original only\n" })
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  git(desk, ["checkout", "-qb", "replacement", "HEAD^"])
+  await commit(desk, "tasks/allowed.md", "visible\n", "replacement save")
+  git(desk, ["checkout", "-q", "main"])
+  git(desk, ["replace", original, "replacement"])
+
+  const result = deliver({ root: desk })
+  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.equal(bare(origin, ["show", "main:tasks/allowed.md"]), "visible\n")
+  assert.equal(bare(origin, ["rev-list", "main"]).includes(original), false)
+  assert.equal(bare(origin, ["log", "--format=%H", "main", "--", "held.txt"]), "")
+})
+
+test("a remote requiring linear history gets one rejected merge, then a checked linear delivery (#3171)", async () => {
+  const { origin, desk, elsewhere } = await mkDiverged()
+  const upstream = bare(origin, ["rev-parse", "main"]).trim()
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(elsewhere, "concurrent.md", "concurrent\n", "concurrent edit")
+  const advanced = git(elsewhere, ["rev-parse", "HEAD"]).trim()
+  const before = await dirtyOtherWork(desk)
+  mkdirSync(path.join(origin, "hooks"), { recursive: true })
+  writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
+read old new ref
+if git rev-list --merges "$old..$new" | grep -q .; then
+  echo "error: GH013: Repository rule violations found for $ref." >&2
+  echo "- This branch must not contain merge commits." >&2
+  exit 1
+fi
+`, { mode: 0o755 })
+  const pushes = []
+  const watch = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push")) {
+      pushes.push(args.at(-1).split(":")[0])
+      if (pushes.length === 1) git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return result
+  }
+  const flush = () => runPushWorker({ root: desk, clock: instantClock, spawnGit: watch, retryDelaysMs: [], fileProblem: () => assert.fail("policy is not a Desk defect") })
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(bare(origin, ["show", "main:tasks/mine.md"]), "mine\n")
+  assert.equal(bare(origin, ["rev-list", "--merges", `${upstream}..main`]), "")
+  assert.equal(bare(origin, ["rev-parse", "main^"]).trim(), advanced)
+  assert.deepEqual(await snapshot(desk), before)
+  assert.deepEqual(await flush(), { result: "ok" })
+  assert.equal(pushes.length, 2)
+  assert.equal(git(desk, ["log", "-1", "--format=%P", pushes[0]]).trim(), `${upstream} ${original}`)
+  assert.equal(pushes[1], bare(origin, ["rev-parse", "main"]).trim())
+})
+
+test("a local hook, an unrelated rule or uncertain delivery cannot switch a push to linear history (#3171)", async () => {
+  const { origin, desk } = await mkDiverged()
+  const before = bare(origin, ["rev-parse", "main"])
+  for (const kind of ["local", "other rule", "uncertain", "fatal exit", "wrong ref", "partial success"]) {
+    const pushes = []
+    const refuse = (cmd, args, opts) => {
+      if (!args.includes("push")) return spawnSync(cmd, args, opts)
+      const refspec = args.at(-1)
+      pushes.push(refspec)
+      const ref = kind === "wrong ref" ? refspec.replace("heads/main", "heads/other") : refspec
+      const previous = kind === "partial success" ? `To mirror\n \t${refspec}\tupdated\nDone\n` : ""
+      return {
+        // A fatal Git exit cannot confirm rejection, even with a complete-looking status record.
+        status: kind === "fatal exit" ? 128 : 1,
+        error: kind === "uncertain" ? { code: "ETIMEDOUT" } : null,
+        stdout: kind === "local" ? "" : `${previous}To origin\n!\t${ref}\t[remote rejected] (pre-receive hook declined)\nDone\n`,
+        stderr: kind === "other rule" ? "remote: - Changes must be made through a pull request.\n" : "remote: - This branch must not contain merge commits.\n",
+      }
+    }
+    assert.equal(deliver({ root: desk, spawnGit: refuse }).state, "failed", kind)
+    assert.equal(new Set(pushes).size, 1, kind)
+    if (kind !== "local") assert.equal(pushes.length, 1, kind)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  }
+})
 
 for (const [status, row, expected] of [
   ["done", "done", "done"],
@@ -120,6 +284,8 @@ for (const [status, row, expected] of [
   const noPaths = intercept(args => args.includes("log") && args.includes("--no-walk=unsorted"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
   const result = deliver({ root: desk, spawnGit: noPaths })
   assert.deepEqual(result.skipped.map(item => item.paths), [["reports/source/task.md"], ["reports/feed/task.md"]])
+  const published = bare(origin, ["rev-list", "main"]).trim().split("\n")
+  assert.ok(result.skipped.every(item => !published.includes(item.commit)))
   assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
   assert.equal(bare(origin, ["show", "main:reports/feed/payload.txt"]), "feed")
   assert.equal(bare(origin, ["show", "main:reports/_archive/ordinary/payload.txt"]), "ordinary")
@@ -1133,6 +1299,7 @@ test("push workers that run at once deliver each commit once, and every one of t
     child.on("close", (code) => resolve({ code, said }))
   })))
   assert.deepEqual(ends.map((end) => end.code), [0, 0, 0], JSON.stringify(ends))
+  assert.equal(bare(origin, ["rev-list", "--count", "--merges", "main"]).trim(), "1")
   assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
   assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
@@ -1187,7 +1354,12 @@ test("a replay step that lost the race to write an object another worker wrote r
   const store = git(desk, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).trim()
   const refusal = (oid) => ({ status: 128, stdout: "", stderr: `error: unable to write file ${path.join(store, oid.slice(0, 2), oid.slice(2))}: Permission denied\nfatal: cherry-pick failed\n` })
   const before = bare(origin, ["rev-parse", "main"])
-  const steps = { pick: (args) => args.includes("cherry-pick") && args.at(-1) === local, add: (args) => args.includes("add") && args.includes("--sparse"), continue: (args) => args.includes("cherry-pick") && args.at(-1) === "--continue" }
+  const steps = {
+    pick: (args) => args.includes("cherry-pick") && args.at(-1) === local,
+    add: (args) => args.includes("add") && args.includes("--sparse"),
+    continue: (args) => args.includes("cherry-pick") && args.at(-1) === "--continue",
+    merge: (args) => args.includes("commit-tree"),
+  }
 
   for (const [step, oid, refusals, outcome] of [
     ["pick", "0".repeat(40), 1, { result: "blocked", reason: "replay_failed", unpushed: 2 }],
@@ -1211,7 +1383,7 @@ test("a replay step that lost the race to write an object another worker wrote r
     return spawnSync(cmd, args, opts)
   }
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit: loseOnce, fileProblem() {} }), { result: "ok" })
-  assert.deepEqual([...raced].sort(), ["add", "continue", "pick"])
+  assert.deepEqual([...raced].sort(), ["add", "continue", "merge", "pick"])
   assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
@@ -1247,14 +1419,17 @@ test("workers with another time zone and clock rebuild the same commits as the s
   const onto = git(desk, ["rev-parse", "origin/main"]).trim()
   const commits = undeliveredCommits({ root: desk })
   const worker = (cwd) => (args, timeout, env = {}) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, ...env } })
-  const build = (pid) => replay({ git: worker(desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [] })
+  const build = (pid, mergeHead) => replay({ git: worker(desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [], mergeHead })
   const first = build(1)
+  const merged = build(2, commits.at(-1))
   assert.deepEqual(first.skipped, [])
+  assert.equal(git(desk, ["rev-parse", `${merged.head}^2`]).trim(), commits.at(-1))
   const zone = process.env.TZ
   t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone })
   process.env.TZ = "Asia/Tokyo"
   await new Promise((resolve) => setTimeout(resolve, 1100))
-  assert.equal(build(2).head, first.head)
+  assert.equal(build(3).head, first.head)
+  assert.equal(build(4, commits.at(-1)).head, merged.head)
 })
 
 test("a remote that accepts only known committer emails takes a rebuilt save, whose author and committer are the person saving", async () => {
@@ -1284,7 +1459,8 @@ done
   // Replayed onto the remote's new commit.
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")
   assert.equal(deliver({ root: desk }).state, "delivered")
-  assert.equal(bare(origin, ["log", "-1", "--format=%s %an %ae %cn %ce", "main"]).trim(), `desk: save Saver ${saver} Saver ${saver}`)
+  assert.equal(bare(origin, ["log", "-1", "--format=%s %an %ae %cn %ce", "main^2"]).trim(), `desk: save Saver ${saver} Saver ${saver}`)
+  assert.equal(bare(origin, ["log", "-1", "--format=%an %ae %cn %ce", "main"]).trim(), `Saver ${saver} Saver ${saver}`)
 })
 
 test("a rebuilt commit whose sources' dates Git cannot read is still delivered, and its pull request's receipt says so", async () => {

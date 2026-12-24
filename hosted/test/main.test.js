@@ -186,9 +186,7 @@ test("shutdown before the GitHub App is set up only stops the server", async () 
   assert.deepEqual(order, ["close", "closeAll"]);
 });
 
-// A bare remote, a partial clone of it holding one unpushed desk write, and a newer
-// commit on the remote that the clone has not seen, so a plain push is
-// rejected and Desk must pull with rebase and push again.
+// A partial clone with one unpushed desk write and a newer commit on the remote that the clone has not seen.
 function deskWithUnpushedWrite(t) {
   const root = mkdtempSync(join(tmpdir(), "desk-push-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -224,12 +222,15 @@ function deskWithUnpushedWrite(t) {
   return { dir, bare, env, git, config: { pluginDir: PLUGIN_DIR, cloneDir: dir } };
 }
 
-test("pushDesk runs Desk's own push, which rebases over a newer remote and lands the desk write on origin", async (t) => {
+test("pushDesk merges the hosted write with the newer remote commit and keeps both on origin", async (t) => {
   const { dir, bare, env, git, config } = deskWithUnpushedWrite(t);
+  const elsewhere = git("-C", bare, "rev-parse", "main");
+  const hosted = git("-C", dir, "rev-parse", "HEAD");
   const left = await pushDesk({ dir, args: deskPushArgs(config), env, git: runGit });
   assert.deepEqual(left, []);
-  assert.equal(git("-C", bare, "log", "-1", "--format=%s", "main"), "a hosted desk write");
-  assert.equal(git("-C", bare, "log", "-1", "--format=%s", "main~1"), "a write from elsewhere");
+  assert.equal(git("-C", bare, "log", "-1", "--format=%P", "main"), `${elsewhere} ${hosted}`);
+  assert.equal(git("-C", bare, "show", "main:remote.md"), "elsewhere");
+  assert.equal(git("-C", bare, "show", "main:task.md"), "hosted write");
   assert.equal(git("-C", bare, "log", "-1", "--format=%cn <%ce>", "main"), "Ari Mendelow <16390116+arimendelow@users.noreply.github.com>");
 });
 
