@@ -13,6 +13,7 @@ import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { removeTree } from "../_remove_tree.js"
 import {
   isGitRepository,
   hasUnstagedWork,
@@ -1709,7 +1710,7 @@ test("a commit's tree is the one Git's own index writes, whichever folders its f
   for (const name of ["a/b/c.md", "a/b/d.md", "a/keep.md", "empties/x/y.md", "file-to-folder", "folder-to-file/z.md", "top.md"]) await put(name, `${name}\n`)
   git(root, ["add", "-A"])
   git(root, ["commit", "-q", "-m", "base"])
-  for (const gone of ["a/b/c.md", "empties", "file-to-folder", "folder-to-file"]) await fs.rm(path.join(root, gone), { recursive: true })
+  for (const gone of ["a/b/c.md", "empties", "file-to-folder", "folder-to-file"]) await removeTree(path.join(root, gone))
   for (const name of ["a/b/d.md", "a/new/deep/e.md", "file-to-folder/f.md", "folder-to-file"]) await put(name, "changed\n")
   await fs.chmod(path.join(root, "top.md"), 0o755)
   git(root, ["add", "-A"])
