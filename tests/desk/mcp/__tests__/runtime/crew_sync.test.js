@@ -54,7 +54,7 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed
   write(root, "_meta/desks.md", "| alias | identity |\n|---|---|\n| red | example-red |\n| blue | example-blue |\n")
   write(root, "desks/blue/work/plan/task.md", "Cobalt: hidden from red")
   write(root, shared, "Cobalt: waiting")
-  for (const file of seed) write(root, file, `Original ${file}`)
+  for (const file of seed) write(root, file, file === ".gitattributes" ? "# Original\n" : `Original ${file}`)
   git(home, "init", "-q", "--bare", "--initial-branch=main", "origin")
   git(root, "init", "-q", "--initial-branch=main")
   git(root, "add", ".")
@@ -358,10 +358,11 @@ for (const to of [`${shared}/today`, "_shared", "_SHARED", "_shared/RESULTS.md"]
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
-for (const step of ["update-ref", "displacement", "final read-tree", "private refusal"]) test(`mixed tracked moves recover from a lock or refusal at ${step} (#3254)`, async () => {
+for (const step of ["update-ref", "displacement", "private refusal", "checkout-index", "required smudge"]) test(`mixed tracked moves recover from a lock or refusal at ${step} (#3254)`, async () => {
   const moves = [["flat", "flat/child"], ["folder/child", "folder"], ["label", "LABEL"]]
-  const { root, peer, env } = await crew({ seed: moves.map(([from]) => from) })
+  const { root, peer, env } = await crew({ seed: ["obsolete", ...moves.map(([from]) => from)] })
   const head = git(root, "rev-parse", "HEAD")
+  git(peer, "update-index", "--force-remove", "--", "obsolete")
   for (const [from, to] of moves) {
     const blob = git(peer, "rev-parse", `HEAD:${from}`)
     git(peer, "update-index", "--force-remove", "--", from)
@@ -370,34 +371,71 @@ for (const step of ["update-ref", "displacement", "final read-tree", "private re
   git(peer, "commit", "-qm", "Reshape files")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
+  if (step === "required smudge") {
+    write(root, ".git/info/attributes", "folder filter=stop\n")
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", "cat")
+    git(root, "config", "filter.stop.smudge", "false")
+  }
   const lock = step === "update-ref" ? ".git/refs/heads/main.lock" : ".git/index.lock.lock"
   let injected = false
   const spawnGit = (cmd, args, opts) => {
     const atStep = step === "update-ref" ? args.includes(step)
-      : args.includes("read-tree") && (step === "displacement" || !fs.existsSync(join(root, "folder/child")))
+      : ["checkout-index", "required smudge"].includes(step) ? args.includes("checkout-index")
+      : args.includes("read-tree") && args.includes("-u")
     if (!injected && atStep) {
       injected = true
-      if (step === "private refusal") return { status: 1, stderr: "index busy" }
+      if (step === "required smudge") return spawnSync(cmd, args, opts)
+      if (step === "private refusal" || step === "checkout-index") return { status: 1, stderr: "index busy" }
       writeFileSync(join(root, lock), "Busy", { flag: "wx" })
     }
     return spawnSync(cmd, args, opts)
   }
   const first = catchUpBehind({ root, env, spawnGit })
   assert.ok(injected)
-  if (step !== "private refusal") {
+  if (step === "required smudge") git(root, "config", "filter.stop.smudge", "cat")
+  if (!["private refusal", "checkout-index", "required smudge"].includes(step)) {
     assert.equal(readFileSync(join(root, lock), "utf8"), "Busy")
     fs.renameSync(join(root, lock), join(env.HOME, "released"))
   }
   assert.equal(git(root, "status", "--porcelain"), "")
-  if (step === "final read-tree") assert.equal(first.state, "caught_up")
-  else {
-    assert.equal(first.state, "behind")
-    assert.equal(git(root, "rev-parse", "HEAD"), head)
-    for (const [from] of moves) assert.equal(readFileSync(join(root, from), "utf8"), `Original ${from}`)
-    assert.equal(catchUpBehind({ root, env }).state, "caught_up")
-  }
+  assert.equal(first.state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(readFileSync(join(root, "obsolete"), "utf8"), "Original obsolete")
+  for (const [from] of moves) assert.equal(readFileSync(join(root, from), "utf8"), `Original ${from}`)
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
   assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
   for (const [from, to] of moves) assert.equal(readFileSync(join(root, to), "utf8"), `Original ${from}`)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+for (const conversion of ["required filter", "existing file filter", "clean filter", "CRLF"]) test(`a new file uses the target's changed attributes: ${conversion} (#3254)`, async () => {
+  const { root, peer, env } = await crew({ seed: [".gitattributes", "old.bin"] })
+  const head = git(root, "rev-parse", "HEAD")
+  const filter = conversion !== "CRLF"
+  write(peer, ".gitattributes", filter ? "*.bin filter=stop\n" : "*.bin text eol=crlf\n")
+  write(peer, "fresh.bin", filter ? "Fresh\n" : "Fresh\r\n")
+  write(peer, "old.bin", filter ? "Updated\n" : "Updated\r\n")
+  git(peer, "add", "--", ".gitattributes", "fresh.bin", "old.bin")
+  git(peer, "commit", "-qm", "Update attributes and add file")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  if (filter) {
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", conversion === "clean filter" ? "false" : "cat")
+    git(root, "config", "filter.stop.smudge", conversion === "clean filter" ? "cat" : conversion === "required filter" ? "false" : "test %f != old.bin && cat")
+    assert.equal(catchUpBehind({ root, env }).state, "behind")
+    git(root, "config", "filter.stop.clean", "cat")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "status", "--porcelain"), "")
+    assert.equal(readFileSync(join(root, ".gitattributes"), "utf8"), "# Original\n")
+    assert.equal(readFileSync(join(root, "old.bin"), "utf8"), "Original old.bin")
+    git(root, "config", "filter.stop.smudge", "cat")
+  }
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "fresh.bin"), "utf8"), filter ? "Fresh\n" : "Fresh\r\n")
+  assert.equal(readFileSync(join(root, "old.bin"), "utf8"), filter ? "Updated\n" : "Updated\r\n")
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
@@ -464,7 +502,7 @@ test("a competing commit and an ignored draft survive a refused branch update (#
   assert.equal(readFileSync(join(root, shared), "utf8"), "New draft")
 })
 
-for (const conflict of [false, true]) test(`an exclusive writer during checkout ${conflict ? "keeps the incoming path" : "can write beside it"} (#3254)`, async () => {
+for (const conflict of [false, true]) test(`an exclusive writer during checkout ${conflict ? "keeps the incoming path" : "can write beside it"} (#3254)`, async t => {
   const { root, peer, env } = await crew()
   const head = git(root, "rev-parse", "HEAD")
   const index = git(root, "write-tree")
@@ -474,20 +512,20 @@ for (const conflict of [false, true]) test(`an exclusive writer during checkout 
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
   write(root, ".git/info/exclude", "/z\n/scratch\n")
-  write(root, ".git/info/attributes", "b filter=barrier\n")
-  git(root, "config", "checkout.workers", "1")
-  git(root, "config", "filter.barrier.required", "true")
-  git(root, "config", "filter.barrier.clean", "cat")
-  git(root, "config", "filter.barrier.smudge", `"${process.execPath.replaceAll("\\", "/")}" .git/barrier.cjs`)
-  // Git cannot continue past b until the other process has written its draft.
-  write(root, ".git/barrier.cjs", `
-    const fs = require("node:fs")
-    if (!fs.existsSync(".git/index.lock") || fs.readFileSync("a", "utf8") !== "Incoming a") process.exit(1)
-    fs.writeFileSync("${conflict ? "z" : "scratch"}", "Late draft", { flag: "wx" })
-    if (${conflict}) fs.writeFileSync("a", "Edited after checkout started")
-    process.stdout.write(fs.readFileSync(0))
-  `)
-  const result = catchUpBehind({ root, env })
+  // Pause the actual install of b until the other process has written its draft.
+  const link = fs.linkSync
+  const barrier = t.mock.method(fs, "linkSync", (src, dest) => {
+    if (dest === join(root, "b")) execFileSync(process.execPath, ["-e", `
+      const fs = require("node:fs")
+      if (!fs.existsSync(".git/index.lock") || fs.readFileSync("a", "utf8") !== "Incoming a") process.exit(1)
+      fs.writeFileSync("${conflict ? "z" : "scratch"}", "Late draft", { flag: "wx" })
+      if (${conflict}) fs.writeFileSync("a", "Edited after checkout started")
+    `], { cwd: root })
+    return link(src, dest)
+  })
+  syncBuiltinESMExports()
+  let result
+  try { result = catchUpBehind({ root, env }) } finally { barrier.mock.restore(); syncBuiltinESMExports() }
   assert.equal(readFileSync(join(root, conflict ? "z" : "scratch"), "utf8"), "Late draft", JSON.stringify(result))
   if (conflict) {
     assert.equal(result.state, "behind")
