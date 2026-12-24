@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { createHash } from "node:crypto"
 import {
   mkdirSync,
   mkdtempSync,
@@ -68,6 +69,7 @@ test("committed runtime support matrix equals the physically shipped runtime pac
   const {
     buildRuntimeSupportMatrix,
     deriveRuntimeSupportMatrixPath,
+    productionDependencyLockHash,
     validateRuntimeSupportMatrix,
   } = await loadRuntimeDeps()
   const packageJson = loadJson(path.join(mcpRoot, "package.json"))
@@ -90,24 +92,16 @@ test("committed runtime support matrix equals the physically shipped runtime pac
     }),
     [],
   )
-  assert.deepEqual(committed, {
-    schema_version: 1,
-    plugin: {
-      name: "@ourostack/desk-mcp",
-      version: "1.4.0-alpha.6",
-    },
-    targets: [
-      {
-        id: "any-any-node-any",
-        platform: "any",
-        arch: "any",
-        node_abi: "any",
-        prod_dependency_lock_hash: "465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4",
-        archive_sha256: "b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10",
-        artifact_path: "any-any-node-any/465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4",
-      },
-    ],
-  })
+  // The shipped pack is the one built from the committed lockfile, and its archive is the one the matrix names.
+  const lockHash = productionDependencyLockHash({ packageJson, packageLock: loadJson(path.join(mcpRoot, "package-lock.json")) })
+  assert.deepEqual(committed.plugin, { name: "@ourostack/desk-mcp", version: packageJson.version })
+  assert.equal(committed.targets.length, 1)
+  const [target] = committed.targets
+  assert.equal(target.id, "any-any-node-any")
+  assert.equal(target.prod_dependency_lock_hash, lockHash)
+  assert.equal(target.artifact_path, `any-any-node-any/${lockHash}`)
+  const archive = readFileSync(path.join(path.dirname(matrixPath), target.artifact_path, "runtime-deps.tgz"))
+  assert.equal(target.archive_sha256, createHash("sha256").update(archive).digest("hex"))
 })
 
 test("runtime support matrix defaults retain owning-root routing and required metadata failures", async () => {

@@ -109,6 +109,21 @@ export const NOTES = {
   "kitchen.md": "# Kitchen\n\nThe sourdough starter is fed twice a day with flour and water and kept on the warm shelf.\n",
 }
 
+// Re-reading unchanged files reuses their vectors. Both intake controls need the same new note.
+export function stageIndexNote({ root, desk }) {
+  const note = path.join(desk, "_meta", "tips", "blackbox-index.md")
+  try {
+    fs.writeFileSync(note, Array.from({ length: 1024 }, (_, i) => `## Plot ${i}\nWater in the morning.\n`).join("\n"), { flag: "wx" })
+  } catch {
+    throw new Error("Could not create the synthetic index note")
+  }
+  return () => {
+    try { fs.renameSync(note, path.join(root, "blackbox-index.md")) } catch {
+      throw new Error("Could not remove the synthetic index note from the desk")
+    }
+  }
+}
+
 /** A Git desk with a bare remote, seeded and pushed; returns its paths. */
 export function makeDesk({ root, env }) {
   const desk = path.join(root, "desk")
