@@ -343,19 +343,27 @@ test("only macOS needs a Keychains directory in the browser's HOME", async () =>
 
 test("Mac browser tests keep both the app and Desk state isolated and refuse a shared account", async (t) => {
   const { root } = await setup()
-  const home = path.join(root, "app")
-  const app = { HOME: home, DESK_PLUGIN_ROOT: "fixture" }
+  const home = path.join(root, "app".repeat(35))
+  const app = { HOME: home, DESK_PLUGIN_ROOT: "fixture", PWTEST_SOCKETS_DIR: home }
   const host = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" }
   const account = { username: "runner", homedir: root }
   t.mock.method(os, "userInfo", () => account)
+  t.mock.method(os, "tmpdir", () => root)
   await onMac(() => {
     assert.throws(() => browserEnv(home, app, { host: {} }), /disposable/)
     assert.throws(() => browserEnv(home, app, { host, mine: true }), /without --mine/)
     assert.throws(() => browserEnv(home, app, { host: { ...host, DESK_BROWSER_SOURCE_ONLY: "1" } }), /disposable/)
     const browser = browserEnv(home, app, { host })
     assert.equal(browser.HOME, root)
+    assert.equal(browser.TMPDIR, home)
     assert.equal(app.HOME, home)
     assert.equal(browser.DESK_PLUGIN_ROOT, app.DESK_PLUGIN_ROOT)
+    const sockets = browser.PWTEST_SOCKETS_DIR
+    assert.equal(path.dirname(sockets), root)
+    // The runner's 60-byte temp path must leave room for the CLI socket and the terminating NUL.
+    assert.ok(60 + Buffer.byteLength(`/${path.basename(sockets)}/cli/0123456789abcdef-desk.sock`) <= 103)
+    if (!isWindows) assert.equal(fs.statSync(sockets).mode & 0o777, 0o700)
+    assert.notEqual(browserEnv(home, app, { host }).PWTEST_SOCKETS_DIR, sockets)
     for (const key of ["DESK_BROWSER_STATE_DIR", "npm_config_userconfig", "npm_config_cache"]) {
       assert.ok(browser[key].startsWith(home + path.sep), key)
     }

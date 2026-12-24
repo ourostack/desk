@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { removeTreeSync } from "../../desk/mcp/__tests__/_remove_tree.js"
 
 export const WINDOWS = process.platform === "win32"
 export const PLUGINS = ["desk", "superpowers", "plain-language", "crew"]
@@ -156,6 +157,25 @@ export function deskStateDir(home) {
   return path.join(home, ".local", "state", "ouroboros-skills", "desk")
 }
 
+// Playwright's CLI socket exceeds macOS's 103-byte limit under the app's TMPDIR.
+const socketRoots = new Map()
+function browserSocketRoot() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pw-"))
+  if (!socketRoots.size) process.once("exit", () => {
+    for (const [dir, owned] of socketRoots) {
+      try {
+        const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false })
+        if (current?.isDirectory() && current.dev === owned.dev && current.ino === owned.ino) removeTreeSync(dir)
+      } catch (error) {
+        console.error("Could not remove a browser socket directory:", error.code)
+        process.exitCode ||= 1
+      }
+    }
+  })
+  socketRoots.set(root, fs.lstatSync(root, { bigint: true }))
+  return root
+}
+
 // Only the browser launcher needs the Mac runner's HOME. Keep npm, Desk state and the test app in the fixture.
 export function browserEnv(home, env, { mine = false, host = process.env } = {}) {
   if (process.platform !== "darwin") return env ?? process.env
@@ -168,7 +188,7 @@ export function browserEnv(home, env, { mine = false, host = process.env } = {})
     throw new Error("Use a disposable Mac runner with its normal home and keychain folder.")
   }
   return {
-    ...(env ?? personEnv(home)), HOME: account.homedir, TMPDIR: home,
+    ...(env ?? personEnv(home)), HOME: account.homedir, TMPDIR: home, PWTEST_SOCKETS_DIR: browserSocketRoot(),
     DESK_BROWSER_STATE_DIR: path.join(deskStateDir(home), "browser"), DESK_RUNTIME_REFRESH: "0",
     npm_config_userconfig: path.join(home, ".npmrc"), npm_config_cache: path.join(home, ".npm"),
   }

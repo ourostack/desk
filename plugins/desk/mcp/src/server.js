@@ -21,6 +21,7 @@
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
+import { fileURLToPath } from "node:url"
 import { types } from "node:util"
 import {
   CallToolRequestSchema,
@@ -61,7 +62,10 @@ export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
+import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
+
+markOwnCopy(fileURLToPath(import.meta.url))
 
 /**
  * Whether the task's card exists for this person in this desk, read only: what a restored focus is checked against.

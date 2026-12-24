@@ -61,12 +61,13 @@ Treat your desk (or your team's Crew workspace) as your **home repo**: start eve
 
 ## Plugins
 
-The `ourostack` marketplace in this repository ships four plugins:
+The `ourostack` marketplace in this repository ships five plugins:
 
 - **[Desk](plugins/desk/README.md)** (`desk@ourostack`): durable desk state, authority and approved delivery boundaries, with the `desk:worker` agent and the Desk MCP server.
 - **Superpowers** (`superpowers@ourostack`): the engineering method, vendored from upstream. Installing Desk pulls it in.
 - **Plain Language** (`plain-language@ourostack`): the prose policy for human-readable agent output. Installing Desk pulls it in.
 - **[Crew](plugins/crew/README.md)** (`crew@ourostack`): the multi-person shared-workspace layer on top of Desk.
+- **People Skills** (`people-skills@ourostack`): two skills for dealing with people, after Rob Fitzpatrick's *The Mom Test* and Dale Carnegie's *How to Win Friends and Influence People*. It works without Desk, and Desk doesn't install it: `claude plugin marketplace add ourostack/desk`, then `claude plugin install people-skills@ourostack`.
 
 Hosts that resolve plugins directly from Git use these coordinates:
 
@@ -75,7 +76,7 @@ github:ourostack/desk:plugins/desk@release
 github:ourostack/desk:plugins/<name>@main
 ```
 
-Desk itself tracks `release`; Superpowers, Plain Language and Crew track `main`, where their merges deliver them.
+Desk itself tracks `release`; Superpowers, Plain Language, Crew and People Skills track `main`, where their merges deliver them.
 
 ## Repository layout
 
@@ -85,6 +86,7 @@ plugins/desk/                     # Desk plugin, MCP server, activation and brow
 plugins/superpowers/              # Vendored Superpowers and its upstream lock
 plugins/plain-language/           # Plain Language plugin
 plugins/crew/                     # Crew plugin
+plugins/people-skills/            # People Skills plugin
 tests/desk/                       # Desk tests, kept out of the installed plugin
 evals/                            # Offline evaluation contracts
 scripts/                          # Validation and release checks run in CI

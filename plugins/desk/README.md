@@ -30,27 +30,14 @@ Acquisition is ordinary and single-root: select `desk` and let its own declarati
 
 ### Under Ouroboros
 
-Select `ourostack/desk:plugins/desk@release` through the host's supported bundle path. `release` of `ourostack/desk` is Desk's release channel; do not substitute a fork, another branch or an exact commit.
+Every Ouroboros agent has Desk built in, so there is nothing to install. The agent works at its own desk, `$DESK = ~/AgentBundles/<agent>.ouro/desk/`, and `desks` in its `agent.json` adds others by name. `"desk": false` turns Desk off.
 
-The agent's `bundle.json` gains a `plugins[]` entry; the agent's preamble declares `Your desk: ~/AgentBundles/<agent>.ouro/desk/`.
+Ouroboros pins a Desk release and moves the pin to the newest one twice a day. An agent gets it with its next Ouroboros update.
 
-The source bundle carries the three selected roots — Desk, Superpowers and Plain Language — together. Its packaging contract does not establish full runtime qualification:
+To add the skills of another plugin in this repository, such as Superpowers or People Skills, name it in `agent.json` and run `ouro-v2 restart`. It comes from the same pinned release and moves with it:
 
 ```json
-{
-  "plugins": [
-    "desk",
-    "superpowers",
-    "plain-language"
-  ]
-}
-```
-
-The agent preamble binds the placeholder to a concrete workspace path:
-
-```text
-$DESK = ~/AgentBundles/<agent>.ouro/desk/
-Your desk: ~/AgentBundles/<agent>.ouro/desk/
+"plugins": ["people-skills"]
 ```
 
 ### Under Claude Code
@@ -135,8 +122,6 @@ Desk installs git `pre-commit` and `pre-push` hooks in the desk (marker line `# 
 #### Removing the card guard
 Run `node -e 'import("<desk plugin>/mcp/src/desk/card-commit-guard.js").then(m=>console.log(m.uninstallCardGuard(process.argv[1])))' <desk root>`, or delete `.git/hooks/pre-commit` and `.git/hooks/pre-push` (or the hooks in your `core.hooksPath`) and rename any `<name>.desk-chained` files back. Boot installs the hooks again on the next session start, so to keep them off, set `core.hooksPath` to a folder Desk should leave alone (tracked) or remove the plugin.
 
-Desk's hooks run at its own boundaries: session start and end, the factory capture, and the card guard on the desk repository above. The harness owns its tools and the shell.
-
 #### Copilot and the Desk MCP server
 Copilot gives its MCP servers no session folder (the server's working folder is the plugin's, `roots/list` answers an empty list, and `PWD` is only what launched Copilot). Desk's `sessionStart` hook records the session folder and the saved binding it saw in `<desk state>/copilot-sessions/<digest of session id>.json`, and the server reads that file whenever it resolves its root, keyed by `COPILOT_AGENT_SESSION_ID`, the one per-session value in its environment. Copilot starts the server before it fires `sessionStart`, so the first resolution finds nothing; the server watches for the record and admits the session as soon as it appears, and every `desk_status` and gated tool call resolves again, so nothing needs a restart. Sessions have separate files written by rename, a record whose folder is no longer a desk falls through to the saved binding, `$DESK` and the home fallbacks, and records untouched for 30 days are pruned.
 
@@ -159,6 +144,14 @@ Boot records which unsigned deliveries it listed per host session, so a resumed 
 ### PR craft (for coding agents)
 - `pr-self-review`, `pr-review-interrogation`, `pr-surface-hygiene` — pre-open and post-open PR discipline
 - `peer-pr-review`, `pr-reviewer-audit` — reviewing others' code
+
+### Avoiding macOS Keychain prompts in tests
+
+Give a temporary `HOME` only to the app under test. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. Never test against, change or reset a person's Keychain.
+
+On macOS, the [Bash guard](hooks/lib/git-guard.cjs) in Claude Code and Copilot CLI checks inline Node and Python scripts before they run, including heredocs. It stops direct Playwright launches when the shell command or launch options give the browser a different `HOME`. It also checks direct Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override. The guard sees only the command text. It can't inspect script files, resolve arbitrary code or check a running process's environment.
+
+Even `plugin check`, `plugin list` and `plugin cache info` can start a sign-in helper. Mock the helper or run the test in a disposable Mac test account. If the same Bash call changes `HOME` for one of these commands, including with `export`, the pre-tool hook emits one [Copilot CLI progress message](https://docs.github.com/en/copilot/reference/hooks-configuration#progress-messages) or [Claude Code warning](https://code.claude.com/docs/en/hooks#json-output). It doesn't inspect `Library/Keychains`, change permissions or pause the command. A host that hides these messages can run the command without a visible warning.
 
 ### browser
 - a `desk-web` MCP server ships beside the Desk MCP on Claude Code and Copilot CLI. `browser_context` opens and closes a browser, and its open reply carries `runtime` (`plugin.name`, `plugin.version`, `plugin_root`) so a browser result binds to the Desk code that produced it; `browser_command` uses the legacy CLI for `fresh` or validated owned native actions for `mine`
