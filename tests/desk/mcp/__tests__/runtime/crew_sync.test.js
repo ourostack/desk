@@ -11,7 +11,7 @@ import { catchUpBehind, deliver, runner } from "../../../../../plugins/desk/mcp/
 import { fetchAhead, runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, finalUnpushedCheck, readSyncStatus, runPushWorker, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
-import { settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { pinCrewReplay, publishedCrewBatch, settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
 
 const mine = "desks/red/work/plan/task.md"
@@ -1916,6 +1916,31 @@ test("an uncertain direct send stays pinned until a fresh fetch checks it (#3287
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
 })
 
+test("a stale direct retry keeps the other worker's pin, and a missing pin stops the next retry (#3287)", async () => {
+  const { root, env, local, remote } = await publishedCrew()
+  const head = local(other, "Waiting")
+  assert.throws(() => deliver({ root, env, spawnGit(cmd, args, opts) {
+    if (args.includes("push")) throw new Error("Interrupted")
+    return spawnSync(cmd, args, opts)
+  } }), /Interrupted/u)
+  const { crew_delivery } = readSyncStatus({ root, env })
+  const { candidate } = crew_delivery
+  const winner = { ...crew_delivery, attempt: "another worker" }
+  const retry = () => deliver({ root, env, spawnGit(cmd, args, opts) {
+    if (args.includes("merge-base") && args.includes(candidate.head)) updateSyncStatus(root, env, { crew_delivery: winner })
+    assert.ok(!args.includes("push"))
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(retry().reason, "publication_unverified")
+  assert.deepEqual(readSyncStatus({ root, env }).crew_delivery, winner)
+  const pin = git(root, "for-each-ref", "--format=%(refname)", "refs/desk/crew-replays")
+  assert.match(pin, /^refs\/desk\/crew-replays\/[a-f0-9]+$/u)
+  git(root, "update-ref", "-d", pin, candidate.head)
+  assert.equal(retry().reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(remote("ls-tree", "main", other), "")
+})
+
 test("a newer partial publication prevents a stale direct reservation and push (#3287 R3c)", async () => {
   const { root, env, work, local, remote } = await publishedCrew()
   const before = remote("rev-parse", "main")
@@ -2087,6 +2112,20 @@ test("a reachable checkpoint alone cannot erase a local save (#3287 R1)", async 
   }
 })
 
+test("a repeated upstream edit cannot identify which Crew save reached main after a squash (#3287)", async () => {
+  const { root, env, peer, local } = await publishedCrew()
+  const head = local(other, "Same")
+  save(peer, other, "Same")
+  git(peer, "rm", "-q", other)
+  git(peer, "commit", "-qm", "Undo")
+  const target = save(peer, other, "Same")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const result = publishedCrewBatch({ root, env, git: runner(spawnSync, root), head, target, branch: "main", delivered: [] })
+  assert.equal(result.reason, "publication_unverified")
+  assert.deepEqual(result.recovery.commits, [head])
+})
+
 test("a hand-published change undone before a later delivery cannot prove the next local save (#3287 R2)", async () => {
   const { root, env, peer, local, remote, work } = await publishedCrew()
   save(peer, "x", "New X")
@@ -2118,6 +2157,15 @@ test("a source trailer cannot turn a conflicting non-card into an allowed resolu
     candidate: { head: merge, onto, merge, commits: [head] } } })
   assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
   assert.equal(git(root, "show", "HEAD:x.txt"), "My version")
+})
+
+test("a replay missing a pick cannot reserve both Crew saves (#3287)", async () => {
+  const { root, local, publication } = await publishedCrew()
+  const first = local(other, "First")
+  const second = local("later.md", "Second")
+  const replay = { head: first, replayed: [first, second], empty: [] }
+  assert.equal(pinCrewReplay(runner(spawnSync, root), publication.head, replay), null)
+  assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
 })
 
 test("a Crew replay that Git cannot pin stays local without any branch push (#3287 R3b)", async () => {
@@ -2701,6 +2749,59 @@ test("a refused protected branch leaves the Crew save available to retry (#3287 
   assert.equal((await statusOf(root, env)).unpushed, 1)
   assert.deepEqual(catchUpBehind({ root, env }).pending, [head])
   assert.equal(remote("rev-parse", "main"), before)
+})
+
+test("a Crew save published by hand after an interrupted refusal needs no second proposal (#3287)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, peer, work, local, standIn } = fixture
+  local(other, "Waiting")
+  const refused = deliver({ root, env, spawnGit: (cmd, args, opts) => args.includes("push")
+    ? { status: 1, stdout: "", stderr: "refused by hook" } : standIn(cmd, args, opts) })
+  assert.equal(refused.reason, "publication_blocked")
+  const published = save(peer, other, "Waiting")
+  git(peer, "push", "-q")
+  write(root, heldFile, `Original ${heldFile}`)
+  assert.equal((await work(standIn)).result, "ok")
+  assert.equal(git(root, "rev-parse", "HEAD"), published)
+  assert.equal(readSyncStatus({ root, env }).crew_delivery, undefined)
+  assert.equal(fixture.pushes, 0)
+})
+
+test("closing a Crew proposal needs the right base and preserves another publication (#3287)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, work, local, standIn } = fixture
+  local(other, "Waiting")
+  assert.equal((await work(standIn)).reason, "publication_blocked")
+  const { receipt } = fixture
+  receipt.state = "CLOSED"
+  receipt.baseRefName = "different"
+  assert.deepEqual(settleSaves({ root, env, spawnGit: standIn }).waiting, [receipt.url])
+  assert.equal(readSyncStatus({ root, env }).crew_delivery.candidate.head, receipt.headRefOid)
+  receipt.baseRefName = "main"
+  const newer = { ...fixture.publication, url: "https://github.example/example/team/pull/9" }
+  updateSyncStatus(root, env, { publication: newer })
+  assert.deepEqual(settleSaves({ root, env, spawnGit: standIn }).waiting, [])
+  const after = readSyncStatus({ root, env })
+  assert.deepEqual(after.publication, newer)
+  assert.equal(after.crew_delivery.candidate, undefined)
+  assert.equal(git(root, "for-each-ref", "refs/desk/crew-replays"), "")
+})
+
+test("a Crew proposal already on main settles even when the API still reports it open (#3287)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, peer, work, local, remote, standIn } = fixture
+  local(other, "Waiting")
+  assert.equal((await work(standIn)).reason, "publication_blocked")
+  const candidate = fixture.receipt.headRefOid
+  git(peer, "fetch", "-q", "origin", `desk/publish/${candidate}`)
+  git(peer, "merge", "--ff-only", "-q", "FETCH_HEAD")
+  save(peer, other, "Teammate revision")
+  git(peer, "push", "-q")
+  assert.equal((await work(standIn)).result, "behind")
+  assert.equal(readSyncStatus({ root, env }).crew_delivery.candidate.merge, candidate)
+  assert.equal((await statusOf(root, env)).unpushed, 0)
+  assert.equal(remote("show", `main:${other}`), "Teammate revision")
+  assert.equal(fixture.pushes, 1)
 })
 
 test("a refused replacement leaves the original protected proposal bound to its source (#3287 R4)", async () => {
