@@ -24,16 +24,16 @@ export function reached(steps, number) {
   return step;
 }
 
-/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation, each desk is kept twice, there and in its store, and Ouro's sign-in is billed for each person who used it that month (its price list says the first 50,000 are free, and our bills charge from the first). Counting every sign-in makes this an estimate that errs high. */
-export function cost({ saves, bytes, signIns }) {
+/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation and at most a fifth of one for its key, each save or search keeps the desk awake for about 80 seconds, measured as 10 GB-seconds, each desk is kept twice, there and in its store, and Ouro's sign-in is billed for each person who used it that month (its price list says the first 50,000 are free, and our bills charge from the first). Counting every sign-in makes this an estimate that errs high. */
+export function cost({ saves, searches, bytes, signIns }) {
   const size = bytes / GB;
-  return (Math.max(0, saves - 10_000) / 1000) * 0.15 + Math.max(0, size - 1) * 0.5 + Math.max(0, size - 5) * 0.2 + signIns * 0.03;
+  return (Math.max(0, saves * 1.2 - 10_000) / 1000) * 0.15 + (Math.max(0, (saves + searches) * 10 - 400_000) / 1_000_000) * 12.5 + Math.max(0, size - 1) * 0.5 + Math.max(0, size - 5) * 0.2 + signIns * 0.03;
 }
 
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, down, old, unfinished, saves, bytes, signIns, stuck, left, kept, lastKept, lost] = (
+  const [people, landed, late, down, old, unfinished, saves, searches, bytes, signIns, stuck, left, kept, lastKept, lost] = (
     await env.DB.batch([
       env.DB.prepare("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
@@ -42,6 +42,7 @@ export async function tellSlugger(env) {
       env.DB.prepare("SELECT max(day) AS n FROM counts WHERE day >= ? AND name = 'error_sign_in_old'").bind(new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)),
       env.DB.prepare("SELECT iif(max(day) = ?, sum(count), 0) AS n FROM counts WHERE name = 'unfinished'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
+      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'search'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'signed_in'").bind(`${month}-01`),
       env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE closed BETWEEN 1 AND ?").bind(Date.now() - 3_600_000),
@@ -64,7 +65,7 @@ export async function tellSlugger(env) {
   if (left) news.push([`sign-ins-left-${today}`, "sign_ins_left", left]);
   if (lost) news.push([`sign-in-lost-${today}`, "sign_in_lost", lost]);
   if (kept) news.push([`sign-ins-kept-${lastKept}`, "sign_ins_kept", kept]);
-  const dollars = cost({ saves, bytes, signIns });
+  const dollars = cost({ saves, searches, bytes, signIns });
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);
   if (news.length) await env.DB.batch(news.map((one) => env.DB.prepare("INSERT OR IGNORE INTO news (name, what, number) VALUES (?, ?, ?)").bind(...one)));
