@@ -9,6 +9,7 @@ import { createConnection, createServer as createRelay } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -133,34 +134,44 @@ async function outside(store) {
 }
 
 export async function startService({ signUps = "open" } = {}) {
-  const store = mkdtempSync(join(tmpdir(), "desk-open-"));
-  const ouro = await outside(store);
   // Links and OAuth grants need one origin even when the previous Worker's port is taken.
+  const sockets = new Set();
   let workerPort;
   const relay = createRelay((client) => {
     if (!workerPort) return client.destroy();
     const worker = createConnection(workerPort, "127.0.0.1");
+    for (const socket of [client, worker]) {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    }
     client.on("error", () => worker.destroy());
     worker.on("error", () => client.destroy());
     client.pipe(worker).pipe(client);
-  }).listen(0, "127.0.0.1");
-  await once(relay, "listening");
-  const { port } = relay.address();
-  const url = `http://localhost:${port}`;
-  const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+  });
+  const store = mkdtempSync(join(tmpdir(), "desk-open-"));
   const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
+  let ouro;
+  let url;
   let child;
   let closed;
   let log = "";
   const stop = async () => {
+    workerPort = undefined;
+    for (const socket of sockets) socket.destroy();
     if (!child) return;
-    child.kill();
-    await closed;
+    const running = child;
+    for (const signal of ["SIGTERM", "SIGKILL"]) {
+      running.kill(signal);
+      await Promise.race([closed, delay(5000, undefined, { ref: false })]);
+      if (child !== running) return;
+    }
+    throw new Error("The Worker didn't stop within ten seconds.");
   };
   const start = async () => {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
-    const [command, args, options] = run("dev", "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", `localhost:${port}`, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]));
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const [command, args, options] = run("dev", "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", new URL(url).host, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]));
     child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] });
     closed = new Promise((resolve) => child.once("close", () => {
       child = undefined;
@@ -178,7 +189,7 @@ export async function startService({ signUps = "open" } = {}) {
     const signal = AbortSignal.timeout(60_000);
     while (child && !signal.aborted) {
       if (workerPort && await fetch(`${url}/nothing`, { signal }).then(({ status }) => status === 404, () => false)) return;
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await delay(250);
     }
     await stop();
     throw new Error(`The Worker didn't start:\n${log.slice(since).slice(-3000)}`);
@@ -189,11 +200,12 @@ export async function startService({ signUps = "open" } = {}) {
   process.once("exit", kill);
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, quit);
   const close = async () => {
+    relay.close();
+    ouro?.server.close();
+    ouro?.server.closeAllConnections();
     await stop();
     process.off("exit", kill);
     for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, quit);
-    relay.close();
-    ouro.server.close();
     rmSync(store, { recursive: true, force: true });
   };
   const sqlite = (folder, find) => {
@@ -209,6 +221,11 @@ export async function startService({ signUps = "open" } = {}) {
     throw new Error(`Nothing found in ${folder}`);
   };
   try {
+    ouro = await outside(store);
+    relay.listen(0, "127.0.0.1");
+    await once(relay, "listening");
+    const { address, port } = relay.address();
+    url = `http://${address}:${port}`;
     execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
     await start();
   } catch (error) {
