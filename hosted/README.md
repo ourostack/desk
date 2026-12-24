@@ -35,7 +35,20 @@ A few people who trust each other can share a [Crew](../plugins/crew/README.md) 
 
 1. Start the Crew in a private repository, give each person a desk there, and add the repository to the Ouro Desk GitHub App.
 2. Add the Crew to the Worker's `CREWS` secret, with a random key of 32 characters or more for each person. [`cloudflare/crews.js`](cloudflare/crews.js) shows its shape.
-3. Send each person Claude's prefilled form: `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=<name>&connectorUrl=<their link, percent-encoded>`.
+3. Send each person their link in the form their app takes, from the table below.
+
+The link is an ordinary remote MCP server over streamable HTTP with no sign-in, so any app that lets someone add a connector by URL should take it. "Tried" means someone added a link in that app and saved through it.
+
+| App | Steps | Tried |
+| --- | --- | --- |
+| Claude | Open `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=<name>&connectorUrl=<their link, percent-encoded>`, then **Continue**, **Confirm and add**, **Connect**. | Yes, claude.ai in a browser. Not the phone app. |
+| [ChatGPT](https://developers.openai.com/api/docs/guides/custom-mcp-server) | On the web: [Plugins](https://chatgpt.com/plugins), **+**, **Add custom MCP server**. Enter a name and the link as the server URL, choose **No authentication**, accept the risk warning, **Create as a plugin**, then install it. In a chat, type `@` and pick it. [OpenAI's help page](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) names only Business, Enterprise and Edu, and says web only. | No |
+| [Gemini](https://support.google.com/gemini/answer/17209137) | On the web: **Settings**, **Connected Apps**, then the link under **Custom apps**, **Next**. It then works in the phone app too. Personal accounts in the US, in English, 18 or over, with History on. | No |
+| [Perplexity](https://www.perplexity.ai/help-center/en/articles/13915507-adding-custom-remote-connectors) | [Plugins](https://www.perplexity.ai/computer/plugins), add a custom connector, **Remote**. Enter a name and the link, set **Authentication** to **None** under **Advanced**, tick the acknowledgement, **Add as plugin**, then connect it. | No |
+| [Mistral](https://docs.mistral.ai/vibe/work/connectors/mcp-connectors) | **Connectors**, **+ Add Connector**, **Custom MCP Connector**. Enter a name and the link, **Connect**. | No |
+| [Grok](https://docs.x.ai/grok/connectors) | [Connectors](https://grok.com/connectors), **New Connector**, **Custom**, then the link. xAI's page doesn't say whether a server without sign-in works. | No |
+
+Only Claude's steps start from a link that fills in the form; the other apps' pages describe none, so there the person pastes the address.
 
 Each Crew runs in a container of its own that knows only its own repository. To end someone's access, remove their key; to replace a lost link, give them a new one. Either counts at once.
 
