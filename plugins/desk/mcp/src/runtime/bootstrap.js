@@ -23,7 +23,7 @@ import {
   resolveRuntimeTarget,
 } from "./runtime-deps.js"
 import { deskVersion } from "../package-metadata.js"
-import { markRuntimeInUse } from "./old-runtimes.js"
+import { markInUse } from "./old-runtimes.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
 const sourceMirrorDir = "source-mirror"
@@ -102,7 +102,6 @@ export async function importRuntimeServer({
   })
   const pluginRoot = path.resolve(mcpRoot, "..")
   const pluginVersion = deskVersion({ DESK_PLUGIN_ROOT: pluginRoot })
-  markRuntimeInUse(prepared.sourceMirrorPath)
   const runtimeServer = await import(pathToFileURL(path.join(prepared.sourceMirrorPath, "src", "server.js")).href)
   runtimeServer.configureRuntimeArtifacts?.({
     pluginRoot,
@@ -189,6 +188,8 @@ export function prepareRuntime({
     target: pack.target,
     prodDependencyLockHash: path.basename(packPaths.packDir),
   })
+  // Marked before each check, so no other session's cleanup takes it in between (old-runtimes.js).
+  markInUse(resolvedRuntimeCacheDir, path.basename(resolvedRuntimeCacheDir))
   onPhase("restoring_runtime_dependencies")
   restoreRuntimeDependencies({
     onPhase,
@@ -837,6 +838,7 @@ export function syncSourceMirror({
       `Update Desk so its source matches its recorded identity: Desk source identity ${sourceIdentity} does not match the current source sha256:${sourceHash}.`), { code: "bootstrap_update_desk_so_its_source" })
   }
   const mirrorPath = path.join(runtimeCacheDir, sourceMirrorDir, sourceHash)
+  markInUse(runtimeCacheDir, sourceHash)
   if (sourceMirrorIsCurrent({ mirrorPath, sourceHash })) {
     writeSourceMirrorAdmission({
       mirrorPath,
@@ -932,6 +934,7 @@ export function resolveAdmittedSourceMirror({
     ) {
       return null
     }
+    markInUse(runtimeCacheDir, admission.source_hash)
     return sourceMirrorIsCurrent({
       mirrorPath: admission.mirror_path,
       sourceHash: admission.source_hash,
