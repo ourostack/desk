@@ -24,6 +24,7 @@ const PS_ENV = { PATH: process.env.PATH, LC_ALL: "C", TZ: "UTC" }
 const COMMAND_DIR = String.raw`["']?(?:[^\s"']*[\\/]|(?:[A-Za-z]:)?[\\/](?:[^\s"']| (?![\\/.-]|[A-Za-z]:[\\/]))*[\\/])?`
 const NODE_LAUNCHER = new RegExp(String.raw`^${COMMAND_DIR}node(?:\.exe)?["']?\s+`, "u")
 const SESSION_COMMAND = new RegExp(String.raw`^${COMMAND_DIR}(?:(agency)(?:\.exe)?["']?\s+copilot|(copilot(?:-runtime)?|claude)(?:\.exe)?|@anthropic-ai[\\/]claude-code[\\/]cli\.js)["']?(?:\s|$)`, "u")
+const EXTENSION_SCRIPT = new RegExp(String.raw`^(?!-)${COMMAND_DIR}extension_bootstrap\.mjs["']?(?:\s|$)`, "u")
 
 function sessionKind({ command, executable }) {
   // When the kernel name matches the first word, its path ends there. Don't read an editor's argument as part of that path.
@@ -31,8 +32,11 @@ function sessionKind({ command, executable }) {
   const invocation = path.basename(first) === executable ? command.slice(first.length - executable.length) : command
   const program = invocation.replace(NODE_LAUNCHER, "").split(/(?<=\.[cm]?js)\s/u, 1)[0]
   const match = SESSION_COMMAND.exec(program)
-  if (!match || /\bextension_bootstrap\b/u.test(command)) return null
-  return match[1] ?? match[2] ?? "claude"
+  if (!match) return null
+  const kind = match[1] ?? match[2] ?? "claude"
+  // The bootstrap script must be the launch target. A prompt can mention the same file.
+  if ((kind === "copilot" || kind === "copilot-runtime") && EXTENSION_SCRIPT.test(program.slice(match[0].length).trimStart())) return null
+  return kind
 }
 
 const utc = (at) => new Date(at).toISOString().replace(".000Z", "Z")

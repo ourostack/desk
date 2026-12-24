@@ -111,6 +111,17 @@ const report = (env, processes, cwds) => otherSessions({
   inspect: machine({ trees: [["/r/main", "main"], [here, "work"]], processes, cwds }),
 })
 
+test("a prompt mentioning extension_bootstrap.mjs keeps the peer visible while Copilot extension launches stay out", async () => {
+  const helpers = "300 1 01:00 /bin/copilot extension_bootstrap.mjs\n301 1 00:30 /bin/copilot-runtime /opt/Agent Tools/extension_bootstrap.mjs --stdio"
+  for (const command of ["/bin/claude -p inspect extension_bootstrap.mjs", "/bin/copilot --prompt /repo/extension_bootstrap.mjs", "/bin/copilot --prompt=/repo/extension_bootstrap.mjs", "/bin/agency copilot --resume extension_bootstrap"]) {
+    const rows = `${copilot}\n200 1 03:28 Wed Dec 23 23:05:00 2026 ${command}\n${helpers}`
+    const shared = await report(identified, rows, { 200: here, 300: here, 301: here })
+    assert.equal(shared.sessions, 1)
+    assert.match(shared.lines[1], /1 session besides yours.*PID 200.*2026-12-23T23:05:00Z/u)
+    assert.doesNotMatch(shared.lines.join("\n"), /extension_bootstrap|PID 30[01]/u)
+  }
+})
+
 for (const [name, host, pid] of [["Copilot", copilot, 101], ["Claude Code", "110 1 08:25 Wed Dec 23 23:00:03 2026 /bin/claude --resume", 110]]) {
   test(`${name}: the detached boot still knows its session after the hook shell exits`, async () => {
     const folder = await mkTempRoot("session-hook-")
