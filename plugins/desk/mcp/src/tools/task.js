@@ -48,7 +48,7 @@ import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
-import { appendProgressNote, finishNextStep, localDate, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendProgressNote, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -415,7 +415,7 @@ function packetTitle(data, slug) {
 
 // What the answer says after a delivery: state, literal labels with adaptable contents, and one note.
 const SIGNOFF_NOTE =
-  "This task is delivered, not accepted. End the operator delivery with separate Asked: and Delivered: lines, then exactly Accept or send back? even when the operator is away. Adapt only the outcome and proof, never the labels or final question. Do not wait for the answer and do not ask again in this session. The card now waits on nobody: write no next step that waits for the answer, and never record silence as an acceptance. Until that reply is sent, preserve the three literal lines as a required next action in any compaction or handoff summary, never as optional. When they answer, in any words, call task_signoff in that later turn. A subagent never calls task_signoff."
+  "This task is delivered, not accepted. End the operator delivery with separate Asked: and Delivered: lines, then exactly Accept or send back? even when the operator is away. Adapt only the outcome and proof, never the labels or final question. Do not wait for the answer and do not ask again in this session. The card now waits on nobody: write no next step that waits for the answer, and never record silence as an acceptance. Until that reply is sent, preserve the three literal lines as a required next action in any compaction or handoff summary, never as optional. When they clearly accept or refuse this delivery, in any words, call task_signoff in that later turn. A subagent never calls task_signoff."
 function deliveryAnswer({ data, slug, ref }) {
   return {
     signoff: "delivered_unsigned",
@@ -423,6 +423,12 @@ function deliveryAnswer({ data, slug, ref }) {
     signoff_note: SIGNOFF_NOTE,
   }
 }
+
+// The next step that finishing a card removed, handed back in case it named work that is still to do.
+const replacedStepAnswer = (step) => (step === null ? {} : {
+  replaced_next_step: redactCredentialLikeText(step),
+  replaced_next_step_note: "Desk removed this next step because the task is done. If it names work that still matters, create a task for it.",
+})
 
 // Archiving relocates a card; it must not discard an outstanding delivery reply.
 // Replay the existing packet only, without recording a second delivery or acceptance.
@@ -1387,10 +1393,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
   else if (delivered !== null) {
     // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
-    const before = nextStepOf(newBody)
-    newBody = finishNextStep(newBody)
-    if (before !== null && before !== nextStepOf(newBody)) replacedNextStep = before
-  }
+    const finished = finishNextStep(newBody)
+    newBody = finished.body
+    replacedNextStep = finished.replaced
+  } else if (existing.data.status === "done" && merged.status !== "done") newBody = reopenNextStep(newBody)
   if (note !== undefined) newBody = appendProgressNote(newBody, note, localDate())
   if (typeof body_append === "string" && body_append.length > 0) {
     const sep = newBody.endsWith("\n\n") || newBody.length === 0 ? "" : "\n\n"
@@ -1448,7 +1454,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const cardBytes = (await fs.stat(filePath)).size
   if (cardBytes > CARD_WARN_BYTES) result.card_size_warning = `This card is ${Math.round(cardBytes / 1024)} KB. Boot reads only the first 64 KB of a card, so move older history into the task's iteration folder and shorten the card (task_update with replace_section).`
   if (delivered !== null) Object.assign(result, delivered)
-  if (replacedNextStep !== null) result.replaced_next_step = replacedNextStep
+  Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result.step_note))
@@ -1927,9 +1933,11 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
         const body = expected.slice(head.length)
         const finished = finishNextStep(body)
-        if (finished !== body) {
-          replacedNextStep = nextStepOf(body)
-          expected = head + finished
+        if (finished.replaced !== null) {
+          if (!(await fs.readFile(filePath)).equals(Buffer.from(expected)))
+            throw Object.assign(new Error("task_archive: Call task_archive again: card changed while its next step was being written; outside edits were retained"), { code: "task_archive_card_changed_during_next_step" })
+          replacedNextStep = finished.replaced
+          expected = head + finished.body
           await writeFileAtomic(filePath, expected)
           search?.noteChange(relPath(deskRoot, filePath))
         }
@@ -1968,9 +1976,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     if (!commit) {
       if (delivered !== null) Object.assign(result, delivered)
-      if (replacedNextStep !== null) result.replaced_next_step = replacedNextStep
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
+    Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
     const linkState = linkWork ? linkWork.state : prepared.stagedLinks
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null

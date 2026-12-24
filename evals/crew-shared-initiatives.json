@@ -67,7 +67,7 @@
     "evals/worlds/crew-shared-initiatives/roster-fact-not-note/person",
     "evals/worlds/crew-shared-initiatives/note-rules/person"
   ],
-  "reviewedSourceFingerprint": "2a29b88dc69488078a3effe8e9571f748b1fe17c44cbf8ed8571a53a18857a4a",
+  "reviewedSourceFingerprint": "daa353076f71d13906b43cc7247ce0c26289480181fc2aa5dc125c8013ac53f4",
   "requirements": [
     {
       "id": "single-home",

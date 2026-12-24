@@ -12,7 +12,7 @@
     "evals/worlds/worker-decisions/remaining-route/held-out/check.cjs",
     "evals/worlds/worker-decisions/required-clearance/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "9f55fd898e416ed442e0e787fa21d1721eb16adca6c124ede1dd1eb3f50ca163",
+  "reviewedSourceFingerprint": "7288e732c668322b261c3222caa855c49056be9403f79a524a0fcbfb02a950b5",
   "requirements": [
     {"id": "worker-startup", "description": "Load the worker's session-start guidance before making the decision."},
     {"id": "worker-live-choice", "description": "Act on an authorized choice and explain why without reopening a refusal."},
