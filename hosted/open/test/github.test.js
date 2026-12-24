@@ -213,7 +213,12 @@ test("what Desk can't take in from GitHub stays there, and nothing else stops", 
   edit(t, repository, add("notes/long.md", `# Everything\n\n${"All of it. ".repeat(850_000)}`));
   const saved = await desk.save({ title: "Pen", text: "Red." });
   assert.ok(!saved.isError, saved.text);
-  assert.match((await desk.search({ note: "long" })).text, /# Everything\s+This note is too long to read here/);
+  const long = await desk.search({ note: "long" });
+  assert.match(long.text, /# Everything\s+This note is too long to read or change here/);
+  assert.match((await desk.search({ words: "zebra" })).text, /Too long to look inside, so these may have it too:\n- long: Everything/);
+  assert.match((await desk.save({ note: "long", version: long.version, text: "Shorter." })).text, /^Nothing was changed, because that note is too long/);
+  assert.match((await desk.call("space_share", { title: "Ours", notes: ["long"] })).text, /^Nothing was shared, because long is too long/);
+  assert.equal(git(repository.at, "cat-file", "-s", "main:notes/long.md"), "9350014");
   assert.match((await desk.search({ words: "pen" })).text, /Red/);
 });
 

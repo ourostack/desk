@@ -46,7 +46,11 @@ export function openRepo(sql) {
     // On GitHub someone can have made a file where a folder goes, or the other way round. Theirs stays, under another name.
     const theirs = old && (old.type === "tree") !== rest.length > 0 && old;
     if (theirs && !bytes) return oid;
-    if (theirs) kept.push({ ...theirs, path: `${name}-${theirs.oid.slice(0, 12)}` });
+    if (theirs) {
+      let path = `${name}-${theirs.oid.slice(0, 12)}`;
+      while (kept.some((entry) => entry.path === path)) path += "-2";
+      kept.push({ ...theirs, path });
+    }
     const next = rest.length ? await edit(theirs ? null : old?.oid, rest, bytes) : bytes && (await git.writeBlob({ ...at, blob: bytes }));
     if (next) kept.push(rest.length ? { mode: "040000", path: name, oid: next, type: "tree" } : { mode: "100644", path: name, oid: next, type: "blob" });
     return kept.length ? git.writeTree({ ...at, tree: kept }) : null;
@@ -92,7 +96,13 @@ export function openRepo(sql) {
     },
     // Whether `commit` is in this desk's history. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
     async has(commit) {
-      for (let oid = await head(); oid; oid = (await git.readCommit({ ...at, oid })).commit.parent[0]) if (oid === commit) return true;
+      const read = (oid) => git.readCommit({ ...at, oid }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
+      if (!(await read(commit))) return false;
+      for (let oid = await head(); oid; ) {
+        const found = await read(oid);
+        if (!found || oid === commit) return Boolean(found);
+        oid = found.commit.parent[0];
+      }
       return false;
     },
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),

@@ -13,6 +13,8 @@ const LISTED = 100;
 const REPLY = 60_000;
 // Characters. Claude can save less than half of this in one note, but on GitHub they can put a file of any size there.
 const LONGEST = 1_000_000;
+/** The version of a note longer than that. It is listed with a line saying where to read it, and can only be forgotten here. */
+export const TOO_LONG = "too-long";
 const COPYING = 30 * RETRY;
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
@@ -61,7 +63,7 @@ export class Desk extends DurableObject {
     this.repo = openRepo(this.sql);
   }
 
-  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing or full. */
+  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing, long or full. */
   save(change) { return this.#next(() => this.#save(change)); }
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
@@ -69,7 +71,8 @@ export class Desk extends DurableObject {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
     if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
-    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), unsent: this.#fact("sent") !== this.#fact("indexed") };
+    const long = this.sql.exec("SELECT name, title FROM notes WHERE version = ? LIMIT 10", TOO_LONG).toArray();
+    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), long, unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
 
   #find(words, note) {
@@ -227,6 +230,7 @@ export class Desk extends DurableObject {
     }
     const old = note && this.#note(note);
     if (note && !old) return { state: "missing", others: this.#names() };
+    if (old?.version === TOO_LONG && !forget) return { state: "long" };
     if (old && old.version !== version) return { state: "stale", note: old };
     if (!forget && this.sql.databaseSize >= FULL) return { state: "full" };
 
@@ -318,10 +322,9 @@ export class Desk extends DurableObject {
     // One at a time, so a large desk never sits in memory whole.
     for (const [path, oid] of await this.repo.files(head)) {
       if (!path.startsWith(FOLDER)) continue;
-      let body = await this.repo.read(oid);
-      // A row holds 8 MB at most, and nobody can read this much in a chat.
-      if (body.length > LONGEST) body = `# ${titleOf(body)}\n\nThis note is too long to read here. All of it is in the desk's repository, and in a copy downloaded from the account page. Don't change this note: that would replace all of it.\n`;
-      this.#index(path.slice(FOLDER.length, -3), { title: titleOf(body), body, version: oid.slice(0, 12) });
+      const body = await this.repo.read(oid);
+      const [title, long] = [titleOf(body), body.length > LONGEST];
+      this.#index(path.slice(FOLDER.length, -3), { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
     }
     this.#fact("indexed", head);
   }
