@@ -30,10 +30,11 @@ ship() {
   done
 }
 
-# restore <wrangler config> <version id>: nothing to do when that version still serves.
+# restore <wrangler config> <version id>: nothing to do when that version still serves. It runs from the EXIT trap, where a bare `return`
+# gives back the deploy's own failure in bash 5.2 and older, so success is said out loud.
 restore() {
   for _ in 1 2 3 4 5; do
-    if [ "$(serving "$1")" = "$2" ]; then return; fi
+    if [ "$(serving "$1")" = "$2" ]; then return 0; fi
     wrangler versions deploy "$2@100%" --config "$1" -y || sleep 10
   done
   [ "$(serving "$1")" = "$2" ]
@@ -42,6 +43,8 @@ restore() {
 # Runs however the script ends. `shipping` is set from the first change to the addresses until the new version has passed its check.
 finish() {
   status=$?
+  # Bash also runs this trap in a background job stopped before it starts its command (the trial gateway below); only the deploy itself cleans up.
+  [ "${BASHPID:-$$}" = "$$" ] || return 0
   set +e
   if [ -n "${shipping:-}" ]; then put_back; fi
   rm -rf "$build"
