@@ -43,10 +43,14 @@ export default {
   async fetch(request, env) {
     const { hostname, pathname } = new URL(request.url);
     // The object throws when a deploy replaces it in the middle of a request.
-    const gateway = (name) => (sent) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(sent).catch((error) => {
-      console.log(`forward failed: ${error?.message ?? error}`);
-      return notReady(pathname);
-    });
+    const gateway = (name) => (sent) => {
+      const named = new Request(sent);
+      if (env.DESK_VERSION) named.headers.set("x-desk-version", env.DESK_VERSION);
+      return env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(named).catch((error) => {
+        console.log(`forward failed: ${error?.message ?? error}`);
+        return notReady(pathname);
+      });
+    };
     if (hostname === env.CREW_HOST) {
       const member = memberAt(pathname, env);
       return member ? gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404 });
