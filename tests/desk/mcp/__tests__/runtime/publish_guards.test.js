@@ -223,7 +223,7 @@ test("a lost private local index is held even when the captured deletion matches
   }
   const result = commitIndexPaths(root, ["t/card/log.md"], indexEntries(root, ["t/card/log.md"], spawnSync), "delete log", clobbering)
   assert.equal(result.ok, false)
-  assert.match(result.stderr, /outside the captured paths/u)
+  assert.match(result.stderr, /changed what would be committed/u)
   assert.equal(git(root, ["rev-parse", "HEAD"]), before)
   assert.equal(git(origin, ["rev-parse", "main"]), before)
   assert.equal(git(root, ["ls-files", "-s"]), staged)

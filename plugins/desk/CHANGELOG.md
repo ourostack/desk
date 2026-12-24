@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1499 — 2026-12-24
+
+A save on a desk with tens of thousands of files is faster: its commit reads and writes only the folders it changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1498 — 2026-12-24
 
 `keepers poll` can now [share a private queue across hosts](docs/keep-the-work-moving.md#handle-each-finding-once-across-hosts) and try another receiver when the first is gone. Receivers that commit each action with its receipt can retry a lost reply without acting twice. Clean Git snapshots keep a delayed clone from reopening work. Existing single-session wakes still work. A disconnected keeper reports uncertainty about shared peer readings without paging those peers and still checks direct SSH evidence.

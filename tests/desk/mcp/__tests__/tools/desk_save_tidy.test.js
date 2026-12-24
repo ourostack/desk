@@ -387,7 +387,7 @@ test("git failures are reported, not thrown", async () => {
   // Since #632 the tidy commit is hooks, `git commit-tree` and one compare-and-swap `git update-ref`, never a `git commit`; each
   // failure says which step failed and why.
   assert.match((await routed(failing("read-tree"))).reason, /git read-tree failed: read-tree failed/u)
-  assert.match((await routed(failing("update-index"))).reason, /building the private index failed: update-index failed/u)
+  assert.match((await routed(failing("mktree"))).reason, /git mktree failed: mktree failed/u)
   const refused = (cmd, args, options) => (beforeLanding(args) ? { status: 1, stdout: "", stderr: "commit failed", error: undefined } : spawnSync(cmd, args, options))
   assert.match((await routed(refused)).reason, /pre-commit hook refused the commit: commit failed/u)
   const slow = (cmd, args, options) => (beforeLanding(args) ? { status: null, stdout: "", stderr: "", error: Object.assign(new Error("slow"), { code: "ETIMEDOUT" }) } : spawnSync(cmd, args, options))
