@@ -45,7 +45,7 @@ import { isDeepStrictEqual } from "node:util"
 
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
-import { clearCheckout, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
+import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -465,18 +465,30 @@ function changedBlock(current, observed) {
     .some(key => !isDeepStrictEqual(current[key], observed?.[key]))
 }
 
+// Catch-up retires the Crew checkpoint. Even a proposal added without changing the block needs to keep it.
+function changedCheckout(current, observed) {
+  return current?.crew_delivery ? !isDeepStrictEqual(current, observed) : changedBlock(current, observed)
+}
+
 export function caughtUpStatus(current, checkout, observed) {
-  if (changedBlock(current, observed)) return {}
+  if (changedCheckout(current, observed)) return {}
   const settled = checkout.settled && current?.publication?.head === checkout.settled &&
     isDeepStrictEqual(current.publication, observed?.publication)
   const merged = checkout.followed && current?.publication?.source_head === checkout.followed && current.publication.merge &&
     isDeepStrictEqual(current.publication, observed?.publication)
+  // A refusal leaves the last published receipt in place. Only verified catch-up of the saves
+  // counted at that refusal can retire its block; a different proposal still needs attention.
+  const delivery = current?.crew_delivery
+  const refused = checkout.followed && !checkout.backup && delivery?.head === checkout.followed && !delivery.candidate &&
+    current.blocked_count_source === crewCountSource(delivery, delivery, current.unpushed) &&
+    (isDeepStrictEqual(current.publication, delivery.prefix) ||
+      delivery.batches.some(batch => batch.head === current.publication?.head && batch.merge === current.publication.merge))
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
-  const resolved = setAside || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
+  const resolved = setAside || current?.reason === "publication_unverified" || ((settled || merged || refused) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
     ...(setAside ? { paths: [], blocking: [] } : {}),
-    ...(resolved ? { blocked: false, reason: null, unpushed: 0, error: null, error_detail: null } : {}),
+    ...(resolved ? { blocked: false, reason: null, unpushed: 0, blocked_count_source: undefined, error: null, error_detail: null } : {}),
   }
 }
 
@@ -646,7 +658,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const crew = isCrewWorkspace(root)
     const behind = checkout.state === "behind"
     const after = updateSyncStatus(root, env, current => {
-      if (changedBlock(current, observed)) return {}
+      if (changedCheckout(current, observed)) return {}
       if (checkout.settled || (checkout.followed && current.blocked && !pushedAt)) return caughtUpStatus(current, checkout, observed)
       if (crew && current.blocked && !pushedAt && (checkout.state === "current" || !current.publication?.merge) &&
           (current.reason === "publication_blocked" || current.reason === "auth_failed")) return {}

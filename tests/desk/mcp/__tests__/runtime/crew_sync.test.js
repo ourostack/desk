@@ -2711,6 +2711,15 @@ test("the protected route requires a durable binding, and an uncertain push cann
   assert.deepEqual(picks, [head, head])
   assert.equal(remote("rev-parse", "main"), before)
   assert.equal(git(root, "rev-parse", "HEAD"), head)
+  const reserved = readSyncStatus({ root, env }).crew_delivery
+  save(fixture.peer, other, "Local")
+  git(fixture.peer, "push", "-q")
+  write(root, heldFile, `Original ${heldFile}`)
+  assert.equal((await work(standIn)).reason, "publication_unverified")
+  assert.equal((await statusOf(root, env)).unpushed, null)
+  assert.deepEqual(readSyncStatus({ root, env }).crew_delivery, reserved)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(fixture.pushes, 1)
 })
 
 test("a Crew reservation lost before the push leaves the existing proposal and local files alone (#3287 R3)", async t => {
@@ -2749,6 +2758,72 @@ test("a refused protected branch leaves the Crew save available to retry (#3287 
   assert.equal((await statusOf(root, env)).unpushed, 1)
   assert.deepEqual(catchUpBehind({ root, env }).pending, [head])
   assert.equal(remote("rev-parse", "main"), before)
+})
+
+for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent block", "new proposal", "different receipt"]) test(`a hand-published Crew save settles its own refusal: ${retry} (#3287)`, async () => {
+  const fixture = await protectedCrew()
+  const { root, env, peer, work, local, standIn, remote } = fixture
+  if (retry === "prior proposal") {
+    local("earlier.md", "Published")
+    const first = await work((cmd, args, opts) => {
+      if (cmd === "gh" && args.includes("list") && args.includes("--head")) fixture.merge()
+      return standIn(cmd, args, opts)
+    })
+    assert.equal(first.result, "behind")
+  }
+  const pushes = fixture.pushes
+  const head = local(other, "Waiting")
+  const refused = await work((cmd, args, opts) => args.includes("push")
+    ? { status: 1, stdout: "", stderr: "refused by hook" } : standIn(cmd, args, opts))
+  assert.equal(refused.reason, "publication_blocked")
+  assert.equal((await statusOf(root, env)).unpushed, 1)
+  const published = save(peer, other, "Waiting")
+  git(peer, "push", "-q")
+  const dirty = retry === "dirty"
+  if (!dirty) write(root, heldFile, `Original ${heldFile}`)
+  const newer = retry === "concurrent block" ? { error: "Another proposal", unpushed: 2 }
+    : retry === "new proposal" ? { unmerged_saves: [{ url: "https://github.example/example/team/pull/9", head, since: new Date().toISOString() }] } : null
+  if (retry === "different receipt") updateSyncStatus(root, env, {
+    publication: { head: published, base: "main", url: "https://github.example/example/team/pull/10" }, error: "Another proposal",
+  })
+  const before = readSyncStatus({ root, env })
+  const resume = (cmd, args, opts) => {
+    assert.ok(!args.includes("push"))
+    if (newer && args.includes("update-ref")) updateSyncStatus(root, env, newer)
+    return standIn(cmd, args, opts)
+  }
+  const result = retry === "session"
+    ? await syncWorkspace({ root, env, spawnGit: resume, scheduleDelivery: () => assert.fail("already published") })
+    : await work(resume)
+  const sync = await statusOf(root, env)
+  assert.equal(remote("rev-parse", "main"), published)
+  assert.equal(git(root, "rev-parse", "HEAD"), dirty ? head : published)
+  assert.equal(fixture.pushes, pushes)
+  if (retry === "different receipt") {
+    assert.equal(result.preserved, true)
+    assert.equal(sync.error, "Another proposal")
+    assert.deepEqual(sync.publication, before.publication)
+    return
+  }
+  if (newer) {
+    assert.equal(result.preserved, true)
+    assert.equal(sync.blocked, true)
+    const after = readSyncStatus({ root, env })
+    assert.deepEqual(after.crew_delivery, before.crew_delivery)
+    for (const [key, value] of Object.entries(newer)) assert.deepEqual(after[key], value)
+    return
+  }
+  assert.equal(sync.blocked, false, JSON.stringify({ result, sync, published }))
+  assert.equal(readSyncStatus({ root, env }).unpushed, 0)
+  assert.equal(finalUnpushedCheck({ root, env }).state, "clean")
+  if (dirty) {
+    assert.equal(result.result, "behind")
+    assert.equal(sync.unpushed, 0)
+    assert.equal(readFileSync(join(root, heldFile), "utf8"), "In progress")
+  } else {
+    assert.equal(result.state ?? result.result, retry === "session" ? "synced" : "ok")
+    assert.equal(readSyncStatus({ root, env }).crew_delivery, undefined)
+  }
 })
 
 test("a Crew save published by hand after an interrupted refusal needs no second proposal (#3287)", async () => {
