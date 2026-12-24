@@ -117,12 +117,28 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
 
+  // The version whose code the container runs, kept in storage because it outlives this object. A container that runs another version, after a
+  // deploy or a rollback, is stopped the way an idle one is, saves pushed first, and started again with this version's code.
+  let started;
+  let leaving = false;
+  async function runsAnotherVersion() {
+    const stored = started ?? (await storage.get("version"));
+    return container.running && (started ?? stored) !== env.DESK_VERSION;
+  }
+
   // One look at the gateway: undefined when it answers, otherwise why it doesn't.
   async function problem() {
     try {
+      if (await runsAnotherVersion()) {
+        if (!leaving) container.signal(15);
+        leaving = true;
+        return "stopping the version that ran before";
+      }
       if (!container.running) {
         container.start(startOptions(env));
+        started = env.DESK_VERSION;
         log("container starting");
+        await storage.put("version", started);
       }
       const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");
       await probe.body?.cancel();
@@ -134,7 +150,7 @@ export function createGateway({ container, storage, env, log = console.log }) {
   }
 
   // True once the gateway answers, waiting at most `waitMs`. A container that exits
-  // meanwhile (a failed start, or the end of the idle stop below) is started again.
+  // meanwhile (a failed start, another version, or the end of the idle stop below) is started again.
   async function ready(waitMs) {
     const deadline = Date.now() + waitMs;
     for (;;) {

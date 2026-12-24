@@ -20,8 +20,9 @@ export function memberAt(pathname, env) {
   return null;
 }
 
-/** The settings for the Durable Object called `name`: its Crew's own, or `env` for any other. */
+/** The settings for the Durable Object called `name`: its Crew's own, the made-up desk's for Hosted Desk's own check (infra/save-check.mjs), or `env` for any other. */
 export function settingsFor(name, env) {
+  if (name === "check") return { ...env, DESK_REPO: env.DESK_CHECK_REPO };
   if (!name?.startsWith(PREFIX)) return env;
   const { repo } = crewsOf(env)[name.slice(PREFIX.length)];
   return {

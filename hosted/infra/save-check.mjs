@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+// Uses hosted Desk the way a person's agent does, and says whether it works: signs in, saves to a made-up desk (make-check-desk.mjs), and finds
+// the save on GitHub's main. A container that has been asleep starts for it, and someone else pushes to the desk meanwhile. deploy.sh runs it on
+// each new version, and the outage watch every hour.
+//
+//   node hosted/infra/save-check.mjs [--real] [--watch]
+//
+// --real also opens the desk people use and reads one card there, writing nothing. --watch also compares what is live with main a day ago, and
+// keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good. The sign-in is ~/.ouro/probe-hosted-check.json, made by
+// `mcp-probe.mjs connect --name hosted-check`; it opens the real desk too. GitHub is read with gh. Nothing a desk holds is printed.
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const DESK = "arimendelow/hosted-desk-check";
+const CARD = "checks/save-check/task.md";
+const VERSIONED = ["https://desk.ouro.bot/", "https://hooks.ouro.bot/healthz"];
+// MCP clients give up on a call after 60 seconds.
+const CALL_MS = 60_000;
+const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
+const args = process.argv.slice(2);
+
+const run = promisify(execFile);
+const gh = async (...rest) => (await run("gh", ["api", ...rest], { timeout: 30_000, maxBuffer: 1 << 26 })).stdout;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const step = (name, work) => work.catch((error) => {
+  throw new Error(`${name}: ${error.message}`);
+});
+
+// A session with the desk that `route` picks, signed in afresh. Returns `call(tool, input)`, which resolves with the answer's text.
+async function open(route) {
+  const saved = JSON.parse(readFileSync(SIGN_IN, "utf8"));
+  const { origin } = new URL(saved.url);
+  const signedIn = await fetch(`${origin}/token`, {
+    method: "POST",
+    headers: route,
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.clientInformation.client_id, refresh_token: saved.tokens.refresh_token, resource: saved.url }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!signedIn.ok) throw new Error(`sign-in answered HTTP ${signedIn.status}`);
+  const tokens = await signedIn.json();
+  const temporary = `${SIGN_IN}.${randomUUID()}`;
+  writeFileSync(temporary, JSON.stringify({ ...saved, tokens: { ...saved.tokens, ...tokens } }), { mode: 0o600 });
+  renameSync(temporary, SIGN_IN);
+
+  const headers = { ...route, authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+  let id = 0;
+  const post = async (message) => {
+    const answer = await fetch(saved.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(CALL_MS) });
+    const text = await answer.text();
+    if (!answer.ok) throw new Error(`${message.method} answered HTTP ${answer.status}`);
+    if (message.id === undefined) return undefined;
+    headers["mcp-session-id"] ??= answer.headers.get("mcp-session-id");
+    const { result, error } = JSON.parse(text.startsWith("{") ? text : text.split("\n").findLast((line) => line.startsWith("data: ")).slice(6));
+    if (error) throw new Error(`${message.method} answered ${error.code}`);
+    return result;
+  };
+  await post({ id: ++id, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "hosted-desk-check", version: "1" } } });
+  await post({ method: "notifications/initialized" });
+  return async (name, input) => {
+    const result = await post({ id: ++id, method: "tools/call", params: { name, arguments: input } });
+    const text = result.content[0].text;
+    if (result.isError) throw new Error(`${name} was refused: ${/"code": *"([\w-]+)"/.exec(text)?.[1] ?? "no code"}`);
+    return text;
+  };
+}
+
+// Someone else saving to the desk while it starts.
+async function pushMeanwhile(id) {
+  const path = `repos/${DESK}/contents/checks/busy.md`;
+  const sha = await gh(path, "--jq", ".sha").catch(() => "");
+  await gh("-X", "PUT", path, "-f", "message=Someone else saves", "-f", `content=${Buffer.from(id).toString("base64")}`, ...(sha ? ["-f", `sha=${sha.trim()}`] : []));
+}
+
+async function save() {
+  const id = randomUUID();
+  const busy = pushMeanwhile(id).catch(() => {});
+  const call = await step("sign in", open({ "x-desk-check": "1" }));
+  // One section per machine and hour, so the card stays small and two runs don't write over each other.
+  const heading = `${hostname()} ${new Date().getUTCHours()}h`;
+  await step("save", call("task_update", { track: "checks", slug: "save-check", replace_section: { heading, markdown: id } }));
+  await busy;
+  for (const until = Date.now() + 90_000; ; await pause(3_000)) {
+    if ((await step("read GitHub", gh(`repos/${DESK}/contents/${CARD}?ref=main`, "-H", "accept: application/vnd.github.raw"))).includes(id)) break;
+    if (Date.now() > until) throw new Error("save: it said it saved, but the save did not reach GitHub's main within 90 s");
+  }
+  if (!(await step("read back", call("desk_context", { track: "checks", slug: "save-check" }))).includes(id)) throw new Error("read back: the desk doesn't show its own save");
+}
+
+async function readReal() {
+  const call = await step("the real desk, sign in", open({}));
+  const { active_tasks: tasks } = JSON.parse(await step("the real desk", call("desk_status", { detail: true })));
+  const { track, slug } = tasks?.[0] ?? {};
+  if (!slug) throw new Error("the real desk: it lists no task");
+  await step("the real desk, read a card", call("desk_context", { track, slug }));
+}
+
+async function compareWithMain() {
+  const dayAgo = new Date(Date.now() - 24 * 3_600_000).toISOString();
+  const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
+  for (const url of VERSIONED) {
+    const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
+    const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status").catch(() => "unknown")).trim();
+    if (!["ahead", "identical"].includes(state)) throw new Error(`${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`);
+  }
+}
+
+const check = async () => {
+  await save();
+  if (args.includes("--real")) await readReal();
+  if (args.includes("--watch")) await step("deploy", compareWithMain());
+};
+
+const began = Date.now();
+try {
+  await check().catch(async (error) => {
+    console.error(`failed once, trying again: ${error.message}`);
+    await check();
+  });
+  if (args.includes("--watch")) writeFileSync(join(homedir(), ".ouro", "hosted-desk-check.last-good"), `${new Date().toISOString()}\n`);
+  console.log(`OK hosted Desk signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`);
+} catch (error) {
+  const code = "desk-not-working";
+  console.log(`DOWN ${code}: ${error.message}`);
+  process.exitCode = 1;
+}
