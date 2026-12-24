@@ -189,6 +189,7 @@ function assertGitState(git) {
       gitBoolean(git.root, "core.symlinks", git.spawnGit) !== git.symlinks)
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
 }
+const byPath = entries => new Map(entries.map(entry => [entry.path, entry]))
 function entriesAgree(entries, expected) {
   return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
@@ -265,7 +266,7 @@ async function matchingLogRetry(git, move) {
         operationAnswer(spawnGit, root)) return null
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
-    if (retry.git.head !== current || retry.git.branch !== git.branch) return null
+    if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null
     return { head: current, branch: git.branch, log, paths: retry.git.scope, track: path.basename(path.dirname(move.srcDir)), slug: move.slug }
   } catch {
     return null
@@ -323,14 +324,19 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the task folder's index state is unavailable; nothing was moved"), { code: "task_archive_source_index_state_is_unavailable" })
     if (entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
       throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: source index conflicts/submodules cannot be admitted; nothing was moved"), { code: "task_archive_source_index_conflicts_submodules_cannot" })
-    const baseline = new Map(headEntries(git, srcDir).map((entry) => [entry.path, entry]))
-    sourceIndex = new Map(entries.map((entry) => [entry.path, entry]))
-    if (relocated && entries.length === 0 && baseline.size > 0) {
-      destinationIndex = new Map([...baseline].map(([file, entry]) =>
+    const baseline = byPath(headEntries(git, srcDir))
+    sourceIndex = byPath(entries)
+    if (relocated) {
+      stagedRelocation = entries.length === 0
+      if (!baseline.size || (!stagedRelocation && !indexMatches(entries, baseline)))
+        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
+      const moved = new Map([...baseline].map(([file, entry]) =>
         [`${destination}${file.slice(source.length)}`, entry]))
-      if (!stagedDestinationMatches())
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted staged move does not exactly match the source HEAD; preserve the index and archive before retrying"), { code: "task_archive_the_interrupted_staged_move_does" })
-      stagedRelocation = true
+      // Another writer may have committed part of the move, such as log.md. The index must hold the whole move or match HEAD on both sides.
+      const published = headEntries(git, archiveDir)
+      destinationIndex = stagedRelocation ? moved : byPath(published)
+      if (!entriesAgree(published, moved) || !destinationIndexMatches())
+        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
     } else destinationVacant(git, archiveDir)
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
@@ -348,9 +354,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved"), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
-      if (!stagedRelocation && (entries.length === 0 || entries.length !== baseline.size ||
-          entries.some((entry) => baseline.get(entry.path)?.sha !== entry.sha || baseline.get(entry.path)?.mode !== entry.mode)))
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
       const hashRelocated = relocatedHasher(git, baseline)
       let verified = 0
       for (const [key, entry] of snapshot) {
@@ -412,7 +415,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const held = indexEntries(git.root, [gitPath(git, track.file)], spawnGit)
       if (held === null || held.length !== 1 || held[0].stage !== "0" || !["100644", "100755"].includes(held[0].mode))
         throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the track's regular Git file state could not be qualified"), { code: "task_archive_the_track_s_regular_git" })
-      if (recoveredTrack && !indexMatches(held, new Map([[trackEntry.path, trackEntry]])))
+      if (relocated && !indexMatches(held, byPath(recoveredTrack ? [trackEntry] : headEntries(git, track.file))))
         throw Object.assign(new Error("task_archive: Run it again: interrupted track index changed during preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_track_index_changed_during" })
       trackEntry = held[0]
     }
@@ -423,33 +426,34 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     if (identity(stat) !== track.identity || !Buffer.from(await fs.readFile(track.file)).equals(Buffer.from(track.before)))
       throw Object.assign(new Error("task_archive: Run it again: the track changed after preflight; outside edits were retained"), { code: "task_archive_the_track_changed_after_preflight" })
   }
+  async function assertOtherPathAbsent() {
+    if (await present(relocated ? srcDir : archiveDir))
+      throw Object.assign(new Error("task_archive: Run it again: the other archive path appeared before publication"), { code: "task_archive_the_other_archive_path_appeared" })
+  }
   function assertSourceIndex() {
     if (!indexMatches(indexEntries(git.root, [gitPath(git, srcDir)], spawnGit), sourceIndex))
       throw Object.assign(new Error("task_archive: Run it again: source index changed after preflight; outside staged bytes were retained"), { code: "task_archive_source_index_changed_after_preflight" })
   }
-  // Another writer can commit part of the move (such as log.md). HEAD may hold a matching subset, but the stage must hold the entire move.
-  function stagedDestinationMatches() {
-    return entriesAgree(headEntries(git, archiveDir), destinationIndex) &&
-      indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
+  function destinationIndexMatches() {
+    return indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
   }
   function assertDestinationIndex() {
-    if (!stagedRelocation) return destinationVacant(git, archiveDir)
-    if (!stagedDestinationMatches())
+    if (!relocated) return destinationVacant(git, archiveDir)
+    if (!destinationIndexMatches())
       throw Object.assign(new Error("task_archive: Run it again: interrupted destination index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_destination_index_changed_after" })
     if (track && !indexMatches(indexEntries(git.root, [gitPath(git, track.file)], spawnGit),
       new Map([[trackEntry.path, trackEntry]])))
       throw Object.assign(new Error("task_archive: Run it again: interrupted track index changed after preflight; outside staged bytes were retained"), { code: "task_archive_interrupted_track_index_changed_after" })
   }
   return {
-    git, snapshot, fence, trackPlan,
+    git, snapshot, fence, trackPlan, stagedRelocation,
     stagedLinks: stagedRelocation ? stagedArchiveLinks(git, path.basename(srcDir)) : null,
     async atUse() {
       await fence.assert()
       await assertTrack()
       if (!sameTree(await tree(relocated ? archiveDir : srcDir), snapshot))
         throw Object.assign(new Error("task_archive: Run it again: source changed after preflight"), { code: "task_archive_source_changed_after_preflight" })
-      if (await present(relocated ? srcDir : archiveDir))
-        throw Object.assign(new Error("task_archive: Run it again: the other archive path appeared before publication"), { code: "task_archive_the_other_archive_path_appeared" })
+      await assertOtherPathAbsent()
       if (git) {
         assertDestinationIndex()
         assertSourceIndex()
@@ -503,8 +507,6 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           !(await fs.readFile(track.file)).equals(Buffer.from(track.after))))
         throw Object.assign(new Error("task_archive: Run it again: track changed before publication"), { code: "task_archive_track_changed_before_publication" })
       if (!git) return undefined
-      assertDestinationIndex()
-      assertSourceIndex()
       const expected = new Map()
       const source = gitPath(git, srcDir)
       const destination = gitPath(git, archiveDir)
@@ -519,6 +521,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       for (const [key, entry] of inbound) expected.set(key, { sha: cleanHash(git, entry.file, Buffer.from(entry.after)), mode: entry.mode })
       if (track) expected.set(gitPath(git, track.file),
         { sha: cleanHash(git, track.file, Buffer.from(track.after)), mode: gitMode({ kind: "file", mode: track.mode }, trackEntry, git) })
+      if (relocated) await assertOtherPathAbsent()
+      assertDestinationIndex()
+      assertSourceIndex()
       return publishExpected(git, [...new Set([...tracked, ...expected.keys()])], expected, message,
         relocated ? null : { effectiveRoot, srcDir, archiveDir, srcFile, trackFile, slug })
     },

@@ -1,10 +1,114 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { archiveFixture,git,interrupted,retry,assertPendingUnchanged } from "./_archive_state_helpers.js"
+
+const source = "t/mode-proof", destination = "t/_archive/mode-proof"
+async function unstagedMove(commitLog) {
+  const f = await archiveFixture()
+  await fs.writeFile(path.join(f.source,"log.md"),"one entry\n")
+  git(f.root,"add","--",`${source}/log.md`)
+  git(f.root,"commit","-qm","original log")
+  await fs.rename(f.source,f.destination)
+  if (commitLog) {
+    git(f.root,"add","--",`${destination}/log.md`)
+    git(f.root,"commit","-qm","save only the archived log")
+  }
+  f.head = git(f.root,"rev-parse","HEAD")
+  return f
+}
+
+for (const commitLog of [true,false])
+test(`task_archive finishes an unstaged move with ${commitLog ? "only log.md" : "nothing"} committed at the destination`,async () => {
+  const f = await unstagedMove(commitLog)
+  const original = git(f.root,"rev-parse",`HEAD:${source}`)
+  assert.equal(git(f.root,"ls-tree","-r","--name-only","HEAD","--",destination),commitLog ? `${destination}/log.md` : "")
+  assert.equal(git(f.root,"diff","--cached","--name-only"),"")
+  const status = git(f.root,"status","--porcelain","-uall").split("\n")
+  assert.ok(status.includes(` D ${source}/task.md`))
+  assert.ok(status.includes(`?? ${destination}/task.md`))
+
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(result.path,`${destination}/task.md`)
+  assert.equal(git(f.root,"rev-parse","HEAD^"),f.head)
+  assert.equal(git(f.root,"ls-tree","HEAD","--",source),"")
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),original)
+  assert.equal(git(f.root,"status","--porcelain","-uall"),"")
+  const head = git(f.root,"rev-parse","HEAD")
+  assert.equal((await retry(f)).status,"already_archived")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+})
+
+test("unstaged recovery leaves other work staged and unstaged",async () => {
+  const f = await unstagedMove(true)
+  await fs.writeFile(path.join(f.root,"other.txt"),"staged\n")
+  git(f.root,"add","--","other.txt")
+  await fs.appendFile(path.join(f.root,"other.txt"),"unstaged\n")
+  assert.equal((await retry(f)).status,"archived")
+  assert.equal(git(f.root,"status","--porcelain","-uall"),"AM other.txt")
+  assert.equal(git(f.root,"show",":other.txt"),"staged")
+  assert.equal(await fs.readFile(path.join(f.root,"other.txt"),"utf8"),"staged\nunstaged\n")
+})
+
+for (const [name,change] of [
+  ["a staged deletion of the archived log",f => git(f.root,"update-index","--force-remove",`${destination}/log.md`)],
+  ["a partially staged matching move",f => git(f.root,"add","--",`${destination}/task.md`)],
+  ["a conflicting log mode in HEAD and the index",f => {
+    const log = `${destination}/log.md`
+    git(f.root,"update-index","--cacheinfo",`100755,${git(f.root,"rev-parse",`HEAD:${log}`)},${log}`)
+    git(f.root,"commit","-qm","change archived log mode")
+  }],
+  ["an unmerged archived log with matching content",f => {
+    const log = `${destination}/log.md`, sha = git(f.root,"rev-parse",`HEAD:${log}`)
+    git(f.root,"update-index","--force-remove",log)
+    const result = spawnSync("git",["-C",f.root,"update-index","--index-info"],{input:`100644 ${sha} 2\t${log}\n`})
+    assert.equal(result.status,0)
+  }],
+]) test(`unstaged archive recovery preserves ${name}`,async () => {
+  const f = await unstagedMove(true)
+  change(f)
+  await assertPendingUnchanged({...f,head:git(f.root,"rev-parse","HEAD"),index:git(f.root,"ls-files","-s")})
+})
+
+for (const [change,reason] of [
+  [f => git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${destination}/log.md`),/destination index changed after preflight/u],
+  [f => mkdirSync(f.source),/other archive path appeared/u],
+]) test(`unstaged recovery stops if ${reason.source}`,async () => {
+  const f = await unstagedMove(true)
+  let index
+  await assert.rejects(retry(f,{search:{
+    noteChange(changed) {
+      if (changed !== destination || index) return
+      change(f)
+      index = git(f.root,"ls-files","-s")
+    },
+  }}),reason)
+  assert.equal(git(f.root,"rev-parse","HEAD"),f.head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+})
+
+test("an unstaged retry never adopts a track edit staged between its Git checks",async () => {
+  const f = await unstagedMove(true), track = "t/track.md"
+  await fs.writeFile(path.join(f.root,track),"| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n")
+  git(f.root,"add","--",track)
+  git(f.root,"commit","-qm","link to the task")
+  const head = git(f.root,"rev-parse","HEAD")
+  let index
+  const result = await retry(f,{spawnGit(command,args,options) {
+    if (!index && args[2] === "ls-files" && args.includes("-s") && args.at(-1) === track) {
+      git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${track}`)
+      index = git(f.root,"ls-files","-s")
+    }
+    return spawnSync(command,args,options)
+  }})
+  assert.equal(result.status,"archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+})
 
 test("a retry checks the last binary file and publishes the exact tree without starting Git per file",async () => {
   const f = await archiveFixture()

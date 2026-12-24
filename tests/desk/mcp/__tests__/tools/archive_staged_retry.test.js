@@ -190,7 +190,7 @@ test("the returned repair cannot overwrite an archive commit from an independent
   assert.equal((await retry(f)).status, "archive_pending")
 })
 
-for (const fault of ["different log", "switched branch"]) test(`a log-only commit does not advise retry after a ${fault}`, async () => {
+for (const fault of ["different log", "switched branch", "restored index"]) test(`a log-only commit does not advise staged retry after a ${fault}`, async () => {
   const f = await archiveFixture()
   const log = "t/_archive/mode-proof/log.md"
   await fs.writeFile(path.join(f.source, "log.md"), "original\n")
@@ -203,7 +203,8 @@ for (const fault of ["different log", "switched branch"]) test(`a log-only commi
         if (fault === "different log") commitOutside(f, log)
         else {
           git(f.root, "commit", "-qm", "save log", "--", log)
-          git(f.root, "switch", "-qc", "elsewhere")
+          if (fault === "switched branch") git(f.root, "switch", "-qc", "elsewhere")
+          else git(f.root, "restore", "--staged", "--", "t/mode-proof", "t/_archive/mode-proof")
         }
         winner = git(f.root, "rev-parse", "HEAD")
       }
