@@ -88,7 +88,6 @@ const SERVER = { type: "string", placeholder: "<https origin>", description: "Th
 
 function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
-  const ackWithConfig = (flags, paths) => [...(flags.config ? ["--config", paths.config] : []), ...ackFlags(flags, paths)]
   const ackCommand = [process.execPath, path.resolve(script)]
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
   const runKeeper = async (input, run) => {
@@ -126,14 +125,17 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     commands: [
       command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, ackFlags: ackWithConfig(input, paths), desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
         session: { type: "string", placeholder: "<id>", description: "The session named in the wake. If it changed, the events stay pending." },
         config: CONFIG,
       }), (input) => {
-        const paths = pathsOf(drainPaths({ env }), input)
+        const defaults = drainPaths({ env })
+        const paths = pathsOf(defaults, input)
+        // Older polls printed only --state, even with a custom config. The default may name a different session.
+        if (!input.config && !input.session && paths.state !== defaults.state) paths.config = null
         const acked = ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now() })
         return input.error ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
       }),
@@ -224,7 +226,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("hooks poll", { effect: "private", summary: "Save each configured hook's pending events and print one wake per hook that has any.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(hookPaths({ env }), input)
-        return withDesk(await pollHooks({ paths, now: now(), ackCommand, ackFlags: ackWithConfig(input, paths), fetchImpl: fetchHooks, token: hookToken, env }), { script, env })
+        return withDesk(await pollHooks({ paths, now: now(), ackCommand, ackFlags: [...(input.config ? ["--config", paths.config] : []), ...ackFlags(input, paths)], fetchImpl: fetchHooks, token: hookToken, env }), { script, env })
       }),
       command("hooks ack", { effect: "private", summary: "Acknowledge the events a delivered wake listed (or keep them all, with --error).", flags: { name: { type: "string", required: true, placeholder: "<hook>", description: "The hook the wake was for." }, events: { type: "string", required: true, placeholder: "<id,id>", description: "The event ids the wake listed, comma-separated." }, error: ERROR, config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(hookPaths({ env }), input)

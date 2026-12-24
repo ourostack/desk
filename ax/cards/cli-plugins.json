@@ -159,7 +159,7 @@
       "when": "After a runner delivers (or fails to deliver) an issue wake, to clear or keep that repository's waiting events",
       "effect": "write",
       "errors": [
-        { "code": "desk-drains-ack-target", "means": "The drain is missing or its session changed, so the events stay pending", "fix": "Restore the poll's config and retry the done command, or repeat the original poll for the new session" },
+        { "code": "desk-drains-ack-target", "means": "The config is unknown, the drain is missing or its session changed, so the events stay pending", "fix": "Retry the done command with the original --config file, or repeat the original poll for the new session" },
         { "code": "desk-drains-config-invalid", "means": "The drains config has a bad entry", "fix": "Fix the bad entry in the drains config, then rerun the done command" },
         { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read", "fix": "Restore read permission on the config file and retry the done command" }
       ]

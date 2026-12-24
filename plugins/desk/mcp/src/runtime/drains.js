@@ -942,7 +942,7 @@ export function drainReport(paths, drains, states, now, poll) {
  * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
  * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [], desk, recover = recoverDrainTarget }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget }) {
   const drains = readDrainConfig(paths.config)
   for (const drain of drains) if (readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
   const stored = readDrainStates(paths.state)
@@ -967,7 +967,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, "--session", session, ...ackFlags] }
+    const done = [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
+    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done }
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
@@ -1002,6 +1003,7 @@ export function ackWake({ paths, repo, session: expected, wake, error, now }) {
   const refused = terminal || (error && UNRESUMABLE.test(error))
   let session
   if (state && (expected || refused)) {
+    if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `the custom state file does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     session = drain && sessionOf(drain, state)
     // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.
@@ -1091,7 +1093,7 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  * process gets there: `recoverAt`, saved before the first try, is when its key was made.
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
-  const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
+  const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
   let states = readDrainStates(paths.state)
   let state = states[repo]
   if (!drain || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }

@@ -1048,7 +1048,7 @@ test("a wake that is never acknowledged comes back with every poll until it is, 
   assert.equal(first.wakes.length, 1)
   assert.deepEqual(second.wakes, first.wakes)
   assert.equal(first.wakes[0].id, wakeId(DRAIN.repo, first.wakes[0].events))
-  assert.deepEqual(first.wakes[0].done, ["node", "drains.js", "ack", "--repo", DRAIN.repo, "--wake", first.wakes[0].id, "--session", DRAIN.session])
+  assert.deepEqual(first.wakes[0].done, ["node", "drains.js", "ack", "--repo", DRAIN.repo, "--wake", first.wakes[0].id, `--session=${DRAIN.session}`, "--config", w.paths.config, "--state", w.paths.state])
 })
 
 test("saves the seen revision and the event before it hands out the wake", async () => {
@@ -2596,10 +2596,6 @@ test("a missing or retargeted drain leaves the wake and cause records intact for
   const ack = (...args) => cli([...wake.done.slice(2), ...args])
   const snapshot = () => [w.paths.state, w.file].map(file => readFileSync(file, "utf8"))
   const before = snapshot()
-  const legacy = await cli(["ack", "--repo", DRAIN.repo, "--wake", wake.id, "--state", w.paths.state, "--error", "history_preserved"], { env: { XDG_STATE_HOME: path.dirname(w.paths.state) } })
-  assert.equal(legacy.code, 1)
-  assert.match(legacy.err, /acme\/widgets.*Fix: .*--config/u)
-  assert.deepEqual(snapshot(), before)
   for (const drains of [[], [{ ...tracked, session: "replacement" }]]) {
     w.configure(...drains)
     for (const args of [["--error", "history_preserved"], []]) {
@@ -2614,6 +2610,84 @@ test("a missing or retargeted drain leaves the wake and cause records intact for
   matches(w.state().unresumable, { session: DRAIN.session, count: 1 })
   assert.deepEqual(w.state().pending, wake.events)
 })
+
+test("a legacy refusal naming only custom state cannot count against the default session", async () => {
+  const w = await causeWorld()
+  const env = { XDG_STATE_HOME: path.dirname(w.paths.state) }
+  const defaults = drainPaths({ env })
+  mkdirSync(path.dirname(defaults.config), { recursive: true })
+  writeFileSync(defaults.config, JSON.stringify({ drains: [{ ...tracked, session: "other" }] }))
+  await w.run("poll", 0)
+  w.issues.push(issue(1, T(1)))
+  const { wakes: [wake] } = await w.run("poll", 10)
+  const legacy = (...args) => cli(["ack", "--repo", DRAIN.repo, "--wake", wake.id, "--state", w.paths.state, ...args], { env })
+  const before = readFileSync(w.paths.state, "utf8")
+  const causes = readFileSync(w.file, "utf8")
+  const refused = await legacy("--error", "history_preserved")
+  assert.equal(refused.code, 1)
+  assert.match(refused.err, /acme\/widgets.*Fix: .*--config/u)
+  assert.equal(readFileSync(w.paths.state, "utf8"), before)
+  assert.equal((await legacy("--config", w.paths.config, "--error", "history_preserved")).code, 0)
+  matches(w.state().unresumable, { session: DRAIN.session, count: 1 })
+  const busy = JSON.parse((await legacy("--error", "busy")).out)
+  matches(busy, { changed: true, recovery: { changed: false } })
+  assert.deepEqual(w.state().pending, wake.events)
+  assert.equal(JSON.parse((await legacy()).out).changed, true)
+  assert.deepEqual(w.state().pending, [])
+  assert.equal(readFileSync(w.file, "utf8"), causes)
+})
+
+test("a legacy refusal still works for default files and can retry after the config is restored", async () => {
+  const w = await world([])
+  const env = { XDG_STATE_HOME: path.dirname(w.paths.state) }
+  const paths = drainPaths({ env })
+  mkdirSync(path.dirname(paths.config), { recursive: true })
+  const restore = () => writeFileSync(paths.config, JSON.stringify({ drains: [DRAIN] }))
+  restore()
+  const poll = () => cli(["poll"], { env, connect: w.connect })
+  await poll()
+  w.issues.push(issue(1, T(1)))
+  const { wakes: [wake] } = JSON.parse((await poll()).out)
+  const refuse = () => cli(["ack", "--repo", DRAIN.repo, "--wake", wake.id, "--error", "history_preserved"], { env })
+  writeFileSync(paths.config, '{"drains":[]}')
+  const before = readFileSync(paths.state, "utf8")
+  assert.match((await refuse()).err, /acme\/widgets.*Fix: .*--config/u)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+  restore()
+  assert.equal((await refuse()).code, 0)
+  matches(readDrainStates(paths.state)[DRAIN.repo].unresumable, { session: DRAIN.session, count: 1 })
+})
+
+test("a config-only poll binds its own state even if another home has the same wake", async () => {
+  const w = await causeWorld()
+  const homes = ["a", "b"].map(name => ({ XDG_STATE_HOME: path.join(path.dirname(w.paths.config), name) }))
+  const poll = env => cli(["poll", "--config", w.paths.config], { env, connect: w.connect, now: () => NOW })
+  for (const env of homes) await poll(env)
+  w.issues.push(issue(1, T(1)))
+  const [a, b] = await Promise.all(homes.map(async env => JSON.parse((await poll(env)).out).wakes[0]))
+  assert.equal(a.id, b.id)
+  const states = homes.map(env => drainPaths({ env }).state)
+  const waiting = () => states.map(file => readDrainStates(file)[DRAIN.repo].pending.length)
+  const causes = () => states.map(file => readFileSync(`${file}.causes.json`, "utf8"))
+  const before = causes()
+  assert.deepEqual(waiting(), [1, 1])
+  assert.equal((await cli(a.done.slice(2), { env: homes[1] })).code, 0)
+  assert.deepEqual(waiting(), [0, 1])
+  assert.deepEqual(causes(), before)
+})
+
+for (const session of ["--help", "--json"]) {
+  test(`the emitted command treats session ${session} as an id`, async () => {
+    const w = await causeWorld([], { ...DRAIN, session })
+    await w.run("poll", 0)
+    w.issues.push(issue(1, T(1)))
+    const { wakes: [wake] } = await w.run("poll", 10)
+    const result = await cli([...wake.done.slice(2), "--error", "history_preserved"])
+    assert.equal(result.code, 0, result.err)
+    matches(w.state().unresumable, { session, count: 1 })
+    assert.deepEqual(w.state().pending, wake.events)
+  })
+}
 
 test("the command line says what is wrong: usage and a bad config", async () => {
   const dir = await mkTempRoot("desk-drains-")
