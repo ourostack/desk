@@ -329,6 +329,22 @@ test("R2046-5a: a readable card replacement supersedes earlier work even with an
     "an unreadable card cannot establish that its previously observed work disappeared")
 })
 
+test("a peer alert that recurs after one observer cleared it replaces the other observer's old receipt", async t => {
+  const w = await world(t)
+  const finding = { kind: "peer_unverifiable", peer: "peer", why: "no heartbeat" }
+  const run = (host, findings) => deliverFindings({
+    config: { host, delivery: { queue: w.queue, receivers: [w.route("reply")] } }, findings, limit: 20,
+  })
+  await run("left", [finding])
+  await run("right", [finding])
+  await run("left", [])
+  assert.equal(w.actions(), 1)
+  await run("left", [finding])
+  await run("right", [finding])
+  assert.equal(w.actions(), 2)
+  assert.equal(JSON.parse(readFileSync(w.queue)).entries.length, 1, "only the new occurrence stays active")
+})
+
 test("R2046-7: a delayed signed silence cannot repeat an action, but a newer heartbeat can go silent", { timeout: 30_000 }, async t => {
   const w = await world(t)
   const dir = path.join(w.root, "peer")
@@ -337,7 +353,14 @@ test("R2046-7: a delayed signed silence cannot repeat an action, but a newer hea
   const t0 = Date.parse("2026-12-24T10:00:00Z")
   const later = t0 + 3_600_000
   const changes = []
-  for (const [host, at, now] of [["left", t0, later], ["left", later, later], ["right", t0, later], ["right", later, later + 3_600_000]]) {
+  for (const [host, at, now] of [
+    ["left", t0, later],
+    ["right", t0, t0], // The other observer sees the same signed time as fresh. Only a newer heartbeat can clear the alert.
+    ["left", t0, later],
+    ["left", later, later],
+    ["right", t0, later],
+    ["right", later, later + 3_600_000],
+  ]) {
     const owner = path.join(w.root, host)
     ensureIdentity(owner)
     const config = { host, peers: [{ host: "peer", publicKey: peer.publicKey }], delivery: { queue: w.queue, receivers: [w.route("reply")] } }
@@ -346,8 +369,8 @@ test("R2046-7: a delayed signed silence cannot repeat an action, but a newer hea
       read: () => signHeartbeat({ host: "peer", identity: peer, now: at }) })
     changes.push(w.actions() - before)
   }
-  t.diagnostic(`Stale, fresh, delayed stale, newer stale: ${changes.join(",")}`)
-  assert.deepEqual(changes, [1, 0, 0, 1])
+  t.diagnostic(`Stale, same time fresh, still stale, newer fresh, delayed stale, newer stale: ${changes.join(",")}`)
+  assert.deepEqual(changes, [1, 0, 0, 0, 0, 1])
   assert.ok(JSON.parse(readFileSync(w.queue)).entries.length <= 1)
   const invalid = JSON.parse(readFileSync(w.queue))
   invalid.beats = { peer: "missing" }
