@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1471 — 2026-12-24
+
+The first save or read of a new hosted chat works. Opening the desk takes some 16 seconds there, but Desk answered "still admitting, call desk_status, then retry" after 10. Hosted Desk now waits for the desk to open, for up to 45 seconds, and then makes the call.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1470 — 2026-12-24
 
 Saving works on a hosted Desk, and on any partial clone, however large the desk is. To write a commit, Desk made Git check that every file of the desk was on disk, so Git first downloaded the whole desk: on hosted Desk a save never finished, and its tools stopped answering. Desk now skips that check, and a save on a 60,000-file desk takes seconds.
