@@ -243,46 +243,134 @@ test("a search follows moved and archived task folders while the first archive r
     "food/finished/task.md": SOUP,
     "food/_archive/other/task.md": CAR,
   })
+  const archive = path.join(deskRoot, "food/_archive")
+  const reading = holdRead(t, path.join(archive, "other/task.md"))
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
   const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
-  const archive = path.join(deskRoot, "food/_archive")
-  const { readFile, readdir } = fs
+  assert.deepEqual(await hits(), ["food/finished/task.md", "food/old/notes/recipe.md", "food/old/task.md"])
+  await reading.started
+  const visits = t.mock.method(fs, "readdir")
+  await fs.rename(path.join(deskRoot, "food/old"), path.join(deskRoot, "food/new"))
+  engine.noteChange("food/old")
+  engine.noteChange("food/new/task.md")
+  await fs.rename(path.join(deskRoot, "food/finished"), path.join(archive, "finished"))
+  engine.noteChange("food/finished")
+  engine.noteChange("food/_archive/finished")
+  assert.deepEqual(await hits("active"), ["food/new/notes/recipe.md", "food/new/task.md"])
+  assert.ok(reading.paused())
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === archive))
+  const everything = hits("all")
+  reading.resume()
+  assert.deepEqual(await everything, ["food/_archive/finished/task.md", "food/new/notes/recipe.md", "food/new/task.md"])
+  assert.deepEqual(await hits("archived"), ["food/_archive/finished/task.md"])
+})
+
+// Hold the first read of one file after taking its snapshot. A newer search can read the same file.
+function holdRead(t, file) {
+  const { readFile } = fs
+  const started = Promise.withResolvers()
   const release = Promise.withResolvers()
+  let reads = 0
   let paused = false
-  t.mock.method(fs, "readFile", async (file, ...args) => {
-    if (file === path.join(archive, "other/task.md")) {
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    const body = await readFile(target, ...args)
+    if (target === file && ++reads === 1) {
       paused = true
+      started.resolve()
       await release.promise
       paused = false
     }
-    return readFile(file, ...args)
+    return body
   })
   const deadline = setTimeout(release.resolve, 10_000)
-  let everything
-  try {
-    assert.deepEqual(await hits(), ["food/finished/task.md", "food/old/notes/recipe.md", "food/old/task.md"])
-    const revisited = []
-    t.mock.method(fs, "readdir", (dir, ...args) => {
-      if (dir === archive) revisited.push(dir)
-      return readdir(dir, ...args)
-    })
+  const resume = () => { clearTimeout(deadline); release.resolve() }
+  t.after(resume)
+  return { started: started.promise, resume, paused: () => paused, reads: () => reads }
+}
 
-    await fs.rename(path.join(deskRoot, "food/old"), path.join(deskRoot, "food/new"))
-    engine.noteChange("food/old")
-    engine.noteChange("food/new/task.md")
-    await fs.rename(path.join(deskRoot, "food/finished"), path.join(archive, "finished"))
-    engine.noteChange("food/finished")
-    engine.noteChange("food/_archive/finished")
-    assert.deepEqual(await hits("active"), ["food/new/notes/recipe.md", "food/new/task.md"])
-    assert.equal(paused, true)
-    assert.deepEqual(revisited, [])
-    everything = hits("all")
-  } finally {
-    clearTimeout(deadline)
-    release.resolve()
+async function moveDuringStartup(t, name = "old") {
+  const deskRoot = await desk({
+    [`food/${name}/task.md`]: SOUP,
+    [`food/${name}/recipe.md`]: SOUP,
+    "food/_archive/other/task.md": CAR,
+  })
+  const archive = holdRead(t, path.join(deskRoot, "food/_archive/other/task.md"))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+  const first = hits("all")
+  await archive.started
+  const move = async (from, to) => {
+    await fs.rename(path.join(deskRoot, "food", from), path.join(deskRoot, "food", to))
+    engine.noteChange(`food/${from}`)
+    engine.noteChange(`food/${to}/task.md`)
   }
-  assert.deepEqual(await everything, ["food/_archive/finished/task.md", "food/new/notes/recipe.md", "food/new/task.md"])
-  assert.deepEqual(await hits("archived"), ["food/_archive/finished/task.md"])
+  await move(name, "new")
+  return { deskRoot, engine, hits, first, archive, move }
+}
+
+for (const name of ["old.v1", "old.md"]) {
+  test(`a vanished task folder named ${name} moves its other files too`, async (t) => {
+    const { hits, first, archive } = await moveDuringStartup(t, name)
+    const active = await hits()
+    archive.resume()
+    await first
+    const moved = ["food/new/recipe.md", "food/new/task.md"]
+    assert.deepEqual([active, await hits("all")], [moved, moved])
+  })
+}
+
+for (const change of ["move back", "exclusion", "exclusion seen only by the full refresh"]) {
+  test(`a late startup read cannot undo a newer ${change}`, async (t) => {
+    const { deskRoot, engine, hits, first, archive, move } = await moveDuringStartup(t)
+    const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+    const earlier = hits()
+    await recipe.started
+    if (change === "move back") await move("new", "old")
+    else {
+      await writeFile(deskRoot, "food/.gitignore", "recipe.md\n")
+      engine.noteChange("food/.gitignore")
+    }
+    const expected = change === "move back" ? ["food/old/recipe.md", "food/old/task.md"] : ["food/new/task.md"]
+    if (change !== "exclusion seen only by the full refresh") assert.deepEqual(await hits(), expected)
+    assert.ok(archive.paused())
+    archive.resume()
+    await first
+    assert.deepEqual(await hits("all"), expected)
+    assert.ok(recipe.paused())
+    recipe.resume()
+    await earlier
+    assert.deepEqual(await hits(), expected)
+  })
+}
+
+test("searches following the same move share one startup read", async (t) => {
+  const { deskRoot, hits, archive, first } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const active = hits()
+  await recipe.started
+  const visits = t.mock.method(fs, "readdir")
+  const second = hits()
+  recipe.resume()
+  const moved = ["food/new/recipe.md", "food/new/task.md"]
+  assert.deepEqual(await Promise.all([active, second]), [moved, moved])
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === deskRoot))
+  archive.resume()
+  await first
+})
+
+test("closing waits for a startup search without reopening the archive", async (t) => {
+  const { deskRoot, engine, hits, first, archive } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const searching = hits()
+  await recipe.started
+  archive.resume()
+  await first
+  const closing = engine.close()
+  await new Promise((resolve) => setImmediate(resolve))
+  recipe.resume()
+  const [results] = await Promise.all([searching, closing])
+  assert.deepEqual(results, ["food/new/recipe.md", "food/new/task.md"])
+  assert.equal(archive.reads(), 1)
 })
 
 test("warm reads the desk into the index before the first search", async (t) => {
