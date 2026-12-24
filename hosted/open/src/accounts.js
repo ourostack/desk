@@ -49,6 +49,23 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
   return whoIs(env, { tid, oid });
 }
 
+export const waysIn = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM ways_in WHERE account = ?").bind(id).first()).n;
+
+/** Lets a checked Ouro sign-in open the desk `id` too. Answers `added`, `same` when it does already, or `other` when it, or its address, belongs to another desk: two desks are never joined. */
+export async function addWay(env, { id, ours }, { tid, oid, email }) {
+  const address = email?.trim().toLowerCase();
+  const hidden = address ? await code(env, `email ${address}`) : null;
+  const { meta } = await env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, hidden, id).run();
+  if (meta.changes) await count(env, ours, "way_added");
+  if (meta.changes) return "added";
+  const known = await env.DB.prepare("SELECT account FROM ways_in WHERE tenant = ? AND person = ?").bind(tid, oid).first();
+  return known?.account === id ? "same" : "other";
+}
+
+export const signOut = (env, { id }) => env.DB.prepare("UPDATE accounts SET signed_out_at = ? WHERE id = ?").bind(Date.now(), id).run();
+/** Shuts a desk at once. `eraseClosed` (spaces.js) then erases it. */
+export const closeDesk = (env, { id }) => env.DB.prepare("UPDATE accounts SET closed = ? WHERE id = ? AND closed = 0").bind(Date.now(), id).run();
+
 /** The desk a token is for, or null once it was closed or signed out everywhere after `since`. */
 export async function openAccount(env, { account, since }) {
   const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed, name FROM accounts WHERE id = ?").bind(account).first();

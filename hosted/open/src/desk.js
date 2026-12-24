@@ -3,6 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { openRepo } from "./repo.js";
+import { zip } from "./zip.js";
 
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
 export const FULL = 50_000_000;
@@ -81,6 +82,25 @@ export class Desk extends DurableObject {
     const notes = found.filter(({ body }, at) => at < WHOLE && ((room -= body.length) > 0 || at === 0));
     if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ name, title }) => ({ name, title })), total };
     return { state: terms.length ? "nothing" : "listed", notes: [], others: this.#names(), total };
+  }
+
+  /** A zip of every note, and of the repository with all its history. */
+  copy({ known }) {
+    return this.#next(async () => {
+      await this.#ready(known);
+      return zip(this.#files(await this.repo.head()));
+    });
+  }
+
+  *#files(head) {
+    const names = this.sql.exec("SELECT name FROM notes ORDER BY name").toArray();
+    const history = head ? this.repo.folder(head) : [];
+    yield ["Desk/Read me.txt", `Your notes are in the notes folder. Any app that opens text files can read them.\n${head ? "\nhistory.git is a Git repository with every version of them. To open it: git clone history.git\n" : ""}`];
+    for (const { name } of names) {
+      const note = this.#note(name);
+      if (note) yield [`Desk/${FOLDER}${name}.md`, note.body];
+    }
+    for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
   }
 
   /** Erases the desk and its repository for good. Safe to call again. */

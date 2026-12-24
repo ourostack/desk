@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { zip } from "../src/zip.js";
+import { browser, connect, person, rpc, startService } from "./service.js";
+
+let service;
+before(async () => { service = await startService(); });
+after(() => service?.close());
+
+/** A browser where `who` is on their account page. */
+async function open(who) {
+  const web = browser(service);
+  service.ouro.person = who;
+  return { web, page: await web.visit(`${service.url}/account`) };
+}
+const folder = (t) => {
+  const at = mkdtempSync(join(tmpdir(), "desk-zip-"));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  return at;
+};
+const run = (at, ...command) => execFileSync(command[0], command.slice(1), { cwd: at, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1e8 }).toString();
+
+test("a downloaded desk has every note as a file, and its whole history as a Git repository", async (t) => {
+  const who = person();
+  const sam = await connect(service, who);
+  const first = await sam.save({ title: "Répertoire", text: "Lisbon in May." });
+  await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
+  const { web, page } = await open(who);
+  assert.match(page.html, /You have one way to sign in/);
+  const response = await fetch(`${service.url}/account/desk.zip`, { headers: { cookie: [...web.cookies].map((one) => one.join("=")).join("; ") } });
+  assert.match(response.headers.get("content-disposition"), /Desk\.zip/);
+  const at = folder(t);
+  writeFileSync(join(at, "desk.zip"), Buffer.from(await response.arrayBuffer()));
+  run(at, "unzip", "-q", "desk.zip");
+  assert.equal(readFileSync(join(at, "Desk/notes", `${first.note}.md`), "utf8"), "# Répertoire\n\nLisbon in June.\n");
+  run(at, "git", "clone", "-q", "Desk/history.git", "again");
+  assert.equal(run(join(at, "again"), "git", "log", "--format=%s").trim().split("\n").length, 2);
+  assert.match(run(join(at, "again"), "git", "show", `HEAD~1:notes/${first.note}.md`), /Lisbon in May/);
+  assert.equal(run(join(at, "again"), "git", "fsck", "--full").trim(), "");
+  assert.equal((await fetch(`${service.url}/account/desk.zip`, { redirect: "manual" })).status, 303, "nobody else gets it");
+});
+
+test("a zip can hold more files than the old format counts", async (t) => {
+  const at = folder(t);
+  function* many() { for (let one = 0; one < 70_000; one += 1) yield [`${one % 100}/${one}`, String(one)]; }
+  writeFileSync(join(at, "many.zip"), Buffer.from(await new Response(zip(many())).arrayBuffer()));
+  assert.match(run(at, "unzip", "-tq", "many.zip"), /No errors detected/);
+  run(at, "unzip", "-q", "many.zip", "99/*");
+  assert.equal(readdirSync(join(at, "99")).length, 700);
+  assert.equal(readFileSync(join(at, "99/69999"), "utf8"), "69999");
+});
+
+test("a second way in opens the same desk, and never one that is someone else's", async () => {
+  const [mail, apple, kit] = [person(), person(), person()];
+  const sam = await connect(service, mail);
+  await sam.save({ title: "Spare key", text: "With Jo." });
+  await connect(service, kit);
+  const add = async (who) => {
+    const { web, page } = await open(mail);
+    service.ouro.person = who;
+    return web.press(page, "Add a way to sign in");
+  };
+  assert.match((await add(mail)).html, /You already sign in that way/);
+  assert.match((await add(kit)).html, /That opens another desk/);
+  assert.match((await add({ ...person(), email: kit.email })).html, /That opens another desk/, "nor one with that address");
+  assert.match((await add(apple)).html, /Both ways now open this desk[\s\S]*You have 2 ways to sign in/);
+  assert.match((await (await connect(service, apple)).search({ words: "spare key" })).text, /With Jo/);
+  assert.doesNotMatch((await (await connect(service, kit)).search()).text, /Spare key/);
+});
+
+test("adding a way in needs the browser that asked for it to still be signed in", async () => {
+  const [sam, eve] = [person(), person()];
+  await connect(service, sam);
+  const { web, page } = await open(sam);
+  web.cookies.delete("__Host-desk-person");
+  service.ouro.person = eve;
+  // The button only starts a sign-in as whoever is there now, who is a newcomer.
+  assert.match((await web.press(page, "Add a way to sign in")).html, /First, a desk of your own/);
+});
+
+test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
+  const who = person();
+  const sam = await connect(service, who);
+  await sam.save({ title: "Spare key", text: "With Jo." });
+  const { web, page } = await open(who);
+  assert.match((await web.press(page, "Sign out everywhere")).html, /signed out everywhere/);
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 401);
+  assert.equal((await sam.app.refresh(sam.tokens.refresh_token)).error, "invalid_grant");
+  assert.match((await (await connect(service, who)).search({ words: "key" })).text, /With Jo/);
+});
+
+test("a deleted desk is shut at once, then erased with everything only its owner was in, and the same person can start again", async () => {
+  const [samIs, kitIs] = [person(), person()];
+  const [sam, kit] = [await connect(service, samIs), await connect(service, kitIs)];
+  await sam.save({ title: "Diary", text: "marmalade" });
+  await sam.call("space_share", { title: "Just me" });
+  const shared = await sam.call("space_share", { title: "Trip plan" });
+  const space = /https?:\S+\/spaces\/\S+/.exec(shared.text)[0];
+  let { web, page } = await open(samIs);
+  page = await web.press(await web.visit(space), "Make a link", { name: "Sam" });
+  const link = /value="([^"]+\/join\/[^"]+)"/.exec(page.html)[1];
+  const kits = browser(service);
+  service.ouro.person = kitIs;
+  await kits.press(await kits.press(await kits.visit(link), "Continue"), "Join", { name: "Kit" });
+
+  page = await web.press(await web.visit(`${service.url}/account`), "Delete my desk");
+  assert.match(page.html, /can't be undone[\s\S]*only you are in it: Just me[\s\S]*You leave Trip plan[\s\S]*Your Ouro sign-in[\s\S]*Download a copy[\s\S]*Delete my desk/);
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200, "asking changes nothing");
+  assert.match((await web.press(page, "Delete my desk")).html, /being deleted/);
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 401);
+  await assert.rejects(connect(service, samIs), /This desk is closed/);
+
+  const [{ account: id }] = await service.rows(`SELECT account FROM ways_in WHERE person = '${samIs.oid}'`);
+  await service.tick();
+  assert.equal((await service.rows(`SELECT 1 FROM accounts WHERE id = '${id}'`)).length, 1, "not while something they asked for may still be running");
+  await service.rows(`UPDATE accounts SET closed = closed - 60000 WHERE id = '${id}'`);
+  await service.tick();
+  await service.tick();
+  assert.equal((await service.rows(`SELECT id FROM accounts WHERE id = '${id}' UNION ALL SELECT account FROM ways_in WHERE account = '${id}' UNION ALL SELECT account FROM members WHERE account = '${id}' UNION ALL SELECT id FROM spaces WHERE title = 'Just me'`)).length, 0);
+  assert.deepEqual((await service.rows("SELECT person FROM leaving")).map((one) => one.person), [samIs.oid]);
+  assert.ok(!readdirSync(join(service.store, "v3/artifacts"), { recursive: true }).some((name) => name.includes(id)), "its repository is gone");
+  assert.match((await kit.call("space_share", {})).text, /Trip plan, with nobody else yet/);
+
+  const again = await connect(service, samIs);
+  assert.match((await again.search()).text, /desk is empty/);
+});
+
+test("Claude gets the address of the account page, and changes nothing", async () => {
+  const sam = await connect(service, person());
+  assert.match((await sam.call("desk_account", {})).text, /\/account\n/);
+});

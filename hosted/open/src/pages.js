@@ -1,4 +1,5 @@
 // Which page answers which address.
+import { ACCOUNT, account } from "./account.js";
 import { count } from "./accounts.js";
 import { go, show, startAgain } from "./html.js";
 import { people } from "./people.js";
@@ -28,6 +29,7 @@ async function answer(request, env) {
     case "POST /start":
       return start(request, env);
     default:
+      if (pathname === ACCOUNT || pathname === `${ACCOUNT}/desk.zip`) return account(request, env);
       if (/^\/(spaces|join)\//.test(pathname)) return people(request, env);
       return show("Nothing here", `<p><a class="ouro-button" href="/">Go to the front page</a></p>`, { status: 404 });
   }

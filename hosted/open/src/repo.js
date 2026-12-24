@@ -2,6 +2,7 @@
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
+import { joined } from "./zip.js";
 
 const gitdir = "/git";
 const BRANCH = "main";
@@ -27,6 +28,17 @@ export function openRepo(sql) {
 
   return {
     head,
+    /** The repository as a folder Git can clone, up to `commit`: each file's path, and a function that reads it. */
+    folder(commit) {
+      const objects = sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ? ORDER BY path", `${gitdir}/objects/%`).toArray();
+      const read = (path) => joined(sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path).toArray().map(({ data }) => new Uint8Array(data)));
+      return [
+        ["HEAD", () => `ref: refs/heads/${BRANCH}\n`],
+        ["config", () => "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"],
+        [`refs/heads/${BRANCH}`, () => `${commit}\n`],
+        ...objects.map(({ path }) => [path.slice(gitdir.length + 1), () => read(path)]),
+      ];
+    },
     clear: () => sql.exec("DELETE FROM files"),
     has: (commit) => git.readCommit({ ...at, oid: commit }).then(() => true, (error) => { if (error.code === "NotFoundError") return false; throw error; }),
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),

@@ -1,6 +1,7 @@
 // Signing in. Claude's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
+import { ACCOUNT, added } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { addToClaude, ALWAYS_ALLOW, button, form, go, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -14,7 +15,7 @@ export const front = (env) =>
     `<p class="ouro-lede">Ask Claude to remember something. Find it again in any chat, on any device.</p>` +
       addToClaude(env) +
       `<h2>Then just ask</h2><ul><li>“Remember that the spare key is with Jo.”</li><li>“Where did I leave the spare key?”</li><li>“Forget that.”</li></ul>` +
-      `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p>` +
+      `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p><p>You can download it, sign out everywhere or delete it whenever you like, on <a href="${ACCOUNT}">your account page</a>.</p>` +
       `<h2>Good to know</h2><p>${ONE_CONNECTOR}</p>`,
   );
 
@@ -39,14 +40,14 @@ async function notWorking(env, headers) {
   return show("Signing in isn't working right now", "<p>This is a fault on our side, and nothing was connected. If Claude already has your desk, it still works there.</p><p>Later, go back to Claude and press <strong>Connect</strong>, or open your link again.</p>", { status: 503, headers });
 }
 
-// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one.
-export async function toSignIn(env, wanted, headers, back) {
+// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `adding` is the desk that whoever signs in should open from now on.
+export async function toSignIn(env, wanted, headers, back, { adding, prompt = "create" } = {}) {
   if (!(await answers(env))) return notWorking(env, headers);
   await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
-  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back }, headers });
-  const query = { client_id: env.ENTRA_CLIENT, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt: "create", state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
+  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, adding }, headers });
+  const query = { client_id: env.ENTRA_CLIENT, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt, state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
   return go(`${env.ENTRA_URL}/oauth2/v2.0/authorize?${new URLSearchParams(query)}`, sent);
 }
 
@@ -73,9 +74,10 @@ export async function cameBack(request, env) {
   }
   await finishedSignIn(env);
   const { back } = data;
+  if (data.adding) return added(request, env, person, data.adding, headers);
   const known = await whoIs(env, person);
   await count(env, known.ours ?? known.newcomer?.ours, "signed_in");
-  if (known.closed) return show("This desk is closed", "<p>It can't be opened any more. Nothing was connected.</p>", { status: 403, headers });
+  if (known.closed) return show("This desk is closed", "<p>It was deleted, and is being erased. Within the hour you can start a new one the same way.</p>", { status: 403, headers });
   if (known.account) return finish(env, wanted, back, known, headers);
   const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
@@ -95,7 +97,7 @@ export async function cameBack(request, env) {
 
 export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
-  if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers, data.back);
+  if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;

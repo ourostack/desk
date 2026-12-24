@@ -76,7 +76,7 @@ export async function startService({ signUps = "open" } = {}) {
   let child;
   let log = "";
   const start = async () => {
-    child = spawn(...run("dev", "--local", "--test-scheduled", "--port", String(port), "--inspector-port", "0", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])));
+    child = spawn(...run("dev", "--local", "--test-scheduled", "--port", String(port), "--inspector-port", "0", "--local-upstream", `localhost:${port}`, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])));
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (log += part));
     for (let tries = 0; tries < 240 && child.exitCode === null; tries += 1) {
       if (await fetch(`${url}/nothing`).then(({ status }) => status === 404, () => false)) return;
@@ -84,6 +84,9 @@ export async function startService({ signUps = "open" } = {}) {
     }
     throw new Error(`The Worker didn't start:\n${log.slice(-3000)}`);
   };
+  // A run that fails or is stopped halfway takes its simulator with it.
+  process.once("exit", () => child.kill());
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
   const stop = async () => {
     if (child.exitCode !== null) return;
     const ended = once(child, "exit");

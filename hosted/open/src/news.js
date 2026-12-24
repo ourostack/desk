@@ -30,7 +30,7 @@ export async function tellSlugger(env) {
   const month = today.slice(0, 7);
   const [people, landed, late, down, unfinished, saves, bytes, signIns] = (
     await env.DB.batch([
-      env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE ours = 0"),
+      env.DB.prepare("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = 'error_sign_in_down'").bind(today),

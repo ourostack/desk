@@ -91,6 +91,23 @@ export async function takeOut(env, { id }, account, erase) {
   return Boolean(gone.meta.changes);
 }
 
+/** Erases every desk its owner deleted: takes them out of their spaces, erases their notes, and leaves only which Ouro sign-ins to delete. */
+export async function eraseClosed(env, oauth) {
+  // A minute later, so nothing they had already asked for can still add to it.
+  const { results } = await env.DB.prepare("SELECT id, ours FROM accounts WHERE closed BETWEEN 1 AND ? ORDER BY random() LIMIT 50").bind(Date.now() - 60_000).all();
+  await Promise.all(results.map(async ({ id, ours }) => {
+    for (const space of await spacesOf(env, { id })) if (!(await takeOut(env, space, id, space.people.length === 1))) throw new Error("Someone joined or left meanwhile");
+    await env.DESK.getByName(id).erase();
+    for (const { id: grant } of (await oauth.listUserGrants(id)).items) await oauth.revokeGrant(grant, id);
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ? FROM ways_in WHERE account = ?").bind(Date.now(), id),
+      env.DB.prepare("DELETE FROM ways_in WHERE account = ?").bind(id),
+      env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
+    ]);
+    await count(env, ours, "desk_deleted");
+  }).map((erasing) => erasing.catch(console.error)));
+}
+
 /** Erases every space that nobody is in any more. */
 export async function eraseEmpty(env) {
   const { results } = await env.DB.prepare("SELECT id FROM spaces WHERE closed = 1 ORDER BY random() LIMIT 50").all();

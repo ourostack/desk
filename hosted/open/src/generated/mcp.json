@@ -116,6 +116,22 @@
         "destructiveHint": false,
         "openWorldHint": false
       }
+    },
+    {
+      "name": "desk_account",
+      "title": "Open the account page",
+      "description": "Use when someone says download my notes, I want to take it with me, I lost my phone, sign out everywhere, add another way to sign in, or delete everything. It changes nothing: it gives the address of the page where they do that themselves. To remove one note, use desk_save.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
     }
   ],
   "refusals": {}
