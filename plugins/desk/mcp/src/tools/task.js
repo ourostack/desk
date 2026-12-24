@@ -48,7 +48,7 @@ import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
-import { appendProgressNote, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -355,7 +355,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -509,6 +509,24 @@ const stepVerdict = (repos, context) => (name, prRepo) => prRepoVerdict(recorded
 const STEP_INPUT = { tool: "task_update", field: "step", effect: "no step was changed", example: '{"id": "api-change", "depends_on": [], "repo": "widgets"}' }
 
 const REPLACE_SECTION_INPUT = { tool: "task_update", field: "replace_section", effect: "no section was changed", example: '{"heading": "Progress log", "markdown": "- 2026-10-22: shortened; history moved to the iteration folder"}' }
+
+// `correct` as a list of `{ wrong, right, checked }`, each a nonempty string; one object, or JSON text, is read the same way.
+function correctionList(given) {
+  if (given === undefined) return undefined
+  let items = given
+  if (typeof items === "string") {
+    try {
+      items = JSON.parse(items)
+    } catch {
+      // Refused below as not a list.
+    }
+  }
+  items = Array.isArray(items) ? items : [items]
+  if (items.length === 0 || !items.every((item) => ["wrong", "right", "checked"].every((key) => typeof item?.[key] === "string" && item[key].trim() !== ""))) {
+    throw Object.assign(new Error("task_update: Pass `correct` as a list of `{ wrong, right, checked }`, all nonempty text; nothing was changed. Example: {\"correct\": [{\"wrong\": \"The API listens on 4410.\", \"right\": \"The API listens on 4700.\", \"checked\": \"config/api.json at 48e83cd\"}]}."), { code: "task_update_correct_must_be_a_list" })
+  }
+  return items
+}
 
 // `resource` and `resources` together are one ordered list of rows, written and committed once.
 function resourceList(given, one) {
@@ -1015,6 +1033,7 @@ function patchedCardText(raw, existing, fields) {
  *     frontmatter?: object,   // shallow-merged into existing frontmatter; a
  *                             // JSON-string object is parsed, anything else
  *                             // is refused before the card is touched
+ *     correct?: { wrong, right, checked }[],  // wrong text replaced in place; the old text goes to log.md
  *     body_append?: string,   // appended to existing body (blank line sep)
  *     evidence?: { kind, ref },  // required only when this call moves the
  *                             // task into `done` from a non-`done` status;
@@ -1118,7 +1137,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (values.child_session !== undefined && values.log === undefined) {
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
-  const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
+  let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
@@ -1166,6 +1185,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
+  const corrections = correctionList(values.correct)
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
   const note = values.note === undefined ? undefined : requiredText(values.note, "note")
@@ -1388,6 +1408,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       newBody = applied.body
       resourceResults.push(applied.row)
     }
+  }
+  if (corrections !== undefined) {
+    const corrected = correctBody(newBody, corrections, localDate())
+    newBody = corrected.body
+    logText = [logText, corrected.log].filter(Boolean).join("\n\n")
   }
   if (section !== undefined) newBody = replaceSection(newBody, section.heading, section.markdown)
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)

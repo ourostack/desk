@@ -13,7 +13,7 @@ const LINK = /(?:https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|
 const REPO = /^(?:https:\/\/(?:www\.)?github\.com\/)?([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/iu
 // A dated entry says what was true that day, so what happened since does not make it wrong.
 const DATED = /^\s*[-*]\s+\**\d{4}-\d\d-\d\d\b/u
-const NOTE = "GitHub says these have merged or closed. Go by this, not by the card: if a sentence or step still treats one as open, correct it with task_update."
+const NOTE = "GitHub says these have merged or closed. Go by this, not by the card: if a sentence or step still treats one as open, fix it with task_update `correct`."
 
 // The card's words that claim to be true now: its next step, then its body without the progress log and other dated entries.
 function currentText(content) {
