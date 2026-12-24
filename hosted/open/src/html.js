@@ -20,4 +20,7 @@ export const button = (label, name = "", quiet = false, value = "1") => `<button
 export const startAgain = (message, headers) => show("Let's start again", `<p>${message}</p><p>Go back to Claude and press <strong>Connect</strong>, or open your link again.</p>`, { status: 400, headers });
 
 /** The button that opens Claude's own form for adding Desk. */
-export const addToClaude = ({ PUBLIC_URL }) => `<p><a class="ouro-button" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Desk&amp;connectorUrl=${encodeURIComponent(`${PUBLIC_URL}/mcp`)}">Add to Claude</a></p><p>In Claude, press <strong>Add</strong>, then <strong>Connect</strong>, and sign in with Apple or your email.</p>`;
+export const addToClaude = ({ PUBLIC_URL }, here) => `<p><a class="ouro-button" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Desk&amp;connectorUrl=${encodeURIComponent(`${PUBLIC_URL}/mcp`)}">Add to Claude</a></p><p>In Claude, press <strong>Add</strong>, then <strong>Connect</strong>, and ${here ? "sign in the same way you just did, so it opens the same desk" : "sign in with Apple or your email"}.</p>`;
+/** What to know about Claude before and after adding it. */
+export const ONE_CONNECTOR = "A free Claude account has room for one connector you add yourself. If yours is taken, remove it first.";
+export const ALWAYS_ALLOW = "Claude will ask what Desk may do. Choose <strong>Always allow</strong> for finding notes.";

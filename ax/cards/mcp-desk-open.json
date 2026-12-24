@@ -46,8 +46,8 @@
         },
         {
           "code": "space-missing",
-          "means": "The person isn't in a shared space with the name given; the reply lists the ones they are in.",
-          "fix": "Use one of the names in the reply, or call space_share with a title to start a space."
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
         },
         {
           "code": "save-waiting",
@@ -69,13 +69,18 @@
     {
       "id": "mcp:open desk_search",
       "group": "desk-open-notes",
-      "when": "A person asks their Claude about something they, or people they share a space with, may have saved at my.ouro.bot in an earlier chat",
+      "when": "A person asks their Claude about something they, or people they share a space with, may have saved at my.ouro.bot in an earlier chat, or who can see a shared space",
       "effect": "read",
       "errors": [
         {
           "code": "wrong-input",
           "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
           "fix": "Correct the input the reply names, then call again."
+        },
+        {
+          "code": "space-missing",
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
         },
         {
           "code": "note-missing",
@@ -92,18 +97,18 @@
     {
       "id": "mcp:open space_share",
       "group": "desk-open-notes",
-      "when": "A person asks their Claude to keep notes together with someone at my.ouro.bot, or asks who can see a shared space",
+      "when": "A person asks their Claude to keep notes together with someone at my.ouro.bot, or to invite or remove them",
       "effect": "write",
       "errors": [
         {
           "code": "needs-space",
-          "means": "Notes were named with nowhere to put them, so nothing was shared.",
-          "fix": "Call space_share again with space for a space they are in, or title to start one."
+          "means": "Notes were named with nowhere to put them, or the title is a space other people are in already, so nothing was shared.",
+          "fix": "Call space_share again with space for the one they mean, or another title to start one."
         },
         {
           "code": "space-missing",
-          "means": "The person isn't in a shared space with the name given; the reply lists the ones they are in.",
-          "fix": "Use one of the names in the reply, or call space_share with a title to start a space."
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
         },
         {
           "code": "note-missing",

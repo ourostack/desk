@@ -5,13 +5,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
-import { makeSpace, MOST, spaceCalled, spacesOf } from "./spaces.js";
+import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
 const tools = new Map(generated.tools.map((tool) => [tool.name, { check: schemas.getValidator(tool.inputSchema), run: { desk_save: save, desk_search: search, space_share: share }[tool.name] }]));
 
 const INSTRUCTIONS =
-  "Desk is this person's own private set of notes, kept between chats. They may also share a space of notes with people they chose. When they ask you to remember something, save it with desk_save. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
+  "Desk is this person's own private set of notes, kept between chats. They may also share a space of notes with people they chose: start one with space_share, and look in one with desk_search. When they ask you to remember something, save it with desk_save. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words; they don't need note names or versions.";
 
 const WHOLE = 5;
 const REPLY = 60_000;
@@ -30,7 +30,23 @@ function find({ account, spaces }, note = "") {
   const space = spaces.find(({ handle }) => note.startsWith(`${handle}/`));
   return space ? [space, note.slice(space.handle.length + 1)] : [account, note];
 }
-const noSpace = ({ spaces }, name, nothing) => refuse("space_missing", `${nothing} They aren't in a shared space called ${name}. ${spaces.length ? `Theirs are:\n${spaces.map(({ title, handle }) => `- ${title} (${handle})`).join("\n")}` : "They don't share any yet; space_share starts one."}`);
+function noSpace({ spaces }, name, nothing) {
+  const same = spacesCalled(spaces, name);
+  if (same.length) return refuse("space_missing", `${nothing} They share ${same.length} spaces called ${same[0].title}. Use the name in brackets, and ask them which if you can't tell:\n${same.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}`);
+  return refuse("space_missing", `${nothing} They aren't in a shared space called ${name}. ${spaces.length ? `Theirs are:\n${spaces.map(({ title, handle }) => `- ${title} (${handle})`).join("\n")}` : "They don't share any yet; space_share starts one."}`);
+}
+const oneCalled = ({ spaces }, name) => { const same = spacesCalled(spaces, name); return same.length === 1 ? same[0] : null; };
+
+// Who is in a space, and what they can do about it.
+function about(env, account, space) {
+  const alone = space.people.length === 1;
+  const keeper = space.people.find((one) => one.keeper);
+  return `${alone ? "Nobody else is in it yet." : `In it: ${names(space)}.`} ${
+    space.keeper === account.id
+      ? `To invite or remove someone, they open its page and sign in.${alone ? "" : " To stop sharing it, they remove everyone else there; if they leave, it stays with the others."}`
+      : `Only ${keeper?.name ?? "the person looking after it"} can invite or remove people. They can leave on its page.`
+  } Give them the address: ${page(env, space)}`;
+}
 
 // Every refusal has a code, which is counted; ax/cards/mcp-desk-open.json says what each one means.
 const refuse = (code, text) => ({ text, code, isError: true });
@@ -48,7 +64,7 @@ async function save(args, context) {
   if (problem) return refuse(...problem);
   const { env, account, spaces } = context;
   let [place, note] = find(context, args.note);
-  if (args.space && !place.handle) place = spaceCalled(spaces, args.space);
+  if (args.space && !place.handle) place = oneCalled(context, args.space);
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   const { state, name, version, others, ...rest } = await keep(context, place, { ...args, note: note || undefined });
   const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : "";
@@ -83,22 +99,26 @@ async function keep({ env, account }, place, change) {
   return result;
 }
 
-async function search({ words, note }, context) {
+async function search({ words, note, space: called }, context) {
   const { env, account, spaces } = context;
   await count(env, account.ours, "search");
   const [only, inside] = find(context, note);
-  const places = note ? [only] : [account, ...spaces];
+  const space = called && !note ? oneCalled(context, called) : null;
+  if (called && !note && !space) return noSpace(context, called, "Nothing was found.");
+  const places = note ? [only] : space ? [space] : [account, ...spaces];
   // A space that can't be read doesn't hide their own notes.
   const answers = await Promise.all(places.map((place) => deskOf(env, place).search({ words, note: note && inside, known: place.sent }).then((answer) => ({ place, ...answer }), (error) => { if (!place.handle) throw error; console.error(error); return { place, state: "down", notes: [], others: [], total: 0 }; })));
   const down = answers.filter(({ state }) => state === "down");
   if (note && down.length) throw new Error("The space can't be read");
+  if (down.length === places.length) throw new Error("No place could be read");
   const after = [
+    space && about(env, account, space),
     ...down.map(({ place }) => `Desk couldn't look in ${place.title} just now.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");
   const total = answers.reduce((sum, one) => sum + one.total, 0);
-  if (!total) return { text: say(`${note && only.handle ? only.title : "Their desk"} is empty.`) };
+  if (!total) return { text: say(`${theirs(places[0])} is empty.`) };
   const found = answers.filter(({ state }) => state === "found");
   if (found.length) {
     // The best of each place first, then the second best, while they fit.
@@ -121,8 +141,10 @@ async function share({ title, space: called, notes = [] }, context) {
     return { text: spaces.length ? `They share:\n${spaces.map(line).join("\n")}` : "They don't share anything yet. To start a space, call this again with a title, and the notes to copy into it." };
   }
   // The same title again is the same space, so asking twice doesn't make two.
-  let space = called ? spaceCalled(spaces, called) : spaceCalled(spaces.filter(({ keeper }) => keeper === account.id), title);
-  if (called && !space) return noSpace(context, called, "Nothing was shared.");
+  let space = oneCalled(context, called || title);
+  if (!space && (called || spacesCalled(spaces, title).length)) return noSpace(context, called || title, "Nothing was shared.");
+  // Notes go in front of other people only when Claude named the space they are in.
+  if (!called && notes.length && space?.people.length > 1) return refuse("needs_space", `Nothing was shared. There is already a space called ${space.title}, and other people are in it: ${names(space)}. If they want them to see these notes, call this again with space: ${space.handle}. To keep it apart, use another title.`);
   const picked = await Promise.all(notes.map(async (name) => {
     const [place, note] = find(context, name);
     return { name, place, ...(await deskOf(env, place).search({ note, known: place.sent })) };
@@ -132,20 +154,21 @@ async function share({ title, space: called, notes = [] }, context) {
   const made = !space;
   space ??= await makeSpace(env, account, title);
   if (space.refused === "today") return refuse("too_many_spaces", "Nothing was shared, because they have started a lot of spaces today. They can start another tomorrow, or use one they have.");
-  if (space.refused) return refuse("too_many_spaces", `Nothing was shared. They've made ${MOST} shared spaces, which is the most for now. To make another, they erase one they no longer need: on its page, remove the others, then choose Leave and erase.`);
+  if (space.refused) return refuse("too_many_spaces", `Nothing was shared. They've made ${MOST} shared spaces, which is the most for now. To make another, they erase one they no longer need: on its page, remove the others, then choose Erase.`);
   const late = [];
+  const copies = [];
   for (const { name, place, notes: [note] } of picked) {
     if (place.id === space.id) continue;
-    const { state } = await keep(context, space, { title: note.title, text: note.body });
-    if (state !== "saved" && state !== "same") late.push(`${name}: ${state === "full" ? "the space is full" : "still being saved; Desk keeps trying by itself"}`);
+    const { state, name: there } = await keep(context, space, { title: note.title, text: note.body });
+    if (state === "saved" || state === "same") copies.push({ name: there, title: note.title });
+    else late.push(`${name}: ${state === "full" ? "the space is full" : "still being saved; Desk keeps trying by itself"}`);
   }
-  const there = picked.length - late.length;
   return {
     text: [
-      `${made ? `Started ${space.title}` : `${space.title} is there already`}${there ? `, with ${there === 1 ? "the note" : `the ${there} notes`} copied into it` : ""}.`,
+      `${made ? `Started ${space.title}` : `${space.title} is there already`}.`,
+      copies.length && `Copied into it. The originals stay on their desk as separate copies, so make later changes to these:\n${list(space, copies)}`,
       late.length && `Not there yet:\n- ${late.join("\n- ")}`,
-      space.people.length > 1 ? `In it: ${names(space)}.` : "Nobody else is in it yet.",
-      `To invite or remove someone, they open its page and sign in. Give them the address: ${page(env, space)}`,
+      about(env, account, space),
       `For new notes there, call desk_save with space: ${space.handle}`,
     ].filter(Boolean).join("\n"),
   };

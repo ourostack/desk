@@ -35,12 +35,12 @@ test("two people keep a space together, and the rest of each desk stays private"
   const { note } = await sam.save({ title: "Flights", text: "Out on the third, seat 12A." });
   await sam.save({ title: "Diary", text: "Only for me: marmalade." });
   const shared = await sam.call("space_share", { title: "Trip plan", notes: [note] });
-  assert.match(shared.text, /Started Trip plan, with the note copied into it\.\nNobody else is in it yet/);
+  assert.match(shared.text, /Started Trip plan\.\nCopied into it\.[\s\S]*\n- trip-plan-\w+\/\S+: Flights\nNobody else is in it yet/);
   const page = pageOf(shared.text);
 
   const link = await invite(page, samIs, "Sam");
   const kits = await accept(link, kitIs, "Kit");
-  assert.match(kits.page.html, /You're in\.[\s\S]*Add to Claude[\s\S]*Sam[\s\S]*Kit \(you\)/);
+  assert.match(kits.page.html, /You're in\.[\s\S]*Add to Claude[\s\S]*the same way[\s\S]*Sam[\s\S]*Kit \(you\)/);
 
   const kit = await connect(service, kitIs);
   const found = await kit.search({ words: "flights seat" });
@@ -51,6 +51,16 @@ test("two people keep a space together, and the rest of each desk stays private"
   const mine = await sam.search({ words: "seat" });
   assert.match(mine.text, /on the third[\s\S]*on the fourth/);
   assert.match((await sam.call("space_share", { space: "trip PLAN" })).text, /In it: them, Kit\./);
+
+  // What the page tells a new person to ask, and who can see it.
+  const inside = await kit.search({ space: "trip plan" });
+  assert.match(inside.text, /Trip plan, one note:\n- \S+: Flights[\s\S]*In it: Sam, them\. Only Sam can invite or remove/);
+  assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /Diary/);
+  // The title of a space other people are in isn't enough to show them something.
+  const { note: diary } = await sam.search({ words: "marmalade" });
+  const loose = await sam.call("space_share", { title: "Trip plan", notes: [diary] });
+  assert.ok(loose.isError && /other people are in it: them, Kit/.test(loose.text));
+  assert.match((await kit.search({ words: "marmalade" })).text, /No note has those words/);
 
   // New notes there, and refusals that name what to do.
   const added = await kit.save({ title: "Hotel", text: "By the harbour.", space: "Trip plan" });
@@ -91,6 +101,7 @@ test("an invitation works once, can be cancelled, and ends when someone is remov
   await browser(service).visit(first);
   const { web, page: joined } = await accept(first, kitIs, "Kit");
   assert.equal((await browser(service).visit(first)).status, 410);
+  assert.match((await web.visit(first)).html, /Kit \(you\)/, "whoever used it gets to the space");
   assert.doesNotMatch(joined.html, /Make a link|Remove/, "only the keeper invites and removes");
   const kits = await web.visit(page, { method: "POST", body: new URLSearchParams({ invite: "1" }), headers: { origin: service.url } });
   assert.doesNotMatch(kits.html, /\/join\//);
@@ -122,9 +133,9 @@ test("a space passes on when its keeper leaves, and is erased when the last one 
   assert.ok((await sam.search({ note })).text.includes("empty"));
   const theirs = await kits.visit(page);
   assert.match(theirs.html, /Make a link/, "Kit looks after it now");
-  const last = await kits.press(theirs, "Leave");
+  const last = await kits.press(theirs, "Erase");
   assert.match(last.html, /notes are erased/);
-  await kits.press(last, "Leave and erase");
+  await kits.press(last, "Erase");
   const id = async () => (await service.rows(`SELECT id FROM spaces WHERE handle = '${handleOf(page)}'`))[0]?.id;
   assert.ok(await id());
   await service.stop();
@@ -149,7 +160,7 @@ test("a person can have made 20 spaces: handing them over doesn't make room, era
   // Two at once for the last place.
   const both = await Promise.all(["One", "Two"].map((title) => sam.call("space_share", { title })));
   assert.deepEqual(both.map(({ isError }) => isError).sort(), [false, true]);
-  assert.match(both.find(({ isError }) => isError).text, /made 20 shared spaces[\s\S]*Leave and erase/);
+  assert.match(both.find(({ isError }) => isError).text, /made 20 shared spaces[\s\S]*choose Erase/);
   // Kit has the first one now, and Sam still made it.
   const { web, page: mine } = await open(page, samIs);
   await web.press(await web.press(mine, "Leave"), "Leave");

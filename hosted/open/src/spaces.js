@@ -19,10 +19,10 @@ export async function spacesOf(env, { id }) {
   return [...spaces.values()];
 }
 
-/** The one of `spaces` that Claude or a person means by `name`: its handle, or its title when only one has it. */
-export function spaceCalled(spaces, name) {
-  const same = spaces.filter(({ title }) => title.toLowerCase() === plain(name).toLowerCase());
-  return spaces.find(({ handle }) => handle === name.trim()) ?? (same.length === 1 ? same[0] : null);
+/** Those of `spaces` that Claude or a person can mean by `name`: the one with that handle, or all with that title. */
+export function spacesCalled(spaces, name) {
+  const exact = spaces.find(({ handle }) => handle === name.trim());
+  return exact ? [exact] : spaces.filter(({ title }) => title.toLowerCase() === plain(name).toLowerCase());
 }
 
 /** Makes a space with only `account` in it, or answers `{ refused }`: `today` or `ever`, for too many. */
@@ -53,15 +53,15 @@ const hidden = (env, invitation) => code(env, `invitation ${invitation}`);
 /** Makes an invitation, good once and for a week, and returns what its link holds. */
 export async function invite(env, account, { id }) {
   const invitation = crypto.getRandomValues(new Uint8Array(24)).toBase64({ alphabet: "base64url" });
-  await env.DB.prepare("INSERT INTO invitations VALUES (?, ?, ?)").bind(await hidden(env, invitation), id, Date.now() + WEEK).run();
+  await env.DB.prepare("INSERT INTO invitations (code, space, ends) VALUES (?, ?, ?)").bind(await hidden(env, invitation), id, Date.now() + WEEK).run();
   await count(env, account.ours, "invitation_made");
   return invitation;
 }
 
-/** What an invitation is for, `{ id, handle, title, from }`, or null when it can't be used. */
+/** What an invitation is for, `{ id, handle, title, used, from }`, or null when it has ended or was cancelled. */
 export async function invitedTo(env, invitation) {
   return env.DB.prepare(
-    "SELECT spaces.id, handle, title, accounts.name AS \"from\" FROM invitations JOIN spaces ON spaces.id = space JOIN accounts ON accounts.id = keeper WHERE code = ? AND ends > ? AND spaces.closed = 0",
+    "SELECT spaces.id, handle, title, used, accounts.name AS \"from\" FROM invitations JOIN spaces ON spaces.id = space JOIN accounts ON accounts.id = keeper WHERE code = ? AND ends > ? AND spaces.closed = 0",
   ).bind(await hidden(env, invitation), Date.now()).first();
 }
 
@@ -69,22 +69,21 @@ export async function invitedTo(env, invitation) {
 export async function join(env, account, invitation) {
   const invited = await hidden(env, invitation);
   const [added] = await env.DB.batch([
-    env.DB.prepare("INSERT INTO members SELECT space, ?, ? FROM invitations JOIN spaces ON spaces.id = space WHERE code = ? AND ends > ? AND closed = 0").bind(account.id, Date.now(), invited, Date.now()),
-    env.DB.prepare("DELETE FROM invitations WHERE code = ?").bind(invited),
+    env.DB.prepare("INSERT INTO members SELECT space, ?, ? FROM invitations JOIN spaces ON spaces.id = space WHERE code = ? AND ends > ? AND used = 0 AND closed = 0").bind(account.id, Date.now(), invited, Date.now()),
+    env.DB.prepare("UPDATE invitations SET used = 1 WHERE code = ?").bind(invited),
   ]);
   if (added.meta.changes) await count(env, account.ours, "space_joined");
   return Boolean(added.meta.changes);
 }
 
-export const waiting = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM invitations WHERE space = ? AND ends > ?").bind(id, Date.now()).first()).n;
-const cancelInvitations = (env, id) => env.DB.prepare("DELETE FROM invitations WHERE space = ?").bind(id);
-export const uninvite = (env, { id }) => cancelInvitations(env, id).run();
+export const waiting = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM invitations WHERE space = ? AND ends > ? AND used = 0").bind(id, Date.now()).first()).n;
+export const uninvite = (env, { id }) => env.DB.prepare("DELETE FROM invitations WHERE space = ? AND used = 0").bind(id).run();
 
-/** Takes `account` out of a space. Its unused invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
+/** Takes `account` out of a space. Its invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
 export async function takeOut(env, { id }, account) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM members WHERE space = ? AND account = ?").bind(id, account),
-    cancelInvitations(env, id),
+    env.DB.prepare("DELETE FROM invitations WHERE space = ?").bind(id),
     env.DB.prepare("UPDATE spaces SET keeper = (SELECT account FROM members WHERE space = ?1 ORDER BY joined LIMIT 1) WHERE id = ?1 AND keeper = ?2 AND EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id, account),
     env.DB.prepare("UPDATE spaces SET closed = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id),
   ]);

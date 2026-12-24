@@ -2,7 +2,7 @@
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { code, count, makeDesk, openAccount, whoIs } from "./accounts.js";
-import { addToClaude, button, form, go, show, startAgain } from "./html.js";
+import { addToClaude, ALWAYS_ALLOW, button, form, go, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
@@ -15,7 +15,7 @@ export const front = (env) =>
       addToClaude(env) +
       `<h2>Then just ask</h2><ul><li>“Remember that the spare key is with Jo.”</li><li>“Where did I leave the spare key?”</li><li>“Forget that.”</li></ul>` +
       `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p>` +
-      `<h2>Good to know</h2><p>A free Claude account has room for one connector you add yourself. If yours is taken, remove it first.</p>`,
+      `<h2>Good to know</h2><p>${ONE_CONNECTOR}</p>`,
   );
 
 export async function ask(request, env) {
@@ -74,9 +74,9 @@ export async function cameBack(request, env) {
     return show("You already have a desk", `<p>It opens with the other way you signed in: Apple if you used your email just now, or your email if you used Apple.</p>${form(action, [], button("Sign in the other way", "other"))}`, { headers: next.headers });
   }
   return show(
-    "Make your desk",
-    `<p>This makes a new, empty desk that only you can open.</p>` +
-      (back ? "" : `<p>Claude will then ask what Desk may do. Choose <strong>Always allow</strong> for finding notes. Then ask it to remember something.</p>`) +
+    back ? "First, a desk of your own" : "Make your desk",
+    `<p>This makes a new, empty desk that only you can open.${back ? " Then you'll go on to what's being shared with you." : ""}</p>` +
+      (back ? "" : `<p>${ALWAYS_ALLOW} Then ask it to remember something.</p>`) +
       form(action, [], button("Make my desk") + button("I already have one", "other", true)),
     { headers: next.headers },
   );

@@ -41,7 +41,8 @@ CREATE INDEX spaces_maker ON spaces (maker);
 CREATE TABLE members (space TEXT NOT NULL, account TEXT NOT NULL, joined INTEGER NOT NULL, PRIMARY KEY (space, account));
 CREATE INDEX members_account ON members (account);
 -- `code` is a keyed code of what the link holds, so a link can't be read back from here.
-CREATE TABLE invitations (code TEXT PRIMARY KEY, space TEXT NOT NULL, ends INTEGER NOT NULL);
+-- A used one stays until it ends, so that whoever used it can open the link again and get to the space.
+CREATE TABLE invitations (code TEXT PRIMARY KEY, space TEXT NOT NULL, ends INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE counts (day TEXT NOT NULL, ours INTEGER NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, ours, name));
 CREATE TABLE limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, ends INTEGER NOT NULL);
