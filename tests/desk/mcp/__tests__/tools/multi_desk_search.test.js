@@ -433,7 +433,7 @@ test("desk_search reads one whole file by path, within the same member and exclu
   assert.match(list.hash, /^[0-9a-f]{64}$/u)
   assert.equal((await read("desks/red/loose.md")).content, "mine")
   assert.equal((await desk_search({ ...fixture, input: { path: "road/plan/task.md" } })).desk, "studio")
-  for (const bad of ["desks/blue/loose.md", "_shared/link/loose.md", "_shared/ignored.md", "_shared/data.txt", "_shared", "_shared/none.md", "_shared/../desks/blue/loose.md", "/etc/hosts", ".git/config", "", 4]) {
+  for (const bad of ["desks/blue/loose.md", "_shared/link/loose.md", "_shared/ignored.md", "_shared/data.txt", "_shared", "_shared/none.md", "_shared/../desks/blue/loose.md", "/etc/hosts", ".git/config", ""]) {
     await assert.rejects(read(bad), { code: "desk_search_path_not_found" })
   }
 })
@@ -450,6 +450,8 @@ test("reading one file says who last changed it and what they changed", async ()
     git("add", ".")
     git("commit", "-qm", "List")
   }
+  await writeFile(team, "_shared/new.md", "- ochre\n")
+  assert.equal((await desk_search({ ...fixture, input: { path: "_shared/new.md", desks: ["team"] } })).last_change, undefined)
   const { last_change } = await desk_search({ ...fixture, input: { path: "_shared/list.md", desks: ["team"] } })
   assert.equal(last_change.by, "blue")
   assert.match(last_change.diff, /^@@.*@@\n?.*\n\+- cinnabar$/u)

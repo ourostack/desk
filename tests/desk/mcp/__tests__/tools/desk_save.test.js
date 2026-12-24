@@ -669,7 +669,7 @@ test("a Crew member saves a shared file with `files`, and replaces one only afte
   const top = createHash("sha256").update("- tea\n- milk\n").digest("hex")
   const once = await desk_save({ deskRoot: root, person: "alex", schedulePush() {}, input: { files: [{ path: list, content: "- rice\n" }], expected_hash: top, message: "m" } })
   assert.equal(once.status, "committed", "a hash given for the one file counts")
-  if (existsSync(path.join(root, "_shared/home/LIST.md"))) await assert.rejects(save({ path: "_shared/home/LIST.md", content: "x" }), { code: "desk_save_shared_file_spelling" })
+  if (existsSync(path.join(root, "_shared/home/LIST.md"))) await assert.rejects(save({ path: "_shared/home/LIST.md", content: "x" }), { code: "desk_save_shared_file_unreadable" })
   await fs.symlink(path.join(root, "desks", "bob"), path.join(root, "_shared", "link"), "junction")
   await assert.rejects(save({ path: "_shared/link/x.md", content: "x" }), /desk_save/u)
   assert.deepEqual(await fs.readdir(path.join(root, "desks", "bob")), [])

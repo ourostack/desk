@@ -32,7 +32,7 @@ import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sy
 import { admitContent, assertCleanContentTarget } from "../desk/content-home.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
-import { readablePath } from "../indexer/discover.js"
+import { readableFile, readablePath } from "../indexer/discover.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
 // Every field desk_save reads off `input`, kept next to the handler so a
@@ -149,22 +149,19 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
     const leads = pathRefusal(path.relative(realRoot, resolved).split(path.sep).join("/"))
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
-    if (shared) await checkShared({ deskRoot, person, realRoot, absolute, resolved, existing, content, relativePath, known: [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined) })
+    if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known: [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined) })
     checked.push({ absolute, content, relativePath, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
   }
   return checked
 }
 
 // Everyone in a Crew edits `_shared/`, and `content` replaces the whole file: it must be one others can read back, and one this agent has read.
-async function checkShared({ deskRoot, person, realRoot, absolute, resolved, existing, content, relativePath, known }) {
+async function checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known }) {
   const rel = path.relative(deskRoot, absolute).split(path.sep).join("/")
-  if (!(await readablePath(deskRoot, rel, { person }))) {
-    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private": desk_search leaves such files out, so nobody could read this one back and nothing was written`), { code: "desk_save_shared_file_unreadable" })
+  if (!(await (existing === undefined ? readablePath : readableFile)(deskRoot, rel, { person }))) {
+    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private", and spell an existing file as desk_search does: desk_search could not read this one back, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
   }
-  if (existing === undefined) return
-  const onDisk = path.relative(realRoot, realpathSync.native(resolved)).split(path.sep).join("/")
-  if (onDisk !== rel) throw Object.assign(new Error(`desk_save: Pass ${onDisk}, the name this file has: ${relativePath} spells it differently, so nothing was written`), { code: "desk_save_shared_file_spelling" })
-  if (!known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
+  if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
 }
 
 const unreadShared = (relativePath) => Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })

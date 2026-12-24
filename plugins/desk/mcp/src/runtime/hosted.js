@@ -154,8 +154,7 @@ export function withHostedStartup({ callTool, pull, instructions, waitMs = START
   return async (call) => {
     // Someone else may have saved since this session last pulled, so what a chat starts from, reads whole or changes is the newest.
     const began = Date.now()
-    const { name, input } = call ?? {}
-    if (pull && (name === "desk_status" || name === "desk_save" || (name === "desk_search" && input?.path !== undefined))) await Promise.race([pull(), sleep(waitMs)])
+    if (pull && (["desk_status", "desk_save"].includes(call?.name) || call?.input?.path !== undefined)) await Promise.race([pull(), sleep(waitMs)])
     let result = await callTool(call)
     if (call?.name !== "desk_status" || result?.isError) return result
     for (let waited = Date.now() - began; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {
