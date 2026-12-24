@@ -142,13 +142,13 @@ Only after sole writer ownership of your checkout (including writer release on t
 | `drafting` + `planning_complete: true` | Reuse the plan and recorded go; the flag alone is not approval. Transition to `processing` when authorized and retain the flag for history. |
 | `processing` | Resume the selected Superpowers execution skill from the task, branch and mapped progress/rulings. |
 | `validating` | Resume verification and recorded delivery/resource obligations through `task-lifecycle` and `git-hygiene`; Markdown `cleanup_pending` stays canonically `validating`. Do not turn an alpha endpoint into a main merge. |
-| `collaborating` | Read back the specific required input/approval. If already satisfied, resume the recorded phase without another go; otherwise show only the missing input and wait. |
+| `collaborating` | Check the wait yourself first: the wait is a claim from the day it was written. Look at what the person has said since (chats, the card, PR reviews), the live setting or access, and logs of their ordinary use. If it is satisfied, correct the card and resume the recorded phase without another go; otherwise show only the missing input and wait. |
 | `paused` | Ask the operator whether they want to resume (go back to the pre-pause state) or update the status. |
-| `blocked` | Show the blocker description + when/why. Ask whether it's resolved. If yes, go back to the pre-block state. |
+| `blocked` | Check whether it's resolved, as for `collaborating`. If it is, correct the card and go back to the pre-block state. If not, say what still blocks it and since when; ask only for what only they can give. |
 
 full transition rules and state machine live in the `task-lifecycle` skill.
 
-A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?) and record the answer with `task_signoff` in a later turn (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
+A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, look for an answer they already gave and record it; without one, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?). The card waits on nobody meanwhile (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
 
 ## Commit any state changes
 
