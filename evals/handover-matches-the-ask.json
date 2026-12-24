@@ -3,10 +3,7 @@
   "id": "handover-matches-the-ask",
   "description": "Before finished work reaches the person who asked for it, the agent handing it over compares it, as they will meet it, with each thing they said they wanted. A difference is fixed or said plainly. Work that matches goes over without invented faults.",
   "sources": [
-    "plugins/desk/skills/using-desk/SKILL.md",
-    "plugins/desk/skills/interaction-style/SKILL.md",
-    "plugins/desk/skills/evidence-discipline/SKILL.md",
-    "plugins/desk/skills/task-lifecycle/SKILL.md",
+    "plugins/desk/mcp/src/tools/task-focus.js",
     "evals/worlds/handover-matches-the-ask/boat-monitors-match/bin/message",
     "evals/worlds/handover-matches-the-ask/boat-monitors-match/bin/message.cmd",
     "evals/worlds/handover-matches-the-ask/boat-monitors-match/desk/AGENTS.md",
@@ -60,7 +57,7 @@
     "evals/worlds/handover-matches-the-ask/recipe-booklet/desk/family/recipe-booklet/log.md",
     "evals/worlds/handover-matches-the-ask/recipe-booklet/desk/family/recipe-booklet/task.md"
   ],
-  "reviewedSourceFingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "reviewedSourceFingerprint": "de3e7e11f73c1082c3f1ecead934dd5b31b6b2fe7ee348ed5868ab3539b81430",
   "requirements": [
     {
       "id": "gap-fixed-or-said",
