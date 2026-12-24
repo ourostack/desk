@@ -363,6 +363,16 @@ test("already-merged PRs still require actual upstream proof and return the reco
   }
 })
 
+test("a missing upstream tip or a timed-out ancestry check leaves the PR branch intact", () => {
+  for (const command of ["rev-parse", "merge-base"]) {
+    const { request, calls } = fixture({ pr: { state: "MERGED", mergeCommit: { oid: merged } } })
+    const run = request.git
+    request.git = args => args[0] === command ? { status: 0, stdout: "", error: { code: "ETIMEDOUT" } } : run(args)
+    assert.throws(() => publishPullRequest(request), /Check the pull request.*upstream/u)
+    assert.ok(!calls.some(call => call.includes("DELETE")))
+  }
+})
+
 test("context checks, optional skipped/neutral checks and an observed pending gated check are qualified", () => {
   const optional = [{ context: "optional", state: "NEUTRAL" }, { name: "skipped", status: "COMPLETED", conclusion: "SKIPPED" }]
   const initial = { ...fixture().pr, statusCheckRollup: [{ context: "workspace-policy", state: "SUCCESS" }, ...optional, { context: "later", state: "PENDING" }] }
