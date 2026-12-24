@@ -1,5 +1,7 @@
 # Desk black-box tester
 
+On a Mac, run with `--no-browser` locally. The fresh browser check uses both shipped launchers on a disposable GitHub-hosted Mac. Only the browser launcher gets the runner’s normal `HOME`; the app, Desk state and npm cache stay in the fixture. `--mine` is unavailable on macOS.
+
 ## Optional #581 failure observations
 
 The default is unchanged. Only the exact output controls `CI=true`,

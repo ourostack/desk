@@ -212,7 +212,7 @@ test("catalog metadata selects Superpowers and leaves the legacy Work Suite and 
   assert.doesNotMatch(catalog.metadata.description, /Work Suite routes work|Ponytail/u)
   assert.equal(catalog.plugins.find((plugin) => plugin.name === "superpowers")?.source, "./plugins/superpowers")
   // The legacy providers keep shipping from ourostack/ouroboros-skills; this marketplace carries only the V2 plugins.
-  assert.deepEqual(catalog.plugins.map((plugin) => plugin.name).sort(), ["crew", "desk", "plain-language", "superpowers"])
+  assert.deepEqual(catalog.plugins.map((plugin) => plugin.name).sort(), ["crew", "desk", "people-skills", "plain-language", "superpowers"])
 })
 
 test("the independent-review skill ships with valid named frontmatter", () => {

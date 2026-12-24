@@ -153,6 +153,48 @@ export function replaceSection(body, heading, markdown) {
   return [...lines.slice(0, start + 1), "", ...text, ...tail].join(eol)
 }
 
+const CLOSERS = "[.,;:!?)\\]\"'`*_]*"
+const STAMP = new RegExp(`^(${CLOSERS}) \\(checked \\d{4}-\\d\\d-\\d\\d: (?:[^()\\n]|\\([^()\\n]*\\))*\\)`, "u")
+const PROSE_END = new RegExp(`^${CLOSERS}(?=\\s|$)`, "u")
+
+/**
+ * The body with each `{ wrong, right, checked }` replaced where it stands, and the log entry that keeps the old text. In prose the new text says what it
+ * was checked against; inside code, a link or a table it doesn't, because the mark would break them, and the log says it. `wrong` must match once.
+ */
+export function correctBody(body, corrections, date) {
+  const { eol, lines, fenced } = scan(body)
+  const edits = corrections.map((item, index) => {
+    const field = `\`correct[${index}].wrong\``
+    const [wrong, right] = [item.wrong, item.right].map((text) => text.trim().split(/\r?\n/u).join(eol))
+    const checked = oneLine(item.checked)
+    const found = body.split(wrong).length - 1
+    if (found !== 1) throw Object.assign(new Error(`task_update: Copy ${field} exactly from the card's body, long enough to match once: it matches ${found} times (the title and other frontmatter are set with \`frontmatter\`); nothing was changed`), { code: "task_body_correct_must_match_once" })
+    if (/^#{1,6}\s/mu.test(`${wrong}\n${right}`)) throw Object.assign(new Error(`task_update: Use \`replace_section\` to change a heading: ${field} or its \`right\` holds one; nothing was changed`), { code: "task_body_correct_holds_a_heading" })
+    const at = body.indexOf(wrong)
+    const end = at + wrong.length
+    const first = body.slice(0, at).split("\n").length - 1
+    const last = first + wrong.split("\n").length - 1
+    const section = lines.slice(0, first + 1).findLast((line, row) => !fenced[row] && /^## /u.test(line)) ?? ""
+    const row = lines.slice(first, last + 1).some((line) => line.trimStart().startsWith("|"))
+    if (row && /^## (?:steps|resources)\s*$/iu.test(section)) throw Object.assign(new Error(`task_update: Use \`step\` or \`resource\` for a row of those tables: ${field} is in one; nothing was changed`), { code: "task_body_correct_is_a_table_row" })
+    const rest = body.slice(end)
+    const old = STAMP.exec(rest)
+    const close = old?.[1] ?? PROSE_END.exec(rest)?.[0]
+    const before = body.slice(body.lastIndexOf("\n", at - 1) + 1, at)
+    const inCode = fenced[last] || (`${before}${right}${close ?? ""}`.split("`").length - 1) % 2 === 1
+    const stamp = close === undefined || row || inCode ? "" : ` (checked ${date}: ${checked})`
+    return { at, end: end + (old?.[0].length ?? close?.length ?? 0), text: `${right}${close ?? ""}${stamp}`, log: `- Was: ${oneLine(wrong)}\n- Now: ${oneLine(right)} (checked: ${checked})` }
+  })
+  let text = body
+  let from = Infinity
+  for (const edit of [...edits].sort((left, right) => right.at - left.at)) {
+    if (edit.end > from) throw Object.assign(new Error(`task_update: Pass the \`correct\` items that touch each other as one: two of them cover the same text; nothing was changed`), { code: "task_body_corrections_overlap" })
+    text = `${text.slice(0, edit.at)}${edit.text}${text.slice(edit.end)}`
+    from = edit.at
+  }
+  return { body: text, log: ["Corrected the card.", ...edits.map((edit) => edit.log)].join("\n\n") }
+}
+
 /** Today's date in the operator's own time zone, `YYYY-MM-DD`. */
 export function localDate(now = new Date()) {
   const two = (value) => String(value).padStart(2, "0")

@@ -619,6 +619,9 @@ test("fastGitAnswer answers ls-files -s, ls-tree, hash-object, diff --cached, ls
     parity(["ls-tree", "-r", "-z", head, "--", "t/track.md"])
     parity(["ls-tree", "-r", "-z", headTree, "--", "t/card"])
     parity(["ls-tree", "-r", "-z", head, "--", "t/card/nested"])
+    // One folder, its folders included.
+    parity(["ls-tree", "-z", "--full-tree", head])
+    parity(["ls-tree", "-z", "--full-tree", run(root, ["rev-parse", `${head}:t`])])
 
     // hash-object --stdin and --path --stdin (string and Buffer)
     parity(["hash-object", "--stdin"], "card\n")

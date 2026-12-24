@@ -1064,6 +1064,30 @@
         { "code": "batch-untested", "means": "Several skills are being written in a batch without testing each.", "fix": "Stop and complete the deployment checklist for each skill before the next." }
       ],
       "uses": ["skill:superpowers:test-driven-development", "cli:node plugins/superpowers/skills/writing-skills/render-graphs.js", "host:Agent"]
+    },
+    {
+      "id": "skill:people-skills:mom-test",
+      "group": "people-skills",
+      "when": "Planning what to ask users, asking them for feedback, or deciding what their answers are worth",
+      "effect": "read",
+      "errors": [
+        { "code": "praise-as-evidence", "means": "Compliments, promises or counts of people who said they would use it are ranked as demand.", "fix": "Rank by what people already did, spent or gave up, and list the rest as unproven." },
+        { "code": "opinion-question", "means": "A drafted question asks for an opinion, a wishlist or a prediction.", "fix": "Ask about the last time it happened and what they did." },
+        { "code": "request-as-spec", "means": "A feature someone asked for goes on the roadmap as stated.", "fix": "Ask why they want it and what they do today before building it." }
+      ],
+      "uses": []
+    },
+    {
+      "id": "skill:people-skills:carnegie",
+      "group": "people-skills",
+      "when": "Asking someone for something, giving hard feedback, or disagreeing, when how the message lands matters",
+      "effect": "read",
+      "errors": [
+        { "code": "flattery", "means": "Praise is generic, inflated or there only to soften an ask.", "fix": "Name one true, specific thing they did, or leave the praise out." },
+        { "code": "praise-invented", "means": "The person gave no real example, so the draft makes one up.", "fix": "Leave a marked blank for them to fill, and say the message works without it." },
+        { "code": "problem-softened-away", "means": "The message is so gentle that the reader misses what must change or by when.", "fix": "State the fact, the need and the deadline plainly, without blame." }
+      ],
+      "uses": ["skill:people-skills:mom-test"]
     }
   ]
 }

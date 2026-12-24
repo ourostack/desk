@@ -1,5 +1,25 @@
 # desk plugin — changelog
 
+## 3.2.1500 — 2026-12-24
+
+On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
+
+Opening a task with `task_focus` or `desk_context` now says which pull requests and issues the card names have merged or closed on GitHub, and when. A card that still says "waiting for the merge" no longer misleads the next agent. Desk changes nothing on the card.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1499 — 2026-12-24
+
+A save on a desk with tens of thousands of files is faster: its commit reads and writes only the folders it changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1498 — 2026-12-24
+
+`keepers poll` can now [share a private queue across hosts](docs/keep-the-work-moving.md#handle-each-finding-once-across-hosts) and try another receiver when the first is gone. Receivers that commit each action with its receipt can retry a lost reply without acting twice. Clean Git snapshots keep a delayed clone from reopening work. Existing single-session wakes still work. A disconnected keeper reports uncertainty about shared peer readings without paging those peers and still checks direct SSH evidence.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1497 — 2026-12-24
 
 The first search on a desk Desk has not indexed yet no longer waits for the archive, unless it asks for it.

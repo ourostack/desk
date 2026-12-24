@@ -34,6 +34,7 @@ async function openMine(launch) {
   fs.writeFileSync(path.join(driverDir, "package.json"), JSON.stringify({ name: "playwright-core", version: web.PLAYWRIGHT_VERSION, main: "index.js" }))
   fs.writeFileSync(path.join(driverDir, "index.js"), STUB_DRIVER)
   const profile = path.join(home, "Library", "Application Support", "Microsoft Edge")
+  fs.mkdirSync(path.join(home, "Library", "Keychains"), { recursive: true })
   fs.mkdirSync(path.join(profile, "Default", "Network"), { recursive: true })
   fs.writeFileSync(path.join(profile, "Local State"), JSON.stringify({ profile: { last_used: "Default" } }))
   fs.writeFileSync(path.join(profile, "Default", "Network", "Cookies"), "synthetic")

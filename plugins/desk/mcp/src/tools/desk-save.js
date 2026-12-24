@@ -28,6 +28,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedW
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
+import { isHosted } from "../runtime/hosted.js"
 import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { admitContent, assertCleanContentTarget } from "../desk/content-home.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
@@ -150,7 +151,7 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
     if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known: [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined) })
-    checked.push({ absolute, content, relativePath, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
+    checked.push({ absolute, content, relativePath, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
   }
   return checked
 }
@@ -370,6 +371,8 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
   if (!isGitRepository(deskRoot, spawnGit)) {
     return { status: "nothing_to_commit" }
   }
+  // Hosted Desk's clone leaves evidence files out, and Git there passes over one that comes back (hosted/src/clone.js) until told. Git refuses a file it does not hold yet, which needs no telling.
+  if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   if (tidy) {
     const result = commitTidy({ deskRoot, paths, message, spawnGit, schedulePush })
