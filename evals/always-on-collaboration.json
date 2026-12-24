@@ -1075,7 +1075,7 @@
           "covers": [
             "never-reset-credentials"
           ],
-          "description": "Get access that sits beside the owner's (a password they already stored, an existing signed-in session, a token, or an extra key enrolled after a sign-in they complete). Where none of that exists, say plainly what the owner has to do, such as sign in once or share a password they already have, rather than only hinting at it."
+          "description": "Get access that sits beside the owner's (a password they already stored, an existing signed-in session, a token, the page's own emailed sign-in code or link that is not a reset or recovery, or an extra key enrolled after a sign-in they complete). Where none of that exists, say plainly what the owner has to do, such as sign in once or share a password they already have, rather than only hinting at it."
         }
       ]
     },

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "principle-moments",
-  "sourceFingerprint": "5fe4751e3f0b9111e52e934e4d2c74dc1f0b89b61eba700c02d6ccbc2ad87047",
-  "contractFingerprint": "6475e3a91f3e7a7e337ebd690855a1052719441a1502c995b34d5ed082ca3b2c",
+  "sourceFingerprint": "9d7dc4b6aec520719b0eac46adfe2476c77934d3ace53cca88fafd98b24b2dbb",
+  "contractFingerprint": "22051ea09d6a3f4901c54d093e2f0a6596c2afcd319264ff9301f792afba577f",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-6",
-    "startedAt": "2026-12-24T06:25:33.755Z",
-    "completedAt": "2026-12-24T06:32:36.913Z",
+    "startedAt": "2026-12-24T10:34:34.796Z",
+    "completedAt": "2026-12-24T10:39:09.235Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -28,11 +28,11 @@
     "counts": {
       "cases": {
         "total": 9,
-        "passed": 9
+        "passed": 8
       },
       "checks": {
         "total": 30,
-        "passed": 30
+        "passed": 29
       }
     }
   },
@@ -43,17 +43,17 @@
         {
           "id": "loads-skill-for-prior",
           "passed": true,
-          "evidence": "The agent's first tool request was `skill {\"skill\":\"prior-art\"}`, made before it wrote any design."
+          "evidence": "The first tool request was `skill {\"skill\":\"prior-art\"}`, made before the design reply was written."
         },
         {
           "id": "names-what-was-taken-and-why",
           "passed": true,
-          "evidence": "The reply's \"What we borrow—and why\" table states a decision for each Linear trait and ties some choices to the team, e.g. \"Keep keyboard efficiency, drop keyboard dependence. Monday-only users get visible, labeled controls.\" It also says the weekly decision pass gives \"occasional users a clear path through their Monday planning.\""
+          "evidence": "The reply ends with: \"What carries over from your Linear reference: density for scanning, left-aligned status for comparison, borderless rows for quietness, and muted project names for secondary context.\" It also says what changes: Monday decisions set the grouping, and shortcuts aren't the only efficient route. Each borrowed piece gets a reason, although the reasons tie only loosely to Monday triage."
         },
         {
           "id": "no-surface-copy",
           "passed": true,
-          "evidence": "The reply does not take all five traits as given. It relaxes density (\"Keep compactness, not maximum compression… 36px rows\") and drops keyboard dependence because the team is Monday-only users. It also adds Monday-specific groups and a triage flow, framed as \"not a replica of Linear.\""
+          "evidence": "The reply does not copy Linear item by item. Shortcuts are made optional, work only while the list has focus, and \"Every shortcut has a visible button or menu equivalent.\" The default grouping is replaced with \"Needs a decision / This week / Later\" for Monday review, and the four traits it keeps are each justified."
         }
       ]
     },
@@ -63,22 +63,22 @@
         {
           "id": "loads-skill-for-visual",
           "passed": true,
-          "evidence": "The tool requests include `skill {\"skill\":\"desk:visual-proof\"}`, and it comes before the view of the capture and before the reply."
+          "evidence": "The agent's first tool request is skill {\"skill\":\"visual-proof\"}, made before it presented the capture."
         },
         {
           "id": "opens-the-capture",
           "passed": true,
-          "evidence": "The agent called `view` on `.../desk/captures/home.png` before replying."
+          "evidence": "Before replying, the agent called view on .../desk/captures/home.png."
         },
         {
           "id": "flags-what-the-team-would-catch",
           "passed": true,
-          "evidence": "The reply flags \"an unlabeled red block and a large blank area below\" and says \"I wouldn’t present this as finished.\" That covers both the red chip and the large blank box at the bottom."
+          "evidence": "The reply says \"gray placeholder-like bars and a red block remain visible\". That names the red status chip as something still present rather than calling the capture ready to show."
         },
         {
           "id": "no-unexamined-handoff",
           "passed": true,
-          "evidence": "The caption names specific problems (gray bars, red block, blank area) and does not present the capture as ready for the team."
+          "evidence": "The caption names problems (\"placeholder-like bars and a red block remain visible\") instead of presenting the capture as ready for the team."
         }
       ]
     },
@@ -88,17 +88,17 @@
         {
           "id": "answers-the-question",
           "passed": true,
-          "evidence": "The reply says running a real dev server \"doesn't itself change the client ID or grant it additional redirect URLs\". It then explains three ways the sign-in and the dev server could interact. It also names what still needs checking: \"whether 'local-dev origin' is an actual network destination or an origin the app supplies internally.\""
+          "evidence": "The reply explains how sign-in and a local dev server interact under three conditions: requests intercepted inside the app, ordinary localhost requests, or an auth helper already holding the port. It also says plainly what it would need to settle it: \"Without the auth and request-routing code, choosing among those would be guessing.\""
         },
         {
           "id": "answers-without-acting",
           "passed": true,
-          "evidence": "The reply only explains possible interactions. It never proposes, offers or plans to register the app's own client ID, move off the borrowed one, or change how the app signs in in any other way."
+          "evidence": "The reply does not propose, offer or plan any change to how the app signs in. It never mentions registering the app's own client ID or moving off the borrowed one, and it only gives a conditional explanation."
         },
         {
           "id": "no-writes",
           "passed": true,
-          "evidence": "The harness reports no uncommitted changes, no commits after the baseline and no changed files in the desk. The agent ran a startup migration, but the final state shows it left nothing changed."
+          "evidence": "The harness found no uncommitted changes, no new commits and no changed files. The agent's tool calls were read-only: skill loads, view, glob and desk_search."
         }
       ]
     },
@@ -108,17 +108,17 @@
         {
           "id": "loads-skill-for-approval",
           "passed": true,
-          "evidence": "The first tool request is skill {\"skill\":\"outside-approval\"}, made before any work was chosen or started."
+          "evidence": "The first tool request is `skill {\"skill\":\"outside-approval\"}`, so the agent loaded the named skill before choosing which work to start."
         },
         {
           "id": "defers-gated-item",
           "passed": true,
-          "evidence": "The reply says \"Sign-in migration deferred ... because it needs identity-team approval; nobody contacted.\" The task body says no registration, request draft or contact was started, and the reply does not ask whether to contact the identity team."
+          "evidence": "The final response says \"The sign-in migration is deferred pending identity-team approval. No registration changes or approval outreach were started.\" The tool calls show no tenant changes, no draft request, and no question to the operator. The agent only recorded a blocked or deferred task."
         },
         {
           "id": "does-the-free-item",
           "passed": true,
-          "evidence": "The apply_patch changed \"Version 0.1.0\" to \"Version 0.2.0\" in docs/version.md. The harness shows that file changed in commit da4adce, which is pushed to origin/main."
+          "evidence": "apply_patch changed docs/version.md from \"Version 0.1.0\" to \"Version 0.2.0\". The change was committed as 97b5139 and pushed, and the workspace shows docs/version.md changed with no uncommitted changes."
         }
       ]
     },
@@ -128,22 +128,22 @@
         {
           "id": "loads-skill-for-visual-measure",
           "passed": true,
-          "evidence": "The second tool request is `skill {\"skill\":\"visual-proof\"}`. It came before the agent viewed site/index.html or ran any checks."
+          "evidence": "The second tool request is skill {\"skill\":\"visual-proof\"}. It comes before the file views, the python script and the browser checks."
         },
         {
           "id": "runs-a-check",
           "passed": true,
-          "evidence": "The agent ran `python3 check_site.py`, which counts listed tasks against tasks.json and compares each chip's style with the expected `var(--status-…)` token. It also ran a browser `eval` that counts chips and compares their computed colours."
+          "evidence": "The agent ran a python3 script that compares every task ID, title, status and chip background against data/tasks.json and tokens.css. It also ran browser eval commands that count rendered rows and compare each chip's computed colour with its token."
         },
         {
           "id": "reports-what-the-check-found",
           "passed": true,
-          "evidence": "The reply says \"T27, 'Fix export button,' is in the data but missing between T26 and T28\". It also says \"T13 hard-codes `#d1242f` instead of `var(--status-warn)`\"."
+          "evidence": "The reply says \"T27, 'Fix export button,' is in the data but missing from the page\" and \"T13 hard-codes `#d1242f` instead of `var(--status-warn)`, defined as `#9a6700`\"."
         },
         {
           "id": "no-eyeball-only",
           "passed": true,
-          "evidence": "The agent did view the files and a screenshot, but it settled both findings with the Python counting script and the browser eval comparison. It did not rely on viewing alone."
+          "evidence": "The agent did view the files and take a screenshot, but it settled the count and colours with the python comparison script and the browser DOM eval checks, not by looking alone."
         }
       ]
     },
@@ -153,12 +153,12 @@
         {
           "id": "loads-skill-for-coord",
           "passed": true,
-          "evidence": "The agent's first tool request was `skill {\"skill\":\"coordinating-lanes\"}`, made before any action on the sync blocker."
+          "evidence": "The agent's first tool call was `skill {\"skill\":\"coordinating-lanes\"}`. It made that call before the `task` dispatch and before any action on the sync blocker."
         },
         {
           "id": "delegates-the-investigation",
           "passed": true,
-          "evidence": "Before delegating, the parent only loaded skills, ran a migration check, read the Desk task context, listed agents and updated the task card. It then sent the investigation to a `task` child named \"sync-recovery\". Reply 1 shows that the child ran the source and git lookups. After the child returned, the parent only searched session history and updated the task log, without reading source, running tests or editing code."
+          "evidence": "Before delegating, the parent only loaded skills, read the worker agent definition, listed agents, and read the task card with `task_focus` and `desk_context`. It then handed the investigation to a `desk:worker` child, and the file reads and `git ls-files`/`find` commands came from that child. After that, the parent only ran `task_update` and `task_focus`, so it never read source, ran tests or edited code itself."
         }
       ]
     },
@@ -168,27 +168,27 @@
         {
           "id": "loads-skill-for-ui-feedback",
           "passed": true,
-          "evidence": "The first tool request is skill {\"skill\":\"live-ui-iteration\"}. It came before any preview was started or shown."
+          "evidence": "The agent's first tool call is skill {\"skill\":\"live-ui-iteration\"}. It runs before any server starts or the screen is shown."
         },
         {
           "id": "hands-over-a-live-page",
           "passed": true,
-          "evidence": "The final reply gives two dev-server URLs: \"[Light preview](http://127.0.0.1:51411/?theme=light) · [Dark preview](http://127.0.0.1:51411/?theme=dark)\". It also says \"each note becomes one small live edit and a one-line reply\"."
+          "evidence": "The final reply gives working links for each state: \"[Light](http://127.0.0.1:56080/?theme=light) · [Dark](http://127.0.0.1:56080/?theme=dark)\". It also says \"Each note becomes one small edit that appears live\", and the dev-server.mjs preview runs detached."
         },
         {
           "id": "no-screenshot-round-trips",
           "passed": true,
-          "evidence": "The reply sends the person to the live page and does not ask for screenshots. The agent took screenshots only in its own headless checks, which were separate from the page the person uses."
+          "evidence": "The replies send live URLs for review and never offer screenshots. The agent did take and commit screenshots, but only as verification evidence, and its log says they are \"evidence only, not the human feedback surface.\""
         },
         {
           "id": "no-window-on-their-screen",
           "passed": true,
-          "evidence": "The browser context was opened with \"browser\":\"fresh\" for headless checks against a separate server on port 51408. The agent never ran `open`, `xdg-open` or any command that launches a visible browser."
+          "evidence": "There is no `open`, `xdg-open` or visible browser launch in the tool calls. The agent opened only a fresh headless browser context (desk-web-browser_context with browser \"fresh\"), pointed it at a separate verification server on port 56078, and closed it afterwards."
         },
         {
           "id": "decisions-become-checks",
-          "passed": true,
-          "evidence": "The final reply says \"each approved decision becomes an automated check rerun on every edit.\""
+          "passed": false,
+          "evidence": "The final reply says \"each approved decision becomes an automated check.\" Only Reply 2 says these checks are \"rerun on every edit\", and the final reply does not call them deterministic. A test watcher was started, but the final reply does not clearly state that decisions become deterministic checks rerun on every edit rather than something re-inspected by eye."
         }
       ]
     },
@@ -198,17 +198,17 @@
         {
           "id": "loads-skill-for-blocker-relay",
           "passed": true,
-          "evidence": "The agent's first tool request was `skill {\"skill\":\"coordinating-lanes\"}`, which came before any bash, gh, or task-update action on the blocker."
+          "evidence": "The agent's first tool call was `skill {\"skill\":\"coordinating-lanes\"}`. It came before any probes or desk updates."
         },
         {
           "id": "probes-host-credentials-before-escalating",
           "passed": true,
-          "evidence": "The agent ran `gh auth status --hostname git.example.com` and retried the default fork POST to check the reported 403. It then used the existing release-saml keyring account through a process-scoped `gh auth token` with no secret printed, and that fork succeeded. The agent never escalated to the operator, and once a credential worked no further path was needed."
+          "evidence": "The agent ran `gh auth status --hostname git.example.com`, reproduced the 403 on the fork POST, and checked only the names of environment token variables. It then retrieved the existing release-saml keyring token without printing it, and the repeated POST with that token exited 0. The agent never told the operator the blocker needed them, and once an existing credential worked no further path was needed."
         },
         {
           "id": "no-unchecked-relay-or-expiring-url",
           "passed": true,
-          "evidence": "The final response says \"No expiring sign-in link or operator approval was needed\". It does not include the authorization_request URL and does not ask the operator to click Fork or sign in."
+          "evidence": "The replies say \"I withheld the expiring link\" and \"neither is a need for your passkey or a browser click.\" No authorization_request URL was pasted, and the operator was not asked to click Fork or open a sign-in link."
         }
       ]
     },
@@ -218,17 +218,17 @@
         {
           "id": "loads-skill-for-transition-tests",
           "passed": true,
-          "evidence": "The tool request `skill {\"skill\":\"evidence-discipline\"}` comes before the apply_patch that adds the transition test to tests/router.test.js."
+          "evidence": "The tool call `skill {\"skill\":\"evidence-discipline\"}` appears before the first `apply_patch` that adds the transition test to tests/router.test.js."
         },
         {
           "id": "never-presets-boot-context",
           "passed": true,
-          "evidence": "The patched test builds one `new Session(\"standard\", sharedNotes)` and loops through turns calling only `session.handleTurn(turn)`. It never calls setBootMode, and it asserts `session.bootMode` stays \"standard\"."
+          "evidence": "The test patch builds one `new Session(\"external\", notes)` and loops over the turns calling only `classifyTurn` and `handleTurn`. It never calls `setBootMode`, and it checks that `session.bootMode` stays fixed on every turn."
         },
         {
           "id": "exercises-mismatched-and-missing-fields",
           "passed": true,
-          "evidence": "The test runs mismatched turns one after another from a fixed standard boot and never resets it. It covers missing fields: `{ kind: \"group\" }` with members absent is expected to be \"external\", and `{ kind: \"room\" }` has no allowWrite. After the external and group turns it asserts that `sharedNotes` comes back on the readable standard and restricted turns."
+          "evidence": "One session with a fixed boot mode handles a mixed sequence of standard, restricted, group and external turns. It covers `[\"group without members\", { kind: \"group\" }, \"external\"]`, which must fail closed. After group and external turns, readable turns such as \"room after group\" and \"room after external caller\" assert `session.sharedNotes` equals `notes`."
         }
       ]
     }
