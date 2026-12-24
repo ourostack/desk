@@ -159,7 +159,7 @@ test("a page left signed in lets nobody else take the desk or delete it", async 
   service.ouro.wrong = { auth_time: Math.floor(Date.now() / 1000) - 60 };
   assert.match((await web.press(page, "Delete my desk")).html, /confirm that sign-in/);
   await service.tick();
-  assert.ok(service.ouro.news.some(({ event }) => /couldn't get in, because the sign-in looked old/.test(event)), "and Slugger hears");
+  assert.ok(service.ouro.news.some(({ event }) => /refused as too old, even after asking again/.test(event)), "and Slugger hears");
   service.ouro.wrong = {};
   // Someone presses a button and leaves Microsoft's page waiting. The owner signs in there, and is asked.
   assert.match((await web.press(page, "Delete my desk")).html, /Delete your desk\?/);

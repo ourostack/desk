@@ -27,7 +27,7 @@ export async function ask(request, env) {
   const { handle, headers } = await oauth.beginConsent(wanted);
   return show(
     "Connect your desk",
-    `<p>This lets Claude save and find notes on your private desk. You'll sign in with Apple or your email, and that opens the same desk every time. If you've used Ouro before, sign in the way you did then.</p>` +
+    `<p>This lets Claude save and find notes on your private desk. You'll sign in with Apple or your email, and that opens the same desk every time. If you've signed in to Desk before, sign in the same way again.</p>` +
       form("/authorize", [["handle", handle]], button("Continue") + button("Not now", "no", true)),
     { headers },
   );
@@ -101,11 +101,11 @@ export async function cameBack(request, env) {
   if (known.account) {
     if (back) return finish(env, null, back, known, headers);
     const { state, headers: sent } = await oauth.beginUpstream(wanted, { data: { known, at: Date.now() }, headers });
-    return show("Connect this desk to Claude?", `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. That Claude can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
+    return show("Connect this desk to Claude?", `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. The Claude that sent you here can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
   }
   const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
-  const next = await oauth.beginUpstream(wanted, { data: { newcomer, back }, headers });
+  const next = await oauth.beginUpstream(wanted, { data: { newcomer, back, at: Date.now() }, headers });
   const action = `/start?state=${encodeURIComponent(next.state)}`;
   if (taken) {
     return show("You already have a desk", `<p>It opens with the other way you signed in: Apple if you used your email just now, or your email if you used Apple.</p>${form(action, [], button("Sign in the other way", "other"))}`, { headers: next.headers });
@@ -116,7 +116,7 @@ export async function cameBack(request, env) {
   }
   return show(
     back ? "First, a desk of your own" : "Make your desk",
-    `<p>This makes a new, empty desk for ${named(person, "your Apple sign-in")}, and only you can open it.${back ? " Then you'll go on to what's being shared with you." : ` It also connects it to the Claude that sent you here. ${yours}`}</p>` +
+    `<p>This makes a new, empty desk for ${named(person, "your Apple sign-in")}${back ? ". Nobody else can open it. Then you'll go on to what's being shared with you." : ` and connects it to the Claude that sent you here. Nobody else can open it. ${yours}`}</p>` +
       (back ? "" : `<p>${ALWAYS_ALLOW} Then ask it to remember something.</p>`) +
       form(action, [], button("Make my desk") + button("I already have one", "other", true) + (back ? "" : notNow)),
     { headers: next.headers },
@@ -128,13 +128,14 @@ export async function start(request, env) {
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   const pressed = await request.formData();
   if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page and go back to Claude.</p>", { headers });
+  const inTime = Date.now() - data.at < 5 * 60_000;
   if (data.known) {
     // Signing out everywhere, or deleting the desk, takes this question back too.
-    const still = Date.now() - data.at < 5 * 60_000 && (await openAccount(env, { account: data.known.account, since: data.at }));
+    const still = inTime && (await openAccount(env, { account: data.known.account, since: data.at }));
     return still ? finish(env, wanted, null, data.known, headers) : startAgain("That took a while, or the desk was signed out, so nothing was connected.", headers);
   }
   if (pressed.has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
-  if (!data.newcomer) return startAgain("That page is out of date.", headers);
+  if (!data.newcomer || !inTime) return startAgain("That page is out of date, so nothing was made.", headers, data.back);
   const made = await makeDesk(env, data.newcomer, request);
   const { refused } = made;
   if (refused === "closed") return show("Desk isn't open yet", "<p>We're still trying it out, so new desks aren't available. Nothing was connected.</p>", { status: 403, headers });
