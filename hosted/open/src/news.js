@@ -9,6 +9,7 @@ const SAID = {
   saves_failing: (n) => `${n} saves today are late or failed`,
   sign_in_down: (n) => `Ouro sign-in did not answer ${n} times today`,
   sign_in_unfinished: (n) => `${n} sign-ins in a row were started and none finished`,
+  not_erased: (n) => `${n} deleted ${n === 1 ? "desk was" : "desks were"} not erased within the hour`,
   estimated_cost: (n) => `about $${n} spent this month, an estimate`,
 };
 
@@ -28,9 +29,9 @@ export function cost({ saves, bytes, signIns }) {
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, down, unfinished, saves, bytes, signIns] = (
+  const [people, landed, late, down, unfinished, saves, bytes, signIns, stuck] = (
     await env.DB.batch([
-      env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE ours = 0"),
+      env.DB.prepare("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = 'error_sign_in_down'").bind(today),
@@ -38,6 +39,7 @@ export async function tellSlugger(env) {
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM (SELECT bytes FROM accounts UNION ALL SELECT bytes FROM spaces)"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'signed_in'").bind(`${month}-01`),
+      env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE closed BETWEEN 1 AND ?").bind(Date.now() - 3_600_000),
     ])
   ).map(({ results }) => results[0].n ?? 0);
   const news = [];
@@ -47,6 +49,7 @@ export async function tellSlugger(env) {
   if (down >= 3) news.push([`down-${today}`, "sign_in_down", down]);
   // Some people give up, so it takes a run of them.
   if (unfinished >= 6) news.push([`unfinished-${today}`, "sign_in_unfinished", unfinished]);
+  if (stuck) news.push([`not-erased-${today}`, "not_erased", stuck]);
   const dollars = cost({ saves, bytes, signIns });
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);

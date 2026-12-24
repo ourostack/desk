@@ -3,6 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { openRepo } from "./repo.js";
+import { zip } from "./zip.js";
 
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
 export const FULL = 50_000_000;
@@ -11,6 +12,7 @@ const RETRY = 60_000;
 const WHOLE = 5;
 const LISTED = 100;
 const REPLY = 60_000;
+const COPYING = 30 * RETRY;
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
@@ -35,6 +37,8 @@ const pairsOf = (terms) => terms.filter((term) => UNSPACED.test(term)).flatMap((
 export class Desk extends DurableObject {
   #line = Promise.resolve();
   #token = null;
+  #copies = 0;
+  #copied = 0;
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -83,9 +87,32 @@ export class Desk extends DurableObject {
     return { state: terms.length ? "nothing" : "listed", notes: [], others: this.#names(), total };
   }
 
+  /** A zip of every note, and of the repository with all its history. */
+  copy({ known }) {
+    return this.#next(async () => {
+      await this.#ready(known);
+      const head = await this.repo.head();
+      this.#copies += 1;
+      this.#copied = Date.now();
+      return zip(this.#files(head), () => { this.#copies -= 1; });
+    });
+  }
+
+  // All of it as it was at the commit `head`, whatever is saved meanwhile.
+  async *#files(head) {
+    yield ["Desk/Read me.txt", `Your notes are in the notes folder. Any app that opens text files can read them.\n${head ? "\nhistory.git is a Git repository with every version of them. To open it: git clone history.git\n" : ""}`];
+    if (!head) return;
+    // Listed before anything is read, so whatever goes missing from here on is noticed.
+    const history = this.repo.folder(head);
+    for (const [path, oid] of await this.repo.files(head)) yield [`Desk/${path}`, await this.repo.read(oid)];
+    for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
+  }
+
   /** Erases the desk and its repository for good. Safe to call again. */
   erase() {
     return this.#next(async () => {
+      // Someone may have pressed Download just before Delete. One that stalls holds this up for half an hour at most.
+      if (this.#copies && Date.now() - this.#copied < COPYING) throw new Error("A copy is still being downloaded");
       const name = this.#fact("name");
       // First, so nothing still on its way here can make the repository again.
       this.#fact("erased", "1");

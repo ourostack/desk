@@ -25,7 +25,7 @@ async function joining(env, account, invitation, fields) {
   const invited = await invitedTo(env, invitation);
   if (!invited) return used();
   const address = `/join/${invitation}`;
-  if (fields?.has("again")) return toSignIn(env, null, undefined, address);
+  if (fields?.has("again")) return toSignIn(env, null, undefined, address, { prompt: "login" });
   if (account && (await spacesOf(env, account)).some(({ id }) => id === invited.id)) return go(`/spaces/${invited.handle}${fields ? "?joined" : ""}`);
   if (invited.used) return used(address);
   // Opening the link does nothing by itself, because messaging apps open it to show a preview.
@@ -42,7 +42,7 @@ async function joining(env, account, invitation, fields) {
 
 async function space(env, account, handle, fields, joined) {
   const address = `/spaces/${handle}`;
-  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, address);
+  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, address, { prompt: account ? "login" : "create" });
   const here = (await spacesOf(env, account)).find((one) => one.handle === handle);
   if (!here) return nothing(address);
   const keeper = here.keeper === account.id;

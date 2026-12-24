@@ -31,6 +31,9 @@ export async function whoIs(env, { tid, oid, email }) {
   return { newcomer: { tid, oid, email: hidden, ours: Boolean(address) && isOurs(env, address) } };
 }
 
+// A sign-in that opens a desk again is not one to delete.
+const stays = (env, tid, oid) => env.DB.prepare("DELETE FROM leaving WHERE tenant = ?1 AND person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)").bind(tid, oid);
+
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
@@ -44,10 +47,49 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
     env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),
     // Pressing the button twice makes one desk.
     env.DB.prepare("INSERT INTO accounts (id, ours, created, last) SELECT ?1, ?2, ?3, ?3 WHERE EXISTS (SELECT 1 FROM ways_in WHERE account = ?1)").bind(account, Number(ours), day()),
+    stays(env, tid, oid),
   ]);
   if (added.meta.changes) await count(env, ours, "desk_made");
   return whoIs(env, { tid, oid });
 }
+
+export const waysIn = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM ways_in WHERE account = ?").bind(id).first()).n;
+
+/** Lets a checked Ouro sign-in open the desk `id` too. Answers `added`, `same` when it does already, or `other` when it, or its address, belongs to another desk: two desks are never joined. */
+export async function addWay(env, { id, ours }, { tid, oid, email }) {
+  const address = email?.trim().toLowerCase();
+  const hidden = address ? await code(env, `email ${address}`) : null;
+  const [{ meta }] = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, hidden, id),
+    stays(env, tid, oid),
+  ]);
+  if (meta.changes) await count(env, ours, "way_added");
+  if (meta.changes) return "added";
+  const known = await env.DB.prepare("SELECT account FROM ways_in WHERE tenant = ? AND person = ?").bind(tid, oid).first();
+  return known?.account === id ? "same" : "other";
+}
+
+/** Takes away every way in to the desk `id` but this Ouro sign-in. Answers false, and changes nothing, when this one doesn't open it. */
+export async function keepOneWay(env, { id }, { oid }) {
+  const [, , { results }] = await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ?1 FROM ways_in WHERE account = ?2 AND person <> ?3 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?2 AND person = ?3)").bind(Date.now(), id, oid),
+    env.DB.prepare("DELETE FROM ways_in WHERE account = ?1 AND person <> ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE account = ?1 AND person = ?2)").bind(id, oid),
+    env.DB.prepare("SELECT 1 FROM ways_in WHERE account = ? AND person = ?").bind(id, oid),
+  ]);
+  return results.length > 0;
+}
+
+export const signOut = (env, { id }) => env.DB.prepare("UPDATE accounts SET signed_out_at = ? WHERE id = ?").bind(Date.now(), id).run();
+/** Shuts a desk at once. `eraseClosed` (spaces.js) then erases it. */
+export const closeDesk = (env, { id }) => env.DB.prepare("UPDATE accounts SET closed = ? WHERE id = ? AND closed = 0").bind(Date.now(), id).run();
+
+/** Forgets an account whose desk is erased, all but which Ouro sign-ins to delete. Together, so it is counted once however often this runs. */
+export const forgetAccount = (env, id) => env.DB.batch([
+  env.DB.prepare("INSERT INTO counts SELECT ?, ours, 'desk_deleted', 1 FROM accounts WHERE id = ? ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), id),
+  env.DB.prepare("INSERT OR REPLACE INTO leaving SELECT tenant, person, ? FROM ways_in WHERE account = ?").bind(Date.now(), id),
+  env.DB.prepare("DELETE FROM ways_in WHERE account = ?").bind(id),
+  env.DB.prepare("DELETE FROM accounts WHERE id = ?").bind(id),
+]);
 
 /** The desk a token is for, or null once it was closed or signed out everywhere after `since`. */
 export async function openAccount(env, { account, since }) {
