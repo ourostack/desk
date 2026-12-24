@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1465 — 2026-12-24
+
+When a card write triggers a direct push and both branches have advanced, Desk now keeps the original commit IDs if it can publish the whole local history. Previously, a second edit to the same lines could conflict with a copy of your first edit while your checkout was still behind. Desk still replays changes when Git has replacement objects or the remote requires linear history.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1464 — 2026-12-23
 
 Agents now keep the operator's machines and network out of public repositories. [`pr-surface-hygiene`](skills/pr-surface-hygiene/SKILL.md) PSH-014 covered people only, so incident reports still listed LAN and tailnet addresses, root SSH targets, key fingerprints and vault item names. It now says to leave those out, what to write instead, and to replace a comment rather than edit it, because an edit keeps the old text in its history.

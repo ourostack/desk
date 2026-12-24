@@ -1,1 +1,0 @@
-When a card write triggers a direct push and both branches have advanced, Desk now keeps the original commit IDs if it can publish the whole local history. Previously, a second edit to the same lines could conflict with a copy of your first edit while your checkout was still behind. Desk still replays changes when Git has replacement objects or the remote requires linear history.
