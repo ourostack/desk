@@ -35,6 +35,7 @@ import { GATE_WAIT_MS } from "./gate-wait.js"
 import { createStaleCardLead, withStaleCardLead } from "./stale-card-lead.js"
 import { inspectStateBranch, inspectWriteBranch, writeBranchProblem, repairStateBranch, runGit, stateBranchProblem, isStateBranchName, STATE_BRANCH_REPAIR } from "./state-branch.js"
 import { removeReadinessLeftovers } from "../readiness/leftovers.js"
+import { removeOldRuntimes } from "./old-runtimes.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { unknownToolMessage } from "../tool-refusal.cjs"
 import { EXACT } from "../util/file-identity.js"
@@ -74,7 +75,7 @@ const HEAD_DEBOUNCE_MS = 100
 const HEAD_POLL_MS = 500
 // How long closing the session waits for a running admission attempt (Git in the desk, the runtime import) to finish, so a closed session has stopped touching the desk. Below the front door's shutdown limit, and bounded because an attempt can wait on something that never answers.
 const DISPOSE_ADMISSION_WAIT_MS = 2000
-// How long after start the session removes the folders older Desk versions' readiness controllers left (src/readiness/leftovers.js): late enough not to compete with admission.
+// How long after start the session removes the folders older Desk versions' readiness controllers left (src/readiness/leftovers.js) and the unpacked releases nothing uses (old-runtimes.js): late enough not to compete with admission.
 const LEFTOVERS_DELAY_MS = 30000
 
 // Launcher codes (--degraded) that still allow reads: write identity or the checkout state is unproven. Every other code is an integrity failure: the running code or its authority data cannot be trusted, so every data tool refuses.
@@ -197,6 +198,7 @@ export function createDeskSession(deps) {
     launcher = null,
     statusRunLimitMs = STATUS_RUN_LIMIT_MS,
     removeLeftovers = removeReadinessLeftovers,
+    removeRuntimes = removeOldRuntimes,
     env = process.env,
     headIO = headFileSystem,
     runtimeRefresher = null,
@@ -1447,6 +1449,12 @@ export function createDeskSession(deps) {
       void Promise.resolve().then(() => removeLeftovers({ stateHome: readinessStateHome }))
         .then((result) => { if (result.removed > 0) log(`removed ${result.removed} folder(s) older Desk versions' readiness controllers left in ${readinessStateHome}`) })
         .catch((error) => log(`could not remove old readiness folders in ${readinessStateHome}: ${describe(error)}`))
+        .then(async () => {
+          const mirrorPath = runtimeIdentity({ env, runtime: context.runtime }).source_mirror_path
+          const { removed } = mirrorPath === null ? { removed: 0 } : await removeRuntimes({ mirrorPath })
+          if (removed > 0) log(`removed ${removed} unpacked Desk release(s) nothing uses`)
+        })
+        .catch((error) => log(`could not remove old unpacked Desk releases: ${describe(error)}`))
     }, deps.leftoversDelayMs ?? LEFTOVERS_DELAY_MS)
     leftoversTimer.unref?.()
   }

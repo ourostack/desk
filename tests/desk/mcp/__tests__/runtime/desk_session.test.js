@@ -2205,6 +2205,25 @@ test("a started session removes older versions' readiness folders once, in the b
   await disposed.session.dispose()
 })
 
+test("a started session then removes the unpacked releases nothing uses, and logs what it removed", async (t) => {
+  const mirror = "/cache/source-mirror/abc"
+  const started = async (removeRuntimes, runtimeStatus) => {
+    const runtime = fakeRuntime()
+    const made = await makeSession(t, { runtime, leftoversDelayMs: 20, removeLeftovers: async () => ({ removed: 0 }), removeRuntimes, loadRuntime: async () => ({ runtimeServer: runtime, runtimeStatus: { state: "ready", ...runtimeStatus } }) })
+    await made.session.start()
+    return made
+  }
+  const calls = []
+  const removing = await started(async (options) => { calls.push(options); return { removed: 3 } }, { source_mirror_path: mirror })
+  await waitUntil(() => /removed 3 unpacked Desk release/u.test(removing.log()))
+  assert.deepEqual(calls, [{ mirrorPath: mirror }])
+  const failing = await started(async () => { throw new Error("EPERM") }, { source_mirror_path: mirror })
+  await waitUntil(() => /could not remove old unpacked Desk releases: EPERM/u.test(failing.log()))
+  const unloaded = await started(async () => assert.fail("no copy of its own, nothing to compare with"), {})
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.doesNotMatch(unloaded.log(), /unpacked/u)
+})
+
 test("desk_doctor reports an unexpected validator failure as a tool exception, not an input error", async (t) => {
   const { session } = await makeSession(t)
   const input = {}
