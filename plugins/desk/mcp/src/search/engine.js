@@ -379,6 +379,10 @@ export function createSearchEngine(options) {
       const joined = refreshing !== null
       const refreshed = refresh()
       await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      // A folder move can change paths no notification names. Reconcile the active tree now and leave the changes queued for the full refresh.
+      if (joined && refreshing === refreshed && (fullScan || watcherFailed || (otherPaths.size && await movesFiles(otherPaths)))) {
+        return rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() }, activeOnly: true })
+      }
       // A refresh that was already running may have listed the desk's files before a save this search follows.
       if (!joined || !dirty) return
       if (refreshing !== refreshed) await refresh()

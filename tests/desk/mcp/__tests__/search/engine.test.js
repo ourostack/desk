@@ -234,6 +234,57 @@ test("a changed Markdown file is reread on its own; a folder, a vanished folder 
   assert.deepEqual(await hits("flowers"), [])
 })
 
+test("a search follows moved and archived task folders while the first archive read is paused", async (t) => {
+  const deskRoot = await desk({
+    "food/old/task.md": SOUP,
+    "food/old/notes/recipe.md": SOUP,
+    "food/old/.gitignore": "draft.md\n",
+    "food/old/draft.md": SOUP,
+    "food/finished/task.md": SOUP,
+    "food/_archive/other/task.md": CAR,
+  })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+  const archive = path.join(deskRoot, "food/_archive")
+  const { readFile, readdir } = fs
+  const release = Promise.withResolvers()
+  let paused = false
+  t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === path.join(archive, "other/task.md")) {
+      paused = true
+      await release.promise
+      paused = false
+    }
+    return readFile(file, ...args)
+  })
+  const deadline = setTimeout(release.resolve, 10_000)
+  let everything
+  try {
+    assert.deepEqual(await hits(), ["food/finished/task.md", "food/old/notes/recipe.md", "food/old/task.md"])
+    const revisited = []
+    t.mock.method(fs, "readdir", (dir, ...args) => {
+      if (dir === archive) revisited.push(dir)
+      return readdir(dir, ...args)
+    })
+
+    await fs.rename(path.join(deskRoot, "food/old"), path.join(deskRoot, "food/new"))
+    engine.noteChange("food/old")
+    engine.noteChange("food/new/task.md")
+    await fs.rename(path.join(deskRoot, "food/finished"), path.join(archive, "finished"))
+    engine.noteChange("food/finished")
+    engine.noteChange("food/_archive/finished")
+    assert.deepEqual(await hits("active"), ["food/new/notes/recipe.md", "food/new/task.md"])
+    assert.equal(paused, true)
+    assert.deepEqual(revisited, [])
+    everything = hits("all")
+  } finally {
+    clearTimeout(deadline)
+    release.resolve()
+  }
+  assert.deepEqual(await everything, ["food/_archive/finished/task.md", "food/new/notes/recipe.md", "food/new/task.md"])
+  assert.deepEqual(await hits("archived"), ["food/_archive/finished/task.md"])
+})
+
 test("warm reads the desk into the index before the first search", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })

@@ -133,14 +133,15 @@ export async function readablePath(deskRoot, rel, { person }) {
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
-export async function listFiles(deskRoot, { signal, strict, changed = null, person }) {
+export async function listFiles(deskRoot, { signal, strict, changed = null, person, activeOnly }) {
   throwIfAborted(signal)
   // Prune before either walk, including .gitignore discovery.
   const allowed = memberReads(person)
-  const rules = await loadExclusionRules({ deskRoot, allowed })
+  const enter = (dir) => (!allowed || allowed(dir)) && (!activeOnly || !isArchived(`${dir}/`))
+  const rules = await loadExclusionRules({ deskRoot, allowed: enter })
   let paths = []
-  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed)
-  else paths = [...changed].filter((rel) => inScope(rel, rules))
+  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed, enter)
+  else paths = [...changed].filter((rel) => (!activeOnly || !isArchived(rel)) && inScope(rel, rules))
   const files = []
   for (const rel of paths) {
     throwIfAborted(signal)
@@ -167,7 +168,7 @@ export async function describeFiles(deskRoot, files, { signal, strict, person, g
   return results
 }
 
-async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed) {
+async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed, enter) {
   throwIfAborted(signal)
   let entries
   try {
@@ -187,9 +188,9 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed)
       // decide whether to include them.
       const sub = path.join(dir, name)
       const relDir = toDeskPath(path.relative(deskRoot, sub))
-      if (allowed && !allowed(relDir)) continue
+      if (!enter(relDir)) continue
       if (shouldSkipDirectory(relDir, exclusionRules)) continue
-      await walk(deskRoot, sub, out, signal, exclusionRules, strict, allowed)
+      await walk(deskRoot, sub, out, signal, exclusionRules, strict, allowed, enter)
       continue
     }
     if (!ent.isFile()) continue
