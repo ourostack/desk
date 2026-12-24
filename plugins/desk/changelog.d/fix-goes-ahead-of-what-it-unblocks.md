@@ -1,1 +1,0 @@
-When a flaky or broken test keeps dropping pull requests from a merge queue, the agent that opens or finds the fix now moves it to the front of the queue once its checks pass. Auto-merge and queueing bots put it at the back, behind the pull requests it would save.
