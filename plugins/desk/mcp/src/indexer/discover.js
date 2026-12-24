@@ -105,7 +105,7 @@ export async function discover(deskRoot, { signal, strict = false, person } = {}
 }
 
 /** The folders of a Crew workspace a member's reads cover: their own desk and what everyone shares. */
-export const memberRoots = (person) => [`desks/${person}`, "_meta", "_shared"]
+const memberRoots = (person) => [`desks/${person}`, "_meta", "_shared"]
 
 // Whether a member's read may enter or keep a path; null when no member scopes it.
 function memberReads(person) {

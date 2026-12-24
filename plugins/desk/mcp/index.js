@@ -315,10 +315,10 @@ export async function main({
   let pulling = null
   const startHostedSync = () => {
     if (hostedRoot === null) return Promise.resolve()
-    pulling ??= new Promise((resolve) => spawnHostedSync(resolve)).finally(() => { pulling = null })
+    pulling ??= new Promise((resolve) => pullHosted(resolve)).finally(() => { pulling = null })
     return pulling
   }
-  const spawnHostedSync = (done) => {
+  const pullHosted = (done) => {
     const failed = (error) => {
       stderr.write(`[desk-mcp] hosted desk sync failed to start: ${describeError(error)}\n`)
       done()
