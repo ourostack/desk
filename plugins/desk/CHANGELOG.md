@@ -1,5 +1,99 @@
 # desk plugin — changelog
 
+## 3.2.1495 — 2026-12-24
+
+Hosted Desk now connects the first time you press Connect, even when it was asleep, and chats that open at the same time all get answers. Its first search after a wake is faster too. Every Desk also builds its word index with about half the work, and answers other calls while it builds.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1494 — 2026-12-24
+
+Finished tasks no longer sit open waiting for you to accept them: agents close them, and an unanswered delivery is never counted as accepted. When a task says it's waiting on you, agents first check whether you've already answered or the block has cleared, and ask only for what's still missing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1493 — 2026-12-24
+
+Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1492 — 2026-12-24
+
+When a flaky or broken test keeps dropping pull requests from a merge queue, the agent that opens or finds the fix now moves it to the front of the queue once its checks pass. Auto-merge and queueing bots put it at the back, behind the pull requests it would save.
+
+Desk's MCP server now vendors Ouro UI v1.3.1365, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1491 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1364, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1490 — 2026-12-24
+
+[Schedule alerts](docs/schedules.md#when-the-session-is-archived-or-deleted) can now reach an owner on another Mac. Shepherd can recognize retries to the same owner and route the alert to a replacement after confirmed non-delivery. The scheduled prompt still waits for the successor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1489 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1363, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1488 — 2026-12-24
+
+After a squash merge, Crew checkouts can catch up without disturbing unrelated untracked files. Desk still stops for staged changes, edits to tracked files or an untracked file in the way, including one Git ignores.
+
+Each repository can now keep its own `schedules.d/<owner>.json` beside `schedules.json`. The same poll runs them together. To keep a pending run and cooldown, copy the entry with its name unchanged before removing the old copy. `schedule status` shows which file to edit. A broken file or duplicate name stops the poll and identifies the files to fix. See [Schedules](docs/schedules.md#let-each-repository-own-its-schedules).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1487 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1362, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1486 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1361, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1485 — 2026-12-24
+
+Agents try a step themselves before a plan, a card or a message gives it to you, whether it's a sign-in, a setting or something a camera can check. At a password box they open the page's other sign-in options first, and when it can email a code to your mailbox and they already have access to it, they use that code. They still never reset your password, and still ask when only you can do it, such as approving a prompt on your phone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1484 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1360, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1483 — 2026-12-24
+
+Push workers running at once on the same desk now all end well when one of them cleans up. A worker whose private replay worktree could not be added, because a sibling's `git worktree prune` removed Git's emptied worktree folder at that moment, now tries again instead of reporting the publication as blocked.
+
+`sync-push.js` now asks Git before it reports a checkout as still behind. Push workers that run at once share one sync record, so a sibling can leave a "behind" entry there after another worker has already moved the checkout up. A checkout on its upstream's branch that already holds the upstream's fetched tip now ends well instead of exiting with `sync_push_checkout_behind`.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1482 — 2026-12-24
+
+After a card pull request is squash-merged, Desk brings a clean Crew checkout up to date once it verifies the published changes. `desk_search` and `desk_recall` warn when a Crew’s local files are behind the last fetch or Desk cannot check them.
+
+Desk's own GitHub reads now stop at the floor by the lower of the two REST counts GitHub keeps for one token. The counts reset at different times, `/rate_limit` shows only one of them, and which one GitHub enforces is not known. Before, the count that reset later hid the other, even when the other was nearly spent. This applies to the spend ledger and to the issue drains, and the `fast-honest-ci` skill says how to read both counts.
+
+When two sync workers finish the same update, Desk now checks that the checkout is clean and matches the fetched branch before reporting success. Previously, one worker could say the checkout was behind even after the other had brought it up to date.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1481 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1359, moved by Ouro Current.

@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/test-skill-evals.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -325,7 +325,7 @@ jobs:
             echo "::error title=Coverage shard ${SHARD} is stuck::still running after 7 minutes; the process tree follows."
             # Kept in the shard's artifact too, because a stuck job's log has been lost before (#932).
             mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
-            ps -ww -eo pid,pgid,ppid,etimes,stat,args --forest | tee "$RUNNER_TEMP/desk-coverage-shard/stuck-process-tree.txt"
+            ps -ww -eo pid,pgid,ppid,etimes,stat,time,args --forest | tee "$RUNNER_TEMP/desk-coverage-shard/stuck-process-tree.txt"
             echo "Coverage file timings and currently running file:"
             if [ -f "$RUNNER_TEMP/desk-coverage-shard/timings.json" ]; then
               cat "$RUNNER_TEMP/desk-coverage-shard/timings.json"
@@ -536,6 +536,11 @@ jobs:
           --test-concurrency=1 --test
           tests/desk/mcp/__tests__/factory/os_protect.test.js
           tests/desk/mcp/__tests__/factory/marker_identity.test.js
+
+      # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
+      - name: Try to get a planted login out of an isolated eval subject
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: node scripts/test-skill-evals-isolation.cjs --require-walls
 
       - name: Open, use and close real fresh and mine browsers
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}

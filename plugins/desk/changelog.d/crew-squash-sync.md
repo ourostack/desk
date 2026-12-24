@@ -1,1 +1,0 @@
-After a card pull request is squash-merged, Desk brings a clean Crew checkout up to date once it verifies the published changes. `desk_search` and `desk_recall` warn when a Crew’s local files are behind the last fetch or Desk cannot check them.

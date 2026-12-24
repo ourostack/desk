@@ -17,6 +17,9 @@ export const go = (to, headers = new Headers()) => {
 export const form = (action, fields, buttons, inside = "") =>
   `<form method="post" action="${escapeHtml(action)}">${fields.map(([name, value]) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`).join("")}${inside}<div class="ouro-button-row">${buttons}</div></form>`;
 export const button = (label, name = "", quiet = false, value = "1") => `<button class="ouro-button${quiet ? " ouro-button-secondary" : ""}" type="submit"${name && ` name="${name}" value="${escapeHtml(value)}"`}>${escapeHtml(label)}</button>`;
+/** The page where someone looks after their desk (account.js), and the button that goes back there. */
+export const ACCOUNT = "/account";
+export const back = `<a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Go back</a>`;
 /** The address of an Ouro sign-in, or `otherwise` when it has none. */
 export const named = ({ email }, otherwise) => (email ? `<strong>${escapeHtml(email)}</strong>${/@privaterelay\.appleid\.com$/i.test(email) ? " (the private address Apple made for you)" : ""}` : otherwise);
 /** `back` is the page of ours they were on their way to, if we know it. */

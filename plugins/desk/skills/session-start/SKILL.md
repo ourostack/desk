@@ -45,7 +45,7 @@ Handle known, bounded operational repairs within the task when safe. A helper fa
 
 **Declare the task.** When the operator names or picks the task, the main agent calls `task_focus` once; `session-resumption` then skips its call, and a new task is declared by `task_create` with `focus: true`.
 
-**Delivered, awaiting sign-off.** A boot section by that name and one numbered instruction list delivered tasks the operator has not answered; `details.md` says what to do with them, in short: after what the operator asked, raise them once, together.
+**Delivered, awaiting sign-off.** A boot section by that name and one numbered instruction list delivered tasks the operator has not answered; `details.md` says what to do with them, in short: after what the operator asked and a look for an answer already given, raise the rest once, together.
 
 **Home repo nudge.** When the startup line includes a `Desk home repo:` note (or points to a registered home desk because the session opened inside a target code repository), mention it once gently at the start of an interactive human session if opening that code repository looks unintentional, and continue helping normally. Skip the mention for child agents, bounded briefs, or when the operator deliberately opened a single-repo session.
 

@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
-import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, readUndeliveredCommits, replay, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
@@ -1007,6 +1007,24 @@ test("a worktree Git refuses to add because another worker's is half made is add
   assert.equal(deliver({ root: desk, spawnGit: refusing(2).spawnGit }).state, "delivered")
 })
 
+test("a worktree whose folder another worker's prune removed mid-add is added on the next try", async () => {
+  // `git worktree prune` deletes `.git/worktrees` once it is empty, between another add making that folder and its own one inside it.
+  const pruned = [
+    "Preparing worktree (detached HEAD 872d563)\nfatal: could not create directory of '.git/worktrees/x.deliver': No such file or directory\n",
+    "Preparing worktree (detached HEAD a541002)\nfatal: could not open '.git/worktrees/x.deliver/locked' for writing: No such file or directory\n",
+  ]
+  for (const stderr of pruned) {
+    const { desk, elsewhere } = await mkShared()
+    await commit(elsewhere, "tasks/other.md", "o\n", "elsewhere")
+    git(elsewhere, ["push", "-q", "origin", "main"])
+    await commit(desk, "tasks/b.md", "b\n", "here")
+    let adds = 0
+    const spawnGit = intercept((args) => args.includes("worktree") && args.includes("add") && (adds += 1) === 1, () => ({ status: 128, stdout: "", stderr }))
+    assert.equal(deliver({ root: desk, spawnGit }).state, "delivered", stderr)
+    assert.equal(adds, 2)
+  }
+})
+
 test("mergeDeskText repeated concurrent status/flow/returns merges never duplicate created, flow, or returns keys (#2464)", () => {
   const union = (_base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
   const cardOf = (fields, body = "\n# Leadership update deck\n") => serializeMarkdown(fields, body)
@@ -1261,6 +1279,24 @@ test("a change the remote already has is nothing to deliver, and the checkout ca
   assert.deepEqual(outcome, { state: "nothing", delivered: [], skipped: [], checkout: { state: "caught_up" } })
 })
 
+test("sync-push asks Git, not a sibling's stale record, before it says the checkout is still behind", async () => {
+  const { desk, elsewhere } = await mkShared()
+  let said = ""
+  const io = { stdout: { write: (line) => { said += line } }, stderr: { write: (line) => { said += line } } }
+  const cli = (outcome) => runSyncPushCli({ argv: ["--root", desk], env: process.env, io, runWorker: async () => outcome })
+  // A sibling recorded "behind" before another worker moved the checkout up: HEAD already holds the upstream tip.
+  updateSyncStatus(desk, process.env, { checkout: { state: "behind", reason: "moved" } })
+  assert.equal(await cli({ result: "ok" }), 0, said)
+  assert.equal(await cli({ result: "behind", reason: "moved" }), 0, said)
+  assert.doesNotMatch(said, /still behind/u)
+
+  await commit(elsewhere, "tasks/later.md", "later\n", "elsewhere later")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(await cli({ result: "ok" }), 1)
+  assert.match(said, /checkout is still behind: the checkout changed during sync/u)
+})
+
 // ---------------------------------------------------------------------------
 // The worker's loop, and what write tools and boot say.
 // ---------------------------------------------------------------------------
@@ -1304,6 +1340,118 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
+test("another worker installing the same merge just before update-ref is a clean delivery (#3247)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "first")
+  await commit(desk, "tasks/b.md", "b\n", "second")
+  // Stop the publisher's checkout at the boundary where the other two workers see its merge.
+  const branchUpdate = args => args.includes("update-ref") && args.includes("-m")
+  const published = deliver({ root: desk, spawnGit: intercept(branchUpdate, () => ({ status: 1, stderr: "branch busy" })) })
+  assert.equal(published.state, "delivered")
+  assert.equal(published.checkout.state, "behind")
+  const target = bare(origin, ["rev-parse", "main"])
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
+  let lost
+  const spawnGit = (cmd, args, opts) => {
+    if (!branchUpdate(args)) return spawnSync(cmd, args, opts)
+    const sibling = spawnSync(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], { encoding: "utf8" })
+    assert.equal(sibling.status, 0, sibling.stderr)
+    const moved = spawnSync(cmd, args, opts)
+    lost = moved.status
+    return moved
+  }
+  let text = ""
+  const stream = { write(line) { text += line } }
+  const code = await runSyncPushCli({
+    argv: ["--root", desk, "--debounce-ms", "0"], io: { stdout: stream, stderr: stream },
+    runWorker: options => runPushWorker({ ...options, spawnGit, fileProblem: () => assert.fail("must not file") }),
+  })
+  assert.ok(lost > 0, "Git refused the second worker's branch update")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(bare(origin, ["rev-list", "--count", "--merges", "main"]).trim(), "1")
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
+  assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
+  assert.equal(code, 0, text)
+  assert.match(text, /up to date/u)
+  assert.notEqual(readSyncStatus({ root: desk, env: process.env }).checkout?.state, "behind")
+})
+
+for (const [step, race] of [
+  ["merge-base", "early draft"],
+  ["read-tree", "index busy"],
+  ["update-ref", "dirty"],
+  ["update-ref", "branch switch"],
+  ["update-ref", "later fetch"],
+  ["update-ref", "unreadable"],
+]) test(`concurrent checkout readback: ${race} (#3247)`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "first delivery\n", "first delivery")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  const target = git(desk, ["rev-parse", "origin/main"])
+  if (race === "later fetch") {
+    await commit(elsewhere, "notes/shared.md", "later delivery\n", "later delivery")
+    git(elsewhere, ["push", "-q"])
+  }
+  let installed = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!installed && args.includes(step)) {
+      installed = true
+      assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+      if (race === "index busy") return { status: 128, stderr: "fatal: Unable to create index.lock" }
+      if (race === "early draft") writeFileSync(path.join(desk, "another.md"), "untracked\n")
+      if (race === "branch switch") git(desk, ["checkout", "-qb", "other", "--track", "origin/main"])
+      if (race === "later fetch") git(desk, ["fetch", "-q"])
+      if (race === "dirty") {
+        writeFileSync(path.join(desk, "notes/shared.md"), "staged\n")
+        git(desk, ["add", "notes/shared.md"])
+        writeFileSync(path.join(desk, "notes/shared.md"), "draft\n")
+        writeFileSync(path.join(desk, "another.md"), "untracked\n")
+      }
+    }
+    const answer = spawnSync(cmd, args, opts)
+    if (race === "unreadable" && installed && args.includes("status")) answer.error = { code: "ETIMEDOUT" }
+    return answer
+  }
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(installed)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
+  assert.equal(result.state, race === "index busy" ? "current" : "behind")
+  if (race === "dirty") {
+    assert.equal(git(desk, ["show", ":notes/shared.md"]), "staged\n")
+    assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "draft\n")
+    assert.equal(await fs.readFile(path.join(desk, "another.md"), "utf8"), "untracked\n")
+  } else if (race === "early draft") assert.equal(git(desk, ["status", "--porcelain"]), "?? another.md\n")
+  else assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("a worker whose sibling moves the checkout to the same commit first finds it current and ends well", async () => {
+  // The interleaving concurrent push workers can hit: both workers read the same branch and move the files, then the sibling's
+  // compare-and-swap lands first, so this worker's own is refused while the branch already points where it was going.
+  const siblingFirst = (root) => (cmd, args, opts) => {
+    if (args.includes("update-ref") && args.includes("-m")) {
+      const [target, head] = args.slice(-2)
+      git(root, ["update-ref", "-m", "sibling worker catches up", "HEAD", target, head])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const { origin, desk } = await mkDiverged()
+  assert.deepEqual(deliver({ root: desk, spawnGit: siblingFirst(desk) }).checkout, { state: "current" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), bare(origin, ["rev-parse", "main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+
+  const again = await mkDiverged()
+  let said = ""
+  const io = { stdout: { write: () => {} }, stderr: { write: (line) => { said += line } } }
+  const runWorker = (options) => runPushWorker({ ...options, clock: instantClock, spawnGit: siblingFirst(again.desk), fileProblem: () => assert.fail("not filed") })
+  assert.equal(await runSyncPushCli({ argv: ["--root", again.desk, "--debounce-ms", "0"], env: process.env, io, runWorker }), 0, said)
+  assert.notEqual(readSyncStatus({ root: again.desk, env: process.env }).checkout?.state, "behind")
+  assert.equal(git(again.desk, ["rev-parse", "HEAD"]), bare(again.origin, ["rev-parse", "main"]))
 })
 
 test("a private pick refused by Git runs again only after that index lock is gone", async (t) => {
@@ -2003,6 +2151,9 @@ test("#2682: catchUpBehind, runPushWorker, and syncWorkspace advance a clean div
   git(elsewhere, ["push", "-q", "origin", "main"])
   await commit(desk, "tasks/rebased.md", "rebased copy\n", "desk: local copy")
   git(desk, ["fetch", "-q", "origin", "main"])
+  const failedTip = intercept(args => args.at(-1) === "refs/remotes/origin/main^{commit}",
+    () => ({ status: 128, stdout: git(desk, ["rev-parse", "origin/main"]) }))
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit: failedTip }), { state: "diverged" })
   // Fail closed when rev-list cannot verify undelivered commits.
   const revListFails = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 128, stdout: "", stderr: "fatal: bad rev-list\n" }))
   assert.deepEqual(catchUpBehind({ root: desk, spawnGit: revListFails }), { state: "diverged" })

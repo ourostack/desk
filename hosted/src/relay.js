@@ -1,19 +1,10 @@
-// Relays remote MCP sessions to Desk's own stdio MCP server. Each session is
-// one Streamable HTTP transport from the MCP SDK paired with one Desk child.
-// The relay moves JSON-RPC messages between them unchanged: a message from the
-// client becomes one line on the child's stdin, and each line on the child's
-// stdout goes back to the client. It reads only message ids, to know which
-// requests the child still owes an answer when the child goes away or a call
-// runs past its deadline.
-import { randomUUID } from "node:crypto";
+// Answers MCP over HTTP with Desk's own server. Desk's front door (the plugin's mcp/src/runtime/front-door.js) runs here, so connecting and
+// listing the tools wait for nothing: Claude gives up on a connection after some ten seconds and opens a dozen at once. The tools run in one
+// Desk child per person, which all their connections share, because starting one takes seconds of the container's half processor. It starts
+// with a person's first request, so it is usually ready by their first call.
 import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  isInitializeRequest,
-  isJSONRPCErrorResponse,
-  isJSONRPCRequest,
-  isJSONRPCResultResponse,
-} from "@modelcontextprotocol/sdk/types.js";
 
 const log = (message) => process.stderr.write(`desk-hosted relay: ${message}\n`);
 
@@ -22,8 +13,7 @@ function refuse(res, status, code, message) {
   res.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }));
 }
 
-// Whose a session is: the Ouro account of the token that opened it
-// (`auth.extra.accountId`), or, on a gateway without accounts, its GitHub
+// Whose a request is: the Ouro account of its token (`auth.extra.accountId`), or, on a gateway without accounts, its GitHub
 // login. The two never mix in one gateway; the prefix keeps them apart anyway.
 // Returns `{ key, accountId, label }`, or null when the token names neither.
 function ownerOf(auth) {
@@ -33,226 +23,125 @@ function ownerOf(auth) {
   return null;
 }
 
-// `spawnDesk({ auth, sessionId })` returns the Desk child for a new session,
-// or a promise of it; `auth` is the SDK AuthInfo of the initializing request.
-// `ready()` resolves once a child can be started at all; a session waits for it before it counts against `maxSessions`.
-// `close()` stops every child: SIGTERM first, then SIGKILL for any child still
+// `frontDoor({ auth, input, output, callTool })` starts Desk's front door on two streams. `spawnDesk({ auth })` returns a person's Desk child,
+// or a promise of it; `ready()` resolves once one can be started at all. `close()` stops every child: SIGTERM first, then SIGKILL for any still
 // running after `killAfterMs`.
-export function createRelay({ spawnDesk, ready = async () => {}, maxSessions = 4, idleMs = 30 * 60_000, callTimeoutMs = 200_000, killAfterMs = 10_000 }) {
-  // Insertion order is recency order: touching a session moves it to the end.
-  const sessions = new Map();
-  let starting = 0;
+export function createRelay({ frontDoor, spawnDesk, ready = async () => {}, callTimeoutMs = 200_000, killAfterMs = 10_000 }) {
+  const desks = new Map();
+  let lastId = 0;
   let closing = false;
 
-  function touch(session) {
-    if (session.closed) return;
-    sessions.delete(session.id);
-    sessions.set(session.id, session);
-    clearTimeout(session.idleTimer);
-    session.idleTimer = setTimeout(() => closeSession(session, "idle"), idleMs);
-    session.idleTimer.unref?.();
+  // Ends a desk once: every call it still owes an answer fails with the reason, and the person's next request starts another.
+  function end(desk, reason) {
+    if (desk.ended) return;
+    desk.ended = reason;
+    desks.delete(desk.key);
+    log(`Desk for ${desk.label} ended (${reason})`);
+    for (const { reject, timer } of desk.calls.values()) {
+      clearTimeout(timer);
+      reject(new Error(`Desk stopped before answering (${reason})`));
+    }
+    desk.calls.clear();
+    desk.child?.kill("SIGTERM");
   }
 
-  // Ends a session once: answers every request the child still owes with a
-  // JSON-RPC error, closes the transport and stops the child. `errors` gives
-  // the error for particular request ids; the rest get a generic one.
-  function closeSession(session, reason, errors = new Map()) {
-    if (session.closed) return;
-    session.closed = true;
-    sessions.delete(session.id);
-    clearTimeout(session.idleTimer);
-    if (session.initialized) log(`session ${session.id} ended (${reason}) after ${Math.round((Date.now() - session.startedAt) / 1000)} s`);
-    const answers = [...session.pending.keys()].map((id) => {
-      clearTimeout(session.pending.get(id));
-      const error = errors.get(id) ?? { code: -32603, message: `Desk session ended before answering (${reason})` };
-      return session.transport
-        .send({ jsonrpc: "2.0", id, error })
-        .catch((sendError) => log(`could not answer request ${id}: ${sendError.message}`));
-    });
-    session.pending.clear();
-    Promise.all(answers)
-      .then(() => session.transport.close())
-      .catch((error) => log(`could not close transport: ${error.message}`));
-    const { child } = session;
-    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  function start(owner, auth) {
+    const desk = { ...owner, calls: new Map(), exited: Promise.resolve() };
+    desks.set(desk.key, desk);
+    desk.opening = ready().then(() => spawnDesk({ auth })).then((child) => attach(desk, child));
+    desk.opening.catch((error) => end(desk, `could not start: ${error.message}`));
+    return desk;
   }
 
-  function attachDesk(session, child) {
-    session.child = child;
-    session.exited = new Promise((resolve) => {
-      child.once("close", resolve);
-      child.once("error", resolve);
-    });
+  function attach(desk, child) {
+    child.on("error", (error) => end(desk, `process error: ${error.message}`));
+    // It ended while its child was starting, so the child has served nothing.
+    if (desk.ended) return child.kill("SIGKILL");
+    desk.child = child;
+    desk.exited = new Promise((resolve) => child.once("close", resolve).once("error", resolve));
+    child.on("close", () => end(desk, "process exited"));
     child.stderr?.pipe(process.stderr, { end: false });
-    child.stdin.on("error", (error) => log(`session ${session.id} stdin: ${error.message}`));
-    child.on("error", (error) => {
-      log(`session ${session.id} Desk process error: ${error.message}`);
-      closeSession(session, "Desk process error");
-    });
-    child.on("close", () => closeSession(session, "Desk process exited"));
+    child.stdin.on("error", (error) => log(`Desk for ${desk.label} stdin: ${error.message}`));
     createInterface({ input: child.stdout }).on("line", (line) => {
-      if (!line.trim()) return;
-      let message;
+      let answer;
       try {
-        message = JSON.parse(line);
+        answer = JSON.parse(line);
       } catch {
-        log(`session ${session.id} dropped a stdout line that is not JSON`);
+        log(`Desk for ${desk.label}: dropped a stdout line that is not JSON`);
         return;
       }
-      if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
-        clearTimeout(session.pending.get(message.id));
-        session.pending.delete(message.id);
-      }
-      touch(session);
-      session.transport.send(message).catch((error) => log(`session ${session.id} send: ${error.message}`));
+      const call = desk.calls.get(answer.id);
+      if (!call) return;
+      desk.calls.delete(answer.id);
+      clearTimeout(call.timer);
+      if (answer.error) call.reject(new Error(answer.error.message));
+      else call.resolve(answer.result);
+    });
+    log(`Desk started for ${desk.label}`);
+  }
+
+  // A call Desk has not answered within callTimeoutMs ends that Desk, so the caller gets an answer before ingress drops the request.
+  async function call(desk, name, input) {
+    await desk.opening;
+    if (desk.ended) throw new Error(`Desk stopped before answering (${desk.ended})`);
+    return new Promise((resolve, reject) => {
+      const id = ++lastId;
+      const timer = setTimeout(() => end(desk, `no answer within ${callTimeoutMs / 1000} s`), callTimeoutMs);
+      timer.unref?.();
+      desk.calls.set(id, { resolve, reject, timer });
+      desk.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: input } })}\n`);
     });
   }
 
-  // A call Desk has not answered within callTimeoutMs ends its session, so
-  // the client gets an answer before ingress drops the request and a
-  // reconnect starts a fresh Desk.
-  function startDeadline(session, id) {
-    const timer = setTimeout(() => {
-      const message = `Desk did not answer within ${callTimeoutMs / 1000} s; the session was closed. Reconnect to start a new one.`;
-      closeSession(session, "call timed out", new Map([[id, { code: -32001, message }]]));
-    }, callTimeoutMs);
-    timer.unref?.();
-    return timer;
-  }
-
-  function openSession(id, owner, child) {
-    const session = { id, owner: owner.key, accountId: owner.accountId, label: owner.label, pending: new Map(), closed: false, initialized: false, child: null, exited: Promise.resolve() };
-    session.transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => session.id,
-      onsessioninitialized: () => {
-        session.initialized = true;
-        session.startedAt = Date.now();
-        log(`session ${session.id} started for ${session.label}`);
-      },
+  // Each POST stands alone: there is no session to lose when the container sleeps, or to run out of.
+  async function handle(req, res, auth) {
+    const owner = ownerOf(auth);
+    if (!owner) return refuse(res, 403, -32000, "Forbidden: token names no account");
+    if (req.method !== "POST") return refuse(res.setHeader("allow", "POST"), 405, -32000, "Method not allowed: Desk answers each POST by itself");
+    if (closing) return refuse(res, 503, -32000, "Service Unavailable: the gateway is shutting down; try again shortly.");
+    const desk = desks.get(owner.key) ?? start(owner, auth);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const input = new PassThrough();
+    const output = { destroyed: false, write: (line) => transport.send(JSON.parse(line)).catch((error) => log(`answer not sent: ${error.message}`)) };
+    res.on("close", () => {
+      output.destroyed = true;
+      input.end();
+      transport.close();
     });
-    attachDesk(session, child);
-    session.transport.onmessage = (message, { authInfo }) => {
-      // A request can reach a session that closed while the transport was
-      // handling it; answer it rather than leave it to the child that is gone.
-      if (session.closed) {
-        if (!isJSONRPCRequest(message)) return;
-        const error = { code: -32603, message: "Desk session ended before answering; reconnect to start a new one." };
-        session.transport
-          .send({ jsonrpc: "2.0", id: message.id, error })
-          .catch((sendError) => log(`could not answer request ${message.id}: ${sendError.message}`));
-        return;
-      }
-      if (isJSONRPCRequest(message)) session.pending.set(message.id, startDeadline(session, message.id));
-      session.child.stdin.write(JSON.stringify(message) + "\n");
+    frontDoor({ auth, input, output, callTool: ({ name, input: given }) => call(desk, name, given) });
+    transport.onmessage = (message) => {
+      input.write(`${JSON.stringify(message)}\n`);
       // The transport and Express keep the request until Desk answers, but only its id is needed from here on.
       // There is no parsed body when the client hung up before Express read it.
-      for (const sent of [message, authInfo.body ?? []].flat()) {
-        delete sent.params;
-        delete sent.result;
-        delete sent.error;
-      }
+      for (const sent of [message, req.body ?? []].flat()) delete sent.params;
     };
-    session.transport.onclose = () => closeSession(session, "transport closed");
-    sessions.set(session.id, session);
-    touch(session);
-    return session;
+    await transport.handleRequest(req, res, req.body);
   }
 
-  // Frees one slot by closing the least recently used session that is not
-  // waiting on Desk. Returns false when every session is busy. An Ouro
-  // account's new session reaps only that account's own idle sessions, never
-  // another account's (spec item 20); without accounts, any idle session.
-  function reapIdle(owner) {
-    for (const session of sessions.values()) {
-      if (owner.accountId !== undefined && session.owner !== owner.key) continue;
-      if (session.pending.size === 0) {
-        closeSession(session, "reaped for a new session");
-        return true;
-      }
-    }
-    return false;
-  }
-
-  async function handle(req, res, auth) {
-    // The transport hands this to onmessage with each message of the request.
-    req.auth = { ...auth, body: req.body };
-    const owner = ownerOf(auth);
-    const sessionId = req.headers["mcp-session-id"];
-    if (sessionId !== undefined) {
-      const session = sessions.get(sessionId);
-      if (!session) return refuse(res, 404, -32001, "Session not found");
-      if (session.owner !== owner?.key) return refuse(res, 403, -32000, "Forbidden: session belongs to another user");
-      touch(session);
-      return session.transport.handleRequest(req, res, req.body);
-    }
-    if (req.method !== "POST" || !isInitializeRequest(req.body)) {
-      return refuse(res, 400, -32000, "Bad Request: No valid session ID provided");
-    }
-    if (!owner) return refuse(res, 403, -32000, "Forbidden: token names no account");
-    try {
-      await ready();
-    } catch {
-      return refuse(res, 503, -32000, "Service Unavailable: the desk could not be opened; try again shortly.");
-    }
-    if (res.destroyed) return; // The client gave up waiting.
-    if (closing) return refuse(res, 503, -32000, "Service Unavailable: the gateway is shutting down; reconnect shortly.");
-    if (sessions.size + starting >= maxSessions && !reapIdle(owner)) {
-      return refuse(res, 503, -32000, "Service Unavailable: every session is busy");
-    }
-    // The Desk child starts before the transport sees the initialize, so it
-    // is ready for the first message; a spawn still in progress holds its slot.
-    const id = randomUUID();
-    let child;
-    starting += 1;
-    try {
-      child = await spawnDesk({ auth, sessionId: id });
-    } catch (error) {
-      log(`could not start Desk for a new session: ${error.message}`);
-      return refuse(res, 502, -32000, "Bad Gateway: Desk could not be started; try again shortly.");
-    } finally {
-      starting -= 1;
-    }
-    // close() ran while this child was starting: it has served nothing, so
-    // it is killed outright rather than left running past the shutdown.
-    if (closing) {
-      child.on?.("error", () => {});
-      child.kill("SIGKILL");
-      return refuse(res, 503, -32000, "Service Unavailable: the gateway is shutting down; reconnect shortly.");
-    }
-    const session = openSession(id, owner, child);
-    await session.transport.handleRequest(req, res, req.body);
-    // The transport refused the initialize (a bad header, say) without starting a session.
-    if (!session.initialized) closeSession(session, "initialize refused");
-  }
-
-  // Refuses new sessions from now on and stops every child, resolving once
-  // each one has exited.
+  // Refuses new requests from now on and stops every child, resolving once each one has exited.
   async function close() {
     closing = true;
-    const all = [...sessions.values()];
-    for (const session of all) closeSession(session, "gateway closing");
     await Promise.all(
-      all.map(async (session) => {
+      [...desks.values()].map(async (desk) => {
+        end(desk, "gateway closing");
         const kill = setTimeout(() => {
-          log(`session ${session.id} Desk process ignored SIGTERM for ${killAfterMs / 1000} s; sending SIGKILL`);
-          session.child?.kill("SIGKILL");
+          log(`Desk for ${desk.label} ignored SIGTERM for ${killAfterMs / 1000} s; sending SIGKILL`);
+          desk.child?.kill("SIGKILL");
         }, killAfterMs);
-        await session.exited;
+        await desk.exited;
         clearTimeout(kill);
       }),
     );
   }
 
-  // Ends every session of one account at once (its Desk access was turned
-  // off), idle or busy. Returns how many it ended.
+  // Ends one account's Desk at once (its Desk access was turned off), idle or busy. Returns how many it ended.
   function closeAccount(accountId) {
-    const owned = [...sessions.values()].filter((session) => session.accountId === accountId);
-    for (const session of owned) closeSession(session, "account access off");
-    return owned.length;
+    const desk = desks.get(`account:${accountId}`);
+    if (desk) end(desk, "account access off");
+    return desk ? 1 : 0;
   }
 
-  // The accounts with at least one open session.
-  const openAccounts = () => new Set([...sessions.values()].map((session) => session.accountId).filter(Boolean));
+  const openAccounts = () => new Set([...desks.values()].map((desk) => desk.accountId).filter(Boolean));
 
-  return { handle, close, closeAccount, openAccounts, size: () => sessions.size };
+  return { handle, close, closeAccount, openAccounts, size: () => desks.size };
 }

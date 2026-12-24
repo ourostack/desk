@@ -8,9 +8,9 @@
 // The answer carries the slug, codes and the desk-relative card path only: no title, no body text, no absolute path.
 
 import * as path from "node:path"
-import { existsSync } from "node:fs"
+import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { readMarkdown, patchMarkdownFrontmatter } from "../util/fm.js"
+import { readMarkdown, patchMarkdownFrontmatter, writeFileAtomic } from "../util/fm.js"
 import { validateWriteSegment } from "../util/paths.js"
 import { readRecord, toFrontmatter, sign, refuse, STATUSES, REFUSAL_REASONS, RETURN_REASONS } from "../factory/outcome.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -19,6 +19,7 @@ import { findCard } from "./task-focus.js"
 import { readSteps } from "../desk/steps.js"
 import { refreshSignoffStatus } from "../desk/unsigned-deliveries.js"
 import { moveTask } from "./move.js"
+import { reopenNextStep } from "./task-body.js"
 import { DESK_COMMIT_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize } from "./task.js"
 
 export const TASK_SIGNOFF_FIELDS = ["track", "slug", "outcome", "reason", "return_reason", "desk"]
@@ -136,6 +137,11 @@ export async function taskSignoff({
 
   const stage = stagingAllowed(file, spawnGit)
   await patchMarkdownFrontmatter(file, { ...(refused ? { status: "processing" } : {}), updated: at.replace(/\.\d+Z$/u, "Z"), ...toFrontmatter(next) })
+  if (refused) {
+    const text = await fs.readFile(file, "utf8")
+    const reopened = reopenNextStep(text)
+    if (reopened !== text) await writeFileAtomic(file, reopened)
+  }
   const trackRow = refused ? await updateTrackRow({ filePath: file, slug, status: "processing", spawnGit }) : null
   const commit = stage ? stageAndCommitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : undefined
   if (stage && !commit) schedulePush({ root: deskRoot })

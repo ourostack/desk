@@ -186,30 +186,30 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts, checking gates and alerting the owner when a schedule's session is gone",
+      "when": "Checking all owners for conflicts before collecting timed prompts for the whole collection or just the selected schedules.d file",
       "effect": "write",
       "errors": [
-        { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
-        { "code": "desk-schedules-config-unreadable", "means": "schedules.json is present but cannot be read, often after an owner or permission change", "fix": "Restore read access to schedules.json and poll again" }
+        { "code": "desk-schedules-config-invalid", "means": "A schedule file is malformed or two entries share a name, so no schedule ran", "fix": "Correct the named entry or keep the name in only one of the listed files, then run schedule status" },
+        { "code": "desk-schedules-config-unreadable", "means": "Desk could not read the named file or directory, so the poll left all schedules in place", "fix": "Restore the named path as a readable file or directory without links in schedules.d, then poll again" }
       ]
     },
     {
       "id": "cli:drains schedule ack",
       "group": "drains-schedule",
-      "when": "After a runner tries to deliver a scheduled prompt or an owner alert, to record the result and advance only a delivered prompt",
+      "when": "Recording delivery of a prompt or owner alert, with the poll's --config for repair advice and --state for the receipt when supplied",
       "effect": "write",
       "errors": [
-        { "code": "missing-flag", "means": "--name or --wake was left out, so the schedule keeps its current state and stays due", "fix": "Run the done command from the wake exactly as schedule poll printed it" }
+        { "code": "missing-flag", "means": "--name or --wake was left out, so the receipt was not recorded", "fix": "Run the wake's done command exactly as schedule poll printed it, including any --config and --state flags" }
       ]
     },
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery and gate result, or how to replace an archived destination",
+      "when": "Finding the file to edit for a timed prompt, checking its next run, last delivery or gate result, or inspecting one owner with --config while another file is broken",
       "effect": "write",
       "errors": [
-        { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },
-        { "code": "desk-schedules-config-unreadable", "means": "schedules.json cannot be read because of its owner or permissions", "fix": "Make schedules.json readable by your user and rerun schedule status" }
+        { "code": "desk-schedules-config-invalid", "means": "A malformed file or duplicate schedule name prevented the listing", "fix": "Repair the file the message names or remove the duplicate from one of the listed files, then rerun schedule status" },
+        { "code": "desk-schedules-config-unreadable", "means": "Desk could not read the named schedule file or directory", "fix": "Check the named path and its permissions. Use a real directory for schedules.d and regular files inside it, then rerun schedule status" }
       ]
     },
     {
@@ -691,11 +691,11 @@
     {
       "id": "cli:session-sync.js",
       "group": "desk-cli-session-start",
-      "when": "Pulling the desk's remote into the bound checkout at session start, fast-forward only, and starting delivery of local commits the remote lacks",
+      "when": "At session start, to fast-forward or follow a verified Crew squash, and start delivery of local commits the remote lacks.",
       "effect": "consequential",
       "confirm": "This may commit waiting task logs and start a background push of the desk's unpushed commits to its remote; go ahead?",
       "errors": [
-        { "code": "session-sync-unresolved", "means": "The sync did not resolve; a Desk problem block names the reason and what to look at.", "fix": "Follow the block's look line, for example git status in the desk, then let the next sync catch up." },
+        { "code": "session-sync-unresolved", "means": "The checkout could not catch up. Sync names the reason and what to inspect.", "fix": "Review the local work. If Crew sync offers --recover-crew, choose it only to keep the old history separately and switch to the fetched files." },
         { "code": "fetch-failed", "means": "git fetch of the upstream failed or timed out, so the checkout was left as it was.", "fix": "Check the network and the Git sign-in for the desk's remote, then run session-sync.js again." },
         { "code": "local-changes-in-the-way", "means": "Files the remote also changed are modified or untracked here, so the checkout stayed behind.", "fix": "Commit or move the files the block lists, then run the sync again." }
       ]
@@ -745,11 +745,12 @@
     {
       "id": "cli:sync-push.js",
       "group": "desk-cli-desk-delivery",
-      "when": "Started detached after a desk commit, to wait out the debounce and push the desk's unpushed commits to its remote",
+      "when": "After a desk commit, to push waiting commits. When Crew sync offers --recover-crew, to keep the old local tip and follow the fetched files without pushing.",
       "effect": "consequential",
-      "confirm": "This pushes the desk's local commits to its Git remote; go ahead?",
+      "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
       "errors": [
         { "code": "sync-push-publication-blocked", "means": "The push worker could not publish; local commits are kept and nothing was forced.", "fix": "Call desk_status for the blocked reason, fix that cause, then run the recovery command the error names." },
+        { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },
         { "code": "sync-push-unexpected-result", "means": "The worker ended in a state this command does not know.", "fix": "Call desk_status for the sync state and unpushed count, then run the recovery command the error names." },
         { "code": "busy", "means": "A push worker is already running for this desk and pushes everything, so this run ends quietly with exit 0.", "fix": "Wait for it to finish, then read desk_status to confirm the push." }
       ]

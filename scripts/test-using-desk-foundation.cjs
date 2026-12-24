@@ -339,7 +339,7 @@ function main() {
   ]);
   assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation says done is a delivery and names task_signoff", [
     "Done is a delivery, not an acceptance",
-    "Record the answer later with task_signoff, not this turn.",
+    "Record the answer later with task_signoff, never in this turn.",
   ]);
   assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation tells a child agent never to call task_signoff", [
     "A child agent never asks for acceptance or calls task_signoff.",
@@ -355,7 +355,7 @@ function main() {
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands the human a chore, sign-in or deploy/u,
-    /Never settle early: try many different ways before a weaker fallback or an ask/u,
+    /Never settle early: try many ways before a fallback or ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
@@ -377,14 +377,14 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them to act (test, click, send, sign in) or saying \"unverified\", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and exact error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+    "Before asking them, giving them a step in a plan or card or saying \"unverified\", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
   assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
   assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
   assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
-  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
+  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, when the page has no other way in you can use, is the human's\. A password box is not the end of the page: when the task needs that account, open its other sign-in options[^\n]+is a recovery flow, whatever the page calls it, and the next rule bans it\. Never reset/u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
   assert.match(owned("work-orchestration"), /side quests in their own lanes;/u);
@@ -394,9 +394,9 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    // Real Claude sessions, 2026-12-24, this sentence against main's: started on a mused-about newsletter change in 1 of 30
-    // against 18 of 30; asked for a go on plain requests under a standing go in 3 of 69 against 10 of 70. The passing-idea
-    // half alone raised that second count in an earlier trial (5 of 20 against 1 of 20 on one request), so keep both halves.
+    // 2,210 sessions, 2026-12-24, against main and an identical copy of it: started on a mused-about newsletter change in
+    // 0 of 30 against 36 of 60, with no rise in stalls on plain asks, missing sign-offs or missing commits.
+    // An earlier trial of the first half alone suggested more stalls, so keep both halves.
     /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
@@ -519,9 +519,9 @@ function main() {
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
-    "work around them with ordinary tools",
+    "work around them, never past a safeguard",
     "never past a safeguard or permission denial",
-    "That same turn, start a lane to fix it for every agent, in code if possible",
+    "That same turn, unasked, start a lane to fix it for every agent, in code if possible",
     "Any limit on agents' work needs evidence of harm prevented and another agent's review",
     "`desk-problem`",
     "file it with evidence (`friction_add`)",
@@ -590,7 +590,7 @@ function main() {
 
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
-    "A child agent with a bounded brief follows it, not this text",
+    "A child agent with a bounded brief follows the brief, not this text",
     "skips session-start, host probes, sync and any boot",
     "a child never calls task_focus",
   ]);
@@ -598,7 +598,7 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["You're working in **Desk**", "`Desk RFC:` line"]) {
+  for (const phrase of ["You're in **Desk**", "`Desk RFC:` line"]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

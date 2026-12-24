@@ -1272,6 +1272,19 @@ test("hosted refusals run before revalidation, and a named provider is still enf
   assert.equal(calls, 1)
 })
 
+test("hosted Desk's search engine embeds nothing and keeps its index out of the desk it watches", async (t) => {
+  const engines = []
+  const { session, root } = await makeSession(t, {
+    env: { DESK_HOSTED: "1" },
+    inputs: { policy: { ...unsupported, semantic: "background" } },
+    runtime: fakeRuntime({ createSearchEngine: (options) => { engines.push(options); return fakeEngine(options) } }),
+  })
+  assert.equal((await session.start()).state, "ready")
+  assert.equal(engines[0].semantic, "unsupported")
+  assert.equal(engines[0].linkedWorktree, false)
+  assert.match(path.relative(root, engines[0].stateDir), /^\.\.[/\\]state[/\\]search[/\\]/u)
+})
+
 test("the search engine starts warming on a later turn, and not for a context that changed first", async (t) => {
   const warmed = []
   const { session } = await makeSession(t, {
