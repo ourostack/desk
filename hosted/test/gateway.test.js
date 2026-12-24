@@ -5,6 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { settingsFor } from "../cloudflare/crews.js";
 import { answerPerson, createGateway } from "../cloudflare/gateway.js";
 
 const MINUTE = 60_000;
@@ -159,7 +160,7 @@ test("after a deploy or a rollback, the next request stops the old version's con
   assert.equal(calls.options.env.DESK_VERSION, "def456");
 });
 
-test("the object hands a started container this version's code, and its answers name the version", async (t) => {
+test("the object hands a started container, a Crew's included, this version's code, and its answers name the version", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "desk-code-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "hosted", "src"), { recursive: true });
@@ -181,7 +182,8 @@ test("the object hands a started container this version's code, and its answers 
   const asked = [];
   const ASSETS = { fetch: async (url) => (asked.push(url), new Response(readFileSync(join(dir, "sent.tgz")))) };
   const storage = { setAlarm: async () => {}, get: async () => undefined, put: async () => {} };
-  const answer = await createGateway({ container, storage, env: { DESK_VERSION: "abc123", ASSETS }, log: () => {} }).fetch(new Request("https://desk.example/mcp"));
+  const env = settingsFor("crew:birch", { DESK_VERSION: "abc123", ASSETS, CREWS: JSON.stringify({ birch: { repo: "made/birch", members: {} } }) });
+  const answer = await createGateway({ container, storage, env, log: () => {} }).fetch(new Request("https://desk.example/mcp"));
   assert.equal(await answer.text(), "from abc123");
   assert.equal(answer.headers.get("x-desk-version"), "abc123");
   assert.deepEqual(asked, ["https://assets/code/abc123.tgz"]);
