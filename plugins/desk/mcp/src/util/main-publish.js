@@ -189,10 +189,11 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 /**
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
+ * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD" }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -217,6 +218,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const indexGit = runner(spawnGit, top, { ...env, GIT_INDEX_FILE: indexFile })
   const git = runner(spawnGit, top, env)
   const wanted = [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
+  if (expectedEntries && !same(wanted, expectedEntries))
+    return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const updating = message.startsWith("task_update: ")
   const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, cardBase, full) : null

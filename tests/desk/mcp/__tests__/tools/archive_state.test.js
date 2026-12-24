@@ -76,6 +76,24 @@ test("an unstaged retry includes the exact track link rewrite already on disk",a
   assert.equal(git(f.root,"rev-parse","HEAD"),head)
 })
 
+for (const [name,autocrlf,extra] of [
+  ["Git normalizes the line endings",true,""],
+  ["the track also has outside edits",true,"outside change\r\n"],
+  ["Git keeps the line endings",false,""],
+]) test(`an unstaged retry checks a CRLF track rewrite when ${name}`,async () => {
+  const f = await withTrack(), file = path.join(f.root,"t/track.md")
+  git(f.root,"config","core.autocrlf",String(autocrlf))
+  const written = trackAfter.replaceAll("\n","\r\n") + extra
+  await fs.writeFile(file,written)
+  if (autocrlf && !extra) {
+    assert.equal((await retry(f)).status,"archived")
+    assert.equal(git(f.root,"show","HEAD:t/track.md"),trackAfter.trimEnd())
+    assert.equal(git(f.root,"status","--porcelain"),"")
+    assert.equal((await retry(f)).status,"already_archived")
+  } else await assertPendingUnchanged({...f,index:git(f.root,"ls-files","-s")})
+  assert.equal(await fs.readFile(file,"utf8"),written)
+})
+
 for (const staged of [false,true]) test(`unstaged recovery keeps outside ${staged ? "staged" : "unstaged"} edits to a rewritten track link`,async () => {
   const f = await withTrack(), file = path.join(f.root,"t/track.md")
   const other = `${trackAfter}Another writer's notes\n`

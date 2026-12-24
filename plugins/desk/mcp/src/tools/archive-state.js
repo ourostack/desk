@@ -190,6 +190,7 @@ function assertGitState(git) {
     throw Object.assign(new Error("task_archive: Run it again: Git mode/type policy changed after preflight"), { code: "task_archive_git_mode_type_policy_changed" })
 }
 const byPath = entries => new Map(entries.map(entry => [entry.path, entry]))
+const entryLines = entries => [...entries].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
 function entriesAgree(entries, expected) {
   return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
@@ -211,7 +212,7 @@ function differsRoute(git, paths, message) {
 function admittedRoute(git, paths, expected, message) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
-  const capture = name && git.head ? { before: git.head, branch: name, expected: [...expected].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort() } : null
+  const capture = name && git.head ? { before: git.head, branch: name, expected: entryLines(expected) } : null
   return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture })
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
@@ -266,7 +267,8 @@ async function publishExpected(git, files, expected, message, move, before) {
   const target = defaultBranchForPublication(git.root, git.spawnGit)
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
-    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit, keepLocal: true, requireUnchanged: true, cardBase: String(git.head) })
+    const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit,
+      keepLocal: true, requireUnchanged: true, cardBase: String(git.head), expectedEntries: entryLines(expected) })
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
       commit: published.commit,
@@ -414,12 +416,16 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         const after = setTaskArchiveLinks(before, slug)
         if (after !== null) {
           const stat = await fs.lstat(trackFile)
-          const expected = stagedRelocation ? { ...held[0], sha: cleanHash(git, trackFile, Buffer.from(after)) } : held[0]
-          if (!stat.isFile() || gitMode({ kind: "file", mode: stat.mode & 0o777 }, held[0], git) !== held[0].mode ||
-              await fs.readFile(trackFile, "utf8") !== after ||
+          const written = stat.isFile() && await fs.readFile(trackFile, "utf8")
+          const sha = cleanHash(git, trackFile, Buffer.from(after))
+          const expected = stagedRelocation ? { ...held[0], sha } : held[0]
+          // Allow only line-ending differences that Git also normalizes. Keep the actual bytes for the later disk checks.
+          if (!written || gitMode({ kind: "file", mode: stat.mode & 0o777 }, held[0], git) !== held[0].mode ||
+              written.replaceAll("\r\n", "\n") !== after.replaceAll("\r\n", "\n") ||
+              (written !== after && cleanHash(git, trackFile, Buffer.from(written)) !== sha) ||
               !indexMatches(indexEntries(git.root, [key], spawnGit), new Map([[key, expected]])))
             throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted track link update differs from its source HEAD; outside edits were retained"), { code: "task_archive_the_interrupted_track_link_update" })
-          trackPlan = { file: trackFile, before: after, after }
+          trackPlan = { file: trackFile, before: written, after: written }
           trackEntry = expected
           recoveredTrack = true
         }
