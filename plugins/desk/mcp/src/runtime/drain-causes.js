@@ -268,14 +268,14 @@ export function causeReport(stateFile, drains, states, now, maxAge, poll) {
   try {
     if (poll) save(file, stateFile, drains, states, now, poll)
   } catch {
-    problem = `Check the drain config and write access to ${file}, then run drains poll again. Desk could not save the latest cause check.`
+    problem = `Check the drain config and write access to ${file}, then run drains poll again. Desk could not save the latest cause check: the config may be invalid or the file may be read-only.`
   }
   try {
     data = parse(readTextSync(file))
   } catch {
     // Tracking cannot prevent delivery of an ordinary wake.
   }
-  if (!data) problem = `Check the format, version and permissions of ${file}, then run drains poll again. Desk could not verify cause tracking.`
+  if (!data) problem = `Check the format, version and permissions of ${file}, then run drains poll again. Desk could not verify the saved causes: the file may be unreadable, damaged or in an unsupported format.`
   return Object.fromEntries(drains.map(drain => {
     const entry = data?.drains[drain.repo]
     const state = states[drain.repo]
