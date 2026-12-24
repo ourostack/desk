@@ -42,7 +42,9 @@ One `schedule poll` reads `schedules.json` first if present, then the visible fi
 
 `--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`. Windows matches these paths and the `.json` extension regardless of case. A different filename outside `schedules.d/` still defines an entire independent set, so give it its own `--state` file.
 
-`schedule status --config <path>/schedules.d/builds.json` inspects just that owner and reports an error if it is missing. Polling one owner updates only the names in that file, even with a shared `--state`. Use the full collection for the runner: only a full poll checks names across owners and removes state for deleted schedules. A wake's `done` command carries the poll's `--config` and `--state` overrides. `schedule ack` checks the offer against the latest state before recording the receipt.
+`schedule status --config <path>/schedules.d/builds.json` inspects just that owner, even if another file is broken. `schedule poll` with the same selection checks the entire collection first, including `schedules.json`, because a duplicate name could claim another owner's waiting run. This check also applies with `--state`. Only the selected owner's gates run and only its entries can change. Use the full poll for the runner so it also removes state for deleted schedules.
+
+A wake's `done` command carries the poll's `--config` and `--state` overrides. `schedule ack` checks the offer against the latest state before recording the receipt.
 
 Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Fix the named files and run `schedule status` again. The runner can still acknowledge a previous delivery.
 

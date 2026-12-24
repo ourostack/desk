@@ -146,7 +146,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const paths = pathsOf(drainPaths({ env }), input)
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
-      command("schedule poll", { effect: "private", summary: "Record and print at most one due prompt per schedule. Polling one schedules.d file leaves other schedules' state intact.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return withDesk(await pollSchedules({ paths, now: now(), ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths) }), { script, env })
       }),

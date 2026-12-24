@@ -109,16 +109,21 @@ function ownerFiles(folder, selected) {
   }
 }
 
-/** Resolve the entire set before running gates or pruning state. A custom filename still selects just that file. */
-export function readScheduleConfig(file) {
-  const base = path.basename(file)
-  const selected = isOwnerFile(file) ? base : null
-  const schedules = selected ? [] : readScheduleFile(file)
-  if (!selected && !samePath(base, DEFAULT_SOURCE)) return schedules.map(entry => ({ ...entry, source: base }))
+/** Inspection can isolate a broken owner. Polls share names and must validate the collection before selecting deliveries. */
+export function readScheduleConfig(file, { forPoll = false } = {}) {
+  const selected = isOwnerFile(file) ? path.basename(file) : null
   const folder = selected ? path.dirname(file) : path.join(path.dirname(file), OWNER_DIR)
+  const primary = selected ? path.join(path.dirname(folder), DEFAULT_SOURCE) : file
+  const base = path.basename(primary)
+  const inspectOnly = forPoll ? null : selected
+  const schedules = inspectOnly ? [] : readScheduleFile(primary)
+  if (!samePath(base, DEFAULT_SOURCE)) return schedules.map(entry => ({ ...entry, source: base }))
   let source = OWNER_DIR
   try {
-    const files = ownerFiles(folder, selected)
+    const files = ownerFiles(folder, inspectOnly)
+    if (selected && !files.some(name => samePath(name, selected))) {
+      throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read as a schedule owner`, "check the filename in schedules.d", "select an existing, visible .json file and run the command again")
+    }
     if (!files.length) return schedules
     const owners = new Map()
     for (const entry of schedules) {
@@ -137,7 +142,7 @@ export function readScheduleConfig(file) {
         schedules.push(entry)
       }
     }
-    return schedules
+    return selected ? schedules.filter(entry => samePath(entry.source, `${OWNER_DIR}/${selected}`)) : schedules
   } catch (error) {
     error.scheduleSource = source
     throw error
@@ -360,7 +365,7 @@ export function scheduleStatusLines(schedules, states, now) {
  * older copy still queued in the session back before it sends the new one.
  */
 export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate }) {
-  let schedules = readScheduleConfig(paths.config)
+  let schedules = readScheduleConfig(paths.config, { forPoll: true })
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
   const polled = Object.create(null)
@@ -371,7 +376,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   const partial = isOwnerFile(paths.config)
   if (!partial && known.some(name => !seen.has(name))) {
     for (const name of known) if (seen.has(name)) polled[name] = stored[name]
-    schedules = readScheduleConfig(paths.config)
+    schedules = readScheduleConfig(paths.config, { forPoll: true })
   }
   for (const schedule of schedules) {
     const previous = currentState(schedule, stored[schedule.name])

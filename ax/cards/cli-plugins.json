@@ -186,7 +186,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "Collecting timed prompts and checking gates across owners, or polling one schedules.d file without clearing other schedules' state",
+      "when": "Checking all owners for conflicts before collecting timed prompts for the whole collection or just the selected schedules.d file",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule file is malformed or two entries share a name, so no schedule ran", "fix": "Correct the named entry or keep the name in only one of the listed files, then run schedule status" },
@@ -205,7 +205,7 @@
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Finding the file to edit for a timed prompt, checking its next run, last delivery and gate result, or seeing how to replace an archived destination",
+      "when": "Finding the file to edit for a timed prompt, checking its next run, last delivery or gate result, or inspecting one owner with --config while another file is broken",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A malformed file or duplicate schedule name prevented the listing", "fix": "Repair the file the message names or remove the duplicate from one of the listed files, then rerun schedule status" },
