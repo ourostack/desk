@@ -1,0 +1,1 @@
+The first save or read of a new hosted chat works. Opening the desk takes some 16 seconds there, but Desk answered "still admitting, call desk_status, then retry" after 10. Hosted Desk now waits for the desk to open, for up to 45 seconds, and then makes the call.

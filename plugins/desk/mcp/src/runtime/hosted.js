@@ -160,20 +160,32 @@ function startupPending(result) {
   }
 }
 
+// How long any other tool waits for a desk that is still opening, which takes some 16 seconds on the hosted container. MCP clients give up on a
+// call after 60 seconds.
+const OPENING_WAIT_MS = 45_000
+
+// Desk refused the call because the desk is still opening. It dispatched nothing, so the call can be made again.
+const stillOpening = (result) => Boolean(result?.isError) && /"code": *"admitting"/u.test(result.content[0].text)
+
 /** The desk_status input that says this conversation already has Desk's instructions; the schema parity test holds tool-schemas.js to it. */
 export const HAS_INSTRUCTIONS = "has_instructions"
 
 /**
  * Wraps a hosted Desk's `callTool` so every successful desk_status answer carries `instructions` as a second text item, unless the call passes `has_instructions: true`. A client such as claude.ai never shows the model a server's MCP instructions, but every client shows a tool's answer, and Desk's instructions tell the agent to call desk_status first.
  * The boundary is the conversation, which only the agent knows: claude.ai reuses one MCP session across chats, so "once per session" would leave every later chat without them.
- * Each answer also waits, up to ten seconds in all, while Desk is still admitting the desk or loading its status detail, so a hosted chat does not start from an answer with an empty root and sync.
+ * Any other call made while the desk is still opening is made again until it opens, up to `openingMs`, so a chat's first save works instead of asking the agent to retry.
+ * Each desk_status answer also waits, up to ten seconds in all, while Desk is still admitting the desk or loading its status detail, so a hosted chat does not start from an answer with an empty root and sync.
  */
-export function withHostedStartup({ callTool, pull, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+export function withHostedStartup({ callTool, pull, instructions, waitMs = STARTUP_DETAIL_WAIT_MS, openingMs = OPENING_WAIT_MS, pollMs = STARTUP_DETAIL_POLL_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   return async (call) => {
     // Someone else may have saved since this session last pulled, so what a chat starts from, reads whole or changes is the newest.
     const began = Date.now()
     if (pull && (["desk_status", "desk_save"].includes(call?.name) || call?.input?.path !== undefined)) await Promise.race([pull(), sleep(waitMs)])
     let result = await callTool(call)
+    while (stillOpening(result) && Date.now() - began < openingMs && !call?.signal?.aborted) {
+      await sleep(pollMs)
+      result = await callTool(call)
+    }
     if (call?.name !== "desk_status" || result?.isError) return result
     for (let waited = Date.now() - began; startupPending(result) && waited < waitMs && !call?.signal?.aborted; waited += pollMs) {
       await sleep(pollMs)
