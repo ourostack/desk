@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1479 — 2026-12-24
+
+Someone who joins a shared Crew by private link now hears about their notes in everyday words, without GitHub links they can't open.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1478 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1357, moved by Ouro Current.
