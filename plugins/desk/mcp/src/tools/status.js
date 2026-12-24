@@ -6,6 +6,7 @@ import { activeTasks } from "../desk/active-tasks.js"
 import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
+import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { createStatusInspection, waitForStatusInspection as waitForInspectionChild } from "../runtime/status-inspection.js"
@@ -54,7 +55,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       unpushed: recorded.unpushed ?? null,
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
-        : recorded.reason === "pending_unreadable" && typeof recorded.error === "string" && recorded.error.trim() !== ""
+        : ["pending_unreadable", "publication_unverified"].includes(recorded.reason) && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: recorded.error }
           : {}),
       ...sloBreaches,
@@ -62,8 +63,14 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
+  // Git's ahead count includes the old squash. Only report the worker's
+  // separate delivery count while this is still the checkout it verified.
+  const delivery = recorded?.crew_delivery
+  const refs = delivery && readUpstreamRefs(deskRoot)
   return {
     blocked: false,
+    ...(refs && refs.head === delivery.head && refs.target === delivery.candidate?.merge && recorded.checkout?.state === "behind"
+      ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,

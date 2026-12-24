@@ -750,6 +750,7 @@
       "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
       "errors": [
         { "code": "sync-push-publication-blocked", "means": "Some saves could not be published and remain on this machine.", "fix": "Call desk_status, resolve the cause and retry the push. Choose --recover-crew only to keep unpublished or unverified saves separately and switch to the fetched files." },
+        { "code": "sync-push-checkout-behind", "means": "The checkout could not follow the remote. The worker says when it verified publication.", "fix": "Preserve local edits and retry sync. Do not repeat saves the worker confirmed were published." },
         { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },
         { "code": "sync-push-unexpected-result", "means": "The worker ended in a state this command does not know.", "fix": "Call desk_status for the sync state and unpushed count, then run the recovery command the error names." },
         { "code": "busy", "means": "A push worker is already running for this desk and pushes everything, so this run ends quietly with exit 0.", "fix": "Wait for it to finish, then read desk_status to confirm the push." }

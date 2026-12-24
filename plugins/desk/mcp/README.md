@@ -83,7 +83,9 @@ Desk checks a `step` against the card’s unfinished steps. It checks the form o
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
 
-You can keep saving while the checkout is behind. Once Desk verifies the earlier publication, the next sync sends only the newer saves still missing from the remote. It applies them to the latest fetched files in a separate checkout and follows the workspace’s usual conflict and pull request rules. Until publication, the save reply tells you how many saves are waiting on this machine.
+You can keep saving while the checkout is behind. Once Desk verifies the earlier publication, the next sync sends only the newer saves still missing from the remote. It applies them to the latest fetched files in a separate checkout and follows the workspace’s usual conflict and pull request rules. Before opening a pull request, Desk records which saves it contains. If publication stops, Desk checks the result before sending anything again.
+
+The save reply counts waiting saves when Desk can verify them. In `desk_status`, `sync.unpushed` counts waiting commits; `null` means Desk cannot verify the count. Git’s `ahead` count can include drafts published together in a squash. If the worker reports that it published the saves but the checkout is still behind, preserve local edits and let sync catch up. Do not repeat the save.
 
 Desk checks incoming paths and their parent folders before writing. Git uses the fetched `.gitattributes` for incoming files and prepares the originals for rollback, even when the update only deletes files. If a required conversion fails, fix the filter and retry. A clean tracked file can make way for a folder or change spelling, and a folder can become a file if it holds no drafts. When a tracked symbolic link changes, Desk updates the link without writing through it.
 

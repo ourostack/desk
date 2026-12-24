@@ -43,7 +43,7 @@ import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
-import { abandonedComment, clearPendingIsolation, closeSaved, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
+import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -543,7 +543,7 @@ function sharedObjectLanded(git, stderr) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null, originalObjects = false }) {
+export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null, originalObjects = false, recordSource = false }) {
   // Git can show a replacement's tree under the original ID, but a push transmits the original object.
   // Keep such replays linear. Otherwise pin the original view for the whole merge, even if a ref appears mid-pick.
   if (mergeHead !== null) {
@@ -605,7 +605,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
       }
       archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
     }
-    const picked = pick("--allow-empty-message", commit)
+    const picked = pick("--allow-empty-message", ...(recordSource ? ["-x"] : []), commit)
     if (picked.status === 0) {
       replayed.push(commit)
       continue
@@ -1689,14 +1689,15 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         if (checkout.state !== "diverged") return { state: "nothing", delivered: commits, skipped: [], checkout }
         if (checkout.pending) {
           commits = checkout.pending
-          Object.assign(crew, { prefix: checkout.prefix, target: onto, head, commits: checkout.confirmed, candidate: undefined })
+          Object.assign(crew, { prefix: checkout.prefix, head, previous: checkout.checkpoint,
+            delivery: { prefix: checkout.prefix, target: onto, head, batches: checkout.batches } })
         }
       }
       usedWorktree = !fastForward
       // Pending publication PRs must stay replayable: recovery cannot rebase a merge commit.
       built = fastForward ? { head, replayed: commits, skipped: [] } : replay({
         git, spawnGit, paths, onto, commits, prefix, unread,
-        mergeHead: policy === null && !linearOnly && !crew.prefix ? head : null, originalObjects: !!crew.prefix,
+        mergeHead: policy === null && !linearOnly && !crew.prefix ? head : null, originalObjects: !!crew.prefix, recordSource: !!crew.prefix,
       })
     }
 
@@ -1811,6 +1812,15 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         },
       })
     } else {
+      if (crew.prefix && policy !== null) {
+        crew.delivery.candidate = { head: built.head, onto, commits: built.replayed }
+        if (!bindCrewReplay(root, env, crew.previous, crew.delivery)) {
+          cleanup()
+          const detail = "The Crew publication record changed or was not writable. Check the sync folder and retry sync before publishing"
+          return failedState("publication_unverified", detail, { checkout: { detail } })
+        }
+        crew.prepared = true
+      }
       initial = pushCandidate({
         git, spawnGit, root, paths, upstream, policy, candidateHead: built.head, onto, fastForward, merged: built.merged, publicationClock, env,
       })
@@ -1818,7 +1828,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
     if (initial.ok) {
       cleanup()
-      crew.target = initial.target
+      if (crew.prefix) crew.delivery.candidate = { head: built.head, onto, commits: built.replayed, merge: initial.publication?.merge ?? initial.target }
       git(["update-ref", upstream.tracking, initial.target])
       const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: initial.target, branch: upstream.branch, publication: initial.publication })
       if (remoteQuarantineConflicts.length > 0) {
@@ -1850,6 +1860,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       })
     }
 
+    if (crew.prepared && confirmedUnpublishedError(initial.error)) {
+      const released = { ...crew.delivery }
+      delete released.candidate
+      if (bindCrewReplay(root, env, crew.delivery, released)) crew.delivery = released
+    }
     if (initial.requalify === true && attempt < REQUALIFY_ATTEMPTS) {
       cleanup()
       abandoned.push({ url: initial.error.publication.url, candidate: collapsedSynthetic ? built.head : null })
@@ -2114,8 +2129,6 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
     cleanup()
     if (policy !== null) {
-      if (crew.prefix && initial.error.publication?.head === built.head)
-        crew.candidate = { head: built.head, commits: built.replayed }
       return failedPublication({ root, error: initial.error, activeQuarantine, promoted })
     }
     // Re-fetch and recheck policy and admission on every retry, including a confirmed linear-only branch.

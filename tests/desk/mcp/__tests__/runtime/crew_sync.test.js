@@ -7,7 +7,7 @@ import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
-import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { catchUpBehind, deliver, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { fetchAhead, runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, finalUnpushedCheck, readSyncStatus, runPushWorker, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
@@ -1772,6 +1772,136 @@ test("patch equivalence cannot hide a different Crew save or authorize replay (#
   assert.deepEqual(catchUpBehind({ root, env }).recovery.commits, [head])
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(remote("rev-parse", "main"), before)
+  const final = finalUnpushedCheck({ root, env })
+  assert.equal(final.state, "unpushed")
+  assert.match(final.diagnostic, /could not verify/u)
+  assert.equal(readSyncStatus({ root, env }).unpushed, null)
+  assert.equal((await statusOf(root, env)).error, held.detail)
+})
+
+test("a reachable checkpoint alone cannot erase a local save (#3287 R1)", async () => {
+  const { root, env, publication, local, remote, peer } = await publishedCrew()
+  const head = local(other, "Only local")
+  updateSyncStatus(root, env, { crew_delivery: { prefix: publication, head, target: publication.merge, commits: [head] } })
+  const held = catchUpBehind({ root, env })
+  assert.equal(held.reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "show", `HEAD:${other}`), "Only local")
+  assert.equal(remote("ls-tree", "main", other), "")
+  const onto = remote("rev-parse", "main")
+  write(peer, other, "Different bytes")
+  git(peer, "add", other)
+  git(peer, "commit", "-qm", `Other edit\n\n(cherry picked from commit ${head})`)
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const merge = remote("rev-parse", "main")
+  const candidate = { head: merge, onto, merge, commits: [head] }
+  updateSyncStatus(root, env, { crew_delivery: { prefix: publication, head, target: onto, batches: [], candidate } })
+  assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  for (const invalid of [{ commits: [] }, { head: "f".repeat(40) }, { commits: [publication.head] }]) {
+    updateSyncStatus(root, env, { crew_delivery: { prefix: publication, head, target: onto, batches: [], candidate: { ...candidate, ...invalid } } })
+    assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+})
+
+test("a hand-published change undone before a later delivery cannot prove the next local save (#3287 R2)", async () => {
+  const { root, env, peer, local, remote, work } = await publishedCrew()
+  save(peer, "x", "New X")
+  git(peer, "rm", "-q", "x")
+  git(peer, "commit", "-qm", "Remove X")
+  git(peer, "push", "-q")
+  write(root, heldFile, "Hold")
+  local(other, "B")
+  assert.equal((await work()).result, "behind")
+  const head = local("x", "New X")
+  write(root, heldFile, `Original ${heldFile}`)
+  const result = await work()
+  assert.equal(result.reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(remote("ls-tree", "main", "x"), "")
+  assert.deepEqual(catchUpBehind({ root, env }).recovery.commits, [head])
+})
+
+test("a conflict posted while counting a failed push cannot replace another worker's newer block (#3287 R5)", async () => {
+  const { root, env, local, work } = await publishedCrew()
+  local(other, "Waiting")
+  let refused = false
+  let raced = false
+  const newer = { blocked: true, reason: "conflict", paths: ["late"], unpushed: 3, error: "Another worker",
+    publication: { head: "other" }, quarantine: { paths: ["late"] }, partial_delivery: true }
+  const result = await work((cmd, args, opts) => {
+    if (args.includes("push")) {
+      refused = true
+      return { status: 128, stdout: "", stderr: "Authentication failed" }
+    }
+    if (refused && !raced && args.includes("--raw")) {
+      raced = true
+      updateSyncStatus(root, env, newer)
+    }
+    return spawnSync(cmd, args, opts)
+  })
+  assert.ok(raced)
+  const after = readSyncStatus({ root, env })
+  for (const [key, value] of Object.entries(newer)) assert.deepEqual(after[key], value, key)
+  assert.equal(result.reason, "conflict")
+})
+
+test("a later recovery hold does not replace a newer block or offer its obsolete pair (#3287 R5)", async () => {
+  const { root, env, work, local } = await publishedCrew({ record: false })
+  local(other, "New")
+  let raced = false
+  const result = await work((cmd, args, opts) => {
+    if (!raced && args.includes("--raw")) {
+      raced = true
+      updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 4, error: "Another worker" })
+    }
+    return spawnSync(cmd, args, opts)
+  })
+  assert.ok(raced)
+  assert.equal(result.reason, "auth_failed")
+  assert.equal(result.recover, undefined)
+  assert.equal(readSyncStatus({ root, env }).error, "Another worker")
+})
+
+test("recovery and session end count only the undo after a verified delivery (#3287 R6)", async () => {
+  const { root, env, local, work, remote } = await publishedCrew()
+  write(root, heldFile, "Hold")
+  local(other, "Added")
+  assert.equal((await work()).result, "behind")
+  git(root, "rm", "-q", other)
+  git(root, "commit", "-qm", "Undo")
+  const undo = git(root, "rev-parse", "HEAD")
+  recordToolCommit(root, env, undo)
+  const queue = catchUpBehind({ root, env })
+  assert.deepEqual(queue.recovery.commits, [undo])
+  assert.equal(deskPushNote({ root, env, note: "queued" }).desk_unpushed, 1)
+  assert.match(finalUnpushedCheck({ root, env }).diagnostic, /1 local commit/u)
+  assert.equal((await work()).result, "behind")
+  assert.equal(remote("ls-tree", "main", other), "")
+  assert.equal(finalUnpushedCheck({ root, env }).state, "clean")
+  const { crew_delivery } = readSyncStatus({ root, env })
+  updateSyncStatus(root, env, { crew_delivery: { ...crew_delivery, head: crew_delivery.batches[0].commits[0] } })
+  assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+})
+
+test("the CLI distinguishes verified publication from an unchanged checkout and a save explains its block (#3287 R7)", async () => {
+  const { root, env, local, remote } = await publishedCrew()
+  write(root, heldFile, "Hold")
+  local(other, "New")
+  updateSyncStatus(root, env, { blocked: true, reason: "auth_failed" })
+  const note = deskPushNote({ root, env, note: "queued" })
+  assert.match(note.desk_note, /credentials/u)
+  assert.match(note.desk_note, /retry|retries/u)
+  const result = await pushCli(root, env)
+  assert.equal(result.code, 1)
+  assert.match(result.output, /published.*checkout is still behind/iu)
+  assert.equal(remote("show", `main:${other}`), "New")
+  const status = await statusOf(root, env)
+  assert.equal(status.unpushed, 0)
+  assert.equal(status.checkout.state, "behind")
+  assert.equal(readFileSync(join(root, heldFile), "utf8"), "Hold")
 })
 
 test("a stale delivered list cannot make a new Crew save look published (#3287)", async () => {
@@ -1815,17 +1945,20 @@ for (const blocked of [false, true]) test(`a newer publication record survives t
   assert.deepEqual(readSyncStatus({ root, env }).publication, newer)
 })
 
-test("a protected Crew settles a delayed squash and publishes later saves only through checked branches (#3287)", async () => {
-  const { root, env, peer, work, local, remote } = await publishedCrew()
+async function protectedCrew() {
+  const fixture = await publishedCrew()
+  const { root, env, peer, remote } = fixture
   save(peer, ".desk/publication.json", JSON.stringify({ schema_version: 1, mode: "pull-request", required_checks: ["policy"] }))
   save(peer, mine, "Teammate")
   git(peer, "push", "-q")
   write(root, heldFile, "In progress")
   let receipt
   let pushes = 0
-  const merge = () => {
+  const staged = []
+  const calls = []
+  const merge = (method = "--squash") => {
     git(peer, "fetch", "-q", "origin", `desk/publish/${receipt.headRefOid}`)
-    git(peer, "merge", "--squash", "-q", "FETCH_HEAD")
+    git(peer, "merge", method, "--no-commit", "-q", "FETCH_HEAD")
     git(peer, "commit", "-qm", "Merge publication")
     git(peer, "push", "-q")
     receipt = { ...receipt, state: "MERGED", isDraft: false, mergeCommit: { oid: remote("rev-parse", "main") } }
@@ -1837,20 +1970,40 @@ test("a protected Crew settles a delayed squash and publishes later saves only t
       if (args.includes("--allow-empty-message")) picks.push(args.at(-1))
       if (!args.includes("push")) return spawnSync(cmd, args, opts)
       assert.match(args.at(-1), /^([0-9a-f]+):refs\/heads\/desk\/publish\/\1$/u)
+      staged.push(readSyncStatus({ root, env }).crew_delivery?.candidate)
       const pushed = spawnSync(cmd, args, opts)
       const candidate = args.at(-1).split(":")[0]
+      if (candidate === receipt?.headRefOid) return pushed
       pushes++
-      receipt = { number: pushes, state: "OPEN", isDraft: true, headRefOid: candidate, baseRefName: "main",
+      receipt = { number: pushes, state: "OPEN", isDraft: true, headRefOid: candidate, baseRefName: "main", baseRefOid: remote("rev-parse", "main"),
         url: `https://github.example/example/team/pull/${pushes + 1}` }
       if (pushes > 1) merge()
       return pushed
     }
     assert.equal(cmd, "gh")
+    calls.push(args.slice(0, 4))
     if (args.includes("list")) return { status: 0, stdout: JSON.stringify(args.includes("--head") ? [receipt] : []) }
     if (args.includes("view")) return { status: 0, stdout: JSON.stringify(receipt) }
+    const ok = body => ({ status: 0, stdout: JSON.stringify(body) })
+    if (args.some(arg => arg.includes("/rules/branches/"))) return ok([[]])
+    if (args.some(arg => arg.endsWith("/branches/main"))) return ok({ protected: true, protection: { required_status_checks: { contexts: ["policy"] } } })
+    if (args.some(arg => arg.includes("/status?"))) return ok([{ statuses: [{ context: "policy", state: "success" }] }])
+    if (args.some(arg => arg.includes("/check-runs?"))) return ok([{ check_runs: [] }])
+    if (args.includes("PUT")) {
+      assert.ok(args.includes(`sha=${receipt.headRefOid}`))
+      merge("--no-ff")
+      return ok({ merged: true, sha: receipt.mergeCommit.oid })
+    }
+    if (args[0] === "label" || args.includes("POST") || args.includes("close")) return ok([])
     assert.ok(args.includes("DELETE"))
     return { status: 0 }
   }
+  return { ...fixture, standIn, merge, picks, staged, calls, get receipt() { return receipt }, get pushes() { return pushes } }
+}
+
+test("a protected Crew settles a delayed squash and publishes later saves only through checked branches (#3287)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, work, local, remote, standIn, merge, picks } = fixture
   const first = local(other, "First")
   const second = local(other, "Second")
   const blocked = await work(standIn)
@@ -1859,6 +2012,8 @@ test("a protected Crew settles a delayed squash and publishes later saves only t
   assert.deepEqual(picks, [first, second])
   const head = local("new.md", "Third")
   assert.equal(deskPushNote({ root, env, note: "queued" }).desk_unpushed, 3)
+  assert.match(finalUnpushedCheck({ root, env }).diagnostic, /3 local commit/u)
+  assert.equal((await statusOf(root, env)).unpushed, 3)
   const pending = readSyncStatus({ root, env })
   updateSyncStatus(root, env, { unmerged_saves: [], publication: { ...pending.publication, merge: pending.crew_delivery.target } })
   assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
@@ -1871,11 +2026,147 @@ test("a protected Crew settles a delayed squash and publishes later saves only t
   assert.equal(remote("show", "main:new.md"), "Third")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(readSyncStatus({ root, env }).publication.source_head, head)
-  assert.equal(pushes, 2)
+  assert.equal(fixture.pushes, 2)
   write(root, heldFile, `Original ${heldFile}`)
   assert.equal((await work(standIn)).result, "ok")
   assert.equal(git(root, "rev-parse", "HEAD"), remote("rev-parse", "main"))
-  assert.equal(pushes, 2)
+  assert.equal(fixture.pushes, 2)
+})
+
+test("a restart between protected publication and the worker's write cannot replay a squashed pair (#3287 R3)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, peer, work, local, remote, standIn, merge, picks, staged } = fixture
+  const first = local(other, "Earlier draft")
+  const second = local(other, "Reviewed")
+  const publish = (cmd, args, opts) => {
+    if (cmd === "gh" && args.includes("list") && args.includes("--head")) merge()
+    return standIn(cmd, args, opts)
+  }
+  const result = deliver({ root, env, spawnGit: publish })
+  assert.equal(result.state, "delivered")
+  assert.equal(remote("show", `main:${other}`), "Reviewed")
+  save(peer, other, "Newer team version")
+  git(peer, "push", "-q")
+  const next = local("later.md", "Later")
+  const resumed = await work(standIn)
+  assert.equal(resumed.result, "behind", JSON.stringify(resumed))
+  assert.deepEqual(picks, [first, second, next])
+  assert.equal(remote("show", `main:${other}`), "Newer team version")
+  assert.equal(remote("show", "main:later.md"), "Later")
+  assert.deepEqual(staged[0].commits, [first, second])
+})
+
+test("the protected route requires a durable binding, and an uncertain push cannot authorize another replay (#3287 R3)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, local, work, remote, standIn, publication, picks } = fixture
+  const before = remote("rev-parse", "main")
+  const head = local(other, "Local")
+  const changed = await work((cmd, args, opts) => {
+    if (args.includes("--allow-empty-message")) updateSyncStatus(root, env, { publication: { ...publication, url: "new" } })
+    return standIn(cmd, args, opts)
+  })
+  assert.equal(changed.reason, "publication_unverified")
+  assert.equal(fixture.pushes, 0)
+  updateSyncStatus(root, env, { publication })
+  const uncertain = await work((cmd, args, opts) => cmd === "gh" && args.includes("--head")
+    ? { status: 1, stdout: "", stderr: "lost response" } : standIn(cmd, args, opts))
+  assert.equal(uncertain.unpushed, null)
+  assert.equal((await work(standIn)).reason, "publication_unverified")
+  assert.equal(fixture.pushes, 1)
+  assert.deepEqual(picks, [head, head])
+  assert.equal(remote("rev-parse", "main"), before)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("a Crew reservation lost before the push leaves the existing proposal and local files alone (#3287 R3)", async t => {
+  const { root, env, publication, local, standIn, remote } = await protectedCrew()
+  const before = remote("rev-parse", "main")
+  const head = local(other, "Local")
+  const original = fs.renameSync
+  let refused = false
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === syncStatusPath({ root, env })) {
+      refused = true
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" })
+    }
+    return original(from, to)
+  })
+  syncBuiltinESMExports()
+  let result
+  try { result = deliver({ root, env, spawnGit: standIn }) }
+  finally { t.mock.restoreAll(); syncBuiltinESMExports() }
+  assert.ok(refused)
+  assert.equal(result.reason, "publication_unverified")
+  assert.equal(remote("rev-parse", "main"), before)
+  assert.equal(remote("for-each-ref", "refs/heads/desk/publish"), "")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.deepEqual(readSyncStatus({ root, env }).publication, publication)
+})
+
+test("a refused protected branch leaves the Crew save available to retry (#3287 R3)", async () => {
+  const { root, env, work, local, standIn, remote } = await protectedCrew()
+  const before = remote("rev-parse", "main")
+  const head = local(other, "Waiting")
+  const blocked = await work((cmd, args, opts) => args.includes("push")
+    ? { status: 1, stdout: "", stderr: "refused by hook" } : standIn(cmd, args, opts))
+  assert.equal(blocked.reason, "publication_blocked")
+  assert.equal(blocked.unpushed, 1)
+  assert.deepEqual(catchUpBehind({ root, env }).pending, [head])
+  assert.equal(remote("rev-parse", "main"), before)
+})
+
+test("a refused replacement leaves the original protected proposal bound to its source (#3287 R4)", async () => {
+  const fixture = await protectedCrew()
+  const { root, env, work, local, peer, standIn, remote } = fixture
+  local(other, "Waiting")
+  assert.equal((await work(standIn)).reason, "publication_blocked")
+  const pending = readSyncStatus({ root, env })
+  fixture.receipt.isDraft = false
+  fixture.receipt.mergeable = "CONFLICTING"
+  const before = save(peer, "other.md", "Base moved")
+  git(peer, "push", "-q")
+  const race = (cmd, args, opts) => {
+    if (args.includes("--allow-empty-message")) updateSyncStatus(root, env, { crew_delivery: { ...pending.crew_delivery, changed: true } })
+    if (args.includes("push")) assert.fail("the candidate changed")
+    return standIn(cmd, args, opts)
+  }
+  assert.equal((await work(race)).result, "blocked")
+  assert.deepEqual(readSyncStatus({ root, env }).crew_delivery, { ...pending.crew_delivery, changed: true })
+  updateSyncStatus(root, env, { crew_delivery: pending.crew_delivery })
+  let refused = false
+  const denied = (cmd, args, opts) => {
+    if (args.includes("push")) {
+      refused = true
+      return { status: 1, stdout: "", stderr: "refused by hook" }
+    }
+    return standIn(cmd, args, opts)
+  }
+  assert.equal((await work(denied)).result, "blocked")
+  assert.ok(refused)
+  assert.deepEqual(readSyncStatus({ root, env }).crew_delivery, pending.crew_delivery)
+  assert.equal(remote("rev-parse", "main"), before)
+})
+
+for (const state of ["OPEN", "CLOSED", "CONFLICTING"]) test(`settling ${state} protected Crew proposals leaves later saves deliverable (#3287 R4)`, async () => {
+  const fixture = await protectedCrew()
+  const { root, env, peer, work, local, remote, standIn } = fixture
+  const first = local(other, "First")
+  assert.equal((await work(standIn)).reason, "publication_blocked")
+  fixture.receipt.isDraft = false
+  if (state !== "OPEN") {
+    save(peer, "unrelated.md", "Base moved")
+    git(peer, "push", "-q")
+    if (state === "CONFLICTING") fixture.receipt.mergeable = state
+    else fixture.receipt.state = state
+  }
+  const settled = await work(standIn)
+  assert.equal(settled.result, "behind", JSON.stringify({ settled, calls: fixture.calls }))
+  assert.equal(readSyncStatus({ root, env }).publication.source_head, first)
+  assert.equal(remote("show", `main:${other}`), "First")
+  local("later.md", "Later")
+  assert.equal((await work(standIn)).result, "behind")
+  assert.equal(remote("show", "main:later.md"), "Later")
+  assert.equal(readFileSync(join(root, heldFile), "utf8"), "In progress")
 })
 
 test("the save reply counts only the waiting Crew saves, including the one just committed (#3287)", async t => {
