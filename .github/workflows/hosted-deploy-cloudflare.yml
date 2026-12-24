@@ -10,7 +10,7 @@ on:
     branches: [main]
   push:
     branches: [main]
-    paths: ["hosted/**", ".github/workflows/hosted-deploy-cloudflare.yml"]
+    paths: ["hosted/**", "!hosted/open/**", ".github/workflows/hosted-deploy-cloudflare.yml"]
   workflow_dispatch:
 
 concurrency:

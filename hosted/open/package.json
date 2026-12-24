@@ -1,0 +1,23 @@
+{
+  "name": "@ourostack/desk-open",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "my.ouro.bot: a private desk for anyone, on Cloudflare Workers.",
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/*.test.js\"",
+    "actions": "node ../../plugins/desk/mcp/src/lib/ouro-actions/ouro-actions.mts generate src/desk.actions.mts src/generated --targets mcp,actions"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "4.2.0",
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "isomorphic-git": "1.45.16"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

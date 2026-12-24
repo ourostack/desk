@@ -176,6 +176,48 @@ test("an exact archive that reached main before confirmation can be retried", as
   assert.equal(git(worktree, ["rev-parse", "origin/main"]), published)
 })
 
+for (const when of ["before", "after"]) test(`a worktree archive preserves a competing log stage ${when} the publisher reads the index`, async () => {
+  const { origin, worktree } = await fixture()
+  const old = "track/existing", archived = "track/_archive/existing", log = `${archived}/log.md`
+  await fs.writeFile(path.join(worktree, old, "task.md"), CARD.replace("status: processing", "status: done"))
+  await fs.writeFile(path.join(worktree, old, "log.md"), "original log\n")
+  git(worktree, ["add", "--", old])
+  git(worktree, ["commit", "-qm", "complete the task"])
+  await fs.mkdir(path.join(worktree, "track/_archive"))
+  await fs.rename(path.join(worktree, old), path.join(worktree, archived))
+  git(worktree, ["add", "--", log])
+  git(worktree, ["commit", "-qm", "save only the archived log"])
+  git(worktree, ["push", "-q", "origin", "HEAD:refs/heads/main"])
+  const before = git(origin, ["rev-parse", "main"])
+  const original = git(origin, ["rev-parse", `main:${old}`])
+  const other = git(worktree, ["rev-parse", `HEAD:${old}/task.md`])
+  const archive = spawnGit => task_archive({ deskRoot: worktree, input: { track: "track", slug: "existing" }, schedulePush() {}, spawnGit })
+  let staged
+  const result = await archive((command, args, options) => {
+    if (staged || args[2] !== "ls-files" || !args.includes("--full-name") || !args.includes(archived)) return spawnSync(command, args, options)
+    const read = when === "after" ? spawnSync(command, args, options) : null
+    git(worktree, ["update-index", "--cacheinfo", `100644,${other},${log}`])
+    staged = git(worktree, ["ls-files", "-s"])
+    return read ?? spawnSync(command, args, options)
+  })
+  assert.ok(staged)
+  assert.equal(git(worktree, ["ls-files", "-s"]), staged)
+  assert.equal(git(origin, ["show", `main:${log}`]), "original log")
+  if (when === "before") {
+    assert.equal(result.status, "archive_pending")
+    assert.equal(git(origin, ["rev-parse", "main"]), before)
+    assert.equal(git(worktree, ["rev-parse", "HEAD"]), before)
+    git(worktree, ["restore", "--staged", "--", log])
+    assert.equal((await archive()).status, "archived")
+    assert.equal((await archive()).status, "already_archived")
+  } else {
+    assert.equal(result.status, "archived")
+    assert.equal(git(worktree, ["rev-parse", `:${log}`]), other)
+  }
+  assert.equal(git(origin, ["rev-parse", `main:${archived}`]), original)
+  assert.equal(git(origin, ["ls-tree", "main", "--", old]), "")
+})
+
 test("a worktree archive stays pending if the publish fetch first reveals a new reader", async () => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))

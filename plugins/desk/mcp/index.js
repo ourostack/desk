@@ -52,7 +52,7 @@ import {
   reexecWithCompatibleNode,
   selectCompatibleNode,
 } from "./src/runtime/node-selection.js"
-import { claudeBindingPath } from "./src/util/paths.js"
+import { claudeBindingPath, expandHome } from "./src/util/paths.js"
 import { applyPublicationMode, publicationArgs } from "./src/runtime/publication-mode.js"
 import { createRuntimeRefresher } from "./src/runtime/runtime-swap.js"
 
@@ -145,6 +145,7 @@ export async function main({
   argv = process.argv.slice(2),
   env = process.env,
   cwd = process.cwd(),
+  chdir,
   homeDir,
   mcpRoot = path.dirname(fileURLToPath(import.meta.url)),
   runtimeImporter = importRuntimeServer,
@@ -174,11 +175,19 @@ export async function main({
   handoffChannel = process.channel && typeof process.send === "function" ? process : null,
   onClosed = () => {},
 }) {
-  // The idle proxy's handoff token is for this process only: take it out of the environment before anything it starts can inherit it.
+  // Only a child of the idle proxy takes its launch folder and binding over the handoff. Keep them out of the environment its own children inherit.
   const handoffToken = env.DESK_FOCUS_HANDOFF_TOKEN
+  const proxied = handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD
+  if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
+  const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
+  delete env.DESK_MCP_LAUNCH_BINDING
+  delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
+  for (const key of ["DESK_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA"]) {
+    if (hasText(env[key]) && !path.isAbsolute(env[key])) env[key] = path.resolve(cwd, env[key])
+  }
   runtimeInspector = resolveRuntimeInspector({ runtimeImporter, runtimeInspector })
   const serverVersion = resolveMcpServerVersion({ env })
   const startRuntimeDiagnostic = (options) => diagnosticServerStarter({
@@ -201,6 +210,7 @@ export async function main({
     })
   }
   const args = parseArgs(argv)
+  launch.args = { root: args.root, hostSessionRoot: args.hostSessionRoot, activationConfig: args.activationConfig, stateBranch: args.stateBranch }
   applyPublicationMode(args, env)
   // An overlay that owns root resolution (for example a crew launcher that
   // maps identity to a shared workspace) passes --onboarding when it could not
@@ -232,6 +242,12 @@ export async function main({
     })
   }
 
+  // Only the stdio entrypoint owns the process. Keep resolving relative paths against the original folder, even if it disappears.
+  if (hasText(env.DESK_RUNTIME_CACHE_DIR) && !path.isAbsolute(env.DESK_RUNTIME_CACHE_DIR)) {
+    env.DESK_RUNTIME_CACHE_DIR = path.resolve(cwd, expandHome(env.DESK_RUNTIME_CACHE_DIR, env.HOME))
+  }
+  // Windows paths rooted at a separator still depend on the launch drive.
+  chdir?.(path.parse(cwd).root)
   const launcher = launcherMode(args)
   const plainEnv = { ...env }
   const launchPluginVersion = deskVersion({ DESK_PLUGIN_ROOT: path.resolve(mcpRoot, "..") })
@@ -267,11 +283,17 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
+    rememberBinding: (binding) => {
+      if (binding === launch.launchBinding) return
+      launch.launchBinding = binding
+      if (proxied) handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "binding", binding }, () => {})
+    },
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
     resolveInputs: () => {
       const inputs = resolveRunner.run({
         kind: "resolve",
-        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy },
+        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy, launchBinding: launch.launchBinding },
       })
       if (runtimeImporter !== importRuntimeServer || newestRelease !== undefined || releaseImport !== undefined) return inputs
       // The host can prune this plugin as soon as a missing root is reported. Finish both reads first, but only an unpinned load needs the import result.
@@ -338,14 +360,14 @@ export async function main({
       failed(error)
     }
   }
-  const hostedInstructionsText = hosted ? hostedInstructions({ root: hostedRoot, pluginRoot: env.DESK_PLUGIN_ROOT }) : undefined
+  const hostedInstructionsText = hosted ? hostedInstructions({ root: hostedRoot, pluginRoot: env.DESK_PLUGIN_ROOT, person: env.DESK_PERSON }) : undefined
   frontDoor = startFrontDoor({
     input,
     output,
     serverVersion,
     instructions: hostedInstructionsText,
     serverIcons: hosted && hasText(env.DESK_MCP_ICON_URL) ? [{ src: env.DESK_MCP_ICON_URL }] : undefined,
-    callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
+    callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, cwd, launch, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
     onHandshake: () => {
       handshakeMs = Math.round(performance.now())
       kick()
@@ -806,7 +828,7 @@ export function runIfEntrypoint({
   }
   try {
     // The host closing stdin ends the session: exit rather than linger on background admission or a watcher.
-    return Promise.resolve(launch({ onClosed: (code = 0) => exit(code), crashHandlers: true })).catch(handleStartupException)
+    return Promise.resolve(launch({ onClosed: (code = 0) => exit(code), crashHandlers: true, chdir: process.chdir })).catch(handleStartupException)
   } catch (err) {
     return handleStartupException(err)
   }

@@ -1,0 +1,61 @@
+// The part of Node's fs that isomorphic-git uses, kept in a Durable Object's own database. A file is stored in parts, because one row holds at
+// most 2 MB and a Git pack can be larger.
+const PART = 1_000_000;
+const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
+
+export function sqlFiles(sql) {
+  sql.exec("CREATE TABLE IF NOT EXISTS files (path TEXT NOT NULL, part INTEGER NOT NULL, folder TEXT NOT NULL, data BLOB, PRIMARY KEY (path, part)) WITHOUT ROWID");
+  sql.exec("CREATE INDEX IF NOT EXISTS files_folder ON files (folder, path) WHERE part = 0");
+  const remove = (path) => sql.exec("DELETE FROM files WHERE path = ?", path);
+  // `data` is null for a folder.
+  const put = (path, data) => {
+    remove(path);
+    const folder = path.slice(0, path.lastIndexOf("/")) || "/";
+    for (let part = 0; part === 0 || part * PART < data.byteLength; part += 1) {
+      sql.exec("INSERT INTO files VALUES (?, ?, ?, ?)", path, part, folder, data && data.slice(part * PART, (part + 1) * PART));
+      if (!data) return;
+    }
+  };
+  const stat = async (path) => {
+    const { size, parts } = sql.exec("SELECT sum(length(data)) AS size, count(*) AS parts FROM files WHERE path = ?", path).one();
+    if (!parts) throw fail("ENOENT", path);
+    const isFile = size !== null;
+    return { mode: isFile ? 0o100644 : 0o40000, size: size ?? 0, mtimeMs: 0, ctimeMs: 0, ino: 0, uid: 0, gid: 0, dev: 0, isFile: () => isFile, isDirectory: () => !isFile, isSymbolicLink: () => false };
+  };
+  return {
+    promises: {
+      stat,
+      lstat: stat,
+      async readFile(path, options) {
+        const { size } = await stat(path);
+        const bytes = new Uint8Array(size);
+        let at = 0;
+        for (const { data } of sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path)) {
+          if (data === null) throw fail("EISDIR", path);
+          bytes.set(new Uint8Array(data), at);
+          at += data.byteLength;
+        }
+        return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
+      },
+      async writeFile(path, data) {
+        put(path, typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data));
+      },
+      async mkdir(path) {
+        if (sql.exec("SELECT 1 FROM files WHERE path = ? LIMIT 1", path).toArray().length) throw fail("EEXIST", path);
+        put(path, null);
+      },
+      async readdir(path) {
+        return sql.exec("SELECT path FROM files WHERE folder = ? AND part = 0", path).toArray().map((file) => file.path.slice(file.path.lastIndexOf("/") + 1));
+      },
+      async unlink(path) { remove(path); },
+      async rmdir(path) { remove(path); },
+      async rename(from, to) {
+        remove(to);
+        sql.exec("UPDATE files SET path = ?, folder = ? WHERE path = ?", to, to.slice(0, to.lastIndexOf("/")) || "/", from);
+      },
+      async readlink(path) { throw fail("EINVAL", path); },
+      async symlink(_target, path) { throw fail("EPERM", path); },
+      async chmod() {},
+    },
+  };
+}

@@ -47,6 +47,8 @@ export function isolatedEnv({ home, desk, cache, runtimeCache }, overrides = {})
         windir: process.env.windir,
         ComSpec: process.env.ComSpec,
         PATHEXT: process.env.PATHEXT,
+        // The native archive helper checks its PowerShell process architecture before opening a handle.
+        PROCESSOR_ARCHITECTURE: process.env.PROCESSOR_ARCHITECTURE,
         TEMP: process.env.TEMP,
         TMP: process.env.TMP,
         USERPROFILE: home,

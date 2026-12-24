@@ -11,7 +11,7 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }, { "pattern": "crew.ouro.bot", "custom_domain": true }],
-  "assets": { "directory": "../public" },
+  "assets": { "directory": "../public", "binding": "ASSETS" },
   "observability": { "enabled": true },
   "vars": {
     "DESK_PUBLIC_URL": "https://desk.ouro.bot",
