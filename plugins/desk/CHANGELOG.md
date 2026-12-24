@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1493 — 2026-12-24
+
+Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1492 — 2026-12-24
+
+When a flaky or broken test keeps dropping pull requests from a merge queue, the agent that opens or finds the fix now moves it to the front of the queue once its checks pass. Auto-merge and queueing bots put it at the back, behind the pull requests it would save.
+
+Desk's MCP server now vendors Ouro UI v1.3.1365, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1491 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1364, moved by Ouro Current.
