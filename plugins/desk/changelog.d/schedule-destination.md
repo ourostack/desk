@@ -1,0 +1,1 @@
+[Schedules](docs/schedules.md#when-the-session-is-archived-or-deleted) now alert the designated owner when their session is archived or deleted. Desk keeps the prompt due and tells the owner how to change its destination. Without a keeper, set `alertSession` on the schedule. Copilot warns about affected schedules before archive and offers a verified successor at handoff.

@@ -32,6 +32,22 @@ async function envWith(config) {
 
 const call = (toolName, toolArgs) => ({ sessionId: "s", timestamp: 1, cwd: "/", toolName, toolArgs })
 
+test("archiving warns only about schedules still aimed at this session and leaves the decision to the host", async () => {
+  const env = await envWith({})
+  const dir = path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk", "drains")
+  mkdirSync(dir)
+  const config = path.join(dir, "schedules.json")
+  const archive = (id) => invoke(env, call("app-archive_session", JSON.stringify({ id })))
+  assert.deepEqual(archive("old"), {})
+  const schedule = { session: "old", prompt: "private prompt", everyMinutes: 5 }
+  writeFileSync(config, JSON.stringify({ schedules: [{ ...schedule, name: "builds" }, schedule, { ...schedule, session: "other" }] }))
+  const warning = archive("old")
+  assert.match(warning.additionalContext, /builds.*old.*successor/iu)
+  assert.doesNotMatch(warning.additionalContext, /other|private prompt/u)
+  assert.equal(warning.permissionDecision, undefined)
+  assert.deepEqual(archive("unrelated"), {})
+})
+
 test("a session start with no kickoff.model gets no model, so the app's own choice stands, and the other arguments are kept", async () => {
   const env = await envWith()
   for (const toolName of ["create_session", "open_issue_session", "open_pr_session"]) {

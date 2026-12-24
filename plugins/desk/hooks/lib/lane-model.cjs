@@ -8,7 +8,7 @@ const path = require("node:path");
 const { succession, expectedSetup, matchesSetup } = require("../../mcp/src/runtime/successor-setup.cjs");
 
 const DEFAULT_LANE_MODE = "autopilot";
-const SESSION_TOOL = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_session)$/u;
+const SESSION_TOOL = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_session|archive_session)$/u;
 
 const text = (value) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -58,6 +58,11 @@ function decide(payload, options = {}) {
     let args = payload.toolArgs;
     if (typeof args === "string") args = JSON.parse(args);
     if (!isRecord(args)) return {};
+    if (payload.toolName.endsWith("archive_session")) {
+      const { scheduleWarning } = require("../../mcp/src/runtime/schedules.js");
+      const additionalContext = scheduleWarning(args.id, null, options);
+      return additionalContext ? { additionalContext } : {};
+    }
     if (args.kickoff !== undefined && !isRecord(args.kickoff)) return {};
     const kickoff = { ...(args.kickoff ?? {}) };
     if (text(kickoff.mode) === null) kickoff.mode = DEFAULT_LANE_MODE;

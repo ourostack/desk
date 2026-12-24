@@ -186,7 +186,7 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts now due and running each schedule's when gate",
+      "when": "A runner cycle collecting timed prompts, checking gates and alerting the owner when a schedule's session is gone",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
@@ -196,7 +196,7 @@
     {
       "id": "cli:drains schedule ack",
       "group": "drains-schedule",
-      "when": "After a runner hands over a scheduled prompt, to move the schedule's next run on or keep it due",
+      "when": "After a runner tries to deliver a scheduled prompt or an owner alert, to record the result and advance only a delivered prompt",
       "effect": "write",
       "errors": [
         { "code": "missing-flag", "means": "--name or --wake was left out, so the schedule keeps its current state and stays due", "fix": "Run the done command from the wake exactly as schedule poll printed it" }
@@ -205,7 +205,7 @@
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery and gate result without moving anything",
+      "when": "Seeing each timed prompt's next run, last delivery and gate result, or how to replace an archived destination",
       "effect": "write",
       "errors": [
         { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },

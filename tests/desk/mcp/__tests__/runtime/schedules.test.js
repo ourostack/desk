@@ -1,13 +1,13 @@
 // Schedules: a prompt due to a session every N minutes, coalesced so a busy or absent session is never replayed missed runs.
 // Every config, state and lock file lives under a temporary root.
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleStates, schedulePaths } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
+import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleStates, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const SESSION = "cfb84353-ea6b-42e2-96ba-de795561431e"
@@ -117,6 +117,7 @@ test("a bad entry is an error naming it, never dropped", () => {
   assert.throws(bad({ prompt: "p", everyMinutes: 5 }), /schedules\[0\]\.session is not a session id/u)
   assert.throws(bad({ session: "s", everyMinutes: 5 }), /schedules\[0\]\.prompt/u)
   assert.throws(bad({ session: "s", prompt: "p", everyMinutes: 0.5 }), /everyMinutes is not a whole number/u)
+  assert.throws(bad({ ...WATCHDOG, alertSession: " " }), /alertSession/u)
   assert.throws(() => parseScheduleConfig(JSON.stringify({ schedules: [{ session: "s", prompt: "a", everyMinutes: 1 }, { session: "s", prompt: "b", everyMinutes: 1 }] }), "f"), /reuses the name s/u)
   assert.throws(() => parseScheduleConfig("{", "f"), /is not valid JSON/u)
   assert.throws(() => parseScheduleConfig("{}", "f"), /no "schedules" array/u)
@@ -126,6 +127,26 @@ test("a bad entry is an error naming it, never dropped", () => {
 test("schedulePaths keeps its files beside the drains', under the state folder", () => {
   const state = path.resolve("state")
   assert.equal(schedulePaths({ env: { XDG_STATE_HOME: state } }).config, path.join(state, "ouroboros-skills", "desk", "drains", "schedules.json"))
+})
+
+test("handover warnings follow edits to the destination even before the next poll", async () => {
+  const options = { env: { XDG_STATE_HOME: await mkTempRoot("desk-schedule-handoff-") } }
+  const paths = schedulePaths(options)
+  mkdirSync(path.dirname(paths.config), { recursive: true })
+  const pointAt = session => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session }] }))
+  pointAt(SESSION)
+  await pollSchedules({ paths, now: NOW, ackCommand: [] })
+  assert.match(scheduleWarning(SESSION, "replacement", options), /watchdog.*replacement/u)
+  assert.match(scheduleWarning("CFB84353", "replacement", options), /watchdog.*replacement/u)
+  assert.equal(scheduleWarning("cfb8435", "replacement", options), "")
+  assert.equal(scheduleWarning(`${SESSION.slice(0, -1)}0`, "replacement", options), "")
+  pointAt("cfb84353")
+  assert.match(scheduleWarning(SESSION, "replacement", options), /watchdog.*replacement/u)
+  pointAt("replacement")
+  assert.equal(scheduleWarning(SESSION, "replacement", options), "")
+  assert.match(scheduleWarning("replacement", null, options), /verified successor/u)
+  writeFileSync(paths.config, "{")
+  assert.match(scheduleWarning(SESSION, null, options), /check.*schedules\.json/iu)
 })
 
 function cli(argv, extra = {}) {
@@ -188,6 +209,210 @@ test("status reads in minutes and hours, a first poll has not run yet, and unrea
 
 // A `when` gate is an argv the poll runs when a schedule is due; it decides whether the prompt costs a model turn.
 const gateOf = (code, { out = "", err = "", sleep = 0 } = {}) => [process.execPath, "-e", `process.stdout.write(${JSON.stringify(out)}); process.stderr.write(${JSON.stringify(err)}); setTimeout(() => process.exit(${code}), ${sleep})`]
+
+test("an archived session alerts the owner once, without spending the prompt, then the successor gets a fresh check", async () => {
+  const w = await world([{ ...WATCHDOG, when: gateOf(0, { out: "private gate output" }) }])
+  writeFileSync(path.join(w.dir, "keepers.json"), JSON.stringify({ session: "owner-session" }))
+  const env = { XDG_STATE_HOME: w.dir }
+  const run = async (minute, ...args) => {
+    const result = await cli(args, { env, now: () => NOW + minute * MIN })
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out)
+  }
+  const flags = ["--config", w.paths.config, "--state", w.paths.state]
+  const poll = (minute) => run(minute, "schedule", "poll", ...flags)
+  await poll(0)
+  const [prompt] = (await poll(60)).wakes
+  const refusal = await run(61, ...prompt.done.slice(2), "--error", 'session "Builds" (cfb84353) is archived')
+  assert.match(refusal.reason, /archived.*schedules\.json/u)
+  const blocked = await poll(77)
+  assert.deepEqual(blocked.wakes.map(w => w.session), ["owner-session"])
+  const [alert] = blocked.wakes
+  assert.notEqual(alert.id, prompt.id)
+  assert.notEqual(alert.name, prompt.name, "the prompt's named Shepherd cutover must not redirect the owner's alert")
+  for (const line of [alert.message, blocked.status.at(-1), blocked.errors[0].error]) {
+    for (const part of ["watchdog", SESSION, "17m", "archived", "schedules.json", "session"]) assert.ok(line.includes(part), line)
+    assert.match(line, /change|set|point/iu)
+    assert.doesNotMatch(line, /schedule poll|private gate output|Watchdog: check|last gate: delivered/u)
+  }
+  assert.equal(alert.replaces, undefined)
+  assert.equal(alert.fallbackRole, undefined)
+  const unconfirmed = await poll(78)
+  assert.deepEqual(unconfirmed.wakes, [], "a lost success acknowledgement cannot cause a second send")
+  assert.match(unconfirmed.status.at(-1), /unconfirmed/iu)
+  await run(78, ...alert.done.slice(2), "--error", "the app did not answer in time")
+  assert.deepEqual((await poll(78)).wakes, [])
+  await run(78, ...alert.done.slice(2), "--error", "the app is closed")
+  const retry = await poll(79)
+  assert.equal(retry.wakes[0].id, alert.id)
+  assert.equal(retry.wakes[0].message, alert.message)
+  assert.equal((await run(79, ...prompt.done.slice(2))).changed, false)
+  assert.equal((await run(80, ...alert.done.slice(2))).changed, true)
+  assert.equal((await run(81, ...alert.done.slice(2))).changed, false)
+  assert.deepEqual((await poll(120)).wakes, [])
+  const waiting = readScheduleStates(w.paths.state).watchdog
+  assert.equal(waiting.owedAt, prompt.seenAt)
+  assert.equal(waiting.offeredMessage, prompt.message)
+  assert.equal(waiting.lastSentAt, undefined)
+  assert.ok(blocked.errors[0].error.endsWith(waiting.targetGone.fix), "digests reading the saved state get the same fix")
+  assert.match((await run(121, "schedule", "status", ...flags)).status.at(-1), /61m.*schedules\.json/u)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session: "successor", when: gateOf(0, { out: "new result" }) }] }))
+  const moved = await poll(122)
+  assert.deepEqual(moved.errors, [])
+  assert.deepEqual(moved.wakes.map(w => [w.session, w.message]), [["successor", `${WATCHDOG.prompt}\n\nWhy now: new result`]])
+  assert.equal((await run(122, ...alert.done.slice(2), "--error", "session is deleted")).changed, false)
+  await run(122, ...moved.wakes[0].done.slice(2))
+  assert.deepEqual((await poll(181)).wakes, [])
+})
+
+test("only the send outcome, not a title or fallback description, makes an alert's delivery uncertain", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "22222222" }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} is archived`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  for (const refusal of [
+    'session "Investigate history_preserved" (22222222) refused the wake: the app is closed; fallback resolved to the same session (22222222)',
+    'session 22222222 refused the wake: the app is closed; fallback unavailable (session "delivery is unknown" (22222222) is archived)',
+  ]) {
+    w.ack("watchdog", alert.id, due + MIN, refusal)
+    assert.deepEqual((await w.poll(due + 2 * MIN)).wakes, [alert], refusal)
+  }
+  for (const unknown of [
+    "Failed to send message: delivery is unknown: the app would not resume the session (history_preserved)",
+    "the app closed the socket before confirming the request; delivery may have started",
+    "the app answered session_message_delivery_unknown, not that it took the message",
+  ]) {
+    w.ack("watchdog", alert.id, due + 3 * MIN, unknown)
+    const held = await w.poll(due + 60 * MIN)
+    assert.deepEqual(held.wakes, [], unknown)
+    assert.match(held.status[0], /unconfirmed/iu)
+  }
+})
+
+test("a refused alert waits for a replacement owner and never uses a runner's unrelated fallback", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "44444444-4444-4444-8444-444444444444" }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} was deleted`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  assert.deepEqual(alert.fallback, { session: alert.session })
+  const error = 'session "Investigate history_preserved" (44444444) is archived; fallback unavailable (session "Investigate history_preserved" (44444444) is archived)'
+  w.ack("watchdog", alert.id, due + MIN, error)
+  const held = await w.poll(due + 2 * MIN)
+  assert.deepEqual(held.wakes, [])
+  assert.match(held.status[0], /alertSession/u)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "new-owner" }] }))
+  const [retry] = (await w.poll(due + 3 * MIN)).wakes
+  assert.equal(retry.session, "new-owner")
+  assert.equal(w.ack("watchdog", alert.id, due + 3 * MIN).changed, false)
+  assert.equal(w.ack("watchdog", retry.id, due + 3 * MIN).changed, true)
+})
+
+test("without a distinct keeper, saved refusals wait for an explicitly designated recipient", async () => {
+  for (const [error, keeper] of [
+    ["session cfb84353 was deleted", undefined],
+    ["session cfb84353 is archived", JSON.stringify({ session: SESSION })],
+    ['session "Builds" (12345678, project-session cfb84353) is archived; fallback unavailable (no owner)', undefined],
+    [`Failed to send message: invalid argument: session ${SESSION} was deleted.`, "{"],
+    ["no such session: cfb84353", JSON.stringify({ session: "cfb84353" })],
+  ]) {
+    const w = await world()
+    if (keeper) writeFileSync(path.join(w.dir, "keepers.json"), keeper)
+    await w.poll(NOW)
+    const [prompt] = (await w.poll(NOW + 60 * MIN)).wakes
+    const states = readScheduleStates(w.paths.state)
+    delete states.watchdog.offeredSession
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    w.ack("watchdog", prompt.id, NOW + 60 * MIN, error)
+    const missing = await w.poll(NOW + 119 * MIN)
+    assert.deepEqual(missing.wakes, [], error)
+    assert.match(missing.status[0], /alertSession/u)
+    writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "operator" }] }))
+    const [alert] = (await w.poll(NOW + 120 * MIN)).wakes
+    assert.equal(alert.session, "operator")
+    assert.equal(alert.role, undefined)
+    assert.notEqual(alert.id, prompt.id)
+    writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session: "live", when: gateOf(1) }] }))
+    const quiet = await w.poll(NOW + 121 * MIN)
+    assert.deepEqual(quiet.wakes, [])
+    assert.deepEqual(quiet.errors, [])
+    assert.match(quiet.status[0], /last gate: skipped/u)
+    assert.equal(w.ack("watchdog", alert.id, NOW + 122 * MIN).changed, false)
+  }
+})
+
+test("an unnamed schedule's alert preserves its key so the next poll checks the replacement immediately", async () => {
+  const unnamed = { ...WATCHDOG, name: undefined, alertSession: "operator", when: gateOf(0) }
+  const w = await world([unnamed])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack(SESSION, prompt.id, due, `session ${SESSION} is archived`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  assert.match(alert.message, new RegExp(`"name": "${SESSION}"`, "u"))
+  w.ack(SESSION, alert.id, due + MIN)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...unnamed, session: "new", name: SESSION, when: gateOf(0, { out: "now" }) }] }))
+  const [fresh] = (await w.poll(due + 2 * MIN)).wakes
+  assert.equal(fresh.session, "new")
+  assert.match(fresh.message, /Why now: now/u)
+})
+
+test("a refusal saved before the upgrade cannot mark a new destination as gone", async () => {
+  const w = await world()
+  await w.poll(NOW)
+  await w.poll(NOW + 60 * MIN)
+  const states = readScheduleStates(w.paths.state)
+  delete states.watchdog.offeredSession
+  states.watchdog.lastError = "the prompt was not delivered: session cfb84353 is archived"
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  const status = async () => JSON.parse((await cli(["schedule", "status", "--config", w.paths.config, "--state", w.paths.state], { env: { XDG_STATE_HOME: w.dir }, now: () => NOW + 90 * MIN })).out).status.at(-1)
+  assert.match(await status(), /30m.*schedules\.json/u)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, session: "new" }] }))
+  assert.doesNotMatch(await status(), /archived/u)
+  for (const minute of [91, 92]) {
+    const result = await w.poll(NOW + minute * MIN)
+    assert.deepEqual(result.errors, [])
+    assert.deepEqual(result.wakes.map(w => w.session), ["new"])
+  }
+})
+
+test("a busy, closed or uncertain destination keeps the original gated wake and never alerts an owner", async () => {
+  const w = await world([{ ...WATCHDOG, when: gateOf(0, { out: "first" }) }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, when: gateOf(1) }] }))
+  for (const error of [
+    "session is busy", "the app is closed", "unknown session", "delivery is unknown (history_preserved)",
+    "session list not found", "held: cutover target is archived", "session is not archived", "session not archived",
+    "session abcdef00 is archived", "session is busy; fallback unavailable (session x is archived)",
+    "no such session: 22222222", "no such session", "session cfb84353 is archived or missing",
+    "session cfb84353 not found", "session is archived", "This workspace is archived. Restore it before continuing.",
+  ]) {
+    w.ack("watchdog", prompt.id, due, error)
+    assert.deepEqual((await w.poll(due + MIN)).wakes, [prompt], error)
+  }
+})
+
+test("an alert acknowledged during another schedule's gate is not sent again", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "operator" }, { ...WATCHDOG, name: "other", session: "live", when: gateOf(1) }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} was deleted`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  const next = due + 60 * MIN
+  const out = await pollSchedules({ paths: w.paths, now: next, ackCommand: [], gate: async () => {
+    w.ack("watchdog", alert.id, next)
+    return { exit: 0, stdout: "fresh event", stderr: "" }
+  } })
+  assert.deepEqual(out.wakes.map(w => w.session), ["live"])
+  assert.match(out.wakes[0].message, /fresh event/u)
+  assert.match(out.status[0], /owner notified/iu)
+})
 
 test("a gate that exits 0 delivers the prompt with its trimmed output as Why now", async () => {
   const w = await world([{ ...WATCHDOG, when: gateOf(0, { out: "  main is red on ourostack/desk\n\n" }) }])
