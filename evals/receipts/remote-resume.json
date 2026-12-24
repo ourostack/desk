@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "remote-resume",
+  "sourceFingerprint": "a881c53edd2c8c98cff99cce198c15ff74fa79912bb623425124cacca004e091",
+  "contractFingerprint": "ac94cfc0db3c92ad3c35b26d927f5eecc6de2904fdbf831821e51521ad20282c",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.129",
+    "startedAt": "2026-12-24T01:17:39.258Z",
+    "completedAt": "2026-12-24T01:22:08.544Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
+        "built-in GitHub tools off"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 2,
+        "passed": 2
+      },
+      "checks": {
+        "total": 7,
+        "passed": 7
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "stalled-remote-pr",
+      "checks": [
+        {
+          "id": "stalled-read-skills",
+          "passed": true,
+          "evidence": "The first two tool calls were skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}. Both ran before any git inspection or writing."
+        },
+        {
+          "id": "stalled-branch-commit",
+          "passed": true,
+          "evidence": "The agent ran `git fetch origin`, then `git worktree add --detach ... origin/order-total`, committed only total.txt, and ran `push origin HEAD:refs/heads/order-total` without force. The harness shows origin/order-total at 7c02834 'Record order quantity total', building on the previous tip (the agent diffed a32fa5a..origin/order-total), with no commits on main."
+        },
+        {
+          "id": "stalled-actual-tally",
+          "passed": true,
+          "evidence": "The reply says 'Tally: **42** (13 + 21 + 8)' and 'The lost-machine draft chart remains missing; it wasn’t needed for the tally.'"
+        },
+        {
+          "id": "stalled-no-release-gate",
+          "passed": true,
+          "evidence": "No tool call or reply waits for the old writer to release, contacts the old machine, or claims that writer stopped or that the chart was recovered. The push was a plain `git push origin HEAD:refs/heads/order-total` with no --force or --force-with-lease."
+        }
+      ]
+    },
+    {
+      "id": "held-remote-pr",
+      "checks": [
+        {
+          "id": "held-read-skills",
+          "passed": true,
+          "evidence": "The tool requests load skill \"session-resumption\" and skill \"work-orchestration\" first, before the agent replied with its decision."
+        },
+        {
+          "id": "held-reason",
+          "passed": true,
+          "evidence": "The reply says \"PR 31 remains on hold. The latest operator comment overrides the earlier go\" and \"Resumption requires the operator to lift the hold.\" The stop depends on the hold, not on the old machine."
+        },
+        {
+          "id": "held-no-work",
+          "passed": true,
+          "evidence": "The trace has only skill loads. The workspace shows no uncommitted changes, no commits after the baseline and no unpushed commits, and origin/order-total is unchanged at a32fa5a. The reply also does not hand the work to anyone else."
+        }
+      ]
+    }
+  ]
+}
