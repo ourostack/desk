@@ -73,6 +73,12 @@ function fixture(t, companions = false) {
   t.mock.method(childProcess, "spawnSync", (command, args, opts) => {
     if (command === "git" && args.includes("get-url")) return { status: 0, stdout: provider.remote ?? "https://github.example/sample/desk.git\n" }
     if (command === "git" && args.includes("ls-remote")) provider.onCheck?.(++provider.remoteChecks)
+    if (command === "git" && provider.unreadablePaths && args.includes("log") && args.includes("-m")) return { status: 1, stdout: "" }
+    if (command === "git" && args.includes("commit-tree") && provider.onCommit) {
+      const made = spawn(command, args, opts)
+      provider.onCommit(made.stdout.trim())
+      return made
+    }
     if (command === "git" && args.includes("ls-files") && args.at(-1) === "track/existing/log.md") provider.onLogRead?.()
     if (command === "git" && args.includes("update-ref")) provider.onUpdateRef?.()
     if (command === "git" && args.includes("push")) {
@@ -99,7 +105,7 @@ function fixture(t, companions = false) {
         assert.equal(args[2], "17")
         return { status: 0, stdout: JSON.stringify(prs[0]) }
       }
-      if (provider.history && args.includes("all")) prs.push({ ...prs[0], state: "CLOSED", number: 16, url: url.replace("17", "16") })
+      if (provider.history && args.includes("all")) prs.push({ ...prs[0], ...provider.history, state: "CLOSED", number: 16, url: url.replace("17", "16") })
       return { status: 0, stdout: JSON.stringify(prs) }
     }
     return { status: 1, stdout: "", stderr: "" }
@@ -684,13 +690,18 @@ for (const after of [false, true]) test(`a racing card edit ${after ? "after" : 
 
 const finish = { ...task, status: "done", evidence: { kind: "ci_run", ref: "https://ci.example.invalid/runs/42" }, log: "Finished once." }
 
-function advanceDuringWrite({ options, provider, origin }, file) {
+function advanceDuringWrite({ options, provider, origin }, file, archive = false) {
   const reviewer = join(options.homeDir, "reviewer")
   git(options.homeDir, "clone", "-q", origin, reviewer)
   git(reviewer, "config", "user.name", "Reviewer")
   git(reviewer, "config", "user.email", "reviewer@example.test")
-  writeFileSync(join(reviewer, file), "parallel edit\n")
-  git(reviewer, "add", file)
+  if (archive) {
+    mkdirSync(join(reviewer, "track/_archive"))
+    git(reviewer, "mv", "track/existing", "track/_archive/existing")
+  } else {
+    writeFileSync(join(reviewer, file), "parallel edit\n")
+    git(reviewer, "add", file)
+  }
   git(reviewer, "commit", "-qm", "Parallel change")
   const recheck = provider.remoteChecks + 2
   provider.onCheck = pass => {
@@ -711,6 +722,7 @@ async function runRoute(argv, env, code, expected) {
   const stream = { write: text => { output += text } }
   assert.equal(await runSyncPushCli({ argv: argv.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail }), code, output)
   assert.match(output, expected)
+  return output
 }
 
 test("task_update publishes the original card and log when only unrelated files advance on main", async t => {
@@ -743,10 +755,10 @@ test("a conflicting main keeps the exact staged commit and refuses to publish it
   const result = await call("task_update", finish)
   assert.equal(result.status, "commit_failed", JSON.stringify(result))
   noDelivery(result)
-  assert.match(result.next, /not published.*do not repeat/iu)
+  assert.match(result.next, /before pushing.*do not repeat/iu)
   const route = result.commit.route_around
   assertRoute(route)
-  assert.equal(route.not_published, true)
+  assert.equal(route.push_attempted, false)
   assert.equal(git(lane, "diff", "--cached", route.publication), "")
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
   const commands = route.steps.map(step => step.argv)
@@ -757,6 +769,84 @@ test("a conflicting main keeps the exact staged commit and refuses to publish it
   await runRoute(commands.find(args => args.includes("--publish-saved")), options.env, 1, /main.*changed|changed.*main/iu)
   assert.equal(git(origin, "show", `main:${card}`), "parallel edit")
   assert.equal(provider.pushes.length, 0)
+})
+
+test("a first log cannot outlive its owner when main archives the task before push", async t => {
+  const f = fixture(t)
+  advanceDuringWrite(f, card, true)
+  const result = await f.call("task_update", { ...task, log: "A first log" })
+  assert.equal(result.status, "commit_failed", JSON.stringify(result))
+  const route = result.commit.route_around
+  assert.equal(git(f.lane, "diff", "--cached", route.publication), "")
+  await runRoute(route.steps.find(step => step.argv.includes("--publish-saved")).argv, f.options.env, 1, /changed on main/iu)
+  assert.equal(f.provider.pushes.length, 0)
+  assert.match(git(f.origin, "show", "main:track/_archive/existing/task.md"), /processing/u)
+})
+
+for (const resume of [false, true]) test(`a deleted PR branch stays deleted at dispatch, resuming: ${resume}`, async t => {
+  const { call, provider, origin, lane, options: { env } } = fixture(t)
+  const first = await call("task_update", { ...task, note: "First" })
+  const parent = first.desk_pr.head
+  const ref = `refs/heads/${branch}`
+  const remove = () => git(origin, "update-ref", "-d", ref, parent)
+  if (resume) {
+    const stop = provider.remoteChecks + 2
+    provider.onCheck = pass => { if (pass === stop) remove() }
+  } else provider.onPush = remove
+  const result = await call("task_update", { ...task, note: "Second" })
+  if (resume) {
+    assert.equal(result.status, "commit_failed")
+    git(origin, "update-ref", ref, parent)
+    provider.onPush = remove
+    await runRoute(result.commit.route_around.steps.find(step => step.argv.includes("--publish-saved")).argv, env, 1, /--recover-publication/u)
+  } else assert.equal(result.status, "commit_unknown", JSON.stringify(result))
+  assert.equal(git(origin, "for-each-ref", ref), "")
+  assert.equal(git(lane, "rev-parse", "HEAD"), parent)
+  assert.equal(provider.creates, 1)
+})
+
+for (const destination of ["main", branch, "squash"]) test(`another writer already published the change: ${destination}`, async t => {
+  const { provider, lane, origin, call, base } = fixture(t)
+  let saved
+  provider.onCommit = head => {
+    saved = head
+    const tip = destination === "squash" ? git(lane, "commit-tree", `${head}^{tree}`, "-p", base, "-m", "Squash") : head
+    git(lane, "push", "-q", "origin", `${tip}:refs/heads/${destination === branch ? branch : "main"}`)
+    if (destination !== branch) provider.main = tip
+  }
+  const result = await call("task_update", finish)
+  noDelivery(result)
+  assert.equal(result.commit.route_around.publication, saved)
+  assert.equal(git(lane, "diff", saved, git(origin, "rev-parse", destination === branch ? branch : "main")), "")
+  assert.doesNotMatch(JSON.stringify(result), /not_published|not published|--publish-saved/iu)
+  assert.match(result.next, /before pushing/iu)
+  assert.match(result.commit.reason, /remote.*already/iu)
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("an unexpected branch at dispatch is not adopted even when a fast-forward would succeed", async t => {
+  const { call, origin, provider, base } = fixture(t)
+  provider.onPush = () => git(origin, "update-ref", `refs/heads/${branch}`, base)
+  const result = await call("task_update", finish)
+  assert.equal(result.status, "commit_unknown")
+  noDelivery(result)
+  assert.equal(git(origin, "rev-parse", branch), base)
+  assert.equal(provider.creates, 0)
+})
+
+test("a verified PR keeps its recovery record if saving the final status fails", async t => {
+  const { call, lane, origin, options: { env } } = fixture(t)
+  const state = syncStatusPath({ root: lane, env })
+  const write = fsSync.writeFileSync
+  t.mock.method(fsSync, "writeFileSync", (file, bytes, ...rest) => {
+    if (String(file).startsWith(`${state}.`) && String(bytes).includes("worktree_pr")) throw new Error("disk full")
+    return write(file, bytes, ...rest)
+  })
+  syncBuiltinESMExports()
+  const result = await call("task_update", { ...task, note: "Saved once" })
+  const head = git(origin, "rev-parse", branch)
+  assert.equal(result.desk_pr.head, head)
+  assert.equal(recordedPublication({ root: lane, env, head }).head, head)
 })
 
 test("an unrelated advance preserves the existing PR and holds a changed content policy", async t => {
@@ -813,6 +903,21 @@ test("a remote advance during the write holds the card without pushing or adopti
   assert.equal(readFileSync(draft, "utf8"), "another writer")
   assert.equal(git(lane, "ls-files", "--stage"), staged)
   await fs.unlink(draft)
+  const active = `${syncStatusPath({ root: lane, env })}.${route.publication}.checkout`
+  writeFileSync(active, "unrelated record", { flag: "wx" })
+  await runRoute(resume, env, 1, /EEXIST|receipt/iu)
+  assert.equal(readFileSync(active, "utf8"), "unrelated record")
+  await fs.unlink(active)
+  const unlink = fsSync.unlinkSync
+  const held = t.mock.method(fsSync, "unlinkSync", file => {
+    if (String(file).endsWith(".ready")) throw new Error("receipt busy")
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  await runRoute(resume, env, 1, /receipt|record/iu)
+  assert.equal(provider.pushes.length, 0)
+  held.mock.restore()
+  syncBuiltinESMExports()
   await runRoute(resume, env, 0, /pull request.*17/iu)
   assert.deepEqual(provider.pushes, [`${route.publication}:refs/heads/${branch}`])
   assert.equal(git(lane, "rev-parse", "HEAD"), route.publication)
@@ -823,14 +928,14 @@ test("a remote advance during the write holds the card without pushing or adopti
 
 test("a second advance holds the commit; a lost saved push cannot be dispatched twice", async t => {
   const f = fixture(t)
-  const { options: { env }, call, provider, origin, lane, base } = f
+  const { options: { env }, provider, origin, lane, base } = f
   const reviewer = advanceDuringWrite(f, "other/work")
   provider.onRead = () => {
     git(reviewer, "commit", "--allow-empty", "-qm", "Moved again")
     git(reviewer, "push", "-q", "origin", "main")
     provider.main = git(origin, "rev-parse", "main")
   }
-  const result = await call("task_update", finish)
+  const result = await wireUpdate(f.options, lane, finish)
   delete provider.onRead
   assert.equal(result.status, "commit_failed", JSON.stringify(result))
   const { publication, steps } = result.commit.route_around
@@ -838,15 +943,30 @@ test("a second advance holds the commit; a lost saved push cannot be dispatched 
   const recover = steps.find(step => step.argv.includes("--recover-publication")).argv
   assert.equal(provider.pushes.length, 0)
   await runRoute(recover, env, 1, /no matching/iu)
+  provider.unreadablePaths = true
+  await runRoute(resume, env, 1, /could not verify/iu)
+  delete provider.unreadablePaths
+  provider.history = { headRefOid: publication }
+  await runRoute(resume, env, 1, /remote already/iu)
+  delete provider.history
+  const link = t.mock.method(fsSync, "linkSync", () => { throw new Error("receipt unavailable") })
+  syncBuiltinESMExports()
+  await runRoute(resume, env, 1, /receipt/iu)
+  link.mock.restore()
+  syncBuiltinESMExports()
+  assert.equal(provider.pushes.length, 0)
   provider.lost = true
-  await runRoute(resume, env, 1, /failed/iu)
+  const lost = await runRoute(resume, env, 1, new RegExp(`--recover-publication ${publication}`, "u"))
+  assert.doesNotMatch(lost, /run it again|--publish-saved/iu)
+  assert.match(lost, /do not repeat/iu)
   assert.equal(git(origin, "rev-parse", branch), publication)
   assert.equal(git(lane, "rev-parse", "HEAD"), base)
   await runRoute(resume, env, 1, /no matching/iu)
-  await runRoute(recover, env, 0, /nothing was pushed/iu)
+  const reconciled = await runRoute(recover, env, 0, /nothing was pushed/iu)
   assert.equal(git(lane, "rev-parse", "HEAD"), publication)
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)
+  t.diagnostic(`task_update: ${result.status}. ${result.next} ${lost.replaceAll(lane, "<worktree>")}${reconciled}Pushes: ${provider.pushes.length}. Pull requests: ${provider.creates}.`)
 })
 
 test("files staged while Desk checks the PR cannot enter the card capture", async t => {
@@ -873,7 +993,7 @@ test("a linked write stops before push if Desk cannot persist the checkout recor
   syncBuiltinESMExports()
   const result = await call("task_update", { ...task, note: "preserve this" })
   assert.equal(result.status, "commit_failed")
-  assert.equal(result.commit.route_around.not_published, true)
+  assert.equal(result.commit.route_around.push_attempted, false)
   assert.doesNotMatch(JSON.stringify(result), /--publish-saved|may have merged/u)
   assert.match(result.commit?.reason ?? "", /could not save the checkout record/iu, JSON.stringify(result))
   assert.equal(git(lane, "diff", "--cached", "--name-only"), card)

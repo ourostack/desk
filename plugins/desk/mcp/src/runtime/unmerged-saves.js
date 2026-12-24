@@ -7,7 +7,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { localMember } from "../desk/crew-member.js"
@@ -249,6 +249,23 @@ export function savesFor({ root, env, now }) {
 // Only a stopped preflight writes a .ready record. Resuming must create the exclusive .checkout
 // record and consume .ready before sending anything, so a timeout can never authorize a second push.
 const linkedRecord = (root, env, head, pending) => `${syncStatusPath({ root, env })}.${head}.${pending ? "ready" : "checkout"}`
+
+// Only the process that consumes .ready may send. After a crash or failed unlink, continue
+// only if both names still refer to the very same receipt, never an older push's record.
+export function claimSavedCheckout({ root, env, head }) {
+  const ready = linkedRecord(root, env, head, true)
+  const active = linkedRecord(root, env, head, false)
+  assertNotRealStateUnderTest(path.dirname(ready), { env })
+  try {
+    linkSync(ready, active)
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error
+    const a = lstatSync(ready, { bigint: true })
+    const b = lstatSync(active, { bigint: true })
+    if (!a.isFile() || !a.ino || a.dev !== b.dev || a.ino !== b.ino) throw error
+  }
+  unlinkSync(ready)
+}
 
 // Settling a PR can remove it from unmerged_saves before its checkout has caught up.
 export function rememberCheckout({ root, env, publication, checkout, pending }) {

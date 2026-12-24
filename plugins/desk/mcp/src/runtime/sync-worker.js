@@ -1216,18 +1216,27 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         if (publishSaved || input["recover-publication"] !== undefined) {
           const save = recordedPublication({ root, env, head: input["publish-saved"] ?? input["recover-publication"], pending: publishSaved })
           const top = run(spawnGit, root, ["rev-parse", "--show-toplevel"])
-          const held = (fix) => new Error(redactCredentialLikeText(deskFailure({
+          const held = (fix, command = "") => new Error(redactCredentialLikeText(deskFailure({
             code: "sync_push_recovery_held", thing: "sync-push.js: feature checkout recovery stopped",
-            probably: "Desk could not confirm a safe fast-forward", look: "check the original route_around",
+            probably: publishSaved ? "Desk could not confirm the saved change on the pull request and in this checkout" : "Desk could not confirm a safe fast-forward",
+            look: "check the original route_around",
             keepWorking: "preserve the staged files and do not repeat the write",
             fix,
-          })))
+          })) + command)
           if (publishSaved && input["recover-publication"] !== undefined) throw held("Choose either --publish-saved or --recover-publication.")
           if (top.status !== 0 || save?.checkout?.top !== top.stdout.trim())
             throw held("Check the original checkout and publication ID: Desk has no matching pending publication here.")
           if (save.kind === "linked") {
             let text
-            try { text = recoverWorktreePublication({ root, env, save, spawnGit, publishSaved }) } catch (error) { throw held(error.message) }
+            let dispatched = false
+            try {
+              text = recoverWorktreePublication({ root, env, save, spawnGit, publishSaved, onDispatch: () => { dispatched = true } })
+            } catch (error) {
+              // The verified Git object id would look like a secret to the free-text redactor.
+              if (dispatched) throw held("Do not repeat the push or create another pull request. Check the result without pushing",
+                ` ${redactCredentialLikeText(publicationRecovery(root))} --recover-publication ${save.head}`)
+              throw held(error.message)
+            }
             return { result: "reconciled", text }
           }
           const reason = recoverCardPublication({ save, spawnGit })

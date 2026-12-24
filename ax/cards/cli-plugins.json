@@ -749,10 +749,11 @@
     {
       "id": "cli:sync-push.js",
       "group": "desk-cli-desk-delivery",
-      "when": "After a desk commit, to push waiting commits. When Crew sync offers --recover-crew, to keep the old local tip and follow the fetched files without pushing.",
+      "when": "Push waiting commits, send a linked change with --publish-saved, check an uncertain push with --recover-publication or follow fetched Crew files with --recover-crew.",
       "effect": "consequential",
-      "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
+      "confirm": "This pushes waiting commits, or just the saved commit with --publish-saved. Recovery never pushes: it reconciles a verified PR or saves the old Crew tip and switches to fetched files. Go ahead?",
       "errors": [
+        { "code": "sync-push-recovery-held", "means": "Desk could not verify the saved publication or checkout.", "fix": "Keep the staged files and follow the reported check. After an uncertain send use --recover-publication without repeating the write." },
         { "code": "sync-push-publication-blocked", "means": "The push worker could not publish; local commits are kept and nothing was forced.", "fix": "Call desk_status for the blocked reason, fix that cause, then run the recovery command the error names." },
         { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },
         { "code": "sync-push-unexpected-result", "means": "The worker ended in a state this command does not know.", "fix": "Call desk_status for the sync state and unpushed count, then run the recovery command the error names." },
