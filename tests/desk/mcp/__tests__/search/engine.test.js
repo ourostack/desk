@@ -795,7 +795,8 @@ test("on a desk read for the first time, a search outside the archive answers be
   const answered = []
   const search = (scope) => engine.lexical({ query: "soup", scope, limit: 50 }).then(({ results }) => { answered.push([scope, results.length]) })
   await Promise.all([search("all"), search("active"), search(undefined)])
-  assert.deepEqual(answered, [["active", 1], [undefined, 1], ["all", 50]])
+  // The two outside the archive may answer in either order.
+  assert.deepEqual(answered.map(([, found]) => found), [1, 1, 50])
 })
 
 test("a search finds what was saved while the desk is still being read for the first time, without waiting for the archive", async (t) => {
@@ -808,12 +809,14 @@ test("a search finds what was saved while the desk is still being read for the f
   await engine.lexical({ query: "soup" })
   await writeFile(deskRoot, "garden/task-b/task.md", GARDEN)
   engine.noteChange("garden/task-b/task.md")
+  // The watcher names archived files too.
+  for (const rel of Object.keys(files)) engine.noteChange(rel)
   const { results } = await engine.lexical({ query: "flowers" })
   assert.deepEqual([results.map((r) => r.path), archiveIn], [["garden/task-b/task.md"], false])
   await everything
 })
 
-test("a search sent while a refresh runs finds what was saved after that refresh began", async (t) => {
+test("searches sent together while a refresh runs all find what was saved after that refresh began", async (t) => {
   const deskRoot = await desk({ "food/task-a/task.md": SOUP })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
   await engine.reindex()
@@ -821,7 +824,7 @@ test("a search sent while a refresh runs finds what was saved after that refresh
   const running = engine.lexical({ query: "soup" })
   await writeFile(deskRoot, "garden/task-b/task.md", GARDEN)
   engine.noteChange("garden/task-b/task.md")
-  const { results } = await engine.lexical({ query: "flowers", scope: "all" })
-  assert.deepEqual(results.map((r) => r.path), ["garden/task-b/task.md"])
+  const searches = await Promise.all(["all", "active", "all", "active"].map((scope) => engine.lexical({ query: "flowers", scope })))
+  assert.deepEqual(searches.map(({ results }) => results.map((r) => r.path)), Array(4).fill(["garden/task-b/task.md"]))
   await running
 })

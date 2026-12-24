@@ -1,5 +1,40 @@
 # desk plugin — changelog
 
+## 3.2.1502 — 2026-12-24
+
+Searches sent together right after a save now all find it, not only the first one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1501 — 2026-12-24
+
+Opening a card no longer says it cannot tell which repository `#12` is in when the card also links that number in full, and never credits it to another repository.
+
+When many calls arrive at once and Desk turns one away, it now says it is busy and to send the same call again, where it used to say it was still opening.
+
+When Windows refuses a Git object write during a fetch and another push worker has already saved that object, Desk fetches again before reporting a block. This keeps a worker that finishes the push from reporting another worker’s temporary failure ([#3312](https://github.com/ourostack/desk/issues/3312)).
+
+- **Agents now fix a desk note they find wrong, instead of only telling you about it.** On a task card they replace the wrong line where it stands with `task_update`'s new `correct` field. The new line says what it was checked against and when, and the task's log keeps the old text. A person's own words are left as written; the agent suggests the edit. Desk doesn't recheck notes on its own, so a wrong note is still found only when an agent reads it.
+- **Archiving a task now updates desk paths written in backticks**, such as `` `track/task/notes.md` ``, in other notes. Until now only Markdown links followed the move.
+
+On macOS, the [Bash guard](hooks/lib/git-guard.cjs) in Claude Code and Copilot CLI now stops inline Playwright launches that change the browser's `HOME` and direct inline Python calls to native Keychain item APIs. Both can open a dialog on the person's screen. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain tests or use a disposable Mac test account.
+
+The guard also warns when a plugin check, listing or cache inspection runs under a changed `HOME`. Even read-only commands can start a sign-in helper. The warning leaves permissions unchanged and doesn't stop the command.
+
+[Issue drains](docs/issue-drains.md#which-issues-still-need-attention) can now show which issues remain open after a wake, when each first became due and which issues a poll deferred. Set `causeOfferSeconds` on a drain to see the last complete read alongside the last successful poll.
+
+Desk now removes the unpacked copies of old releases that nothing uses. Every release had left one of about 7.5 MB, for good. Each running server marks the copy it runs, and a copy goes only when no running process uses it and it has been idle for a day. Copies from earlier releases, which made no marks, go once no server from such a release can still be running. On Windows the copies stay for now.
+
+Desk's guide for Ouroboros now matches how it works: Desk is built in, so there is nothing to install, and an agent names any other plugin it wants in its `agent.json`.
+
+Desk can file an improvement about the new People Skills plugin on the public tracker, as it does for Crew and Plain Language.
+
+Searches and card reads sent together now run side by side, so one long search no longer holds up the others or has them refused. Saves still run one at a time, in order.
+
+A search now finds what was saved just before it, also while Desk is still reading the desk for the first time after it starts.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1500 — 2026-12-24
 
 On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
