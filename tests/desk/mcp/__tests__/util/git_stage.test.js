@@ -1714,7 +1714,8 @@ test("a commit's tree is the one Git's own index writes, whichever folders its f
   for (const name of ["a/b/d.md", "a/new/deep/e.md", "file-to-folder/f.md", "folder-to-file"]) await put(name, "changed\n")
   await fs.chmod(path.join(root, "top.md"), 0o755)
   git(root, ["add", "-A"])
-  const paths = ["a", "empties", "file-to-folder", "folder-to-file", "top.md"]
+  git(root, ["update-index", "--add", "--cacheinfo", `160000,${git(root, ["rev-parse", "HEAD"]).trim()},submodule`])
+  const paths = ["a", "empties", "file-to-folder", "folder-to-file", "submodule", "top.md"]
   const all = commitIndexPaths(root, paths, indexEntries(root, paths, spawnSync), "everything", spawnSync)
   assert.equal(all.ok, true, all.stderr)
   assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), git(root, ["write-tree"]))

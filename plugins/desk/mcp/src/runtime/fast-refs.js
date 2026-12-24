@@ -430,14 +430,15 @@ function walkTree(commonDir, data, prefix, paths, out) {
     const sha = data.subarray(nul + 1, nul + 21).toString("hex")
     offset = nul + 21
     const entryPath = prefix ? `${prefix}/${name}` : name
-    if (paths === null) out.push({ mode, type: mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob", sha, path: entryPath })
-    else if (mode === "040000") {
+    const type = mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob"
+    if (paths === null) out.push({ mode, type, sha, path: entryPath })
+    else if (type === "tree") {
       if (paths.some((p) => entryPath === p || entryPath.startsWith(`${p}/`) || p.startsWith(`${entryPath}/`))) {
         const sub = readLooseObject(commonDir, sha)
         if (sub === null || sub.type !== "tree" || !walkTree(commonDir, sub.data, entryPath, paths, out)) return false
       }
     } else if (matchesPath(entryPath, paths)) {
-      out.push({ mode, type: mode === "160000" ? "commit" : "blob", sha, path: entryPath })
+      out.push({ mode, type, sha, path: entryPath })
     }
   }
   return true
