@@ -113,6 +113,14 @@ test("hostedInstructions skips a missing AGENTS.md, a missing foundation or a mi
   assert.ok(bare.trimEnd().endsWith(DESK_STATUS_LINE))
 })
 
+test("hostedInstructions asks for everyday words, and no GitHub links, only for someone who came by private link", async () => {
+  const { desk, pluginRoot } = await scratchDesk({ agents: null })
+  assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), /private link/u)
+  const text = hostedInstructions({ root: desk, pluginRoot, person: "sam" })
+  assert.match(text, /Leave out GitHub links/u)
+  assert.ok(text.trimEnd().endsWith(DESK_STATUS_LINE))
+})
+
 test("hostedInstructions leaves out an AGENTS.md it cannot read, and takes no paths at all", async () => {
   const { desk, pluginRoot } = await scratchDesk({ agents: null })
   mkdirSync(path.join(desk, "AGENTS.md"))
