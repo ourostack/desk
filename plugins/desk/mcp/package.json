@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@adraffy/ens-normalize": "1.11.1",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "gray-matter": "^4.0.3",
     "unicode-case-folding": "1.1.1"
   },
@@ -37,6 +37,13 @@
     "nyc": "18.0.0"
   },
   "overrides": {
-    "test-exclude": "8.0.0"
+    "nyc": {
+      "glob": "^14.0.6"
+    },
+    "test-exclude": {
+      ".": "8.0.0",
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
+    }
   }
 }

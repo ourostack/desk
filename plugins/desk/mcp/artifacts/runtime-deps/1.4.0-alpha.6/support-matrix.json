@@ -10,9 +10,9 @@
       "platform": "any",
       "arch": "any",
       "node_abi": "any",
-      "prod_dependency_lock_hash": "86abccabaaa02c84288690a6ba017fa0197e2581d8ff0852c2724dd7d00c7426",
-      "archive_sha256": "97c22ef1cba99655d4b9437deec90315d9956387061f51496fd05da70cc88a64",
-      "artifact_path": "any-any-node-any/86abccabaaa02c84288690a6ba017fa0197e2581d8ff0852c2724dd7d00c7426"
+      "prod_dependency_lock_hash": "465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4",
+      "archive_sha256": "b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10",
+      "artifact_path": "any-any-node-any/465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4"
     }
   ]
 }
