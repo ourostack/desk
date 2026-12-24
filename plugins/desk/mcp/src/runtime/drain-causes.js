@@ -43,11 +43,19 @@ const byNumber = list => new Map(list.map(item => [item.number, item]))
 const active = entry => entry.lastCompleteAt ? entry.causes : entry.provisional
 const unique = numbers => [...new Set(numbers)].sort((a, b) => a - b)
 
+function newCause(entry, number, updatedAt, step, closedStep = 0) {
+  const uncertain = entry.discarded > entry.completeStep && closedStep <= entry.discarded
+  // A competing runner can report a pre-seed offer after the inventory. A closure or a prior inventory limits which offers belong.
+  const fromStart = !entry.completeStep && !closedStep && !entry.retiredBefore && !entry.discarded
+  return { number, updatedAt, born: fromStart ? 1 : step, revision: fromStart ? null : updatedAt, firstObservedAt: entry.evaluatedAt, firstOfferDeadline: null, uncertain }
+}
+
 /** Fold only consecutive winning observations. A full read must see the preceding retirements before it can carry a deadline forward. */
 function applyRead(entry, { step, at, read }) {
   const known = byNumber(active(entry))
   const retired = byNumber(entry.retired)
   const unresolved = new Set(entry.deferred)
+  const deferred = new Set(read.deferred)
   entry.applied = step
   entry.evaluatedAt = iso(at)
   entry.cycle = read.cycle
@@ -65,8 +73,9 @@ function applyRead(entry, { step, at, read }) {
         known.delete(number)
         retired.set(number, { number, step, updatedAt })
       } else {
+        const cause = known.get(number) ?? newCause(entry, number, updatedAt, step, retired.get(number)?.step)
         retired.delete(number)
-        const cause = known.get(number) ?? { number, born: step, revision: updatedAt, firstObservedAt: entry.evaluatedAt, firstOfferDeadline: null }
+        if (!deferred.has(number)) cause.checkedAt = entry.evaluatedAt
         known.set(number, { ...cause, updatedAt, judged: step })
       }
     }
@@ -77,10 +86,6 @@ function applyRead(entry, { step, at, read }) {
       }
       for (const closed of retired.values()) closed.updatedAt = iso(Math.max(at, Date.parse(closed.updatedAt)))
       if (entry.retiredBefore) entry.retiredBefore = Math.max(entry.retiredBefore, at)
-      // A missing generation could have closed and reopened any surviving issue. Membership cannot reconstruct that history.
-      if (entry.discarded > entry.completeStep) {
-        for (const cause of known.values()) cause.uncertain = true
-      }
       entry.lastCompleteAt = entry.evaluatedAt
       entry.completeStep = step
       entry.gap = false
@@ -95,7 +100,7 @@ function applyRead(entry, { step, at, read }) {
   entry.retired = [...retired.values()]
   entry.causes = entry.lastCompleteAt ? [...known.values()] : []
   entry.provisional = entry.lastCompleteAt ? [] : [...known.values()]
-  entry.deferred = unique([...unresolved, ...(read.deferred ?? [])])
+  entry.deferred = unique([...unresolved, ...deferred])
   if (entry.cycle === "unknown") entry.gap = true
   if (checkedChanges(entry)) entry.lastCheckedAt = entry.evaluatedAt
 }
@@ -103,9 +108,17 @@ function applyRead(entry, { step, at, read }) {
 /** An offer never supplies a read. Receipts can remove ordinary events while the first offer is still in flight. */
 function applyOffers(entry, { step, offers, supplement }) {
   const known = byNumber(active(entry))
-  for (const { number, updatedAt, at, deadline } of offers) {
-    const cause = known.get(number)
-    if (!cause || step < cause.born || Date.parse(updatedAt) < Date.parse(cause.revision)) continue
+  const retired = byNumber(entry.retired)
+  for (const { number, updatedAt, at, observedAt, deadline } of offers) {
+    let cause = known.get(number)
+    // A held poll or 304 can offer a batch that predates tracking. Only a later inventory can confirm its membership.
+    if (!cause && !entry.lastCompleteAt && issueNumber(number) && Date.parse(updatedAt) > entry.retiredBefore && !retired.has(number)) {
+      cause = newCause(entry, number, updatedAt, step)
+      known.set(number, cause)
+      entry.provisional.push(cause)
+    }
+    if (!cause || step < cause.born || (cause.revision && Date.parse(updatedAt) < Date.parse(cause.revision))) continue
+    if (!cause.revision && Date.parse(observedAt) < Date.parse(cause.firstObservedAt)) cause.firstObservedAt = observedAt
     if (!cause.firstOfferDeadline || step < cause.offerStep || (step === cause.offerStep && at < cause.offeredAt)) {
       Object.assign(cause, { offerStep: step, offeredAt: at, firstOfferDeadline: deadline })
     }
@@ -132,6 +145,8 @@ function reconcile(entry, generation, read, offers, supplement, now) {
   if (step - entry.applied > WINDOW) {
     entry.applied = entry.discarded = step - WINDOW
     entry.waiting = entry.waiting.filter(slot => slot.step > entry.discarded)
+    // Only lifecycles spanning the missing read are ambiguous. A later confirmed closure gives the next one a clean start.
+    for (const cause of active(entry)) cause.uncertain = true
   }
   let slot = entry.waiting.find(item => item.step === step)
   if (!slot) {
@@ -200,7 +215,8 @@ function save(file, stateFile, drains, states, now, { observations, moved, store
       const ackOnly = moved.has(repo) && JSON.stringify(generation) === JSON.stringify(stored[repo]?.pollGeneration)
       const offered = (offers.get(repo) ?? []).map(({ number, updatedAt, seenAt }) => {
         const at = Math.max(now, Date.parse(seenAt))
-        return { number, updatedAt, at, deadline: iso(at + causeOfferSeconds * 1000) }
+        const observedAt = iso(Math.max(Date.parse(generation.startedAt), Date.parse(seenAt)))
+        return { number, updatedAt, at, observedAt, deadline: iso(at + causeOfferSeconds * 1000) }
       })
       delete entry.checksum
       reconcile(entry, generation, moved.has(repo) ? null : observation, offered, ackOnly ? observation.deferred ?? [] : null, now)
@@ -220,20 +236,28 @@ function report(entry, state, now, maxAge, problem) {
   const interrupted = entry.discarded > entry.completeStep || entry.causes.some(cause => cause.uncertain)
   if (waiting) problem ??= "Wait for the missing poll result before relying on deadlines. Desk will check again on the next poll."
   else if (interrupted) problem ??= "Check the open issues directly. A missing poll left their earlier deadlines unknown until those issues close."
-  const current = !problem && linked && evaluatedAt === lastOkAt && evaluatedAt === state.lastPollAt
-    && Date.parse(evaluatedAt) <= now && now - Date.parse(lastCompleteAt) < maxAge
+  const read = linked && evaluatedAt === lastOkAt && evaluatedAt === state.lastPollAt && Date.parse(evaluatedAt) <= now
+  const current = !problem && read && now - Date.parse(lastCompleteAt) < maxAge
   const checked = current && lastCheckedAt === evaluatedAt && checkedChanges(entry) && (cycle !== "full" || entry.causes.length === state.openCount)
   const full = checked && cycle === "full" && lastCompleteAt === evaluatedAt
-  const source = (at, complete) => ({ coverage: complete ? "complete" : "unknown", ageSeconds: at && Date.parse(at) <= now ? Math.floor((now - Date.parse(at)) / 1000) : null })
+  const age = at => at && Date.parse(at) <= now ? Math.floor((now - Date.parse(at)) / 1000) : null
+  const source = (at, complete) => ({ coverage: complete ? "complete" : "unknown", ageSeconds: age(at) })
+  const sources = { inventory: source(lastCompleteAt, full), changes: source(lastCheckedAt, checked) }
+  const unresolved = new Set(deferred)
+  const verified = read && !waiting && lastCompleteAt && ["full", "delta"].includes(cycle) && now - Date.parse(evaluatedAt) < maxAge
+  for (const cause of active(entry)) {
+    const complete = verified && !cause.uncertain && !unresolved.has(cause.number) && cause.judged === entry.applied && cause.checkedAt === evaluatedAt
+    sources[`issue:${cause.number}`] = { ...source(cause.checkedAt ?? cause.firstObservedAt, complete), observedAgeSeconds: age(cause.firstObservedAt) }
+  }
   let freshness = "unknown"
   if (full) freshness = "fresh"
   else if (checked) freshness = "partial"
   else if (lastCompleteAt || deferred.length) freshness = "stale"
   const causes = entry.causes.map(({ number, updatedAt, firstObservedAt, firstOfferDeadline, uncertain }) => {
-    const unknown = waiting || uncertain || entry.discarded > entry.completeStep
+    const unknown = waiting || uncertain
     return { number, updatedAt, firstObservedAt, firstOfferDeadline: unknown ? null : firstOfferDeadline, overdue: unknown ? null : Date.parse(firstOfferDeadline) <= now }
   })
-  return { cycle, evaluatedAt, lastOkAt, lastCompleteAt, freshness, sources: { inventory: source(lastCompleteAt, full), changes: source(lastCheckedAt, checked) }, deferred, causes, ...(problem && { problem }) }
+  return { cycle, evaluatedAt, lastOkAt, lastCompleteAt, freshness, sources, deferred, causes, ...(problem && { problem }) }
 }
 
 /** Poll and read-only status both measure age at the caller's clock, never at the last save. */
@@ -263,7 +287,9 @@ export function causeReport(stateFile, drains, states, now, maxAge, poll) {
 export function causeSummary(state) {
   if (!state) return ""
   const deferred = state.deferred.length ? `, deferred ${state.deferred.map(n => `#${n}`).join(", ")}` : ""
-  const due = state.causes.some(cause => cause.overdue === null) ? "deadlines unknown" : `${state.causes.filter(c => c.overdue).length} overdue`
+  const overdue = state.causes.filter(cause => cause.overdue).length
+  const unknown = state.causes.some(cause => cause.overdue === null)
+  const due = unknown ? (overdue ? `${overdue} overdue, other deadlines unknown` : "deadlines unknown") : `${overdue} overdue`
   const full = state.lastCompleteAt ? `last complete read ${state.lastCompleteAt}, ${due}` : "no complete read yet"
   return `, causes: ${state.freshness}, ${full}${deferred}${state.problem ? `. ${state.problem}` : ""}`
 }

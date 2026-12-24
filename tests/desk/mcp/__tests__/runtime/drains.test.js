@@ -2339,6 +2339,113 @@ test("cause offers before a seed stay provisional until a full read confirms the
   assert.equal(seeded.causes[0].overdue, true)
 })
 
+for (const cycle of ["unchanged", "held"]) test(`cause tracking keeps an ordinary wake offered on an unseeded ${cycle} cycle after delivery`, async () => {
+  const w = await causeWorld([], DRAIN)
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(1)), issue(2, T(1))]
+  const original = await w.run("poll", 60)
+  w.configure({ ...tracked, ...(cycle === "held" ? { everySeconds: 180 } : {}) })
+  w.api.changedIssues = async () => ({ notModified: true })
+  const pending = await w.run("poll", 120)
+  const state = pending.causeState[DRAIN.repo]
+  assert.equal(state.cycle, cycle)
+  assert.equal(state.sources.inventory.coverage, "unknown")
+  assert.deepEqual(state.causes, [])
+  assert.equal(pending.wakes[0].id, original.wakes[0].id)
+  const saved = readFileSync(w.file, "utf8")
+  assert.equal(JSON.parse((await cli(pending.wakes[0].done.slice(2), { now: () => NOW + 121_000 })).out).changed, true)
+  assert.equal(readFileSync(w.file, "utf8"), saved)
+  w.api.changedIssues = async () => ({ issues: [{ ...issue(2, T(2)), state: "closed" }] })
+  await w.run("poll", 300)
+  w.issues = [issue(1, T(1)), issue(2, T(3))]
+  const seeded = await w.run("poll", 3660)
+  assert.deepEqual(seeded.wakes, [])
+  const [continuing, reopened] = seeded.causeState[DRAIN.repo].causes
+  assert.equal(continuing.firstOfferDeadline, "2026-11-13T06:04:00.000Z")
+  assert.equal(continuing.overdue, true)
+  assert.equal(reopened.firstOfferDeadline, null)
+  assert.equal(reopened.overdue, false)
+})
+
+test("cause offers that predate a seed keep the same deadline when the competing writer arrives last", async () => {
+  const w = await causeWorld([], DRAIN)
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(1)), issue(2, T(1))]
+  await w.run("poll", 60)
+  w.configure(tracked)
+  const stored = readDrainStates(w.paths.state)
+  w.api.changedIssues = async () => { w.configure(DRAIN); return { notModified: true } }
+  const { wakes } = await w.run("poll", 120)
+  const states = readDrainStates(w.paths.state)
+  w.configure(tracked)
+  const receipt = (competing, offered) => drainReport(w.paths, [tracked], states, NOW + (competing ? 121_000 : 120_000), {
+    stored, moved: new Set(competing ? [DRAIN.repo] : []), wakes: offered, configured: () => readDrainConfig(w.paths.config),
+    observations: new Map([[DRAIN.repo, { cycle: "unchanged" }]]),
+  })
+  receipt(false, [])
+  assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wakes[0].id, now: NOW + 122_000 }).changed, true)
+  await captureCauseRead(w, 180, [{ ...issue(2, T(2)), state: "closed" }], false, false)
+  await captureCauseRead(w, 360, [issue(1, T(1)), issue(2, T(3))], true, false)
+  receipt(true, wakes)
+  const status = await w.report("status", 361)
+  assert.equal(status.causes[0].firstOfferDeadline, "2026-11-13T06:04:01.000Z")
+  assert.equal(status.causes[1].firstOfferDeadline, null)
+})
+
+test("cause tracking distinguishes a proven new lifecycle from an issue that could span a discarded generation", async () => {
+  const w = await causeWorld([issue(1, T(0)), issue(2, T(0))])
+  await w.run("poll", 0)
+  const lost = await captureCauseRead(w, 60, [], false, true)
+  await captureCauseRead(w, 120, [{ ...issue(1, T(2)), state: "closed" }], false, false)
+  const reopened = issue(1, T(3), "Reopened")
+  await captureCauseRead(w, 180, [reopened], false, false)
+  const both = [reopened, issue(2, T(0))]
+  for (const time of [240, 300, 360]) await captureCauseRead(w, time, both, true, false)
+  const status = await w.run("status", 361)
+  const afterGap = status.causeState[DRAIN.repo]
+  assert.equal(afterGap.sources.inventory.coverage, "unknown")
+  const certain = afterGap.causes.find(c => c.number === 1)
+  assert.equal(certain.firstObservedAt, "2026-11-13T06:03:00.000Z")
+  assert.equal(certain.firstOfferDeadline, "2026-11-13T06:05:00.000Z")
+  assert.equal(certain.overdue, true)
+  assert.equal(afterGap.causes.find(c => c.number === 2).overdue, null)
+  assert.match(status.status.join("\n"), /1 overdue, .*deadlines unknown/u)
+  lost()
+  await captureCauseRead(w, 420, [reopened], true, false)
+  const recovered = await w.report("status", 421)
+  assert.equal(recovered.freshness, "fresh")
+  assert.deepEqual(recovered.causes, [certain])
+})
+
+test("cause issue coverage requires a decision in this poll even if it shares a timestamp with the preceding poll", async () => {
+  const w = await causeWorld([issue(1, T(0)), issue(2, T(0))])
+  await w.run("poll", 0)
+  w.api.changedIssues = async () => ({ issues: [issue(1, T(1))] })
+  const result = await w.report("poll", 0)
+  assert.equal(result.sources["issue:1"].coverage, "complete")
+  assert.equal(result.sources["issue:2"].coverage, "unknown")
+})
+
+test("cause tracking shows the first sighting age through two deferrals and a later complete seed", async () => {
+  const w = await causeWorld([issue(1, T(0))], DRAIN)
+  await w.run("poll", 0)
+  w.configure(tracked)
+  w.issues = [issue(1, T(1))]
+  w.comments = async () => { throw new Error("offline") }
+  for (const time of [60, 120]) {
+    const result = await w.report("poll", time)
+    assert.deepEqual(result.causes, [])
+    assert.deepEqual(result.deferred, [1])
+    assert.deepEqual(result.sources["issue:1"], { coverage: "unknown", ageSeconds: time - 60, observedAgeSeconds: time - 60 })
+  }
+  const status = await w.report("status", 150)
+  assert.equal(status.sources["issue:1"].ageSeconds, 90)
+  w.comments = async () => []
+  const confirmed = await w.report("poll", 180)
+  assert.equal(confirmed.causes[0].firstObservedAt, "2026-11-13T06:01:00.000Z")
+  assert.deepEqual(confirmed.sources["issue:1"], { coverage: "complete", ageSeconds: 0, observedAgeSeconds: 120 })
+})
+
 test("cause retirement rejects an old reopen or equal conflicting revision and allows a later reopen", async () => {
   const w = await causeWorld([issue(1, T(5))])
   await w.run("poll", 0)
@@ -3135,6 +3242,35 @@ test("scans that outnumber the pages the quota allows take turns, so none is sta
   assert.deepEqual(out.wakes, [])
   assert.deepEqual(w.state().scans, {})
   for (const n of [1, 2, 3]) assert.equal(w.state().seen[n].edits.total, 40_001)
+})
+
+test("cause tracking gives every changing edit history a turn under a one-page quota even when one always fails", async () => {
+  // One point per page, with 26 remaining after the permitted read (the poll keeps more than 25).
+  const w = await editsWorld([1, 2, 3].map(n => issue(n, T(0))), { limit: 27 })
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [tracked] }))
+  w.hist = { 1: new Error("unavailable"), 2: history(0), 3: history(0) }
+  await w.poll()
+  const polls = []
+  for (let cycle = 1; cycle <= 6; cycle++) {
+    const at = NOW + cycle * HOUR
+    w.change(1, at)
+    for (const n of [2, 3]) w.change(n, at, personEdit(`edit-${n}-${cycle}`, iso(at)))
+    polls.push(await w.poll(at))
+    assert.equal(w.reads.length, cycle)
+  }
+  assert.deepEqual(w.reads.map(r => r.number), [1, 2, 3, 1, 2, 3])
+  assert.deepEqual(polls.map(out => out.wakes.flatMap(wake => wake.events.map(event => event.number))), [[], [2], [3], [], [2], [3]])
+  for (const [i, result] of polls.entries()) {
+    const state = result.causeState[DRAIN.repo]
+    assert.equal(state.freshness, "stale")
+    assert.ok(state.deferred.includes(1))
+    assert.equal(state.sources["issue:1"].coverage, "unknown")
+    assert.equal(state.sources["issue:1"].ageSeconds, (i + 1) * 3600)
+  }
+  const last = polls.at(-1).causeState[DRAIN.repo]
+  assert.equal(last.sources["issue:3"].coverage, "complete")
+  assert.equal(last.sources["issue:3"].ageSeconds, 0)
+  assert.equal(last.causes.find(c => c.number === 3).firstOfferDeadline, "2026-11-13T09:02:00.000Z")
 })
 
 test("a cheap issue a person edited is woken in the first poll, whatever an expensive scan or a failing read beside it does, and a new issue is not held back", async () => {

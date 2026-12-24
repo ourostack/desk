@@ -444,9 +444,9 @@ async function newsView(api, repo, items, affordable) {
 const pagesFor = (total) => Math.ceil(total / PAGE) + 1
 const emptySide = () => ({ cursor: null, pages: 0, done: false, seen: 0, old: 0, tail: [] })
 
-function newScan(before) {
+function newScan(before, served) {
   const edits = before.edits
-  return { of: before.updatedAt, floor: edits?.at ?? before.updatedAt, base: edits ? edits.total : null, tail: edits ? [...edits.tail] : [], old: 0, found: {}, total: 0, passTotal: null, fwd: emptySide(), bwd: emptySide(), next: "fwd", stamp: null, served: 0 }
+  return { of: before.updatedAt, floor: edits?.at ?? before.updatedAt, base: edits ? edits.total : null, tail: edits ? [...edits.tail] : [], old: 0, found: {}, total: 0, passTotal: null, fwd: emptySide(), bwd: emptySide(), next: "fwd", stamp: null, served }
 }
 
 const restartPass = (scan) => Object.assign(scan, { fwd: emptySide(), bwd: emptySide(), passTotal: scan.total, old: 0, next: "fwd" })
@@ -574,15 +574,17 @@ function canSpend(api, state, now) {
  * and an issue with a short history is settled in the first round. A scan that cannot go on keeps its progress and is deferred,
  * never settled by a guess.
  */
-async function attribute(api, repo, state, needs, now) {
+async function attribute(api, drain, state, needs, now) {
   const verdicts = new Map()
   const scans = state.scans ?? (state.scans = {})
   const wanted = new Set(needs.map(({ issue }) => String(issue.number)))
   for (const key of Object.keys(scans)) if (!wanted.has(key)) delete scans[key]
   const pending = new Set()
+  // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
+  const joinTurn = drain.causeOfferSeconds ? state.scanTurn ?? 0 : 0
   for (const { issue, before } of needs) {
     const key = String(issue.number)
-    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before)
+    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before, joinTurn)
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
@@ -595,7 +597,7 @@ async function attribute(api, repo, state, needs, now) {
       }
       item.scan.served = state.scanTurn = (state.scanTurn ?? 0) + 1
       try {
-        const verdict = await advance(api, repo, item.issue, item.scan)
+        const verdict = await advance(api, drain.repo, item.issue, item.scan)
         if (!verdict) continue
         verdicts.set(item.issue.number, verdict)
         pending.delete(item)
@@ -841,7 +843,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk })
     const edited = bodyChanged && before.title !== issue.title ? "title or body edited" : null
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
-  const verdicts = await attribute(api, drain.repo, state, todo.filter((item) => item.scan), now)
+  const verdicts = await attribute(api, drain, state, todo.filter((item) => item.scan), now)
   const reads = todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before.updatedAt) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
