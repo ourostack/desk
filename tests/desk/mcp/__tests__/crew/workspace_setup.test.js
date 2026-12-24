@@ -62,8 +62,8 @@ test("start a CIT-shaped repository as a dual-repo workspace: a merged pull requ
   assert.ok(agents.startsWith(CIT_SHAPED["AGENTS.md"]), "the team's AGENTS.md text stays intact")
   const section = agents.slice(CIT_SHAPED["AGENTS.md"].length)
   assert.match(section, /^\n## Crew workspace\n/u)
-  assert.match(section, /\*\*Team facts\*\* go in `_shared\/landscape\/`/u)
-  assert.match(section, /\*\*Agreed team decisions\*\* go in `_shared\/decisions\/`/u)
+  assert.match(section, /\*\*Facts\*\* go in `_shared\/landscape\/`/u)
+  assert.match(section, /\*\*Agreed decisions\*\* go in `_shared\/decisions\/`/u)
   assert.match(section, /\*\*Shared meetings\*\* go in `_shared\/meetings\/`/u)
   assert.match(section, /separate \[acme\/team-tooling\]\(https:\/\/github\.com\/acme\/team-tooling\) repository/u)
   // Crew merges its own pull requests, so the team's workflow (which merges only copilot/ branches) is not named.
@@ -73,7 +73,7 @@ test("start a CIT-shaped repository as a dual-repo workspace: a merged pull requ
   assert.match(section, /join-crew/u)
   const files = mainFiles(repo.bare)
   for (const added of ["_shared/landscape/README.md", "_shared/decisions/README.md", "_shared/meetings/README.md", "desks/_template/_meta/friction.md", "_meta/desks.md"]) assert.ok(files.includes(added), added)
-  assert.match(onMain(repo.bare, "_shared/meetings/README.md"), /^# Team meetings\n/u)
+  assert.match(onMain(repo.bare, "_shared/meetings/README.md"), /^# Shared meetings\n/u)
   assert.equal(checkMeetings({ repo: repo.clone }).state, "ok")
   assert.equal(files.some((file) => file.startsWith("plugins/")), false)
   assert.deepEqual(JSON.parse(onMain(repo.bare, "_meta/crew.json")), {

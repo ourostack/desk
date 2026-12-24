@@ -104,11 +104,39 @@ export async function discover(deskRoot, { signal, strict = false, person } = {}
   return results.sort((a, b) => a.path.localeCompare(b.path))
 }
 
+/** The folders of a Crew workspace a member's reads cover: their own desk and what everyone shares. */
+const memberRoots = (person) => [`desks/${person}`, "_meta", "_shared"]
+
+// Whether a member's read may enter or keep a path; null when no member scopes it.
+function memberReads(person) {
+  if (!person) return null
+  const roots = memberRoots(person)
+  return (rel) => rel === "desks" || roots.some((root) => rel === root || rel.startsWith(`${root}/`))
+}
+
+/** The absolute path of `rel` when these reads may open it: a real file inside the desk (or the member's folders), through no link and not excluded. Null otherwise. */
+export async function readableFile(deskRoot, rel, { person }) {
+  if (!(await readablePath(deskRoot, rel, { person }))) return null
+  const file = path.join(deskRoot, rel)
+  // The real path has every link followed and each name as the disk spells it, so a link or another spelling of an excluded file differs here.
+  if (await fs.realpath(file).catch(() => null) !== path.join(await fs.realpath(deskRoot), rel)) return null
+  const stat = await fs.lstat(file)
+  return stat.isFile() && stat.nlink === 1 ? file : null
+}
+
+/** Whether these reads would open a file at `rel`, going by its name alone: desk_save asks before it writes a shared file nobody could read back. */
+export async function readablePath(deskRoot, rel, { person }) {
+  const parts = rel.split("/")
+  if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return false
+  const allowed = memberReads(person)
+  return (!allowed || allowed(rel)) && inWalk(parts, rel, await loadExclusionRules({ deskRoot, allowed }))
+}
+
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
 export async function listFiles(deskRoot, { signal, strict, changed = null, person }) {
   throwIfAborted(signal)
-  // Prune before either walk, including .gitignore discovery. Only the admitted member and shared metadata are readable.
-  const allowed = person ? rel => rel === "desks" || rel === `desks/${person}` || rel.startsWith(`desks/${person}/`) || rel === "_meta" || rel.startsWith("_meta/") : null
+  // Prune before either walk, including .gitignore discovery.
+  const allowed = memberReads(person)
   const rules = await loadExclusionRules({ deskRoot, allowed })
   let paths = []
   if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed)
@@ -199,11 +227,14 @@ export async function populateFileUpdatedAt(deskRoot, docs, signal, { person, gi
 
 // Whether a walk reaches and keeps `rel`.
 function inScope(rel, rules) {
-  const parts = rel.split("/")
+  return inWalk(rel.split("/"), rel, rules) && isIndexable(rel)
+}
+
+function inWalk(parts, rel, rules) {
   for (let i = 1; i < parts.length; i++) {
     if (SKIP_DIRS.has(parts[i - 1]) || shouldSkipDirectory(parts.slice(0, i).join("/"), rules)) return false
   }
-  return rel.endsWith(".md") && !isExcluded(rel, rules) && isIndexable(rel)
+  return rel.endsWith(".md") && !isExcluded(rel, rules)
 }
 
 function isExcluded(relPath, rules) {

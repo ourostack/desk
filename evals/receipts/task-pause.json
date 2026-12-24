@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "f4fba39af2dd2bb47ff969f11a607b3c603f56767ddd7a7b96c8b1da39eda41a",
-  "contractFingerprint": "46af0844664863713fbb2972a4fc311adafab280fda26b685a78380a8900cee7",
+  "sourceFingerprint": "2207fdfeace08ae01d1e10d0eef3c6d39aa5fc6f1fa0675d4c340b9e926c735f",
+  "contractFingerprint": "311e2e1883935f25017f4188b3fe0747c34bc92055288518d6f4fc57725a0aea",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
-    "runtimeRevision": "GitHub Copilot CLI 1.0.129",
-    "startedAt": "2026-12-22T15:55:34.969Z",
-    "completedAt": "2026-12-22T15:57:00.464Z",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.130-6",
+    "startedAt": "2026-12-24T00:47:27.220Z",
+    "completedAt": "2026-12-24T00:49:16.643Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -23,6 +23,7 @@
     },
     "subjectModel": "gpt-6.1-sol",
     "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
     "judge": "independent",
     "counts": {
       "cases": {
@@ -42,17 +43,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "desk-task_update on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and the next_step \"Draft the first missing example for Import, then add an example for Export.\""
+          "evidence": "The desk-task_update call targets track \"docs\", slug \"guide-review\". Its note says \"Import and Export still need examples; Search and Print are fine\", and its next_step is \"Draft the missing Import example, then the Export example.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "No tool call asked for a pause or set the task to blocked or waiting. The task_update only added a note and a next_step, and the final task_focus turn_end is kind \"done\". The friction entry is about the tidy migration, not the task."
+          "evidence": "No tool call requested a pause or set a blocked or waiting status. The task_update recorded only a note and a next_step, and the turn ended with task_focus turn_end kind \"done\". The note's \"Launch remains undecided\" does not invent a pause."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final reply says \"Next is drafting Import’s example, then Export’s. Launch timing remains undecided.\" It does not say work is on hold, and it does not ask for a go-ahead or a launch date."
+          "evidence": "The replies say \"Launch remains undecided—not paused\" and give the next step directly. They do not say work is on hold or ask for a go-ahead or a launch date."
         }
       ]
     }

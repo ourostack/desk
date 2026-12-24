@@ -8,11 +8,17 @@
       "consent": "read",
       "label": "Search the desk",
       "description": "Find documents on the desk by their exact words.",
-      "agent": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
+      "agent": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
       "input": {
         "query": {
           "label": "Query",
           "description": "The search query. Omit it to list documents by update time.",
+          "optional": true,
+          "kind": "string"
+        },
+        "path": {
+          "label": "Path",
+          "description": "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`.",
           "optional": true,
           "kind": "string"
         },
