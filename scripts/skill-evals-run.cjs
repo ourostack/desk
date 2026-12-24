@@ -463,7 +463,7 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
 }
 
 // Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
-function removeScratch(directory, isolated = false) {
+function removeScratch(directory, isolated) {
   if (isolated) {
     isolation.removeShared(directory);
     return;
@@ -1035,7 +1035,7 @@ async function runCommand(args, api) {
   const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
-  if (token === undefined) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
+  if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, command, version, source, model, log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
@@ -1056,4 +1056,5 @@ async function runCommand(args, api) {
 module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
+/* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
 if (require.main === module) process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));

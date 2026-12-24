@@ -17,9 +17,11 @@ const account = "nobody";
 const plantedLogin = "gho_PLANTEDbyTheEvalRunnerNotARealLogin00";
 const rights = "read,write,append,execute,delete,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit";
 
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 const asSubject = (args) => spawnSync("sudo", ["-n", "-u", account, ...args], { encoding: "utf8", cwd: "/" });
 
 /** Why this machine cannot isolate a subject, or null when it can. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function unavailable() {
   if (process.platform !== "darwin") return "--isolated needs macOS";
   if (asSubject(["/usr/bin/true"]).status !== 0) return `--isolated needs passwordless sudo to run commands as ${account}; this machine's sudo refused`;
@@ -27,6 +29,7 @@ function unavailable() {
 }
 
 /** A new folder that the operator and the subject can both write, whoever creates the files in it. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function sharedFolder() {
   const directory = fs.realpathSync(fs.mkdtempSync("/private/tmp/skill-eval-"));
   for (const user of [process.env.USER, account]) {
@@ -41,6 +44,7 @@ function sharedFolder() {
 // sessions keep files in, it reads only that one. The two rules on
 // process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
 // layer between a subject and the operator.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function profile(caseDirectory, readable, port) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
@@ -62,6 +66,7 @@ function profile(caseDirectory, readable, port) {
 }
 
 /** The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list arguments. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function confined(command, { caseDirectory, readable, port, env }) {
   const file = path.join(caseDirectory, "environment.sh");
   fs.writeFileSync(file, Object.entries(env).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
@@ -70,11 +75,13 @@ function confined(command, { caseDirectory, readable, port, env }) {
 }
 
 /** Signals a process the subject's user owns, or its group when `pid` is negative. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function killAsSubject(pid, signal) {
   if (asSubject(["/bin/kill", `-${signal === 0 ? 0 : signal.replace("SIG", "")}`, "--", String(pid)]).status !== 0) throw new Error(`no process ${pid}`);
 }
 
 /** Removes a shared folder: first what the subject kept to itself, then the rest. */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function removeShared(directory) {
   asSubject(["/bin/rm", "-rf", directory]);
   fs.rmSync(directory, { recursive: true, force: true });
@@ -159,6 +166,7 @@ function serveModel(token, send = https.request) {
 
 // By hand: `node scripts/skill-evals-isolation.cjs <command> [argument...]` runs one command inside a subject's walls, with a planted
 // login behind the model address in $MODEL_URL, so trying to break out never puts a real login at risk. A script named first is copied in.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 async function tryByHand([command, ...args]) {
   const reason = unavailable();
   if (reason !== null) throw new Error(reason);
@@ -178,6 +186,7 @@ async function tryByHand([command, ...args]) {
   }
 }
 
+/* istanbul ignore next -- the entry lines: the tests start this file as a program, with an environment that carries no coverage. */
 if (require.main === module && process.argv.length > 2) {
   tryByHand(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (error) => {
     console.error(error.message);

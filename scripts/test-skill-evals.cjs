@@ -1943,6 +1943,61 @@ try {
         assert.equal(alive, false, "case cleanup must terminate detached background processes referencing the scratch folder");
       }
     }
+
+    if (process.platform !== "win32") {
+      // `--isolated` end to end, with stand-ins for the macOS walls: test-skill-evals-isolation.cjs tests the real ones.
+      const { dir, run, calls } = runFixture((suite, root) => {
+        const files = { "evals/fixtures/repo/src/code.js": "x\n", "evals/worlds/fixture/case-1/held-out/oracle.test.js": 'require("node:test")("held-out passes", () => {});\n' };
+        for (const [file, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+          fs.writeFileSync(path.join(root, file), text);
+        }
+        suite.sources = ["source.txt", ...Object.keys(files)];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+        suite.cases.push({ ...suite.cases[0], id: "case-2", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+        suite.cases[0].world = "evals/worlds/fixture/case-1";
+      });
+      const bin = path.join(dir, "bin");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(dir, "plugins"));
+      fs.writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\ncommand -v git\n", { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const walls = path.join(dir, "walls.cjs");
+      const started = path.join(dir, "started.jsonl");
+      fs.writeFileSync(walls, `"use strict";
+const fs = require("node:fs");
+const isolation = require(${JSON.stringify(path.join(__dirname, "skill-evals-isolation.cjs"))});
+isolation.unavailable = () => process.env.WALLS_REASON || null;
+isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
+isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
+isolation.killAsSubject = process.kill;
+isolation.confined = (command, { env }) => {
+  fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
+  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
+  return ["/usr/bin/env", "-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...command];
+};
+`);
+      const walled = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${walls}`, COPILOT_GITHUB_TOKEN: "gho_planted_not_a_login" };
+      const args = ["fixture", ...fake, "--isolated", "--dry-run"];
+
+      const passed = run(args, walled);
+      assert.equal(passed.status, 0, passed.stderr);
+      assert.match(passed.stdout, /4\/4 check\(s\) passed across 2 case\(s\)/u);
+      const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
+      for (const { command, env } of commands) {
+        assert.ok(!JSON.stringify({ command, env }).includes(walled.COPILOT_GITHUB_TOKEN), "nothing inside the walls is given the login");
+        assert.match(env.COPILOT_PROVIDER_BASE_URL, /^http:\/\/localhost:\d+\/[0-9a-f]{32}$/u);
+      }
+      assert.equal(calls().filter(({ args }) => /Held-out oracle[^#]*# tests 1\n# pass 1\n/u.test(args.join(" "))).length, 1, "held-out tests run inside the walls too");
+      assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("shared-")), [], "the shared folders are removed");
+
+      assert.match(run(args, { ...walled, WALLS_NO_EVIDENCE: "1" }).stderr, /could not gather the workspace evidence/u);
+      fs.rmSync(started);
+      assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
+      assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);
+      assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
+    }
   }
 
   {

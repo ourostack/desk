@@ -537,6 +537,11 @@ jobs:
           tests/desk/mcp/__tests__/factory/os_protect.test.js
           tests/desk/mcp/__tests__/factory/marker_identity.test.js
 
+      # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
+      - name: Try to get a planted login out of an isolated eval subject
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: node scripts/test-skill-evals-isolation.cjs --require-walls
+
       - name: Open, use and close real fresh and mine browsers
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         env:

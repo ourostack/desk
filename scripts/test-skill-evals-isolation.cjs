@@ -89,6 +89,9 @@ async function forwarderKeepsTheLogin() {
     assert.deepEqual(asked, [], "no refused request reaches the model API");
     assert.equal((await send(port, { body: JSON.stringify({ tools: [{ type: "namespace", tools: [{ type: "custom" }] }] }) })).status, 200);
     assert.deepEqual(asked, ["POST /responses"], "a model call does");
+    assert.match((await send(port, { body: JSON.stringify({ stream: true }) })).text, /text\/event-stream/u, "a streamed reply is labelled as one");
+    answer = (_authorization, response) => response.destroy();
+    assert.deepEqual(await send(port), { status: null, text: "" }, "a dropped upstream connection says nothing more");
   } finally {
     server.close();
     api.close();
@@ -166,6 +169,7 @@ module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
   if (reason === null) await wallsHold();
+  else if (process.argv.includes("--require-walls")) throw new Error(reason);
   console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
 })();
 if (require.main === module) module.exports.catch((error) => { console.error(error); process.exitCode = 1; });
