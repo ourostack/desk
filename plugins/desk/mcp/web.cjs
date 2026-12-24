@@ -794,8 +794,19 @@ function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
   });
 }
 
-function open(s, kind) {
+// Even headless Edge with Playwright's --use-mock-keychain can put a reset dialog on the Mac.
+function checkBrowserHome(s) {
+  if (s.platform !== "darwin") return;
+  var home = s.env.HOME;
+  try {
+    if (home && path.isAbsolute(home) && fs.statSync(path.join(home, "Library", "Keychains")).isDirectory()) return;
+  } catch (error) { /* A missing or unreadable directory is unsafe. */ }
+  throw plain("Restart desk-web with the Mac account's normal HOME. Desk couldn't verify the keychain folder and stopped before opening the browser to avoid a reset prompt.", "BROWSER_HOME_UNSAFE");
+}
+
+async function open(s, kind) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
+  checkBrowserHome(s);
   if (kind === "mine") return openAuth(s);
   var browser = chooseBrowser(s, false);
   return ensurePlaywright(s).then(function () {
