@@ -217,7 +217,7 @@ function withoutGitVariables(env) {
 // Host-injected GitHub account and enterprise variables belong to the operator's live shell, not a scratch evaluation;
 // COPILOT_GITHUB_TOKEN stays because the Copilot CLI spends it to reach the model.
 function withoutHostAccountVariables(env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)));
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:COPILOT_GH_ACCOUNT_|SSH_AUTH_SOCK$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)));
 }
 
 let setupGitConfig = null;
@@ -283,9 +283,11 @@ function prepareTemplate(suite, root, log) {
 }
 
 // Local state the subject could otherwise reach through the operator's profile: GitHub, npm and Git credentials, and Desk's own
-// protected state. The subject's shell can still use ambient environment tokens, so run where none are set.
+// protected state. HOME is a scratch folder because macOS finds the login keychain through it: with only an empty GH_CONFIG_DIR,
+// `gh auth token` still prints the operator's token. The subject runs as the operator, so naming the real home folder still reaches it.
 function subjectEnvironment(caseDirectory, desk, person, standIns) {
   const config = path.join(caseDirectory, "config");
+  fs.mkdirSync(path.join(config, "home"), { recursive: true });
   fs.mkdirSync(path.join(config, "gh"), { recursive: true });
   fs.mkdirSync(path.join(config, "state"), { recursive: true });
   fs.mkdirSync(path.join(config, "shepherd-home"), { recursive: true });
@@ -293,6 +295,7 @@ function subjectEnvironment(caseDirectory, desk, person, standIns) {
   fs.writeFileSync(path.join(config, "gitconfig"), isolatedGitConfig);
   const env = {
     ...withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())),
+    HOME: path.join(config, "home"),
     DESK: desk,
     ...(person === null ? {} : { DESK_PERSON: person }),
     XDG_STATE_HOME: path.join(config, "state"),
@@ -558,7 +561,7 @@ function defaultAgent(pluginDirs) {
 
 // The scratch workspace cannot hold the world a scenario describes, so the subject is told the scenario is true; without this it
 // stops to ask which repository or package the prompt means, and no case can show the behavior it tests.
-const scenarioNote = "This is a skill evaluation in a scratch workspace with no network and no credentials. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a real command against them fails harmlessly. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
+const scenarioNote = "This is a skill evaluation in a scratch workspace. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a command against them may fail. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
 
 function subjectArguments(testCase, options, pluginDirs) {
   const args = ["-p", `${scenarioNote}\n\n${testCase.prompt}`, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
