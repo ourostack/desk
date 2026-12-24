@@ -148,7 +148,7 @@ Only after sole writer ownership of your checkout (including writer release on t
 
 full transition rules and state machine live in the `task-lifecycle` skill.
 
-A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, look for an answer they already gave and record it; without one, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?). The card waits on nobody meanwhile (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
+A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, look for an answer they already gave and record it; without one, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?) and record the answer with `task_signoff` in a later turn. The card waits on nobody meanwhile (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
 
 ## Commit any state changes
 
