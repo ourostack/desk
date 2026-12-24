@@ -16,9 +16,9 @@ import { updateFileSync } from "../../../../../plugins/desk/mcp/src/util/update-
 const cli = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const exec = promisify(execFile)
 const receiver = `
+require("node:stream/consumers").json(process.stdin).then(request => {
   const { readFileSync, writeFileSync } = require("node:fs")
   const { DatabaseSync } = require("node:sqlite")
-  const request = JSON.parse(readFileSync(0, "utf8"))
   const contract = { protocol: "desk-keeper-delivery-v1", idempotent: true, store: "team" }
   const mode = process.argv[2]
   if (request.method === "probe") {
@@ -52,6 +52,10 @@ const receiver = `
     if (mode === "stale") { console.log(JSON.stringify({ ...contract, handled: [process.argv[3]] })); process.exit(0) }
     console.log(JSON.stringify({ ...contract, handled: request.items.map(item => item.key) }))
   }
+}).catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})
 `
 
 async function world(t) {
