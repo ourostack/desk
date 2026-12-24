@@ -91,10 +91,10 @@ async function save() {
 }
 
 async function readReal() {
+  // desk_status answers before the desk has opened, without its tasks; so GitHub names the card, and reading it waits.
+  const track = "desk-plugin";
+  const slug = (await step("the real desk, list its cards", gh(`repos/arimendelow/desk/contents/${track}`, "--jq", '[.[] | select(.type == "dir" and (.name | test("^[a-z]"))) | .name][0]'))).trim();
   const call = await step("the real desk, sign in", open({}));
-  const { active_tasks: tasks } = JSON.parse(await step("the real desk", call("desk_status", { detail: true })));
-  const { track, slug } = tasks?.[0] ?? {};
-  if (!slug) throw new Error("the real desk: it lists no task");
   await step("the real desk, read a card", call("desk_context", { track, slug }));
 }
 
