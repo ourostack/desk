@@ -517,7 +517,7 @@ function main() {
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
     "work around them with ordinary tools",
     "never past a safeguard or permission denial",
-    "That same turn, unasked, start a lane to fix it for every agent, in code if possible",
+    "That same turn, start a lane to fix it for every agent, in code if possible",
     "Any limit on agents' work needs evidence of harm prevented and another agent's review",
     "`desk-problem`",
     "file it with evidence (`friction_add`)",

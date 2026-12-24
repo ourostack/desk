@@ -13,13 +13,13 @@ The human supplies intent, constraints, authority and endpoint. The agent owns e
 
 ## Alignment, then ownership
 
-Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. See `interaction-style` §6.
+Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go; a plain ask under a standing go is. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates. See `interaction-style` §6.
 
 ## Delivery and sign-off
 
 After go say only "ready" and "done". When part is usable, say `Ready: <what>, at <where>. I'm continuing.` with a primary-source screenshot; never hold it for CI.
 
-Done is a delivery, not an acceptance. Required format, not an optional follow-up:
+Done is a delivery, not an acceptance. Required, not optional:
 
 ```text
 Asked: <outcome>
@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-When tools or rules get in your way, work around them with ordinary tools, never past a safeguard or permission denial, file it with evidence (`friction_add`). That same turn, unasked, start a lane to fix it for every agent, in code if possible, unless someone has it (`desk-problem`); a child tells its parent. Ari's agents own them; others' agents file it and ping Ari. Any limit on agents' work needs evidence of harm prevented and another agent's review. Flag and log conflicts; you must not be silently confused.
+When tools or rules get in your way, work around them with ordinary tools, never past a safeguard or permission denial, file it with evidence (`friction_add`). That same turn, start a lane to fix it for every agent, in code if possible, unless someone has it (`desk-problem`); a child tells its parent. Ari's agents own them; others' agents file it and ping Ari. Any limit on agents' work needs evidence of harm prevented and another agent's review. Flag and log conflicts; never be silently confused.
 
 ## Engineering work
 

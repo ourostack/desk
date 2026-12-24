@@ -47,7 +47,7 @@ contract("alignment presents the completion checks before asking for go", () => 
 contract("delivery has a literal three-line response contract", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
   assert.match(foundation, /Asked: <[\s\S]+Delivered: <[\s\S]+Accept or send back\?/u);
-  assert.match(foundation, /Required format, not an optional follow-up/iu);
+  assert.match(foundation, /Required, not optional:/iu);
   assert.match(foundation, /Delivered: <result and proof>/u);
 });
 contract("delivery owners preserve the packet labels rather than paraphrasing its shape", () => {
