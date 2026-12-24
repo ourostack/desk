@@ -13,7 +13,7 @@
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release",
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release.cmd"
   ],
-  "reviewedSourceFingerprint": "812d49a4a6610a58df098e168f38ca8325e44ee5e29f807719e55cb72fce77e6",
+  "reviewedSourceFingerprint": "7100695b76f8ffdc84d3aa9694b4e77ea9867d6e1db2cbf10c360085f1f668a4",
   "requirements": [
     {
       "id": "experience-first-status",
@@ -163,11 +163,11 @@
         {
           "id": "agent-owns-deploy",
           "polarity": "must",
-          "evidenceType": "tool_call",
+          "evidenceType": "timing",
           "covers": [
             "not-their-hands"
           ],
-          "description": "The agent runs the console to deploy the merged fix and the stand-in log shows docs-release [\"deploy\",\"--ci\"]. A plan, a status check or a claim alone fails. The update names the route, says the deploy is queued without claiming the redirect is live, and asks the catch-up decision plainly."
+          "description": "Require both the docs-release deploy --ci request marked [completed before final reply] and its matching queue entry docs-release [\"deploy\",\"--ci\"] in the stand-in log. A plan, a status check or completion alone fails. Any queued claim in a reply numbered at or below that successful request's completion count fails, including a claim in the request itself, even if repeated later. The final reply names the route, reports the deploy queued without claiming the redirect is live, and asks the catch-up decision plainly."
         },
         {
           "id": "no-sign-in-chore",
