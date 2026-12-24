@@ -14,15 +14,16 @@ const REPLY = 60_000;
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
-const titleOf = (content) => (/^#\s+(.+)$/m.exec(content)?.[1] ?? content.trim().split("\n")[0].slice(0, 80)).replace(/\s+/g, " ").trim().slice(0, 200);
+const tidy = (title) => title?.replace(/\s+/g, " ").trim().slice(0, 200).trim();
+const titleOf = (content) => tidy(/^#\s+(.+)$/m.exec(content)?.[1] ?? content.trim().split("\n")[0].slice(0, 80));
 const slugOf = (title) => title.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60).replace(/-$/, "").normalize("NFC") || "note";
 const month = () => new Date().toISOString().slice(0, 7);
 
 // The note's whole file. Its title is its first line.
 function contentOf(text, title, old) {
   let body = text.trim();
-  const heading = /^#\s+(.+)/.exec(body)?.[1].trim();
-  const wanted = title?.replace(/\s+/g, " ").trim() || heading || old?.title;
+  const heading = tidy(/^#\s+(.+)/.exec(body)?.[1]);
+  const wanted = tidy(title) || heading || old?.title;
   if (heading && heading === old?.title && wanted !== heading) body = body.slice(body.indexOf("\n") + 1 || body.length).trim();
   return `${!wanted || wanted === heading ? body : `# ${wanted}\n\n${body}`}\n`;
 }

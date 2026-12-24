@@ -80,10 +80,10 @@ export async function join(env, account, invitation) {
 export const waiting = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM invitations WHERE space = ? AND ends > ? AND used = 0").bind(id, Date.now()).first()).n;
 export const uninvite = (env, { id }) => env.DB.prepare("DELETE FROM invitations WHERE space = ? AND used = 0").bind(id).run();
 
-/** Takes `account` out of a space. The last one goes only when they agreed to `erase` it, because two people can leave at once; otherwise this answers false. Its invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
+/** Takes `account` out of a space. `erase` is what they agreed to: true when they were the last one. When that isn't so any more, because someone joined or left meanwhile, nothing changes and this answers false. Its invitations go too, since that person may hold one. The space passes to whoever joined first, and closes when nobody is left. */
 export async function takeOut(env, { id }, account, erase) {
   const [gone] = await env.DB.batch([
-    env.DB.prepare("DELETE FROM members WHERE space = ?1 AND account = ?2 AND (?3 OR EXISTS (SELECT 1 FROM members WHERE space = ?1 AND account <> ?2))").bind(id, account, erase ? 1 : 0),
+    env.DB.prepare("DELETE FROM members WHERE space = ?1 AND account = ?2 AND ?3 = NOT EXISTS (SELECT 1 FROM members WHERE space = ?1 AND account <> ?2)").bind(id, account, erase ? 1 : 0),
     env.DB.prepare("DELETE FROM invitations WHERE space = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1 AND account = ?2)").bind(id, account),
     env.DB.prepare("UPDATE spaces SET keeper = (SELECT account FROM members WHERE space = ?1 ORDER BY joined LIMIT 1) WHERE id = ?1 AND keeper = ?2 AND EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id, account),
     env.DB.prepare("UPDATE spaces SET closed = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM members WHERE space = ?1)").bind(id),

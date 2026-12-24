@@ -26,7 +26,7 @@ async function joining(env, account, invitation, fields) {
   if (!invited) return used();
   const address = `/join/${invitation}`;
   if (fields?.has("again")) return toSignIn(env, null, undefined, address);
-  if (account && (await spacesOf(env, account)).some(({ id }) => id === invited.id)) return go(`/spaces/${invited.handle}`);
+  if (account && (await spacesOf(env, account)).some(({ id }) => id === invited.id)) return go(`/spaces/${invited.handle}${fields ? "?joined" : ""}`);
   if (invited.used) return used(address);
   // Opening the link does nothing by itself, because messaging apps open it to show a preview.
   if (!account && !fields) return show(`${invited.from ?? "Someone"} is sharing ${invited.title} with you`, `<p>It's a set of notes you can both read and add to, by asking Claude.</p><p>You'll need Claude, and a free account works. Sign in here with Apple or your email, and you'll get a private desk of your own too.</p>${form(address, [], button("Continue"))}`);
@@ -61,8 +61,8 @@ async function space(env, account, handle, fields, joined) {
     const erase = fields.has("erase");
     const gone = await takeOut(env, here, out.account, erase);
     if (!out.you) return go(address);
-    if (gone) return erase && here.people.length === 1 ? show(`${here.title} is being erased`, "<p>It's gone in a few minutes. Your own desk hasn't changed.</p>") : show(`You've left ${here.title}`, "<p>Your own desk hasn't changed.</p>");
-    // Everyone else left while they were deciding, so now it's another question.
+    if (gone) return erase ? show(`${here.title} is being erased`, "<p>It's gone in a few minutes. Your own desk hasn't changed.</p>") : show(`You've left ${here.title}`, "<p>Your own desk hasn't changed.</p>");
+    // Someone joined or left while they were deciding, so now it's another question.
     const now = (await spacesOf(env, account)).find(({ id }) => id === here.id);
     return now ? askFirst(now, now.people.find(({ you }) => you)) : nothing();
   }

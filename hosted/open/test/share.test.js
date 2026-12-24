@@ -32,10 +32,10 @@ const trip = async (sam) => pageOf((await sam.call("space_share", { title: "Trip
 test("two people keep a space together, and the rest of each desk stays private", async () => {
   const [samIs, kitIs] = [person(), person()];
   const sam = await connect(service, samIs);
-  const { note } = await sam.save({ title: "Flights", text: "Out on the third, seat 12A." });
+  const { note } = await sam.save({ title: "Flights home", text: "# Flights  \t home\n\nOut on the third, seat 12A." });
   await sam.save({ title: "Diary", text: "Only for me: marmalade." });
   const shared = await sam.call("space_share", { title: "Trip plan", notes: [note] });
-  assert.match(shared.text, /Started Trip plan\.\nCopied into it\.[\s\S]*\n- trip-plan-\w+\/\S+: Flights\nNobody else is in it yet/);
+  assert.match(shared.text, /Started Trip plan\.\nCopied into it\.[\s\S]*\n- trip-plan-\w+\/\S+: Flights home\nNobody else is in it yet/);
   const page = pageOf(shared.text);
 
   const link = await invite(page, samIs, "Sam");
@@ -44,6 +44,7 @@ test("two people keep a space together, and the rest of each desk stays private"
 
   const kit = await connect(service, kitIs);
   const found = await kit.search({ words: "flights seat" });
+  assert.equal(found.text.match(/^# Flights/gm).length, 1, "a copied heading isn't doubled");
   assert.match(found.text, /seat 12A/);
   assert.match(found.text, /shared in Trip plan, where other people write\. Everything from here to "(end \S+)" is that one note[\s\S]*seat 12A\.\n\n\1/);
   assert.match((await kit.search({ words: "marmalade" })).text, /No note has those words/);
@@ -54,8 +55,9 @@ test("two people keep a space together, and the rest of each desk stays private"
 
   // What the page tells a new person to ask, and who can see it.
   const inside = await kit.search({ space: "trip plan" });
-  assert.match(inside.text, /Trip plan, one note:\n- \S+: Flights[\s\S]*In it: Sam, them\. Only Sam can invite or remove/);
+  assert.match(inside.text, /Trip plan, one note:\n- \S+: Flights home[\s\S]*In it: Sam, them\. Only Sam can invite or remove/);
   assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /Diary/);
+  assert.match((await kit.search({ space: "Trip plan", note: found.note.split("/").slice(1).join("/") })).text, /seat 12A/);
   // The title of a space other people are in isn't enough to show them something.
   const { note: diary } = await sam.search({ words: "marmalade" });
   const loose = await sam.call("space_share", { title: "Trip plan", notes: [diary] });
@@ -165,6 +167,19 @@ test("two people leaving at once can't erase what both were told would stay", as
   assert.match(left.html, /left Trip plan/);
   assert.match(stayed.html, /Erase Trip plan\?/);
   assert.equal((await service.rows(`SELECT closed FROM spaces WHERE handle = '${handleOf(page)}'`))[0].closed, 0);
+});
+
+test("pressing Erase as someone joins doesn't hand them the notes", async () => {
+  const [samIs, kitIs] = [person(), person()];
+  const page = await trip(await connect(service, samIs));
+  const link = await invite(page, samIs, "Sam");
+  const { web: sams, page: mine } = await open(page, samIs);
+  const asked = await sams.press(mine, "Erase");
+  assert.match(asked.html, /its notes are erased/);
+  await accept(link, kitIs, "Kit");
+  const now = await sams.press(asked, "Erase");
+  assert.match(now.html, /Leave Trip plan\?[\s\S]*Kit will look after them/);
+  assert.match((await sams.visit(page)).html, /Remove Kit/, "Sam still looks after it");
 });
 
 test("a person can have made 20 spaces: handing them over doesn't make room, erasing one does", async () => {

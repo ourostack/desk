@@ -110,9 +110,10 @@ async function keep({ env, account }, place, change) {
 async function search({ words, note, space: called }, context) {
   const { env, account, spaces } = context;
   await count(env, account.ours, "search");
-  const [only, inside] = find(context, note);
-  const space = called && !note ? oneCalled(context, called) : null;
-  if (called && !note && !space) return noSpace(context, called, "Nothing was found.");
+  let [only, inside] = find(context, note);
+  const space = called ? oneCalled(context, called) : null;
+  if (called && !space) return noSpace(context, called, "Nothing was found.");
+  if (space && !only.handle) only = space;
   const places = note ? [only] : space ? [space] : [account, ...spaces];
   // A space that can't be read doesn't hide their own notes.
   const answers = await Promise.all(places.map((place) => deskOf(env, place).search({ words, note: note && inside, known: place.sent }).then((answer) => ({ place, ...answer }), (error) => { if (!place.handle) throw error; console.error(error); return { place, state: "down", notes: [], others: [], total: 0 }; })));
