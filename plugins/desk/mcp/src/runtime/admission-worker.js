@@ -11,8 +11,8 @@ import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { inspectRuntimeDependencyPack, prepareRuntime } from "./bootstrap.js"
 import { localMember } from "../desk/crew-member.js"
 import {
+  resolveSessionDeskRoot,
   resolveStartupActivationContext,
-  resolveStartupDeskRoot,
   resolveStartupReadinessPolicy,
   resolveStartupRuntimeCacheDir,
   resolveStartupSourceIdentity,
@@ -20,17 +20,18 @@ import {
 } from "./startup-resolve.js"
 
 /** The root and activation inputs of one admission attempt. Failures are returned, not thrown: `rootError` stops admission, `activationError` stops it after the root. */
-export function resolveAdmissionInputs({ args, env, cwd, homeDir, injectedReadinessPolicy }) {
-  let root
+export function resolveAdmissionInputs({ args, env = process.env, cwd, homeDir, injectedReadinessPolicy, launchBinding }) {
+  let destination
   try {
-    root = resolveStartupDeskRoot({ args, env, homeDir, cwd })
+    destination = resolveSessionDeskRoot({ args, env, homeDir, cwd, launchBinding })
   } catch (error) {
     return { rootError: serializeError(error) }
   }
+  const { root } = destination
   try {
     const activationStatus = resolveStartupActivationContext({ args, cwd, env, homeDir })
     return {
-      root,
+      ...destination,
       // Who this session writes as in a Crew workspace, from what is on this machine; admission asks GitHub only when this cannot tell.
       member: localMember({ deskRoot: root.root, person: args?.person ?? null, env, ...(homeDir === undefined ? {} : { homeDir }) }),
       activation: {
