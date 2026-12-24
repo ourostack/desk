@@ -72,6 +72,27 @@ test("a wake that is not the one offered last is ignored, and an edited prompt i
   assert.equal(w.ack("watchdog", second.id, NOW + 62 * MIN).changed, true)
 })
 
+test("a wake's occurrence names its due slot: an edited prompt or session keeps it, an ack or another schedule does not", async () => {
+  const OTHER = { ...WATCHDOG, name: "other" }
+  const w = await world([WATCHDOG, OTHER])
+  await w.poll(NOW)
+  const [first, sibling] = (await w.poll(NOW + 60 * MIN)).wakes
+  assert.equal(first.nextAt, new Date(NOW + 60 * MIN).toISOString())
+  assert.match(first.occurrence, /^[0-9a-f]{16}$/u)
+  assert.equal(sibling.nextAt, first.nextAt)
+  assert.notEqual(sibling.occurrence, first.occurrence)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, prompt: "Watchdog v2." }, OTHER] }))
+  const edited = (await w.poll(NOW + 61 * MIN)).wakes[0]
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, prompt: "Watchdog v2.", session: "0f6b3c2e-1d4a-4b5c-9e8f-7a6b5c4d3e2f" }, OTHER] }))
+  const moved = (await w.poll(NOW + 62 * MIN)).wakes[0]
+  assert.equal(new Set([first.id, edited.id, moved.id]).size, 3)
+  assert.deepEqual([edited.occurrence, moved.occurrence], [first.occurrence, first.occurrence])
+  w.ack("watchdog", moved.id, NOW + 63 * MIN)
+  const next = (await w.poll(NOW + 123 * MIN)).wakes.find((wake) => wake.name === "watchdog")
+  assert.notEqual(next.nextAt, first.nextAt)
+  assert.notEqual(next.occurrence, first.occurrence)
+})
+
 test("a changed interval counts from now, and a dropped schedule loses its state", async () => {
   const w = await world([WATCHDOG, { ...WATCHDOG, name: "other", prompt: "Other." }])
   await w.poll(NOW)
