@@ -1,12 +1,16 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
 import { test } from "node:test"
 import { measureSkillIntake } from "../../../../blackbox/lib/hooks.mjs"
+import { stageIndexNote } from "../../../../blackbox/lib/world.mjs"
+import { mkTempRoot } from "../_temp_roots.js"
 
 const search = (ready, total = 100) => ({
   state: ready === total ? "ready" : "preparing",
   sections_total: total, sections_ready: ready, message: "PRIVATE",
 })
-const entry = { command: "PRIVATE", timeoutMs: 5000 }
+const entry = { command: "PRIVATE", timeoutMs: 5000, matcher: "skill" }
 const result = (skill) => ({
   code: 0, ms: 40, timedOut: false, overBudget: false, stderr: "PRIVATE",
   stdout: skill === "brainstorming" ? '{"additionalContext":"Desk intake handoff (PRIVATE)"}' : "{}",
@@ -74,4 +78,44 @@ test("the controls require observed progress followed by a stable, fully indexed
   await assert.rejects(control("idle", search(100), search(99)), /ready/u)
   await assert.rejects(control("idle", search(100), { ...search(100), state: "model_unavailable" }), /ready/u)
   assert.equal(samples.at(-1).after, null)
+})
+
+test("idle must cover the same sections as a complete reindex observation in this repeat", async () => {
+  const samples = []
+  const control = (repeat, phase, initial, final) => measureSkillIntake({
+    repeat, phase, samples, entries: [entry], initial, status: async () => final,
+    launch: async (hook, skill) => result(skill),
+  })
+  await control(1, "reindex", search(4, 1028), search(452, 1028))
+  await assert.rejects(control(1, "idle", search(4, 4), search(4, 4)), /pair/u)
+  await assert.rejects(control(2, "idle", search(1028, 1028), search(1028, 1028)), /pair/u)
+  await assert.rejects(control(3, "reindex", search(4, 1028), null), /progress/u)
+  await assert.rejects(control(3, "idle", search(1028, 1028), search(1028, 1028)), /pair/u)
+  assert.equal(samples.at(-2).after, null)
+})
+
+test("commands that do not match skill still report late exits and timeouts without failing intake", async () => {
+  const samples = []
+  const task = { ...entry, matcher: "task|read_agent" }
+  const shell = { ...entry, matcher: "bash|powershell" }
+  await measureSkillIntake({
+    repeat: 1, samples, entries: [entry, entry, task, shell], status: async () => search(100),
+    launch: async (hook, skill) => {
+      if (hook === task) return { ...result(skill), code: 1, ms: 5358, overBudget: true }
+      if (hook === shell) return { ...result(skill), code: null, ms: 7020, timedOut: true, overBudget: true }
+      return result(skill)
+    },
+  })
+  assert.equal(samples.length, 8)
+  assert.deepEqual(samples.filter(s => !s.applies).map(s => [s.hook, s.ms]), [[2, 5358], [3, 7020], [2, 5358], [3, 7020]])
+})
+
+test("index note setup and cleanup fail without exposing paths to the result recorder", async () => {
+  const root = await mkTempRoot("PRIVATE-")
+  const desk = path.join(root, "desk")
+  const safe = error => !error.message.includes(root) && !error.message.includes(".md")
+  assert.throws(() => stageIndexNote({ root, desk }), error => safe(error) && /create/u.test(error.message))
+  fs.mkdirSync(path.join(desk, "_meta", "tips"), { recursive: true })
+  const cleanup = stageIndexNote({ root: path.join(root, "PRIVATE"), desk })
+  assert.throws(cleanup, error => safe(error) && /remove/u.test(error.message))
 })

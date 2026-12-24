@@ -102,6 +102,7 @@ export function searchCounts(search) {
 }
 
 function skillFailure(sample, stdout) {
+  if (!sample.applies) return sample.hook === 0 ? "does not match skill" : undefined
   if (sample.timedOut) return `timed out after ${Math.round(sample.ms)} ms`
   if (sample.code !== 0) return `exited ${sample.code}`
   if (sample.overBudget) return `took ${Math.round(sample.ms)} ms, over its ${sample.limitMs} ms manifest timeout`
@@ -111,6 +112,11 @@ function skillFailure(sample, stdout) {
   sample.intake = typeof context === "string" && /intake/iu.test(context)
   if (sample.input === "match" && !sample.intake) return "brainstorming gave no intake context"
   if (sample.input === "other" && context !== "") return "another skill got the intake context"
+}
+
+function observedProgress(sample) {
+  const { before, after } = sample ?? {}
+  return before && after && before.total === after.total && after.ready > before.ready
 }
 
 /** Keep both events even if an early hook failed. The controls isolate the matching intake hook. */
@@ -127,7 +133,8 @@ export async function measureSkillIntake({ repeat, samples, entries, launch, sta
     for (const [hook, entry] of measured.entries()) {
       const { ms, timedOut, overBudget, code, stdout } = await launch(entry, input === "match" ? "brainstorming" : "other")
       const after = await observe()
-      const sample = { repeat, phase, input, hook, ms, limitMs: entry.timeoutMs, timedOut, overBudget, code, before, after }
+      const applies = !entry.matcher || new RegExp(`^(?:${entry.matcher})$`, "u").test("skill")
+      const sample = { repeat, phase, input, hook, applies, ms, limitMs: entry.timeoutMs, timedOut, overBudget, code, before, after }
       samples.push(sample)
       before = after
       const failure = skillFailure(sample, stdout)
@@ -136,8 +143,14 @@ export async function measureSkillIntake({ repeat, samples, entries, launch, sta
   }
   if (failures.length) throw new Error(failures.join("; "))
   if (normal) return
-  const { before: start, after: end } = samples.at(-1)
-  const sameTotal = start && end && start.total === end.total
-  if (phase === "reindex" && !(sameTotal && end.ready > start.ready)) throw new Error("No indexing progress observed around the intake hook")
-  if (phase === "idle" && !(sameTotal && start.ready === start.total && end.ready === end.total)) throw new Error("Search did not stay ready around the intake hook")
+  const control = samples.at(-1)
+  if (phase === "reindex" && !observedProgress(control)) throw new Error("No indexing progress observed around the intake hook")
+  if (phase === "idle") {
+    const { before: start, after: end } = control
+    if (!start || !end || start.total !== end.total || start.ready !== start.total || end.ready !== end.total) {
+      throw new Error("Search did not stay ready around the intake hook")
+    }
+    const busy = samples.findLast(s => s.repeat === repeat && s.phase === "reindex")
+    if (!observedProgress(busy) || busy.before.total !== start.total) throw new Error("Cannot pair idle with indexing progress on the same section count")
+  }
 }

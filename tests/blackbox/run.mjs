@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
-import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, WINDOWS } from "./lib/world.mjs"
+import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { linuxProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
@@ -493,12 +493,9 @@ async function postToolHooks(ctx, world, call) {
     await measureSkillIntake(options)
   })
 
-  // Re-reading unchanged files reuses their vectors. Give the same server one new note for both controls.
-  const note = path.join(world.desk, "_meta", "tips", "blackbox-index.md")
-  let written = false
+  let removeNote
   await check(ctx, "hook.post_tool.skill_intake_reindex", "hooks", async () => {
-    fs.writeFileSync(note, Array.from({ length: 1024 }, (_, i) => `## Plot ${i}\nWater in the morning.\n`).join("\n"), { flag: "wx" })
-    written = true
+    removeNote = stageIndexNote(world)
     const response = await call("desk_doctor", { reindex: true }, 45000).catch(() => null)
     assert(response && !response.isError, "Could not reindex the synthetic note")
     await measureSkillIntake({ ...options, phase: "reindex", initial: response.json?.search })
@@ -512,7 +509,7 @@ async function postToolHooks(ctx, world, call) {
       }, { timeoutMs: 10000, label: "all synthetic sections ready" })
       await measureSkillIntake({ ...options, phase: "idle", initial: search })
     } finally {
-      if (written) fs.renameSync(note, path.join(world.root, "blackbox-index.md"))
+      removeNote?.()
     }
   })
 }
