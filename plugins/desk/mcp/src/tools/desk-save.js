@@ -280,7 +280,7 @@ function misdirectedPath(deskRoot, relativePath) {
   })), { code, owner_desk: owner.root })
 }
 
-async function saveDesk({ deskRoot, input, person = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+async function saveDesk({ deskRoot, input, person = null, search = null, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   if (values.paths === undefined && values.files === undefined) {
     throw Object.assign(new Error("desk_save: pass `paths` (a non-empty array of path strings), `files`, or both"), { code: "desk_save_pass_paths_a_non_empty" })
@@ -365,6 +365,7 @@ async function saveDesk({ deskRoot, input, person = null, env = process.env, spa
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
   if (files.length > 0) {
     await writeFiles(checked)
+    for (const { absolute } of checked) search?.noteChange(path.relative(deskRoot, absolute))
     paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
   }
 

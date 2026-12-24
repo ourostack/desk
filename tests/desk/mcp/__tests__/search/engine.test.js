@@ -746,3 +746,31 @@ test("on a desk read for the first time, a search outside the archive answers be
   await Promise.all([search("all"), search("active"), search(undefined)])
   assert.deepEqual(answered, [["active", 1], [undefined, 1], ["all", 50]])
 })
+
+test("a search finds what was saved while the desk is still being read for the first time, without waiting for the archive", async (t) => {
+  const files = { "food/task-a/task.md": SOUP }
+  for (let i = 0; i < 120; i++) files[`food/_archive/old-${i}/task.md`] = SOUP
+  const deskRoot = await desk(files)
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  let archiveIn = false
+  const everything = engine.lexical({ query: "soup", scope: "all" }).then(() => { archiveIn = true })
+  await engine.lexical({ query: "soup" })
+  await writeFile(deskRoot, "garden/task-b/task.md", GARDEN)
+  engine.noteChange("garden/task-b/task.md")
+  const { results } = await engine.lexical({ query: "flowers" })
+  assert.deepEqual([results.map((r) => r.path), archiveIn], [["garden/task-b/task.md"], false])
+  await everything
+})
+
+test("a search sent while a refresh runs finds what was saved after that refresh began", async (t) => {
+  const deskRoot = await desk({ "food/task-a/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await engine.reindex()
+  engine.noteChange("food/task-a/task.md")
+  const running = engine.lexical({ query: "soup" })
+  await writeFile(deskRoot, "garden/task-b/task.md", GARDEN)
+  engine.noteChange("garden/task-b/task.md")
+  const { results } = await engine.lexical({ query: "flowers", scope: "all" })
+  assert.deepEqual(results.map((r) => r.path), ["garden/task-b/task.md"])
+  await running
+})
