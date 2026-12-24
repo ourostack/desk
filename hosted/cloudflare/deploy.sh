@@ -30,6 +30,14 @@ ship() {
   done
 }
 
+# check <save-check.mjs> <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
+check() {
+  until node "$1" --real --version "$2"; do
+    [ $? = 75 ] || return 1
+    sleep 60
+  done
+}
+
 # restore <wrangler config> <version id>: nothing to do when that version still serves.
 restore() {
   for _ in 1 2 3 4 5; do
@@ -62,7 +70,7 @@ put_back() {
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
   # The restored version's own check also replaces the containers that started on the bad one.
   git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if node "$build/save-check.mjs" --real --version "$before"; then
+  if check "$build/save-check.mjs" "$before"; then
     echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
   else
     echo "rolled-back-and-down: $version did not pass, and $before, which desk.ouro.bot runs again, can't save either" >&2
@@ -95,5 +103,5 @@ before=$(live https://desk.ouro.bot/)
 shipping=1
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-node hosted/infra/save-check.mjs --real --version "$version"
+check hosted/infra/save-check.mjs "$version"
 shipping=

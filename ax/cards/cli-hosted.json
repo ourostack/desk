@@ -393,6 +393,11 @@
           "code": "desk-not-working",
           "means": "It failed twice in a row; the line names the step (sign in, save, read GitHub, read back, the real desk, deploy) and the reason; exit 1.",
           "fix": "Read the gateway's log for that time, then roll back or fix the commit and run hosted/cloudflare/deploy.sh."
+        },
+        {
+          "code": "no-room",
+          "means": "The line starts BUSY: the desks people use needed all the containers wrangler.jsonc allows, so the check could not run or was stopped halfway; it says nothing about whether hosted Desk works; exit 75.",
+          "fix": "Run it again in a few minutes; if it never gets a turn, raise max_instances."
         }
       ],
       "confirm": "This saves a line to the made-up desk arimendelow/hosted-desk-check, and with --real it also opens the real desk without writing; go ahead?"
