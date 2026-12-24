@@ -1,0 +1,1 @@
+Desk agents use your saved password only when you explicitly ask, even if a tool can fill it without revealing it. They keep working with access they already have and never ask you to share your password.
