@@ -228,3 +228,18 @@ test("a hosted chat pulls what others saved before it starts, reads a whole file
   await wrap(() => new Promise(() => {}))({ name: "desk_status" })
   assert.equal(seen.at(-1), "desk_status")
 })
+
+test("a hosted call made while the desk is still opening is made again until it opens, for a bounded time", async () => {
+  const opening = answer({ code: "admitting", status: "degraded" }, true)
+  const replies = [opening, opening, answer({ status: "updated" })]
+  const callTool = withHostedStartup({ callTool: async () => replies.shift(), instructions: "RULES", sleep: async () => {} })
+  assert.equal(parse(await callTool({ name: "task_update" })).status, "updated")
+
+  let asked = 0
+  const refused = withHostedStartup({ callTool: async () => { asked += 1; return answer({ code: "conflict" }, true) }, instructions: "RULES", sleep: async () => {} })
+  assert.equal(parse(await refused({ name: "task_update" })).code, "conflict", "any other refusal is answered at once")
+  assert.equal(asked, 1)
+
+  const stuck = withHostedStartup({ callTool: async () => opening, instructions: "RULES", openingMs: 20, pollMs: 5 })
+  assert.equal(parse(await stuck({ name: "task_update" })).code, "admitting", "a desk that never opens is still reported")
+})
