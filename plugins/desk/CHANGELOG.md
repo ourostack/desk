@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1489 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1363, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1488 — 2026-12-24
 
 After a squash merge, Crew checkouts can catch up without disturbing unrelated untracked files. Desk still stops for staged changes, edits to tracked files or an untracked file in the way, including one Git ignores.
