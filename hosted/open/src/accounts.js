@@ -31,8 +31,8 @@ export async function whoIs(env, { tid, oid, email }) {
   return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && listed(env.OUR_PEOPLE, email.trim()) } };
 }
 
-// A sign-in that opens a desk again is not one to delete.
-const stays = (env, tid, oid) => env.DB.prepare("DELETE FROM leaving WHERE tenant = ?1 AND person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)").bind(tid, oid);
+// A sign-in that opens a desk again is not one to delete, for the job or for whoever looks through what it kept.
+const stays = (env, tid, oid) => ["leaving WHERE tenant = ?1 AND", "kept WHERE"].map((where) => env.DB.prepare(`DELETE FROM ${where} person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)`).bind(tid, oid));
 
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
@@ -47,7 +47,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
     env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),
     // Pressing the button twice makes one desk.
     env.DB.prepare("INSERT INTO accounts (id, ours, created, last) SELECT ?1, ?2, ?3, ?3 WHERE EXISTS (SELECT 1 FROM ways_in WHERE account = ?1)").bind(account, Number(ours), day()),
-    stays(env, tid, oid),
+    ...stays(env, tid, oid),
   ]);
   if (added.meta.changes) await count(env, ours, "desk_made");
   return whoIs(env, { tid, oid });
@@ -68,7 +68,7 @@ export async function whyNot(env, { id }, { tid, oid, email }) {
 export async function addWay(env, { id, ours }, { tid, oid, email }) {
   const [{ meta }] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, await hide(env, email), id),
-    stays(env, tid, oid),
+    ...stays(env, tid, oid),
   ]);
   if (meta.changes) await count(env, ours, "way_added");
   return meta.changes > 0;

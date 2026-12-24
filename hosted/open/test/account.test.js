@@ -120,8 +120,10 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
   const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
   assert.equal(await leaving(), 1);
+  await service.rows(`INSERT INTO kept VALUES ('${apple.oid}', 1)`);
   assert.match((await (await connect(service, apple)).search()).text, /desk is empty/);
   assert.equal(await leaving(), 0, "a sign-in that opens a desk again is not deleted");
+  assert.deepEqual(await service.rows("SELECT * FROM kept"), []);
 });
 
 test("a copy that can't be finished fails, and says it has ended", async () => {

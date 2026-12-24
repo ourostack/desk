@@ -31,7 +31,7 @@ function world() {
     if (state.broken && path.includes(state.broken)) return json({}, 500);
     if (path === "/auditLogs/signIns") {
       const from = Date.parse(url.searchParams.get("$filter").split(" ge ")[1]);
-      const found = signIns.filter(({ at, listed = 0 }) => listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app }) => ({ userId: person, appId: app }));
+      const found = signIns.filter(({ at, listed = 0 }) => listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
       // One a page, so that a job reading only the first page fails here.
       const at = Number(url.searchParams.get("page") ?? 0);
       url.searchParams.set("page", at + 1);
@@ -58,6 +58,8 @@ function world() {
       const id = randomUUID();
       people.set(id, { createdDateTime: new Date(now - age).toISOString(), mail: null, identities: [{ issuerAssignedId: `${id}@example.com` }], ...more });
       for (const one of ["desk", app]) if (one) signIns.push({ person: id, app: one, at: now - Math.min(age, 3 * DAY) + HOUR });
+      // Whoever deletes a desk has just signed in to it.
+      signIns.push({ person: id, app: "desk", at: now - left - 60_000 });
       db.prepare("INSERT INTO leaving VALUES (?, ?, ?)").run(TENANT, id, now - left);
       return id;
     },
@@ -192,4 +194,35 @@ test("Without a list of people to keep, the job doesn't start", async () => {
   w.env.KEEP_PEOPLE = " ";
   await assert.rejects(w.run(), /KEEP_PEOPLE/);
   assert.equal(w.deleted.size, 0);
+});
+
+test("A list of sign-ins that stopped working for a while deletes nobody", async () => {
+  // It showed them once, then showed nobody for days, and works again for the next person.
+  const w = world();
+  const id = w.leaver({ left: -6 * DAY });
+  w.signIns.splice(1);
+  for (let days = 0; days <= 8; days += 1) await w.run(days * DAY + HOUR);
+  assert.ok(!w.deleted.has(id));
+  assert.deepEqual(w.rows("SELECT person FROM kept"), [{ person: id }]);
+  // The same, when others are on the list but nobody from around the time they left.
+  const v = world();
+  const other = v.leaver({ age: 4.5 * DAY });
+  v.signIns.pop();
+  v.signIns[0].at = v.now - 4 * DAY;
+  v.signIns.push({ person: "someone else", app: "desk", at: v.now });
+  await v.run();
+  assert.ok(!v.deleted.has(other));
+});
+
+test("Another run about to delete them doesn't make this one forget them", async () => {
+  const w = world();
+  const id = w.leaver({ left: 0 });
+  w.desk(id);
+  w.db.prepare("INSERT INTO removed VALUES (?, ?, NULL)").run(id, w.now);
+  await w.run();
+  w.deleted.add(id);
+  await w.run(HOUR);
+  assert.ok(!w.deleted.has(id));
+  await w.run(2 * HOUR);
+  assert.deepEqual(w.rows("SELECT * FROM removed"), []);
 });

@@ -5,6 +5,7 @@ const GRAPH = "https://graph.microsoft.com/v1.0";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 // Microsoft keeps its list of sign-ins for seven days, and may add to it late, so nobody is deleted sooner than that.
+const READ = 7 * DAY - 2 * HOUR;
 const LOOK_BACK = 5 * DAY;
 const LATE = 2 * DAY;
 const RESTORABLE = 30 * DAY;
@@ -34,20 +35,21 @@ async function signIn(env) {
   return { ask, all };
 }
 
-/** Notes everyone who signed in, and whether to another app, and returns since when nobody could have been missed. */
+/** Notes everyone who signed in, and whether to another app. Returns since when nobody could have been missed, and when each sign-in to Desk was. */
 async function watch(env, { all }, now) {
   const last = await env.DB.prepare("SELECT since, until FROM watched WHERE tenant = ?").bind(env.ENTRA_TENANT).first();
-  // Read from the start each time, because what comes late can be days old.
-  const from = now - LOOK_BACK;
-  const since = last && now - last.until < LOOK_BACK - LATE ? last.since : from;
-  const signIns = await all(`/auditLogs/signIns?$top=1000&$filter=createdDateTime ge ${new Date(from).toISOString()}`);
+  const since = last && now - last.until < LOOK_BACK - LATE ? last.since : now - LOOK_BACK;
+  // All of it each time, because what comes late can be days old.
+  const signIns = await all(`/auditLogs/signIns?$top=1000&$filter=createdDateTime ge ${new Date(now - READ).toISOString()}`);
+  // An empty list may be one that has stopped working, so it doesn't count as having looked.
+  if (!signIns.length) return { since, visits: [] };
   const people = new Map();
   for (const { userId, appId } of signIns) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
   await env.DB.batch([
     env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))),
     env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now),
   ]);
-  return since;
+  return { since, visits: signIns.filter(({ appId }) => appId === env.ENTRA_CLIENT).map(({ createdDateTime }) => Date.parse(createdDateTime)) };
 }
 
 const hasDesk = (env, person) => env.DB.prepare("SELECT 1 FROM ways_in WHERE tenant = ? AND person = ?").bind(env.ENTRA_TENANT, person).first();
@@ -56,12 +58,12 @@ const seen = (env, person) => env.DB.prepare("SELECT elsewhere FROM seen WHERE p
 /** Puts back whoever turned out to need the sign-in: they pressed "Make my desk" just as it went, or Microsoft's list showed another app only afterwards. */
 async function bringBack(env, { ask }, now) {
   await env.DB.prepare("DELETE FROM removed WHERE at < ? AND failed IS NULL").bind(now - RESTORABLE).run();
-  const { results } = await env.DB.prepare("SELECT person FROM removed WHERE person IN (SELECT person FROM ways_in WHERE tenant = ? UNION SELECT person FROM seen WHERE elsewhere = 1)").bind(env.ENTRA_TENANT).all();
-  for (const { person } of results) {
+  const { results } = await env.DB.prepare("SELECT person, at FROM removed WHERE person IN (SELECT person FROM ways_in WHERE tenant = ? UNION SELECT person FROM seen WHERE elsewhere = 1)").bind(env.ENTRA_TENANT).all();
+  for (const { person, at } of results) {
     try {
-      // Nothing to put back is fine only when they are still there.
+      // Nothing to put back is fine only when they are still there, and no other run can be about to delete them.
       if (!(await ask(`/directory/deletedItems/${person}/restore`, "POST")) && !(await ask(`/users/${person}?$select=id`))) throw new Error("Microsoft no longer has someone who should be put back");
-      await env.DB.prepare("DELETE FROM removed WHERE person = ?").bind(person).run();
+      await env.DB.prepare("DELETE FROM removed WHERE person = ? AND at < ?").bind(person, now - HOUR / 2).run();
     } catch (error) {
       console.error(error.message);
       await env.DB.prepare("UPDATE removed SET failed = ? WHERE person = ?").bind(now, person).run();
@@ -70,7 +72,7 @@ async function bringBack(env, { ask }, now) {
 }
 
 /** What to do about one person: `stay` (they use it), `unsure` (nobody can tell), or `gone`. */
-async function settle(env, { ask, all }, person, since, now) {
+async function settle(env, { ask, all }, { person, left }, { since, visits }, now) {
   if (await hasDesk(env, person)) return "stay";
   const was = await seen(env, person);
   if (was?.elsewhere) return "stay";
@@ -79,8 +81,8 @@ async function settle(env, { ask, all }, person, since, now) {
   if ([person, them.mail, ...them.identities.map(({ issuerAssignedId }) => issuerAssignedId)].some((one) => one && listed(env.KEEP_PEOPLE, one))) return "stay";
   // Roles, groups, an app they were let into or agreed to, and anything they own.
   for (const what of ["memberOf", "appRoleAssignments", "oauth2PermissionGrants", "ownedObjects"]) if ((await all(`/users/${person}/${what}`)).length) return "stay";
-  // They did sign in to Desk, so a list without that has other things missing too.
-  if (!was || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
+  // They signed in to Desk once, and somebody did just before this sign-in was given up, so a list without those has other things missing too.
+  if (!was || !visits.some((at) => at <= left && at > left - DAY) || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
   if (await hasDesk(env, person)) return "stay";
   await env.DB.prepare("INSERT OR REPLACE INTO removed VALUES (?, ?, NULL)").bind(person, now).run();
   await ask(`/users/${person}`, "DELETE");
@@ -92,11 +94,11 @@ export async function deleteSignIns(env, now = Date.now()) {
   if (!env.KEEP_PEOPLE?.trim()) throw new Error("KEEP_PEOPLE is empty");
   const graph = await signIn(env);
   await bringBack(env, graph, now);
-  const since = await watch(env, graph, now);
-  const { results } = await env.DB.prepare("SELECT person FROM leaving WHERE tenant = ? AND since < ?").bind(env.ENTRA_TENANT, now - LATE).all();
-  for (const { person } of results) {
+  const looked = await watch(env, graph, now);
+  const { results } = await env.DB.prepare("SELECT person, since AS left FROM leaving WHERE tenant = ? AND since < ?").bind(env.ENTRA_TENANT, now - LATE).all();
+  for (const { person, left } of results) {
     try {
-      const then = await settle(env, graph, person, since, now);
+      const then = await settle(env, graph, { person, left }, looked, now);
       await env.DB.batch([
         ...(then === "unsure" ? [env.DB.prepare("INSERT OR REPLACE INTO kept VALUES (?, ?)").bind(person, now)] : []),
         env.DB.prepare("DELETE FROM leaving WHERE tenant = ? AND person = ?").bind(env.ENTRA_TENANT, person),
