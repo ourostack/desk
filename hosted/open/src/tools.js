@@ -119,8 +119,11 @@ async function search({ words, note, space: called }, context) {
   if (called && !space) return noSpace(context, called, "Nothing was found.");
   if (space && !only.handle) only = space;
   const places = note ? [only] : space ? [space] : [account, ...spaces];
+  // Each is a store of its own that wakes for this, which is most of what a search costs.
+  const counted = count(env, account.ours, "looked_in", places.length);
   // A space that can't be read doesn't hide their own notes.
   const answers = await Promise.all(places.map((place) => deskOf(env, place).search({ words, note: note && inside, known: place.sent }).then((answer) => ({ place, ...answer }), (error) => { if (!place.handle) throw error; console.error(error); return { place, state: "down", notes: [], others: [], total: 0 }; })));
+  await counted;
   const down = answers.filter(({ state }) => state === "down");
   if (note && down.length) throw new Error("The space can't be read");
   if (down.length === places.length) throw new Error("No place could be read");

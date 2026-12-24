@@ -35,18 +35,31 @@ export function writeStates(file, states) {
   renameSync(temporary, file)
 }
 
+/** Recheck the offer against the latest state on every write conflict. Only compute inside `apply`. */
+export function recordReceipt(file, apply) {
+  assertNotRealStateUnderTest(path.dirname(file))
+  let receipt
+  updateFileSync(file, text => {
+    const states = parse(text)
+    receipt = apply(states)
+    return receipt.changed ? textOf(states) : null
+  }, { newestWins: true })
+  return receipt
+}
+
 /**
  * Saves what a poll that waited on something made of `before`. An entry an ack or another poll wrote meanwhile keeps what they wrote, and
  * the next poll looks at it again. Returns the entries as saved and the ids of those. `key` names the field the file keeps its entries under.
+ * A partial poll can only update entries it saw; only a full poll can forget removed entries.
  */
-export function savePolled(file, before, after, key) {
+export function savePolled(file, before, after, key, { partial = false } = {}) {
   assertNotRealStateUnderTest(path.dirname(file))
   mkdirSync(path.dirname(file), { recursive: true })
   let saved
   updateFileSync(file, (text) => {
     const now = key ? parse(text)[key] ?? {} : parse(text)
     const moved = Object.keys(now).filter((id) => !same(now[id], before[id]))
-    saved = { states: { ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
+    saved = { states: { ...(partial ? now : {}), ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
     return textOf(key ? { [key]: saved.states } : saved.states)
   }, { newestWins: true })
   return saved

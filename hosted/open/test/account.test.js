@@ -120,8 +120,10 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
   const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
   assert.equal(await leaving(), 1);
+  await service.rows(`INSERT INTO kept VALUES ('${apple.oid}', 1)`);
   assert.match((await (await connect(service, apple)).search()).text, /desk is empty/);
   assert.equal(await leaving(), 0, "a sign-in that opens a desk again is not deleted");
+  assert.deepEqual(await service.rows("SELECT * FROM kept"), []);
 });
 
 test("a copy that can't be finished fails, and says it has ended", async () => {
@@ -256,6 +258,12 @@ test("a deleted desk is shut at once, then erased with everything only its owner
   await service.rows("INSERT INTO accounts (id, ours, created, last, closed) VALUES ('stuck', 1, '2026-01-01', '2026-01-01', 1)");
   await service.tick();
   assert.ok(service.ouro.news.some(({ event }) => event === "1 deleted desk was not erased within the hour"));
+  // So is a sign-in the other job (leaving.test.js) left lying, or kept because it couldn't tell.
+  await service.rows("INSERT INTO leaving VALUES ('t', 'left', 1)");
+  await service.rows("INSERT INTO kept VALUES ('unsure', 1)");
+  await service.rows("INSERT INTO removed VALUES ('locked out', 1, 2)");
+  await service.tick();
+  for (const said of [/^1 Ouro sign-in has waited over three days/, /^1 Ouro sign-in was kept after a desk was deleted/, /^1 person can't sign in to Ouro/]) assert.ok(service.ouro.news.some(({ event }) => said.test(event)), said);
   await service.rows(`UPDATE accounts SET closed = closed - 60000 WHERE id = '${id}'`);
   await service.tick();
   await service.tick();
