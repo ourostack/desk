@@ -14,7 +14,7 @@
 
 [desk.ouroboros.bot](https://desk.ouroboros.bot) · [ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
 
-**Status:** alpha. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
+**Status:** the plugin, with your desk in a Git repository, is stable and in daily use. The hosted connector for Claude ([hosted/open](hosted/open/README.md)) is in beta and not open for sign-ups yet. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
 
 **To set up, give your agent the link to [SETUP.md](SETUP.md) and say "set this up".**
 

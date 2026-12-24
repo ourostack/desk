@@ -61,16 +61,18 @@ function finish(next, file, seen, rename) {
   }
 }
 
+const successor = (file, seen, durable) => `${file}.${durable ? "next" : "after"}-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
+
 /**
  * Puts `text` in the place of `seen`; false when another writer changed the file first. The change waits in a folder of its own, under a name
  * nobody uses twice, and renaming that folder to the one name the successor of `seen` has works for one writer only: a folder with something
  * in it cannot be replaced. Whoever finds it there moves it into place, so a writer that dies leaves nothing to wait for, and one that comes
  * back late finds nothing left to move. Yields the waiting file before anyone else can see it.
  */
-function* swap(file, seen, text, mode, rename) {
+function* swap(file, seen, text, mode, rename, durable) {
   const id = randomUUID()
-  const mine = `${file}.${id}.tmp`
-  const next = `${file}.after-${createHash("sha256").update(seen ?? "").digest("hex").slice(0, 32)}`
+  const mine = durable ? `${file}.stage-${id}` : `${file}.${id}.tmp`
+  const next = successor(file, seen, durable)
   // Windows answers EPERM both for a folder that is there and for one a scanner holds open: only the second is worth another try.
   const claim = (from, to) => {
     try {
@@ -113,6 +115,8 @@ function* swap(file, seen, text, mode, rename) {
  * After writing, the file is read again and the change made again unless it is there, so `change` must leave a text that already holds it
  * alone. `newestWins` is for a record that a later write is meant to replace: it is not made again over what came after it.
  * Such a change that slept past ten minutes and is not there on waking throws `change_expired`.
+ * `durable` is for a shared queue with unique revisions: help a claimed successor even on a read, and never collect its
+ * stages by age. Machines need not agree on the time. Only retire abandoned stages offline, with all writers stopped.
  *
  * A symlink stays one, unless it leads nowhere, and a file keeps its permissions; a new file gets `mode`. `rename` is for tests.
  */
@@ -139,22 +143,30 @@ export async function updateFile(target, change, { protect, ...options }) {
   }
 }
 
-function* changes(target, change, { mode = 0o600, newestWins = false, rename = renameSync } = {}) {
-  clearLeftovers(path.dirname(target))
+function* changes(target, change, { mode = 0o600, newestWins = false, rename = renameSync, durable = false } = {}) {
+  if (!durable) clearLeftovers(path.dirname(target))
   let landed = null
   let began
   for (;;) {
     const file = ifThere(() => lstatSync(target).isSymbolicLink(), false) ? ifThere(() => realpathSync(target), target) : target
     const seen = readTextSync(file)
+    if (durable) {
+      const next = successor(file, seen, true)
+      if (existsSync(next)) {
+        finish(next, file, seen, rename)
+        removeEmpty(next)
+        if (readTextSync(file) !== seen) continue
+      }
+    }
     if (landed !== null && seen === landed) return landed
     if (landed !== null && newestWins) {
       // After a sleep this long (a closed laptop), another writer may have cleared the change as a leftover: nobody can tell it from one replaced since.
-      if (Date.now() - began > LEFTOVER_AGE_MS) throw Object.assign(new Error(`Run it again: this change to ${path.basename(target)} waited over ten minutes and may be lost`), { code: "change_expired" })
+      if (!durable && Date.now() - began > LEFTOVER_AGE_MS) throw Object.assign(new Error(`Run it again: this change to ${path.basename(target)} waited over ten minutes and may be lost`), { code: "change_expired" })
       return landed
     }
     const text = change(seen)
     if (text === null || text === seen) return landed ?? text
     began = Date.now()
-    if (yield* swap(file, seen, text, mode, rename)) landed = text
+    if (yield* swap(file, seen, text, mode, rename, durable)) landed = text
   }
 }

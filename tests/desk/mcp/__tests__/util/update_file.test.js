@@ -10,7 +10,7 @@ import { ensureDeskIgnores } from "../../../../../plugins/desk/mcp/src/util/desk
 import { updateFile, updateFileSync } from "../../../../../plugins/desk/mcp/src/util/update-file.js"
 
 const MODULE = new URL("../../../../../plugins/desk/mcp/src/util/update-file.js", import.meta.url).href
-const successor = (file, text) => `${file}.after-${createHash("sha256").update(text).digest("hex").slice(0, 32)}`
+const successor = (file, text, prefix = "after") => `${file}.${prefix}-${createHash("sha256").update(text).digest("hex").slice(0, 32)}`
 const add = (word) => (text) => (text?.split("\n").includes(word) ? null : `${text ?? ""}${word}\n`)
 const lines = (file) => readFileSync(file, "utf8").trim().split("\n").sort()
 const setUp = async (text) => {
@@ -69,6 +69,14 @@ test("a change whose writer died before moving it into place is finished by the 
   writeFileSync(path.join(successor(file, "one\n"), "theirs"), "one\ntwo\n")
   assert.equal(updateFileSync(file, add("three")), "one\ntwo\nthree\n")
   assert.equal(readFileSync(file, "utf8"), "one\ntwo\nthree\n")
+  assert.deepEqual(readdirSync(dir), ["list"])
+})
+
+test("an empty durable successor leaves the current revision intact and does not block the next write", async () => {
+  const { dir, file } = await setUp("one\n")
+  mkdirSync(successor(file, "one\n", "next"))
+  assert.equal(updateFileSync(file, add("two"), { durable: true }), "one\ntwo\n")
+  assert.equal(readFileSync(file, "utf8"), "one\ntwo\n")
   assert.deepEqual(readdirSync(dir), ["list"])
 })
 

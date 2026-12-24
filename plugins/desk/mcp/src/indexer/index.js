@@ -10,7 +10,8 @@
 import { statSync } from "node:fs"
 import { openDb, closeDb } from "../db/init.js"
 import { isTombstoned, loadTombstoneLedger } from "../artifacts/tombstones.js"
-import { describeFiles, listFiles, populateFileUpdatedAt } from "./discover.js"
+import { describeFiles, isArchived, listFiles, populateFileUpdatedAt } from "./discover.js"
+import { readGitTimestampContextAsync } from "../desk/freshness.js"
 import { chunkBody } from "./chunk.js"
 import { chunkTextHash } from "./text-hash.js"
 
@@ -30,6 +31,7 @@ const BUSY_WAIT_MS = 3000
  * @param {Iterable<string>} [opts.changed] — look at these desk-relative paths only, not the whole desk.
  * @param {boolean} [opts.reread] — read every document, even one whose size and time match the index.
  * @param {boolean} [opts.strict] — reject when a file cannot be read, instead of leaving it out.
+ * @param {() => void} [opts.onActive] — called once every document outside the archive is in; those are read first.
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{ docs_indexed: number, docs_skipped: number,
  *                     docs_removed: number, docs_tombstoned: number,
@@ -66,6 +68,8 @@ export async function rebuildIndex(deskRoot, opts = {}) {
         if (!opts.changed && row.updated_at === new Date(row.mtime).toISOString()) undated.push({ ...row, frontmatter_updated: null })
       }
     }
+    // One look at Git dates the whole desk, instead of one for every batch.
+    if (stale.length > BATCH) read.gitContext = await readGitTimestampContextAsync(deskRoot, stale.map((file) => file.path))
     const stored = db.prepare("SELECT mtime, size FROM docs WHERE path = ?")
     const newest = db.prepare("SELECT MAX(id) FROM chunks").pluck()
     // All of a transaction's new sections at once: FTS5 writes its pending terms out after every statement, so a row at a time costs twice the whole build.
@@ -76,39 +80,44 @@ export async function rebuildIndex(deskRoot, opts = {}) {
       const row = known.get(rel)
       if (row) summary.docs_removed += Number(remove.run(rel, row.mtime, row.size).changes)
     }
-    while (stale.length > 0 || gone.length > 0) {
-      // Sessions that start together read the same desk: a document another one has indexed by now is not read again.
-      const batch = stale.splice(0, BATCH).filter((file) => {
-        if (opts.reread || !matches(stored.get(file.path), file)) return true
-        summary.docs_skipped += 1
-        return false
-      })
-      const docs = new Map((await describeFiles(deskRoot, batch, read)).map((doc) => [doc.path, doc]))
-      do {
-        const files = batch.splice(0, WRITE)
-        await write(db, opts.signal, () => {
-          const before = newest.get() ?? 0
-          gone.splice(0).forEach(drop)
-          for (const file of files) {
-            const rel = file.path
-            const doc = docs.get(rel)
-            if (doc && isTombstoned(tombstones, doc)) summary.docs_tombstoned += 1
-            if (!doc || isTombstoned(tombstones, doc)) {
-              drop(rel)
-              continue
-            }
-            if ((!opts.reread && matches(stored.get(rel), file)) || changedSince(file)) {
-              summary.docs_skipped += 1
-              continue
-            }
-            indexOneDoc(db, doc, summary)
-            summary.docs_indexed += 1
-          }
-          makeSearchable.run(before)
+    // The archive is most of an old desk, and few searches ask for it.
+    const archived = (file) => isArchived(file.path)
+    for (const [group, done] of [[stale.filter((file) => !archived(file)), opts.onActive], [stale.filter(archived)]]) {
+      while (group.length > 0 || gone.length > 0) {
+        // Sessions that start together read the same desk: a document another one has indexed by now is not read again.
+        const batch = group.splice(0, BATCH).filter((file) => {
+          if (opts.reread || !matches(stored.get(file.path), file)) return true
+          summary.docs_skipped += 1
+          return false
         })
-        // A tool call beside the build reads its files between two transactions, not after the batch.
-        await new Promise((resolve) => setImmediate(resolve))
-      } while (batch.length > 0)
+        const docs = new Map((await describeFiles(deskRoot, batch, read)).map((doc) => [doc.path, doc]))
+        do {
+          const files = batch.splice(0, WRITE)
+          await write(db, opts.signal, () => {
+            const before = newest.get() ?? 0
+            gone.splice(0).forEach(drop)
+            for (const file of files) {
+              const rel = file.path
+              const doc = docs.get(rel)
+              if (doc && isTombstoned(tombstones, doc)) summary.docs_tombstoned += 1
+              if (!doc || isTombstoned(tombstones, doc)) {
+                drop(rel)
+                continue
+              }
+              if ((!opts.reread && matches(stored.get(rel), file)) || changedSince(file)) {
+                summary.docs_skipped += 1
+                continue
+              }
+              indexOneDoc(db, doc, summary)
+              summary.docs_indexed += 1
+            }
+            makeSearchable.run(before)
+          })
+          // A tool call beside the build reads its files between two transactions, not after the batch.
+          await new Promise((resolve) => setImmediate(resolve))
+        } while (batch.length > 0)
+      }
+      done?.()
     }
     await populateFileUpdatedAt(deskRoot, undated, opts.signal)
     const dated = undated.filter((doc) => doc.updated_at !== known.get(doc.path).updated_at)
