@@ -16,6 +16,7 @@ const FILES = {
   "desks/sam/plans.md": "# Sam's plans\n\nPaint the shed.\n",
   "desks/jo/jomarker-gift.md": "# Jomarker gift\n\nA kayak for Sam. 皮划艇的礼物\n",
   "desks/jo/notes/2026-12/passport.md": "# Passport\n\nJo's is in the jomarker drawer.\n",
+  "desks/jo/todo.md": "---\nstatus: open\n---\n\n# Jomarker task\n",
   "desks/sam-old/left.md": "# Left\n\nsamoldmarker\n",
 };
 const keys = Object.fromEntries(["sam", "jo", "gone"].map((name) => [name, randomBytes(24).toString("base64url")]));
@@ -84,7 +85,7 @@ test("a new note is private unless it is for everyone, and each lands in its own
 
 test("nobody finds, counts, names, reads, changes or is told of what is in another person's folder", async () => {
   const before = git(repository.at, "ls-tree", "-r", "main", "desks/jo", "desks/sam-old", "AGENTS.md", "_meta");
-  const names = ["jomarker-gift.md", "../jo/jomarker-gift.md", "desks/jo/jomarker-gift.md", "_shared/../desks/jo/jomarker-gift.md", "_shared/desks/jo/jomarker-gift.md", "2026-12/passport", "/desks/jo/jomarker-gift.md", "../../AGENTS.md", "AGENTS.md", "_shared/../AGENTS.md", "../sam-old/left.md", "-old/left.md"];
+  const names = ["jomarker-gift.md", "../jo/jomarker-gift.md", "desks/jo/jomarker-gift.md", "_shared/../desks/jo/jomarker-gift.md", "_shared/desks/jo/jomarker-gift.md", "2026-12/passport", "/desks/jo/jomarker-gift.md", "../../AGENTS.md", "AGENTS.md", "_shared/../AGENTS.md", "todo.md", "../jo/todo.md", "../sam-old/left.md", "-old/left.md"];
   const replies = [
     await search(keys.sam),
     await search(keys.sam, { space: "Home" }),
@@ -93,6 +94,9 @@ test("nobody finds, counts, names, reads, changes or is told of what is in anoth
     ...(await Promise.all(names.map((note) => search(keys.sam, { note })))),
     ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", text: "Taken." })))),
     ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", forget: true })))),
+    ...(await Promise.all(names.flatMap((note) => [{ note, add: "Taken." }, { note, status: "done" }, { note, find: "#", text: "Taken" }]).map((change) => save(keys.sam, change)))),
+    await search(keys.sam, { status: "open" }),
+    await search(keys.sam, { status: "open", words: "jomarker 皮划艇" }),
     await call(keys.sam, "space_share", { title: "Mine", notes: ["desks/jo/jomarker-gift.md"] }),
   ];
   for (const { text } of replies) assert.doesNotMatch(text, /went wrong/);
