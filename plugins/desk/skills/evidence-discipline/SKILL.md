@@ -139,8 +139,8 @@ Checking a page, file or capture against its source or design (layout, colours a
 
 The `Delivered:` line of an accept-or-send-back delivery (`using-desk`, "Delivery and sign-off") is a receipt the operator can accept from. Keep the three literal lines; put in `Delivered:`, in the operator's terms:
 
-1. **Each thing they said they wanted**, in their words, with its result (pass or fail) and its proof: a bounded capture of the real, live result where it is visible, otherwise a primary-source link. A terminal success line is not proof.
+1. **Acceptance checks.** Each check the operator would want, with its result (pass or fail) and its proof: a bounded capture of the real, live result where it is visible, otherwise a primary-source link. A terminal success line is not proof.
 2. **What to look at.** The one or two things the operator should check to decide.
-3. **What is not covered.** Anything open, failed, unverified or logged as a gap; say "nothing" when nothing is.
+3. **What is not covered.** Anything open, failed or unverified; say "nothing" when nothing is.
 
 A substantial delivery publishes the receipt as a page and links it from `Delivered:`; a small one carries it inline. Never include secrets or private content.

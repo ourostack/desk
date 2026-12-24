@@ -88,9 +88,13 @@ test("task_focus reads the card's next step, and null when the card has none", a
   const root = await mkTempDeskRoot()
   await card(root, "tr", "stepped-work")
   const { statusContext } = ctx()
-  assert.equal((await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })).next_step, null)
+  const withoutStep = await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })
+  assert.equal(withoutStep.next_step, null)
+  assert.equal("next_step_note" in withoutStep, false)
   await task_update({ deskRoot: root, input: { track: "tr", slug: "stepped-work", next_step: "Ship the skill reader." } })
-  assert.equal((await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })).next_step, "Ship the skill reader.")
+  const withStep = await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })
+  assert.equal(withStep.next_step, "Ship the skill reader.")
+  assert.match(withStep.next_step_note, /each thing they asked for, in their own words.*Fix each difference, or say it in your message to them/u)
 })
 
 test("recent_progress is empty for a card with no progress section, and a status-less card reads null", async () => {
