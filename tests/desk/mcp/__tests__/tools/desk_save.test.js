@@ -65,6 +65,19 @@ test("desk_save stages and commits exactly the given path", async () => {
   assert.deepEqual(lastCommitFiles(root), ["notes.md"])
 })
 
+test("desk_save names the files it wrote to the search, so the next search reads them", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const named = []
+  await desk_save({
+    deskRoot: root,
+    input: { files: [{ path: "planning/spec.md", content: "Spec.\n" }], message: "save a spec" },
+    search: { noteChange: (changed) => named.push(changed) },
+    schedulePush: () => {},
+  })
+  assert.deepEqual(named, [path.join("planning", "spec.md")])
+})
+
 test("desk_save commits several paths together as one commit", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)

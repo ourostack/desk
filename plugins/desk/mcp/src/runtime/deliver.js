@@ -530,12 +530,19 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
 
 // True when Git could not finalize a loose object in this repository's own store and that object is there now, readable, so another
 // writer finished it. A refusal for any other file, or for an object still missing, is a real write failure.
-function sharedObjectLanded(git, stderr) {
-  const named = /^error: unable to write file (.+): [^:\r\n]+\r?$/mu.exec(stderr)?.[1]
-  if (!named) return false
-  const store = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]).stdout.trim()
-  const loose = /^([0-9a-f]{2})[\\/]([0-9a-f]{38}|[0-9a-f]{62})$/u.exec(path.relative(path.resolve(store), path.resolve(named)))
-  return loose !== null && existsSync(named) && git(["cat-file", "-t", loose[1] + loose[2]]).status === 0
+function sharedObjectLanded(git, stderr, cause) {
+  const refusal = /^error: unable to write file (.+): ([^:\r\n]+)\r?$/mu.exec(stderr)
+  if (!refusal || (cause && refusal[2] !== cause)) return false
+  // Fetch unpacks from the checkout top, even for a desk in a subfolder. A private replay usually names the same store absolutely.
+  const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "objects"])
+  const dirs = lines(layout.stdout)
+  if (layout.status !== 0 || layout.error || dirs.length !== 2 || !dirs.every(path.isAbsolute)) return false
+  const [top, store] = dirs
+  const file = path.resolve(top, refusal[1])
+  const loose = /^([0-9a-f]{2})[\\/]([0-9a-f]{38}|[0-9a-f]{62})$/u.exec(path.relative(store, file))
+  if (!loose || !existsSync(file)) return false
+  const type = git(["cat-file", "-t", loose[1] + loose[2]], undefined, { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" })
+  return type.status === 0 && !type.error
 }
 
 // Replays `commits` onto `onto` in the private worktree: `{ head, replayed, skipped }`, or `{ error }` when the worktree
@@ -1581,9 +1588,14 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
   let linearOnly = false
+  const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
   for (let attempt = 1; ; attempt += 1) {
-    const fetched = fetchUpstream({ git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock })
-    if (fetched.status !== 0) return failure(fetched, "fetch_failed")
+    let fetched = fetchUpstream(fetchOptions)
+    // Retry before a sibling can preserve the transient block. Neither the object nor an absent ref lock proves the tracking ref advanced.
+    if (fetched.status === 128 && !fetched.error && !fetched.signal && sharedObjectLanded(git, fetched.stderr, "Permission denied")) {
+      fetched = fetchUpstream({ ...fetchOptions, acceptRefRace: false })
+    }
+    if (fetched.status !== 0 || fetched.error || fetched.signal) return failure(fetched, fetched.error?.code === "ETIMEDOUT" ? "deadline" : "fetch_failed")
     const ontoRead = git(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
     if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {
