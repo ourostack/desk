@@ -187,14 +187,13 @@ export class Desk extends DurableObject {
 
   async #restore() {
     const remote = await this.#remote();
-    // Open again only when all of it is done, so an interruption anywhere starts it over.
+    // Open again only when all of it is done (in #carry), so an interruption anywhere starts it over.
     this.#fact("open", null);
     this.repo.clear();
     await this.repo.init();
     const head = await this.repo.restore(remote);
     if (head) this.#fact("sent", head);
     await this.#carry();
-    this.#fact("open", "1");
   }
 
   // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the notes only this store has on top.
@@ -210,7 +209,7 @@ export class Desk extends DurableObject {
 
   async #carry() {
     const carried = this.sql.exec("SELECT path, was, content FROM carried").toArray();
-    if (!carried.length) return;
+    if (!carried.length) return this.#fact("open", "1");
     const there = await this.repo.files(await this.repo.head());
     const files = [];
     const keep = async (path, content) => {
@@ -225,7 +224,11 @@ export class Desk extends DurableObject {
       else if (content !== null) await keep(`${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content);
     }
     if (files.length) await this.repo.commit(files, "Keep notes the repository didn't have");
-    this.sql.exec("DELETE FROM carried");
+    // Together: open without them carried, or carried and not open, would lose them.
+    this.ctx.storage.transactionSync(() => {
+      this.#fact("open", "1");
+      this.sql.exec("DELETE FROM carried");
+    });
   }
 
   // Where this desk's repository is and a key to it, both good for an hour. It is made when the desk is first used.
