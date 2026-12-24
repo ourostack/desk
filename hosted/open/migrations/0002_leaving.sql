@@ -1,2 +1,2 @@
--- The Ouro sign-ins of people who deleted their desk, for the job that deletes those too. A row is added once the desk is erased.
-CREATE TABLE leaving (tenant TEXT NOT NULL, person TEXT NOT NULL, erased INTEGER NOT NULL, PRIMARY KEY (tenant, person));
+-- Ouro sign-ins that no longer open a desk, for the job that deletes those too: every way in to a desk once it is erased, and ways someone took away from a desk they kept.
+CREATE TABLE leaving (tenant TEXT NOT NULL, person TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (tenant, person));

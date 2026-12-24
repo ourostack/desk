@@ -23,7 +23,7 @@ export async function account(request, env) {
     return show("You're signed out everywhere", "<p>To use your desk again, open Claude's connector settings, find Desk and press <strong>Connect</strong>.</p>");
   }
   if (pressed.has("delete")) return pressed.has("sure") ? remove(env, person) : askFirst(env, person);
-  return whole(env, person, searchParams.has("added") ? "Done. Both ways now open this desk." : searchParams.has("one") ? "Done. Only the way you signed in just now opens this desk." : "");
+  return whole(env, person, searchParams.has("added") ? "Done. Both ways now open this desk." : searchParams.has("one") ? "Done. From now on, only the way you just used signs in here. Claude stays connected until you sign out everywhere." : "");
 }
 
 // Otherwise the new way they are about to use would open, or make, another desk.
@@ -35,7 +35,7 @@ async function whole(env, person, done) {
     "Your desk",
     (done && `<p class="ouro-lede">${done}</p>`) +
       `<h2>Take a copy</h2><p>Every note as a file you can read, with your desk's history. Notes in shared spaces aren't in it.</p><div class="ouro-button-row">${DOWNLOAD}</div>` +
-      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep.`}</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
+      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
       `<h2>Lost a phone or computer?</h2><p>Sign out everywhere, and Claude can't open your desk until you connect it again. Your notes stay.</p>${form(ACCOUNT, [], button("Sign out everywhere", "out", true))}` +
       `<h2>Delete your desk</h2><p>We'll ask once more before anything goes.</p>${form(ACCOUNT, [], button("Delete my desk", "delete", true))}`,
   );
@@ -66,6 +66,9 @@ async function remove(env, person) {
   await closeDesk(env, person);
   return show("Your desk is being deleted", "<p>Claude can't open it any more, and it's erased within the hour. You can remove Desk from Claude's connector settings.</p>");
 }
+
+/** What someone sees when their account page, or something on it, fails. */
+export const failed = (headers) => show("That didn't work", `<p>Something went wrong on our side. Your account page shows how things are now.</p><p><a class="ouro-button" href="${ACCOUNT}">Open your account page</a></p>`, { status: 503, headers });
 
 /** What someone sees after signing in to add that way to `desk`, or to `keep` only that one. */
 export async function changeWays(request, env, person, { desk, keep }, headers) {

@@ -91,9 +91,10 @@ export class Desk extends DurableObject {
   copy({ known }) {
     return this.#next(async () => {
       await this.#ready(known);
+      const head = await this.repo.head();
       this.#copies += 1;
       this.#copied = Date.now();
-      return zip(this.#files(await this.repo.head()), () => { this.#copies -= 1; });
+      return zip(this.#files(head), () => { this.#copies -= 1; });
     });
   }
 
@@ -101,8 +102,10 @@ export class Desk extends DurableObject {
   async *#files(head) {
     yield ["Desk/Read me.txt", `Your notes are in the notes folder. Any app that opens text files can read them.\n${head ? "\nhistory.git is a Git repository with every version of them. To open it: git clone history.git\n" : ""}`];
     if (!head) return;
+    // Listed before anything is read, so whatever goes missing from here on is noticed.
+    const history = this.repo.folder(head);
     for (const [path, oid] of await this.repo.files(head)) yield [`Desk/${path}`, await this.repo.read(oid)];
-    for (const [path, read] of this.repo.folder(head)) yield [`Desk/history.git/${path}`, read()];
+    for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
   }
 
   /** Erases the desk and its repository for good. Safe to call again. */

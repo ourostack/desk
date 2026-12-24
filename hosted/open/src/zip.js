@@ -51,14 +51,16 @@ async function* pieces(files) {
 /** A stream of a zip of `files`, an iterable of `[path, text or bytes]`. Each file is read when its turn comes. `ended` is called once, when it is finished, fails or is given up. */
 export function zip(files, ended = () => {}) {
   const all = pieces(files);
+  let over = false;
+  const end = () => { if (!over) ended(); over = true; };
   return new ReadableStream({
     type: "bytes",
     async pull(controller) {
       const ready = [];
       for (let size = 0; size < PIECE; ) {
-        const { value, done } = await all.next().catch((error) => { ended(); throw error; });
+        const { value, done } = await all.next().catch((error) => { end(); throw error; });
         if (done) {
-          ended();
+          end();
           if (ready.length) controller.enqueue(joined(ready));
           controller.close();
           controller.byobRequest?.respond(0);
@@ -69,6 +71,6 @@ export function zip(files, ended = () => {}) {
       }
       controller.enqueue(joined(ready));
     },
-    cancel: () => ended(),
+    cancel: end,
   });
 }

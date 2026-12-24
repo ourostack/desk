@@ -95,7 +95,7 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   assert.match((await web.press(both, "Keep only one")).html, /nothing changed/);
   assert.match((await web.visit(`${service.url}/account`)).html, /You have 2 ways/);
   service.ouro.person = mail;
-  assert.match((await web.press(both, "Keep only one")).html, /Only the way you signed in just now[\s\S]*You have one way to sign in/);
+  assert.match((await web.press(both, "Keep only one")).html, /only the way you just used signs in here[\s\S]*You have one way to sign in/);
   assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
   const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
   assert.equal(await leaving(), 1);
@@ -110,6 +110,16 @@ test("a copy that can't be finished fails, and says it has ended", async () => {
   function* endless() { for (;;) yield ["a", "a"]; }
   await zip(endless(), () => { ended += 1; }).cancel();
   assert.equal(ended, 2);
+  // Given up while a file is being read, which then fails too: still one ending.
+  let fail;
+  const slow = zip((async function* () { await new Promise((_, no) => { fail = no; }); })(), () => { ended += 1; }).getReader({ mode: "byob" });
+  const reading = slow.read(new Uint8Array(8)).catch(() => {});
+  await new Promise(setImmediate);
+  await slow.cancel();
+  fail(new Error("gone"));
+  await reading;
+  await new Promise(setImmediate);
+  assert.equal(ended, 3);
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
