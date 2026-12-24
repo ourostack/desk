@@ -290,18 +290,26 @@ test("the heartbeat publishes to a shared remote and says so when it cannot", as
   assert.match(r.status[0], /locally only/)
 })
 
-test("a refused heartbeat push explains the hook refusal in check, poll, saved results and the session wake", { timeout: 30_000 }, () => {
+test("a refused heartbeat push keeps the hook's diagnosis after an empty remote line", { timeout: 30_000 }, () => {
+  checkRefusedPush("echo >&2\necho 'author email refused: keeper@localhost https://marker.invalid/omit-url token=omit-value Authorization: Bearer omit-header' >&2", "author email refused")
+})
+
+test("a refused heartbeat push reports Git's rejection after the destination when the hook is silent", { timeout: 30_000 }, () => {
+  checkRefusedPush("", "pre-receive hook declined")
+})
+
+function checkRefusedPush(output, reason) {
   const { home, env } = setup()
   const repo = path.join(home, "clone")
   const bare = path.join(home, "origin.git")
   const cli = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
-  const options = { env: { ...env, GIT_ALLOW_PROTOCOL: "file" }, encoding: "utf8", timeout: 8_000 }
+  const options = { env: { ...env, GIT_ALLOW_PROTOCOL: "file", LC_ALL: "C" }, encoding: "utf8", timeout: 8_000 }
   execFileSync("git", ["init", "-q", "--bare", bare], options)
   execFileSync("git", ["init", "-q", repo], options)
   execFileSync("git", ["-C", repo, "remote", "add", "origin", bare], options)
   const hook = path.join(bare, "hooks", "pre-receive")
   mkdirSync(path.dirname(hook), { recursive: true })
-  writeFileSync(hook, "#!/bin/sh\necho 'author email refused: keeper@localhost https://marker.invalid/omit-url token=omit-value Authorization: Bearer omit-header' >&2\nexit 1\n", { mode: 0o755 })
+  writeFileSync(hook, `#!/bin/sh\n${output}\nexit 1\n`, { mode: 0o755 })
   ensureIdentity(path.join(home, "keeper-identity"))
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
   const state = path.join(home, "keepers-state.json")
@@ -312,7 +320,7 @@ test("a refused heartbeat push explains the hook refusal in check, poll, saved r
     writeFileSync(saved, result)
     return JSON.parse(readFileSync(saved, "utf8"))
   }
-  const expected = /git push.*exit 1.*no timeout.*author email refused.*drains keepers check/iu
+  const expected = new RegExp(`git push.*exit 1.*no timeout.*${reason}.*drains keepers check`, "iu")
   for (const verb of ["check", "poll"]) {
     const result = run(verb)
     const own = result.findings.find(f => f.kind === "own_heartbeat_unpublished")
@@ -320,7 +328,7 @@ test("a refused heartbeat push explains the hook refusal in check, poll, saved r
     assert.match(result.status.join("\n"), expected)
     const { message, ...failure } = own.publicationFailure
     assert.deepEqual(failure, { step: "push", timedOut: false, exitCode: 1 })
-    assert.match(message, /author email refused/u)
+    assert.ok(message.includes(reason))
     if (verb === "check") assert.equal(existsSync(state), false)
     else {
       assert.match(result.wakes[0].message, expected)
@@ -330,7 +338,7 @@ test("a refused heartbeat push explains the hook refusal in check, poll, saved r
   writeFileSync(hook, "#!/bin/sh\nexit 0\n")
   assert.ok(!run("poll").findings.some(f => f.kind === "own_heartbeat_unpublished"))
   assert.ok(!("publicationFailure" in JSON.parse(readFileSync(state, "utf8"))))
-})
+}
 
 test("a heartbeat timeout reports the actual step without inventing an exit code or rearming the session", async t => {
   const { home, run } = setup()

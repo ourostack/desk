@@ -276,8 +276,10 @@ const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { enc
 function publicationFailure(step, { status, error, stderr }, input) {
   // Skip traces and echoed stdin. Spawn errors can include the command, and stdout carries object IDs.
   const text = stripVTControlCharacters((stderr ?? "").slice(0, 4096))
-    .split(/\r?\n/u)
+    .split(/\r\n?|\n/u)
     .filter(line => !/\b(?:trace|run_command|packet):/iu.test(line) && !(input && line.includes(input.trim())))
+    // Git can print the destination or a blank hook line before the rejection.
+    .filter(line => !/^\s*(?:To\s+|remote:\s*$)/iu.test(line))
     .join("\n")
     .replace(/\b(?:authorization|cookie)\s*[:=].*|\b(?:bearer|basic)\s+\S+/giu, "<redacted>")
   const message = scrubPublicGitText(text, { maxLength: 200 }) || "Git wrote no error message"
