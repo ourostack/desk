@@ -72,13 +72,17 @@ test("the runner records worker summaries before file completion and still fails
   writeFileSync(files[0], 'import { test } from "node:test"; test("passes", () => {});\n')
   writeFileSync(files[1], 'import { test } from "node:test"; test("fails", () => { throw Error("private fixture text") });\n')
   const observer = path.join(root, "observer.mjs")
+  const readHelper = new URL("../../../../../plugins/desk/mcp/src/util/rename-retry.js", import.meta.url)
   // Read the real on-disk evidence at the last point before the reporter can mark a file complete.
-  writeFileSync(observer, `import { readFileSync } from "node:fs"
+  writeFileSync(observer, `import { readFile } from "node:fs/promises"
+import { setTimeout as sleep } from "node:timers/promises"
+import { readFileWithRetryAsync } from ${JSON.stringify(readHelper.href)}
 import reporter from ${JSON.stringify(reporter)}
 async function* watch(source) {
   for await (const event of source) {
     if (event.type === "test:complete" && event.data.name === event.data.file) {
-      console.log(JSON.stringify(JSON.parse(readFileSync(process.env.DESK_COVERAGE_TIMINGS_PATH, "utf8"))))
+      const raw = await readFileWithRetryAsync(process.env.DESK_COVERAGE_TIMINGS_PATH, "utf8", { readFile, sleep, platform: process.platform })
+      console.log(JSON.stringify(JSON.parse(raw)))
     }
     yield event
   }
