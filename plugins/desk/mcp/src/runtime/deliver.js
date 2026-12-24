@@ -704,22 +704,23 @@ export function crewHistoryHeld(root, git) {
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
  * Local only: it never fetches, and `diverged` means delivery of the whole local history could not be verified.
  */
-export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [] }) {
+export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null }) {
   const git = runner(spawnGit, root)
   const upstream = known ?? upstreamOf(git)
   if (upstream === null) return { state: "no_upstream" }
   const head = known?.head ?? git(["rev-parse", "HEAD"]).stdout.trim()
   const target = known?.target ?? git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
   if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return { state: "diverged" }
+  if (recovery && (recovery.token !== `${head}:${target}` || !isCrewWorkspace(root))) return { state: "behind", reason: "moved" }
   if (head === target) return { state: "current" }
-  if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified" }
+  if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacement objects could change the Crew history" }
   if (!known?.originalAncestor && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
-    if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered })
+    if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
   }
 
-  return followsUpstream({ git, upstream, head, target })
+  return recovery ? { state: "behind", reason: "moved" } : followsUpstream({ git, upstream, head, target })
 }
 
 /** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
@@ -732,24 +733,26 @@ export function holdsUpstream({ root, spawnGit }) {
 
 // Unlike a fast-forward, following a squash replaces local history. Never clear a staged
 // move or adopt an identical draft.
-function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered }) {
+function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery }) {
   const { branch, tracking } = upstream
   const ref = `refs/heads/${branch}`
   const remote = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-  if (isLinkedCheckout(root) || upstream.merge !== ref || tracking !== `refs/remotes/origin/${branch}` ||
+  if (isLinkedCheckout(root) || upstream.remote !== "origin" || upstream.merge !== ref || tracking !== `refs/remotes/origin/${branch}` ||
       !(remote.status === 0 ? remote.stdout.trim() === tracking : remote.status === 1 && branch === "main") ||
       ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
-    return { state: "diverged", reason: "publication_unverified" }
+    return { state: "diverged", reason: "publication_unverified", detail: "Desk could not confirm the Crew default branch in its original checkout" }
   const published = publishedCrewBatch({ root, env, git, head, target, branch, delivered })
   if (published === "local") return { state: "diverged" }
-  if (published === "upstream_changed") return { state: "behind", reason: published }
-  if (published !== "published" && published !== "settled") return { state: "diverged", reason: "publication_unverified" }
+  if (recovery) {
+    if (published.recovery?.token !== recovery.token) return { state: "diverged", detail: published.detail }
+  } else if (published !== "published" && published !== "settled") return published
+  const backup = recovery ? `refs/desk/crew-recovery/${head}` : null
   const moved = { state: "behind", reason: "moved" }
   const dirty = { state: "behind", reason: "local_changes", paths: [] }
-  const local = { GIT_NO_REPLACE_OBJECTS: "1" }
+  const local = { GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
   const matches = (args, expected = "") => {
     const read = git(args, undefined, local)
-    return read.status === 0 && !read.error && read.stdout.trimEnd() === expected
+    return read.status === 0 && !read.error && !read.signal && read.stdout.trimEnd() === expected
   }
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
   // Linking a prepared file changes its timestamp. Compare content without
@@ -757,18 +760,33 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
     matches(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])
   const checkout = crewCheckout(git, local, ref)
-  if (!checkout) return { state: "diverged", reason: "publication_unverified" }
+  if (!checkout) return { state: "diverged", reason: "publication_unverified", detail: "Desk could not verify a complete, ordinary Git index in this checkout" }
   if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
+  if (backup) {
+    // A retry may use the exact direct ref left by an interrupted checkout.
+    // Never replace someone else's ref or follow a symbolic one.
+    const saved = () => matches(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", backup], `${backup} ${head}`)
+    if (!saved() && (!matches(["update-ref", "--no-deref", backup, head, "0".repeat(head.length)]) || !saved()))
+      return { state: "diverged", detail: `Git could not save the old Crew tip at ${backup}` }
+    moved.backup = backup
+    dirty.backup = backup
+    if (!recovery.current() || crewHistoryHeld(root, git) || operationAnswer(spawnGit, root)) return moved
+    if (!clean(head)) return dirty
+  }
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
   const installed = checkout(head, target)
   if (!installed) return dirty
   try {
     // Finish at the exact commit Git installed, even if another fetch has
     // since advanced the tracking ref. A later pull can fast-forward from there.
-    if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
+    if (stillAt(head)) {
+      if (!backup) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
+      else if (recovery.current() && clean(target)) git(["update-ref", "--no-deref", "--stdin", "-m", "desk: recover Crew checkout"], undefined, local,
+        `verify ${backup} ${head}\nverify ${tracking} ${target}\nupdate ${ref} ${target} ${head}\n`)
+    }
     if (stillAt(target)) {
       if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-      return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}) }
+      return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}), ...(backup ? { backup, ...published.recovery } : {}) }
     }
     // A competing commit won the branch. The same two-tree check leaves edits
     // in place and refuses to overwrite a changed index or a working file.
@@ -1642,7 +1660,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       // Replaying the individual saves after a squash can reintroduce an intermediate draft.
       if (!fastForward && !promoted && isCrewWorkspace(root)) {
         const checkout = followCrewBatch({ root, env, spawnGit, git, upstream, head, target: onto, delivered })
-        if (checkout.reason === "publication_unverified") return failedState(checkout.reason, blockedWords(checkout.reason), { checkout })
+        if (checkout.reason === "publication_unverified") return failedState(checkout.reason, checkout.detail, { checkout })
         if (checkout.state !== "diverged") return { state: "nothing", delivered: commits, skipped: [], checkout }
       }
       usedWorktree = !fastForward

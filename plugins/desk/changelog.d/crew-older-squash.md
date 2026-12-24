@@ -1,0 +1,1 @@
+Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.
