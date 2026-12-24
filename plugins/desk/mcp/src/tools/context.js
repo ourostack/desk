@@ -15,6 +15,7 @@ import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { settledLinks } from "./settled-links.js"
 
 export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
@@ -168,7 +169,7 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
-export async function desk_context({ deskRoot, input = {}, person = null }) {
+export async function desk_context({ deskRoot, input = {}, person = null, env, gh }) {
   const track = validateFolderSegment("track", input.track)
   const slug = validateFolderSegment("slug", input.slug)
   const tokenBudget = validateBudget(input.token_budget)
@@ -180,6 +181,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
+  const settled = await settledLinks({ card, env, gh })
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -188,7 +190,9 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  let remaining = charBudget
+  // What GitHub says about the card's links is always returned whole, so the rest is fitted around it.
+  const settledUsed = JSON.stringify(settled).length
+  let remaining = Math.max(0, charBudget - settledUsed)
 
   // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
@@ -229,7 +233,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = Math.min(charBudget, cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = settledUsed + Math.min(charBudget - Math.min(charBudget, settledUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
     budgetedBody.truncated ||
     trackContext?.truncated ||
@@ -256,6 +260,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
       status,
       updated,
       next_step: nextStep,
+      ...settled,
       frontmatter: card.data,
       content: budgetedBody.text,
       truncated: budgetedBody.truncated,
