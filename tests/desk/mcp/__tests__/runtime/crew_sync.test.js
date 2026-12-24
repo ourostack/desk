@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import fs, { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -8,7 +9,7 @@ import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
@@ -124,8 +125,36 @@ test("session sync follows a squash and later teammate edits; the next pull fast
   save(peer, shared, "Cobalt: shipped")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
+  const missing = await callTool({ deskRoot: root, env, person: "red", name: "desk_search", input: { path: "_shared/missing.md" } })
+  assert.ok(missing.isError)
+  assert.match(missing.content[0].text, /1 commit behind/u)
   await sync()
   assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: shipped")
+  const current = await callTool({ deskRoot: root, env, person: "red", name: "desk_search", input: { path: "_shared/missing.md" } })
+  assert.ok(current.isError)
+  assert.doesNotMatch(current.content[0].text, /behind|unknown/u)
+})
+
+test("an overridden or unreadable Git comparison leaves the permitted file readable with unknown lag", async t => {
+  const { root, read } = await crew()
+  const check = async () => {
+    const answer = await read("desk_search", { path: shared, desks: ["team"] })
+    assert.equal(answer.content, "Cobalt: waiting")
+    assert.equal(answer.desk_freshness[0].behind, null)
+  }
+  const saved = process.env.GIT_DIR
+  process.env.GIT_DIR = join(root, ".git")
+  try { await check() } finally {
+    if (saved === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = saved
+  }
+  const lstat = fs.lstatSync
+  const failure = t.mock.method(fs, "lstatSync", (file, options) => {
+    if (file === join(root, ".git", "shallow")) throw new Error("Unreadable shallow history")
+    return lstat(file, options)
+  })
+  syncBuiltinESMExports()
+  try { await check() } finally { failure.mock.restore(); syncBuiltinESMExports() }
 })
 
 test("the worker recognizes the published batch instead of replaying intermediate card drafts (#3229)", async () => {
@@ -152,6 +181,11 @@ test("an untracked draft after a squash keeps both the worker and CLI from sayin
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(git(root, "status", "--porcelain"), "?? draft.md")
   assert.equal(readFileSync(join(root, "draft.md"), "utf8"), "Unfinished")
+  updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: null })
+  const held = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(held.result, "blocked")
+  assert.equal(held.reason, "auth_failed")
+  assert.equal(held.unpushed, null)
 })
 
 for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {
@@ -275,6 +309,89 @@ test("an equivalent patch with different bytes is not delivery proof (#3229)", a
   assert.equal(worker.unpushed, null)
   assert.equal(readSyncStatus({ root, env }).blocked, true)
   assert.equal(readSyncStatus({ root, env }).unpushed, null)
+  assert.equal(deskPushNote({ root, env, note: "queued" }).desk_push_blocked, "publication_unverified")
+})
+
+test("an unreadable range, extra parent or truncated path list never authorizes replacing a checkout", async () => {
+  const { root, env, onto } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const failures = [
+    [args => args.join(" ") === "rev-parse HEAD", "invalid\n"],
+    [args => args.includes("refs/remotes/origin/HEAD"), "refs/remotes/origin/other\n"],
+    [args => args[0] === "merge-base" && !args.includes("--is-ancestor"), ""],
+    [args => args.includes("--parents"), head],
+    [args => args.includes("--parents"), `${head} ${onto} ${onto}\n`],
+    [args => args.includes("--parents"), `${head} ${head}\n`],
+    [args => args.includes("--name-only"), "truncated"],
+    [args => args.includes("--name-only"), "invalid\uFFFD\0"],
+    [args => args.join(" ") === "rev-parse --verify refs/remotes/origin/main", `${onto}\n`],
+  ]
+  for (const [match, stdout] of failures) {
+    const spawnGit = (cmd, args, opts) => {
+      assert.ok(!args.includes("read-tree") && !args.includes("update-ref"))
+      return match(args.slice(2)) ? { status: 0, stdout } : spawnSync(cmd, args, opts)
+    }
+    assert.notEqual(catchUpBehind({ root, env, spawnGit }).state, "caught_up")
+  }
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("only a matching legacy tree or reachable merge permits recovery, even with an empty pending queue", async () => {
+  const { root, env, peer, onto } = await crew({ drafts: ["Reviewed"] })
+  const head = git(root, "rev-parse", "HEAD")
+  const receipt = { head, source_head: head, base: "main" }
+  for (const merge of [head, "unreadable"]) {
+    updateSyncStatus(root, env, { publication: { ...receipt, merge } })
+    assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  }
+  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", publication: receipt })
+  const missingTree = (cmd, args, opts) => args.includes("--first-parent") ? { status: 0, stdout: `${onto}\n` } : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root, env, spawnGit: missingTree }).reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  const withoutDefault = (cmd, args, opts) => args.includes("refs/remotes/origin/HEAD") ? { status: 1, stdout: "" } : spawnSync(cmd, args, opts)
+  await runPushWorker({ root, env, spawnGit: withoutDefault, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  assert.equal(readSyncStatus({ root, env }).blocked, false)
+})
+
+test("ordinary disjoint Crew saves can still publish after another member advances main", async () => {
+  const { root, env, peer } = await crew()
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  git(root, "config", "user.name", "Test")
+  git(root, "config", "user.email", "test@example.invalid")
+  const local = save(root, mine, "Ready to publish")
+  recordToolCommit(root, env, local)
+  assert.equal(catchUpBehind({ root, env }).state, "diverged")
+  save(peer, shared, "Other member's update")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.equal(catchUpBehind({ root, env }).state, "diverged")
+  const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(worker.result, "ok")
+  assert.equal(git(root, "show", `origin/main:${mine}`), "Ready to publish")
+  assert.equal(git(root, "show", `origin/main:${shared}`), "Other member's update")
+})
+
+test("a branch switch after read-tree leaves both branches alone and a stale checkout is not CLI success", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  git(root, "branch", "other", "origin/main")
+  const spawnGit = (cmd, args, opts) => {
+    const answer = spawnSync(cmd, args, opts)
+    if (args.includes("read-tree")) git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    return answer
+  }
+  const checkout = catchUpBehind({ root, env, spawnGit })
+  assert.equal(checkout.reason, "moved")
+  assert.equal(git(root, "rev-parse", "main"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  updateSyncStatus(root, env, { checkout })
+  let text = ""
+  const io = { stdout: { write: line => { text += line } }, stderr: { write: line => { text += line } } }
+  const code = await runSyncPushCli({ argv: ["--root", root], env, io, runWorker: async () => ({ result: "ok" }) })
+  assert.equal(code, 1)
+  assert.match(text, /checkout changed during sync/u)
 })
 
 test("an unpublished restoration is visible even when absent from the local net diff (#3229)", async () => {

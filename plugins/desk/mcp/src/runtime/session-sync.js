@@ -319,13 +319,13 @@ async function runSync({
   const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
-  if (moved.reason === "moved") return unresolved({ root, reason: "checkout_changed", cause: "moved", spawnGit, timeoutMs: GIT_TIMEOUT_MS })
-  if (moved.reason === "publication_unverified" || moved.reason === "upstream_changed") {
-    return unresolved({ root, reason: moved.reason, cause: "publication_unverified", spawnGit, timeoutMs: GIT_TIMEOUT_MS })
-  }
-  if (moved.state === "behind" && moved.reason === "local_changes") {
-    return unresolved({ root, reason: "local_changes_in_the_way", cause: "local_changes", paths: moved.paths, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
-  }
+  const problem = {
+    moved: { reason: "checkout_changed", cause: "moved" },
+    publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
+    upstream_changed: { reason: "upstream_changed", cause: "publication_unverified" },
+    local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
+  }[moved.reason]
+  if (problem) return unresolved({ root, ...problem, paths: moved.paths, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
   return { state: "synced" }
 }
 

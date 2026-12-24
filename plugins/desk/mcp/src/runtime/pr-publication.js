@@ -408,7 +408,7 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
     const squashed = reachable === 1 && finalBatch && pr.state === "MERGED" && OBJECT_ID.test(merge) &&
       [[onto, head], [onto, merge], [merge, target]].every(([from, to]) => ancestor(from, to, ["--no-replace-objects"]) === 0) &&
       publishedChangesMatch(git, onto, head, merge, target)
-    if (reachable !== 0 && !squashed) throw Object.assign(new Error("Run it again once the upstream has caught up: The candidate is not reachable from the actual remote upstream and Desk could not verify a squash merge"), { code: "pr_publication_run_it_again_once_the" })
+    if (reachable !== 0 && !squashed) throw Object.assign(new Error("Check the pull request and the fetched upstream branch before retrying: the saved commit is not reachable in the verified history and no matching squash merge was confirmed"), { code: "pr_publication_run_it_again_once_the" })
     receipt.merge ??= pr.mergeCommit?.oid ?? target
     // The merge is done with the branch; a failed delete only leaves it behind.
     try { gh(["api", "--hostname", repo.host, "--method", "DELETE", `repos/${repo.name}/git/refs/heads/${branch}`], false) } catch { /* best effort */ }
