@@ -82,7 +82,7 @@ async function settle(env, { ask, all }, { person, left }, { since, visits }, no
   // Roles, groups, an app they were let into or agreed to, and anything they own.
   for (const what of ["memberOf", "appRoleAssignments", "oauth2PermissionGrants", "ownedObjects"]) if ((await all(`/users/${person}/${what}`)).length) return "stay";
   // They signed in to Desk once, and somebody did just before this sign-in was given up, so a list without those has other things missing too.
-  if (!was || !visits.some((at) => at <= left && at > left - DAY) || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
+  if (!was || !visits.some((at) => at <= left && at > left - HOUR) || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
   if (await hasDesk(env, person)) return "stay";
   await env.DB.prepare("INSERT OR REPLACE INTO removed VALUES (?, ?, NULL)").bind(person, now).run();
   await ask(`/users/${person}`, "DELETE");

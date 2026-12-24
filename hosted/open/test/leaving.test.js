@@ -209,7 +209,7 @@ test("A list of sign-ins that stopped working for a while deletes nobody", async
   const other = v.leaver({ age: 4.5 * DAY });
   v.signIns.pop();
   v.signIns[0].at = v.now - 4 * DAY;
-  v.signIns.push({ person: "someone else", app: "desk", at: v.now });
+  for (const at of [v.now, v.now - 2 * DAY - 3 * HOUR]) v.signIns.push({ person: "someone else", app: "desk", at });
   await v.run();
   assert.ok(!v.deleted.has(other));
 });
