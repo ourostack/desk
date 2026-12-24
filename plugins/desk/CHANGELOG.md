@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1502 — 2026-12-24
+
+Searches sent together right after a save now all find it, not only the first one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1501 — 2026-12-24
 
 Opening a card no longer says it cannot tell which repository `#12` is in when the card also links that number in full, and never credits it to another repository.
