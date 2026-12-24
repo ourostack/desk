@@ -1,6 +1,6 @@
 // The page where someone takes a copy of their desk, adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
 import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
-import { button, escapeHtml, form, go, show } from "./html.js";
+import { button, escapeHtml, form, go, named, show } from "./html.js";
 import { FORGET, toSignIn, whoIsHere } from "./signin.js";
 import { spacesOf } from "./spaces.js";
 
@@ -11,7 +11,6 @@ const READY = 5 * 60_000;
 // What a page shown after signing in lets its buttons do, for as long as READY.
 const pass = async (env, desk, step, way = "", at = Date.now()) => ({ step, way, at, proof: await code(env, `${step} ${desk}.${at}.${way}`) });
 const passes = async (env, desk, { step, way, at, proof }) => Date.now() - at < READY && proof === (await pass(env, desk, step, way, at)).proof;
-const named = ({ email }, otherwise) => (email ? `<strong>${escapeHtml(email)}</strong>${/@privaterelay\.appleid\.com$/i.test(email) ? " (the private address Apple made for you)" : ""}` : otherwise);
 
 export async function account(request, env) {
   const { pathname, origin, searchParams } = new URL(request.url);
