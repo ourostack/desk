@@ -51,6 +51,10 @@ async function open(route) {
     signal: AbortSignal.timeout(120_000),
   });
   if (!signedIn.ok) throw new Error(`sign-in answered HTTP ${signedIn.status}`);
+  // The container has to run what is live, or this checks another version.
+  const live = (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
+  const answered = signedIn.headers.get("x-desk-version");
+  if (answered !== live) throw new Error(`${answered} answered, but ${live} is live`);
   const tokens = await signedIn.json();
   const temporary = `${SIGN_IN}.${randomUUID()}`;
   writeFileSync(temporary, JSON.stringify({ ...saved, tokens: { ...saved.tokens, ...tokens } }), { mode: 0o600 });
