@@ -368,7 +368,7 @@
       "when": "A scheduled run outside agent sessions that shows this host's heartbeat and lists waits, endings, unfinished ready card work, and a peer keeper that need a job",
       "effect": "write",
       "errors": [
-        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, each peer's host and pinned publicKey, each named once, and desks as a list of absolute Desk root paths, and rerun keepers check" },
+        { "code": "keepers-config-invalid", "means": "keepers.json is unreadable, repeats a host or key, or has invalid desk or delivery settings, so no peer was checked", "fix": "Repair the named setting in keepers.json, choose at most one of session and delivery, then run drains keepers check" },
         { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
         { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers check" },
         { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers check" }
@@ -377,10 +377,14 @@
     {
       "id": "cli:drains keepers poll",
       "group": "drains-keep-moving",
-      "when": "A wake runner cycle that runs the keeper check, updates this host's heartbeat, and emits at most one bounded wake for the owner session when actionable findings are unacknowledged",
+      "when": "On each scheduled run, update this host's heartbeat and list findings. Retry individual actions through the shared queue or print a bounded wake for one owner session.",
       "effect": "write",
       "errors": [
-        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, has an invalid session or desks value, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, optional owner session, each peer's host and pinned publicKey, and absolute desks paths, then rerun keepers poll" },
+        { "code": "keepers-config-invalid", "means": "keepers.json is unreadable, repeats a host or key, or has invalid desk or delivery settings, so no peer was checked", "fix": "Repair the named setting in keepers.json, choose at most one of session and delivery, then run drains keepers poll" },
+        { "code": "keepers-queue-path", "means": "The private queue is missing, linked or accessible to others", "fix": "Restore the shared folder (700) and regular file (600) without links, then run drains keepers poll" },
+        { "code": "keepers-queue-json", "means": "The shared queue is not valid JSON", "fix": "Repair the queue JSON without dropping entries, then run drains keepers poll" },
+        { "code": "keepers-queue-invalid", "means": "The queue has an invalid version, receipt store or finding record", "fix": "Restore the original queue and run drains keepers poll" },
+        { "code": "keepers-queue-replaced", "means": "The receipt store changed during delivery, so the poll could not record the receipts", "fix": "Restore the original queue and run drains keepers poll" },
         { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
         { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers poll" },
         { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers poll" }

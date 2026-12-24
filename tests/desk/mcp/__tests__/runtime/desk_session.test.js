@@ -1272,6 +1272,19 @@ test("hosted refusals run before revalidation, and a named provider is still enf
   assert.equal(calls, 1)
 })
 
+test("hosted Desk's search engine embeds nothing and keeps its index out of the desk it watches", async (t) => {
+  const engines = []
+  const { session, root } = await makeSession(t, {
+    env: { DESK_HOSTED: "1" },
+    inputs: { policy: { ...unsupported, semantic: "background" } },
+    runtime: fakeRuntime({ createSearchEngine: (options) => { engines.push(options); return fakeEngine(options) } }),
+  })
+  assert.equal((await session.start()).state, "ready")
+  assert.equal(engines[0].semantic, "unsupported")
+  assert.equal(engines[0].linkedWorktree, false)
+  assert.match(path.relative(root, engines[0].stateDir), /^\.\.[/\\]state[/\\]search[/\\]/u)
+})
+
 test("the search engine starts warming on a later turn, and not for a context that changed first", async (t) => {
   const warmed = []
   const { session } = await makeSession(t, {
@@ -1778,6 +1791,125 @@ test("gated calls that arrive together are all dispatched, none refused as admit
   }
 })
 
+// A session whose calls named in `held` don't answer until released; `ran` lists each call as it starts.
+async function sessionWithHeldCalls(t, overrides = {}) {
+  const ran = []
+  const held = new Map()
+  const runtime = fakeRuntime({ callTool: async ({ name, input, deskRoot }) => {
+    ran.push(input.id)
+    if (input.hold) await new Promise((resolve) => held.set(input.id, resolve))
+    return { content: [{ type: "text", text: JSON.stringify({ tool: name, root: deskRoot }) }] }
+  } })
+  // The session's own timers don't keep the process alive, so a call that wrongly waits would end the run instead of being refused.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => {
+    clearInterval(alive)
+    for (const release of held.values()) release()
+  })
+  const made = await makeSession(t, { runtime, ...overrides })
+  await made.session.start()
+  const call = (name, id, hold = false) => made.session.callTool({ name, input: { id, hold } })
+  return { ...made, ran, call, release: (id) => held.get(id)(), holding: (id) => waitUntil(() => held.has(id)) }
+}
+
+test("reads sent beside a long search answer while it still runs, and none is refused for waiting", { timeout: 30_000 }, async (t) => {
+  // A search that includes the archive waits for the whole index: on a large hosted desk it held 17 of 24 calls past their wait.
+  const { session, call, release, holding } = await sessionWithHeldCalls(t)
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  const kinds = ["desk_search", "desk_context", "desk_status"]
+  const results = await Promise.all(Array.from({ length: 24 }, (_, i) => call(kinds[i % 3], i)))
+  assert.deepEqual(results.map((result) => result.isError === true), Array(24).fill(false))
+  release("long")
+  assert.equal((await long).isError, undefined)
+  assert.equal(session.admission.snapshot().state, "ready")
+})
+
+test("a save sent during a burst of reads runs alone, in order, and later reads follow it", async (t) => {
+  const { call, ran, release, holding } = await sessionWithHeldCalls(t)
+  const reads = [call("desk_search", "read 1", true), call("desk_context", "read 2", true)]
+  await Promise.all([holding("read 1"), holding("read 2")])
+  const saves = [call("task_update", "save 1", true)]
+  await flush()
+  saves.push(call("task_update", "save 2", true))
+  await flush()
+  const later = call("desk_search", "read 3")
+  await flush()
+  assert.deepEqual(ran.toSorted(), ["read 1", "read 2"], "a save waits for the reads before it")
+  release("read 1")
+  await reads[0]
+  await flush()
+  assert.equal(ran.length, 2, "for all of them")
+  release("read 2")
+  await holding("save 1")
+  await flush()
+  assert.deepEqual(ran.slice(2), ["save 1"], "nothing runs beside a save")
+  release("save 1")
+  await holding("save 2")
+  await flush()
+  assert.deepEqual(ran.slice(2), ["save 1", "save 2"])
+  release("save 2")
+  await Promise.all([...reads, ...saves, later])
+  assert.deepEqual(ran.slice(2), ["save 1", "save 2", "read 3"])
+})
+
+test("saves sent together run in the order they were sent, among reads too", async (t) => {
+  const { session, call, ran } = await sessionWithHeldCalls(t)
+  const sent = Array.from({ length: 24 }, (_, i) => i)
+  const together = () => Promise.all(sent.map((i) => call(i % 3 ? "desk_search" : "task_update", i)))
+  const saves = sent.filter((i) => i % 3 === 0)
+  assert.deepEqual((await together()).filter((result) => result.isError), [])
+  assert.deepEqual(ran.splice(0).filter((i) => i % 3 === 0), saves)
+  const calls = together()
+  void session.admission.refresh({ force: true, waitMs: 0 })
+  assert.deepEqual((await calls).filter((result) => result.isError), [])
+  assert.deepEqual(ran.filter((i) => i % 3 === 0), saves, "and when the branch is checked again meanwhile")
+})
+
+test("saves sent while a new version waits for a long search run on it, with their authority checked again", async (t) => {
+  const pluginRoot = await mkTempRoot("desk-session-swap-queue-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: "9.0.1" }))
+  const replacement = fakeRuntime()
+  const runtimeRefresher = {
+    ready: false, poke() {}, describe: () => ({}), swapped() {},
+    take() {
+      this.ready = false
+      return { loaded: { runtimeServer: replacement, runtimeStatus: { plugin_root: pluginRoot } } }
+    },
+  }
+  const { call, ran, release, holding } = await sessionWithHeldCalls(t, { runtimeRefresher })
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  runtimeRefresher.ready = true
+  const saves = [call("task_update", "save 1"), call("task_update", "save 2")]
+  await flush()
+  release("long")
+  assert.equal((await long).isError, undefined)
+  assert.deepEqual((await Promise.all(saves)).filter((result) => result.isError), [])
+  assert.deepEqual(ran, ["long"])
+  assert.equal(replacement.calls.length, 2)
+})
+
+test("a branch change during a long search is checked at once, and another desk waits for the search", async (t) => {
+  let destination
+  const made = await sessionWithHeldCalls(t, { resolveInputs: async () => inputs({ root: destination ?? "/desk-a" }) })
+  const { session, call, release, holding } = made
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  const before = session.admission.snapshot().attempts
+  // What a .git/HEAD change asks for.
+  await session.admission.refresh({ force: true, waitMs: 1000 })
+  assert.equal(session.admission.snapshot().attempts, before + 1)
+  assert.equal(payload(await call("desk_search", "beside")).root, "/desk-a")
+  destination = "/desk-b"
+  const moved = call("desk_search", "moved")
+  await flush()
+  assert.equal(session.context.root.root, "/desk-a", "the search keeps its desk")
+  release("long")
+  assert.equal(payload(await long).root, "/desk-a")
+  assert.equal(payload(await moved).root, "/desk-b")
+})
+
 test("a call whose wait budget is spent refuses as admitting instead of rejoining", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime, focusWaitMs: 0 })
@@ -1793,6 +1925,8 @@ test("a call whose wait budget is spent refuses as admitting instead of rejoinin
   assert.equal(refused.isError, true)
   assert.equal(payload(refused).code, "admitting")
   assert.equal(gates, 1, "no rejoin once the budget is spent")
+  assert.match(payload(refused).summary, /open but busy/u, "a desk that has opened doesn't say it is opening")
+  assert.match(payload(refused).fix, /same task_focus call again/u)
   assert.deepEqual(runtime.calls, [])
   await session.admission.idle()
 })
@@ -2188,6 +2322,25 @@ test("a started session removes older versions' readiness folders once, in the b
   const disposed = await makeSession(t, { removeLeftovers: async () => assert.fail("a closed session removes nothing") })
   await disposed.session.start()
   await disposed.session.dispose()
+})
+
+test("a started session then removes the unpacked releases nothing uses, and logs what it removed", async (t) => {
+  const mirror = "/cache/source-mirror/abc"
+  const started = async (removeRuntimes, runtimeStatus) => {
+    const runtime = fakeRuntime()
+    const made = await makeSession(t, { runtime, leftoversDelayMs: 20, removeLeftovers: async () => ({ removed: 0 }), removeRuntimes, loadRuntime: async () => ({ runtimeServer: runtime, runtimeStatus: { state: "ready", ...runtimeStatus } }) })
+    await made.session.start()
+    return made
+  }
+  const calls = []
+  const removing = await started(async (options) => { calls.push(options); return { removed: 3 } }, { source_mirror_path: mirror })
+  await waitUntil(() => /removed 3 unpacked Desk release/u.test(removing.log()))
+  assert.deepEqual(calls, [{ mirrorPath: mirror }])
+  const failing = await started(async () => { throw new Error("EPERM") }, { source_mirror_path: mirror })
+  await waitUntil(() => /could not remove old unpacked Desk releases: EPERM/u.test(failing.log()))
+  const unloaded = await started(async () => assert.fail("no copy of its own, nothing to compare with"), {})
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.doesNotMatch(unloaded.log(), /unpacked/u)
 })
 
 test("desk_doctor reports an unexpected validator failure as a tool exception, not an input error", async (t) => {

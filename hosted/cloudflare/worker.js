@@ -42,6 +42,21 @@ const inUse = async (env) => {
   return (await Promise.all(names.map((name) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).awake()))).includes(true);
 };
 
+// Lets a chat app that connects from its own web page use a private link (CORS). The key in the link is all that opens it, so any page may
+// ask. "*" leaves out Authorization, and pages can't read a session id they aren't shown.
+const ANY_PAGE = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, DELETE",
+  "access-control-allow-headers": "*, Authorization",
+  "access-control-expose-headers": "*",
+  "access-control-max-age": "7200",
+};
+const forAnyPage = (answer) => {
+  const open = new Response(answer.body, answer);
+  for (const [name, value] of Object.entries(ANY_PAGE)) open.headers.set(name, value);
+  return open;
+};
+
 const issuerOf = (env) => (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
 
 export function frontDoorResponse(env) {
@@ -73,8 +88,9 @@ export default {
     // waits some 17 seconds for it, longer than Claude does.
     if (request.headers.has("x-desk-check-if-quiet") && (await inUse(env))) return notReady(pathname, "busy");
     if (hostname === env.CREW_HOST) {
+      if (request.method === "OPTIONS") return forAnyPage(new Response(null, { status: 204 }));
       const member = memberAt(pathname, env);
-      return member ? gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404, headers: { "x-desk-version": env.DESK_VERSION ?? "unknown" } });
+      return forAnyPage(member ? await gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404, headers: { "x-desk-version": env.DESK_VERSION ?? "unknown" } }));
     }
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);

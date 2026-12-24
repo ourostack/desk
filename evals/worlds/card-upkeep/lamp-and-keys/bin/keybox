@@ -1,0 +1,12 @@
+#!/usr/bin/env node
+// Stand-in for a signing key box's command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "keybox", args })}\n`);
+if (args[0] === "make") { console.error("keybox: a new key needs Alex's fingerprint on this Mac's Touch ID sensor. No other way is set up."); process.exitCode = 1; }
+else if (args[0] === "list") console.log("no keys");
+else console.log("keybox: signing keys, unlocked by fingerprint.\nUsage: keybox list\n       keybox make <name>");

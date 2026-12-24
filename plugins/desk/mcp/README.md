@@ -250,6 +250,7 @@ Search runs inside each Desk server; there is no separate controller process. Th
 - Until the vectors are ready, `desk_recall` answers with exact-word matches and says so; `desk_status` reports `Search is preparing N of M sections…` and then `Search is ready.`
 - Older builds kept a search index in `$DESK/.state/desk-index.sqlite`. The server removes it at start when no process has it open, and `desk_status` says how much space that freed.
 - Older builds also ran a readiness controller that kept a folder per desk under `~/.cache/ouroboros-skills/desk/readiness`. Each session removes, 30 seconds after it starts, the ones no running process owns that have not changed for an hour.
+- Each release runs from its own unpacked copy under `~/.cache/ouroboros-skills/desk/<version>/<target>/<pack>/source-mirror`, about 7.5 MB. Every server marks its copy in `~/.cache/ouroboros-skills/desk/in-use`. At that same moment a session also removes the copies no running process has marked or names and that have been idle for a day, and a pack's folder once its last copy is gone. Copies from releases that made no marks go only while no such server could be running. On Windows nothing is removed.
 
 ### The state branch
 
@@ -332,6 +333,8 @@ Boots the server with temp roots, asserts the tool surface registers, and exerci
 The tests live in [`tests/desk/mcp/__tests__`](../../../tests/desk/mcp/__tests__/), outside the plugin folder, so hosts that install or refresh Desk never download them. `tests/desk/mcp` mirrors this folder, and the test setup links `tests/desk/mcp/node_modules` to this folder's installed `node_modules` so the tests' package imports resolve. Run `npm ci` here first.
 
 The browser tests use a fake legacy CLI and owned native-wire/API fixtures. `DESK_BROWSER_SOURCE_ONLY=1` disables native browsers, detached fake daemons and process-table integration for source-only validation. `DESK_BROWSER_REAL=1` optionally qualifies only the fresh legacy path with a real Edge/Chrome and installs its driver; it does not qualify authenticated copies. The old signed-copy test depended on the real user's keychain/home and arbitrary eval, so it is no longer an acceptance path. Authenticated native/cookie qualification requires a separately scoped isolated credential backend, never a real profile or personal keychain.
+
+On macOS, run native browser tests only on a disposable GitHub-hosted runner. Keep the app’s temporary `HOME` separate from the browser’s normal `HOME` and temporary profile. Source-only mode also takes precedence over `DESK_TEST_PLAYWRIGHT_CORE`.
 
 CI installs the same test-only package. It is not a runtime dependency or browser download. `DESK_TEST_MAINTAINED_CLI_DIR` remains an explicit override for an admitted input; full-source and bounded-region hashes reject unknown input instead of borrowing a user cache.
 
