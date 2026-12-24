@@ -355,7 +355,7 @@ function main() {
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands the human a chore, sign-in or deploy/u,
-    /Never settle early: try many different ways before a weaker fallback or an ask/u,
+    /Never settle early: try many ways before a fallback or ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
     /Never improve one by shifting avoidable work onto the other/u,
@@ -377,14 +377,14 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them to act (test, click, send, sign in) or saying \"unverified\", try every route (apps, profiles, tokens, machines, peers, vault, KVM). A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and exact error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+    "Before asking them, giving them a step in a plan or card or saying \"unverified\", try every route (a page's other options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
   assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
   assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
   assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
-  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, is the human's\./u);
+  assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, when the page has no other way in you can use, is the human's\. A password box is not the end of the page: when the task needs that account, open its other sign-in options[^\n]+is a recovery flow, whatever the page calls it, and the next rule bans it\. Never reset/u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
   assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
   assert.match(owned("work-orchestration"), /side quests in their own lanes;/u);
@@ -515,7 +515,7 @@ function main() {
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
-    "work around them with ordinary tools",
+    "work around them, never past a safeguard",
     "never past a safeguard or permission denial",
     "That same turn, unasked, start a lane to fix it for every agent, in code if possible",
     "Any limit on agents' work needs evidence of harm prevented and another agent's review",
