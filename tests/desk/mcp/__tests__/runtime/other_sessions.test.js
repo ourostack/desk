@@ -54,6 +54,23 @@ test("a runtime behind a shell belongs to its Copilot wrapper, but a separate Cl
   assert.deepEqual(sessionProcesses(rows, { hostPid: 200 }).map((row) => row.pid), [100, 201])
 })
 
+test("spaces in a launcher or executable path do not hide a session or turn an argument into one", () => {
+  const rows = parseProcesses([
+    "agency 100 1 08:28 /Applications/GitHub Copilot.app/Contents/MacOS/agency copilot",
+    "copilot-runtime 101 100 08:25 /Library/Application Support/agents/copilot-runtime",
+    "node 200 1 01:00 /opt/Node Tools/node /Users/Example User/node_modules/@anthropic-ai/claude-code/cli.js",
+    "300 1 03:00 /Users/Example User/bin/claude --resume",
+    "node 400 1 03:00 /bin/node /Users/Example User/bin/copilot",
+    "500 1 03:00 /usr/bin/vim /Users/Example User/bin/claude",
+    "501 1 03:00 /bin/sh -c /opt/Node Tools/node /bin/copilot",
+    "502 1 03:00 /bin/node /scripts/test.js /Users/Example User/bin/copilot",
+    "vim 503 1 03:00 /usr/bin/vim project/claude",
+    "node 504 1 03:00 /usr/bin/node /app/test.js my/copilot",
+  ].join("\n"))
+  assert.deepEqual(sessionProcesses(rows).map((row) => row.pid), [100, 200, 300, 400])
+  assert.deepEqual(sessionProcesses(rows, { hostPid: 101 }).map((row) => row.pid), [200, 300, 400])
+})
+
 function machine({ trees, processes = "", cwds = {}, throwPs = false }) {
   return async (file, args) => {
     if (file === "git" && args[0] === "worktree") return porcelain(...trees)
@@ -68,10 +85,10 @@ function machine({ trees, processes = "", cwds = {}, throwPs = false }) {
 test("boot lists the other worktrees and sessions here, this one first, and the rules", async () => {
   const trees = [["/r/main", "main"], ["/r/wt/me", "mine"], ["/r/wt/other", "theirs"]]
   const result = await otherSessions({
-    cwd: "/r/wt/me", env: { DESK_SESSION_HOST_PID: "501" }, platform: "linux", home: "/h", now: () => Date.parse("2026-11-13T12:00:00Z"),
+    cwd: "/r/wt/me", env: { DESK_SESSION_HOST_PID: "501", DESK_SESSION_HOST_START: "2026-11-13T11:00:00Z" }, platform: "linux", home: "/h", now: () => Date.parse("2026-11-13T12:00:00Z"),
     inspect: machine({
       trees,
-      processes: "  500     1 02:00:00 /bin/agency copilot --server\n  501   500    01:00:00 /cache/copilot-runtime --server\n  600     1 03:30 /bin/agency copilot --server\n  700     1 04:00 /bin/agency copilot --server\n",
+      processes: "  500     1 02:00:00 /bin/agency copilot --server\n  501   500    01:00:00 Fri Nov 13 11:00:00 2026 /cache/copilot-runtime --server\n  600     1 03:30 /bin/agency copilot --server\n  700     1 04:00 /bin/agency copilot --server\n",
       cwds: { 600: "/r/wt/other/src", 700: "/r/main" },
     }),
   })
@@ -86,6 +103,7 @@ test("boot lists the other worktrees and sessions here, this one first, and the 
 })
 
 const copilot = "100 1 08:28 Wed Dec 23 23:00:00 2026 /bin/agency copilot --server\n101 100 08:25 Wed Dec 23 23:00:03 2026 /bin/copilot-runtime --stdio"
+const identified = { DESK_SESSION_HOST_PID: "101", DESK_SESSION_HOST_START: "2026-12-23T23:00:03Z" }
 const peer = "200 1 03:28 Wed Dec 23 23:05:00 2026 /bin/agency copilot --private nonpublic\n201 200 03:25 Wed Dec 23 23:05:03 2026 /bin/copilot-runtime"
 const here = "/r/wt/me"
 const report = (env, processes, cwds) => otherSessions({
@@ -121,7 +139,7 @@ for (const [name, host, pid] of [["Copilot", copilot, 101], ["Claude Code", "110
 
 test("a missing, unrelated or reused host PID leaves this folder uncertain without losing sessions elsewhere", async () => {
   const rows = `${copilot}\n${peer}\n300 1 03:00 /bin/claude\n400 1 00:03 /bin/sh`
-  for (const env of [{}, { DESK_SESSION_HOST_PID: "102" }, { DESK_SESSION_HOST_PID: "400" }, { DESK_SESSION_HOST_PID: "101", DESK_SESSION_HOST_START: "2026-12-23T22:00:00Z" }]) {
+  for (const env of [{}, { DESK_SESSION_HOST_PID: "102" }, { DESK_SESSION_HOST_PID: "400" }, { DESK_SESSION_HOST_PID: "101" }, { DESK_SESSION_HOST_PID: "101", DESK_SESSION_HOST_START: "2026-12-23T22:00:00Z" }]) {
     const result = await report(env, rows, { 100: here, 200: here, 300: "/r/main" })
     assert.equal(result.sessions, null)
     assert.doesNotMatch(result.lines.join("\n"), /besides yours|\d+ other running/u)
@@ -134,15 +152,44 @@ test("a missing, unrelated or reused host PID leaves this folder uncertain witho
 })
 
 test("a partial folder lookup still identifies a peer without claiming an exact count or start time", async () => {
-  const result = await report({ DESK_SESSION_HOST_PID: "101" }, `${copilot}\n200 1 03:28 /bin/copilot\n300 1 05:00 /bin/claude`, { 200: here })
+  const result = await report(identified, `${copilot}\n200 1 03:28 /bin/copilot\n300 1 05:00 /bin/claude`, { 200: here })
   assert.equal(result.sessions, null)
   assert.match(result.lines[1], /at least 1 session besides yours.*PID 200.*about 2026-12-23T23:05:00Z/u)
+})
+
+test("a nonzero lsof exit retains a peer in the only checkout and keeps the total uncertain", async () => {
+  const inspect = machine({ trees: [[here, "main"]], processes: `${copilot}\n${peer}\n300 1 05:00 /bin/claude`, cwds: { 200: here } })
+  const result = await otherSessions({
+    cwd: here, env: identified, platform: "linux", home: "/h", now: Date.now,
+    inspect: async (file, args) => {
+      const stdout = await inspect(file, args)
+      if (file === "lsof") throw Object.assign(new Error("private diagnostic"), { code: 1, stdout })
+      return stdout
+    },
+  })
+  assert.equal(result.sessions, null)
+  assert.match(result.lines[1], /at least 1 session besides yours.*PID 200.*2026-12-23T23:05:00Z/u)
+  assert.match(result.lines.at(-1), /never stash, reset, clean/u)
+  assert.doesNotMatch(result.lines.join("\n"), /private|nonpublic/u)
+})
+
+test("a missing lsof command cannot establish that this folder is empty", async () => {
+  const inspect = machine({ trees: [["/r/main", "main"], [here, "work"]], processes: `${copilot}\n${peer}` })
+  const result = await otherSessions({
+    cwd: here, env: identified, platform: "linux", home: "/h", now: Date.now,
+    inspect: async (file, args) => {
+      if (file === "lsof") throw Object.assign(new Error("private diagnostic"), { code: "ENOENT" })
+      return inspect(file, args)
+    },
+  })
+  assert.equal(result.sessions, null)
+  assert.doesNotMatch(result.lines.join("\n"), /private|0 other running/u)
 })
 
 test("a shared folder keeps the session evidence within Claude's boot preview", async () => {
   const others = Array.from({ length: 8 }, (_, i) => `${300 + i} 1 03:00 /bin/copilot`)
   const cwds = Object.fromEntries(others.map((_, i) => [300 + i, here]))
-  const result = await report({ DESK_SESSION_HOST_PID: "100" }, [copilot, ...others].join("\n"), { 101: here, ...cwds })
+  const result = await report({ DESK_SESSION_HOST_PID: "100", DESK_SESSION_HOST_START: "2026-12-23T23:00:00Z" }, [copilot, ...others].join("\n"), { 101: here, ...cwds })
   assert.equal(result.sessions, 8)
   assert.match(result.lines[1], /8 sessions besides yours.*PID 300.*more/u)
   assert.doesNotMatch(result.lines[1], /PID 101|PID 307/u)
@@ -153,7 +200,7 @@ test("a shared folder keeps the session evidence within Claude's boot preview", 
 })
 
 test("a lone identified session says nothing, and a machine without ps still names the other worktrees", async () => {
-  const alone = await otherSessions({ cwd: "/r/main", env: { DESK_SESSION_HOST_PID: "500" }, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"]], processes: "  500     1 02:00 /bin/agency copilot --server\n", cwds: { 500: "/r/main" } }) })
+  const alone = await otherSessions({ cwd: "/r/main", env: identified, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"]], processes: copilot, cwds: { 100: "/r/main" } }) })
   assert.equal(alone, null, "the only session in the only worktree: nobody else")
   const noPs = await otherSessions({ cwd: "/r/wt/me", env: {}, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"], ["/r/wt/me", "mine"]], throwPs: true }) })
   assert.equal(noPs.worktrees, 2)

@@ -121,7 +121,7 @@ test("a missing or slow host probe never blocks launch or passes on an unverifie
   }
   const { spawn, calls } = fakeSpawn()
   startBoot({ key: "s:pid", env, stateDir: stateDir(), spawn, hostOptions: { parentPid: 120, platform: "linux", inspect: () => "120 1 05:00 /bin/copilot" } })
-  assert.equal(calls[0].options.env.DESK_SESSION_HOST_PID, "120")
+  assert.equal(calls[0].options.env.DESK_SESSION_HOST_PID, undefined, "a PID alone cannot identify a process after detaching")
   assert.equal(calls[0].options.env.DESK_SESSION_HOST_START, undefined)
 })
 

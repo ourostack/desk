@@ -18,14 +18,20 @@ const BUDGET_MS = 2500
 const SHOWN = 6
 const QUIET_MS = 24 * 60 * 60 * 1000
 const MAX_CANDIDATES = 40
-const PS_FIELDS = "pid=,ppid=,etime=,lstart=,command="
+const PS_FIELDS = "ucomm=,pid=,ppid=,etime=,lstart=,command="
 const PS_ENV = { PATH: process.env.PATH, LC_ALL: "C", TZ: "UTC" }
-const NODE_LAUNCHER = /^(?:\S*[\\/])?node(?:\.exe)?\s+/u
-const SESSION_COMMAND = /^(?:\S*[\\/])?(?:(agency)(?:\.exe)?\s+copilot|(copilot(?:-runtime)?|claude)(?:\.exe)?|@anthropic-ai[\\/]claude-code[\\/]cli\.js)(?:\s|$)/u
+// ps flattens argv. Allow spaces inside an absolute path, but stop before a flag or the next path argument.
+const COMMAND_DIR = String.raw`["']?(?:[^\s"']*[\\/]|(?:[A-Za-z]:)?[\\/](?:[^\s"']| (?![\\/.-]|[A-Za-z]:[\\/]))*[\\/])?`
+const NODE_LAUNCHER = new RegExp(String.raw`^${COMMAND_DIR}node(?:\.exe)?["']?\s+`, "u")
+const SESSION_COMMAND = new RegExp(String.raw`^${COMMAND_DIR}(?:(agency)(?:\.exe)?["']?\s+copilot|(copilot(?:-runtime)?|claude)(?:\.exe)?|@anthropic-ai[\\/]claude-code[\\/]cli\.js)["']?(?:\s|$)`, "u")
 
-function sessionKind(row) {
-  const match = SESSION_COMMAND.exec(row.command.replace(NODE_LAUNCHER, ""))
-  if (!match || /\bextension_bootstrap\b/u.test(row.command)) return null
+function sessionKind({ command, executable }) {
+  // When the kernel name matches the first word, its path ends there. Don't read an editor's argument as part of that path.
+  const first = command.split(/\s/u, 1)[0]
+  const invocation = path.basename(first) === executable ? command.slice(first.length - executable.length) : command
+  const program = invocation.replace(NODE_LAUNCHER, "").split(/(?<=\.[cm]?js)\s/u, 1)[0]
+  const match = SESSION_COMMAND.exec(program)
+  if (!match || /\bextension_bootstrap\b/u.test(command)) return null
   return match[1] ?? match[2] ?? "claude"
 }
 
@@ -51,12 +57,12 @@ export function parseWorktrees(porcelain) {
 export function parseProcesses(text) {
   const rows = []
   for (const line of String(text).split(/\r?\n/u)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(?:(\w{3}\s+\w{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+)?(.*)$/u.exec(line)
+    const match = /^\s*(?:(.{1,32}?)\s+)?(\d+)\s+(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(?:(\w{3}\s+\w{3}\s+\d+\s+\d+:\d+:\d+\s+\d{4})\s+)?(.*)$/u.exec(line)
     if (match === null) continue
-    const [, pid, ppid, days = "0", hours = "0", minutes, seconds, start, command] = match
+    const [, executable, pid, ppid, days = "0", hours = "0", minutes, seconds, start, command] = match
     const at = start && Date.parse(`${start} UTC`)
     const started = Number.isFinite(at) ? utc(at) : null
-    rows.push({ pid: Number(pid), ppid: Number(ppid), up: (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000, started, command })
+    rows.push({ pid: Number(pid), ppid: Number(ppid), up: (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000, started, executable, command })
   }
   return rows
 }
@@ -177,12 +183,21 @@ async function sessionsByWorktree({ trees, env, platform, inspect }) {
   if (platform === "win32") return false
   const rows = parseProcesses(await inspect("ps", ["-axo", PS_FIELDS], { env: PS_ENV }))
   const byPid = new Map(rows.map((row) => [row.pid, row]))
-  const host = nearestSession(Number(env.DESK_SESSION_HOST_PID), (pid) => byPid.get(pid))
-  const ownKnown = host !== null && (!env.DESK_SESSION_HOST_START || host.started === env.DESK_SESSION_HOST_START)
+  const host = byPid.get(Number(env.DESK_SESSION_HOST_PID))
+  const ownKnown = Boolean(host?.started && host.started === env.DESK_SESSION_HOST_START && sessionKind(host))
   const all = sessionProcesses(rows, { hostPid: ownKnown ? host.pid : null, byPid })
   const candidates = all.slice(0, MAX_CANDIDATES)
   if (candidates.length === 0) return ownKnown
-  const cwds = await inspect("lsof", ["-a", "-p", candidates.map((row) => row.pid).join(","), "-d", "cwd", "-Fpn"])
+  let cwds
+  let complete = true
+  try {
+    cwds = await inspect("lsof", ["-a", "-p", candidates.map((row) => row.pid).join(","), "-d", "cwd", "-Fpn"])
+  } catch (error) {
+    // lsof can return a nonzero status when one PID exits, even though it found the rest.
+    if (!Number.isInteger(error.code)) return false
+    cwds = error.stdout
+    complete = false
+  }
   const cwdOf = new Map()
   let pid = null
   for (const line of cwds.split(/\r?\n/u)) {
@@ -200,7 +215,7 @@ async function sessionsByWorktree({ trees, env, platform, inspect }) {
     if (tree.examples.length < 2) tree.examples.push({ pid: row.pid, started: row.started, up: row.up })
     tree.upMs = Math.max(tree.upMs, row.up)
   }
-  return ownKnown && all.length === candidates.length && candidates.every((row) => cwdOf.has(row.pid))
+  return complete && ownKnown && all.length === candidates.length && candidates.every((row) => cwdOf.has(row.pid))
 }
 
 /**

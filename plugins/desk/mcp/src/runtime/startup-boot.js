@@ -121,9 +121,9 @@ export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskS
     const host = sessionHost(hostOptions)
     delete childEnv.DESK_SESSION_HOST_PID
     delete childEnv.DESK_SESSION_HOST_START
-    if (host) {
+    if (host?.started) {
       childEnv.DESK_SESSION_HOST_PID = String(host.pid)
-      if (host.started) childEnv.DESK_SESSION_HOST_START = host.started
+      childEnv.DESK_SESSION_HOST_START = host.started
     }
     const failed = (reason) => {
       try {
