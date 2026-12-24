@@ -81,10 +81,12 @@ COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" 
 # The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
+: > "$build/try.log"
 PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/main.js" 2> "$build/try.log" &
 gateway=$!
 for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
-kill "$gateway" || true
+# -9, because a plain kill that lands before node starts makes the background shell run `finish` and delete the build.
+kill -9 "$gateway" || true
 grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-not-start: nothing was deployed" >&2; exit 1; }
 
 mkdir "$build/hosted/public/code"

@@ -239,7 +239,7 @@ test("unseal refuses a tampered token, the wrong kind, the wrong key and an expi
   const [body, signature] = token.split(".");
   const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url")), login: "mallory" })).toString("base64url");
   assert.equal(unseal("access", `${forged}.${signature}`, { key: KEY }), null);
-  assert.equal(unseal("access", `${body}.${signature.slice(0, -2)}AA`, { key: KEY }), null);
+  assert.equal(unseal("access", `${body}.${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`, { key: KEY }), null);
   assert.equal(unseal("access", `${body}`, { key: KEY }), null);
   assert.equal(unseal("access", "not a token", { key: KEY }), null);
   assert.equal(unseal("refresh", token, { key: KEY }), null);
