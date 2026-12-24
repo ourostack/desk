@@ -163,6 +163,27 @@ test("an overridden or unreadable Git comparison leaves the permitted file reada
   try { await check() } finally { failure.mock.restore(); syncBuiltinESMExports() }
 })
 
+test("a Crew file read while its last save is pushed, or another is made, still says how far behind it is", async t => {
+  const { root, env, read } = await crew()
+  await syncWorkspace({ root, env, scheduleDelivery: () => {} })
+  const lstat = fs.lstatSync
+  // Runs `during` when the reader looks at the Crew's refs for the second time, after the file read.
+  const readDuring = async during => {
+    let looks = 0
+    const looking = t.mock.method(fs, "lstatSync", (file, options) => {
+      if (file === join(root, ".git", "shallow") && ++looks === 2) during()
+      return lstat(file, options)
+    })
+    syncBuiltinESMExports()
+    try { return (await read("desk_search", { path: shared, desks: ["team"] })).desk_freshness[0].behind } finally { looking.mock.restore(); syncBuiltinESMExports() }
+  }
+  save(root, mine, "First")
+  assert.equal(await readDuring(() => git(root, "push", "-q")), 0)
+  assert.equal(await readDuring(() => save(root, mine, "Second")), 0)
+  // Commits that landed after the read began are ones the answer may lack.
+  assert.equal(await readDuring(() => { save(root, mine, "Third"); git(root, "push", "-q") }), 1)
+})
+
 test("the worker recognizes the published batch instead of replaying intermediate card drafts (#3229)", async () => {
   const { root, peer, env } = await crew()
   const before = git(peer, "rev-parse", "HEAD")
