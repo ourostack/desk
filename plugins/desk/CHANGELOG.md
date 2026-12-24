@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1475 — 2026-12-24
+
+If a task folder moved on disk and another session committed only its archived `log.md`, `task_archive` can now finish the move even when nothing is staged. Desk checks that the archived files match the original task in Git and leaves unrelated staged work alone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1474 — 2026-12-24
 
 Opening a `mine` browser on a Mac no longer puts a password box on the screen. Desk used to ask the macOS keychain for Edge's or Chrome's cookie key so it could decrypt the copied sign-ins itself. macOS could answer with a box asking for the login password, even when nobody was at the Mac. Now Desk leaves the copied cookies encrypted, and the copied browser reads them with its own key. After opening, Desk checks which saved sign-ins the browser loaded, and `sessionWarning` says how many did not.

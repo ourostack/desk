@@ -1,1 +1,0 @@
-If a task folder moved on disk and another session committed only its archived `log.md`, `task_archive` can now finish the move even when nothing is staged. Desk checks that the archived files match the original task in Git and leaves unrelated staged work alone.
