@@ -147,7 +147,7 @@ export async function shelvedLessons({ deskRoot, person, task }) {
  * of the card's `## Progress log`, each cut to PROGRESS_ENTRY_CHARS characters, and is empty when the card has none.
  * Throws `card not found: <track>/<slug>` for a missing card, leaving the focus as it was.
  */
-export async function taskFocus({ deskRoot, input, person = null, statusContext = {}, env, gh }) {
+export async function taskFocus({ deskRoot, input, person = null, statusContext = {}, env, gh, inspect }) {
   const values = input ?? {}
   const { track, slug, clear, display_label: displayLabel, turn_end: rawTurnEnd } = values
   const named = track !== undefined || slug !== undefined
@@ -195,6 +195,8 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
   }
   const card = await readMarkdown(found.file)
   statusContext.focus?.set({ track: targetTrack, slug: targetSlug })
+  const log = logSummary(deskRoot, found.file)
+  const task = found.archived ? undefined : { track, slug, launchCwd: statusContext.launchCwd, latest: log?.latest }
   const result = {
     status: "focused",
     track: targetTrack,
@@ -203,12 +205,11 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
     title: typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null,
     recent_progress: recentProgress(card.content, PROGRESS_ENTRIES, PROGRESS_ENTRY_CHARS).map(redactCredentialLikeText),
     next_step: nextStepOf(card.content),
-    ...(turnEnd === undefined ? await settledLinks({ card, env, gh }) : {}),
+    ...(turnEnd === undefined ? await settledLinks({ card, env, gh, inspect, task }) : {}),
   }
   if (turnEnd !== undefined) result.turn_end = turnEnd
   if (card.data.planning_complete === true) result.planning_complete = true
   if (found.archived) result.archived = true
-  const log = logSummary(deskRoot, found.file)
   if (log !== undefined) result.log = log
   const lessons = await shelvedLessons({ deskRoot, person, task: [targetTrack, targetSlug, card.data.title, result.next_step].join(" ") })
   if (lessons !== undefined) result.shelved_lessons = lessons

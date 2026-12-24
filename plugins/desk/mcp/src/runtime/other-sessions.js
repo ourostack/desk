@@ -152,6 +152,44 @@ function span(ms) {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
 
+export const reviewBranch = (branch) => /(?:^|\/)(?:review(?:er)?|re-review|audit|probe)(?:[/-]|$)/iu.test(branch)
+const issueOf = (branch) => /(?:^|\/)(?:issue|gh)[/-](\d+)(?:[/-]|$)/iu.exec(branch)?.[1]
+
+// A worktree is a lead, never a claim. Compare exact issue numbers or multi-word outcomes, not files or repo names.
+export function worktreeNotice({ trees, current, now, slug, issues, resources, repo }) {
+  const mine = trees.find(tree => tree.dir === current)?.branch
+  if (!mine || reviewBranch(mine)) return undefined
+  const outcome = slug ?? mine.split("/").at(-1)
+  const numbers = issues ?? [issueOf(mine)].filter(Boolean)
+  for (const tree of trees) {
+    if (tree.dir === current || tree.bare || reviewBranch(tree.branch)) continue
+    const number = issueOf(tree.branch)
+    const issue = number && numbers.includes(number)
+    const sameOutcome = /^[a-z0-9]+(?:-[a-z0-9]+)+$/u.test(outcome) && tree.branch.split("/").at(-1) === outcome
+    if (!issue && !sameOutcome && !resources?.includes(`worktree:${tree.dir}`) && !resources?.includes(`branch:${repo}#${tree.branch}`)) continue
+    const activity = tree.activity === undefined ? lastGitActivity(tree.dir) : tree.activity
+    if (!(tree.sessions > 0 || (activity !== null && activity <= now && now - activity < QUIET_MS))) continue
+    const match = issue ? `issue #${number}` : sameOutcome ? "the same task name" : "a resource on this card"
+    return `Another worktree matches ${match}. Compare it with \`git worktree list\` and coordinate before editing if the changes overlap.`
+  }
+  return undefined
+}
+
+// Refresh just Git's local list at task intake. Do not repeat boot's process scan.
+export async function localWorktrees(cwd, inspect) {
+  if (!cwd) return null
+  try {
+    const call = inspect ?? (async (file, args) => (await run(file, args, { cwd, timeout: 250, maxBuffer: 256 * 1024, windowsHide: true })).stdout)
+    const [top, list] = await Promise.all([call("git", ["rev-parse", "--show-toplevel"]), call("git", ["worktree", "list", "--porcelain"])])
+    const current = path.resolve(top.trim())
+    const trees = parseWorktrees(list)
+    const branch = trees.find(tree => tree.dir === current)?.branch
+    return branch ? { trees, current, branch } : null
+  } catch {
+    return null
+  }
+}
+
 /** The lines for the agent: what is where, then the rules. `trees` carry `dir`, `branch`, `activity` (ms or null) and `sessions` (how many other sessions run there). */
 export function describe({ trees, current, home, now, sessions = trees.reduce((total, tree) => total + tree.sessions, 0) }) {
   const rules = "Rules while others work here: in a shared checkout (the main one, or any folder another session uses) never stash, reset, clean, switch branches or delete files you did not create, even when asked to tidy it; never touch, move or remove another session's worktree. Do that work in your own worktree instead (`git worktree add <dir> -b <branch> origin/main`), and remove only what you created."
@@ -180,7 +218,8 @@ export function describe({ trees, current, home, now, sessions = trees.reduce((t
   const listed = shownTrees.slice(0, SHOWN)
   const more = shownTrees.length - listed.length + quiet
   const head = `Other work on this machine in this repo: ${plural(trees.length, "worktree")}, ${sessions === null ? "session count unknown" : plural(sessions, "other running session")}.`
-  return [head, ...listed.map((tree) => line(tree, trees.indexOf(tree))), ...(more > 0 ? [`- and ${plural(more, "more worktree")}, quiet for a day or more or past this list; \`git worktree list\` shows them`] : []), rules]
+  const notice = worktreeNotice({ trees, current, now })
+  return [head, ...(notice ? [notice] : []), ...listed.map((tree) => line(tree, trees.indexOf(tree))), ...(more > 0 ? [`- and ${plural(more, "more worktree")}, quiet for a day or more or past this list; \`git worktree list\` shows them`] : []), rules]
 }
 
 async function sessionsByWorktree({ trees, env, platform, inspect }) {

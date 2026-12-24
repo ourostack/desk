@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
-import { describe, otherSessions, parseProcesses, parseWorktrees, sessionProcesses } from "../../../../../plugins/desk/mcp/src/runtime/other-sessions.js"
+import { describe, localWorktrees, otherSessions, parseProcesses, parseWorktrees, sessionProcesses } from "../../../../../plugins/desk/mcp/src/runtime/other-sessions.js"
 import { bootContext, bootKey, startBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
@@ -15,6 +15,20 @@ const P = (value) => path.resolve(value)
 const norm = (text) => text.replaceAll("\\", "/").replace(/\b[A-Za-z]:/gu, "")
 const view = (result) => result.lines.map(norm)
 const porcelain = (...trees) => trees.map(([dir, branch]) => `worktree ${P(dir)}\nHEAD 0123456789abcdef\n${branch === "detached" ? "detached" : `branch refs/heads/${branch}`}\n`).join("\n")
+
+test("boot without a card flags only another live worktree naming the same issue or outcome", () => {
+  const warning = (own, other, sessions = 1) => {
+    const trees = [{ dir: "/here", branch: own, activity: null, sessions: 0 }, { dir: "/other", branch: other, activity: null, sessions, upMs: 500 }]
+    return describe({ trees, current: "/here", now: 5000, home: "/home" }).filter(line => /coordinate before editing/iu.test(line))
+  }
+  assert.equal(warning("drain/issue-43", "fix/issue-43-water").length, 1)
+  assert.equal(warning("fix/replace-filter", "feat/replace-filter").length, 1)
+  for (const [mine, theirs] of [["fix/issue-43", "fix/issue-430"], ["main", "topic/main"], ["review/issue-43", "fix/issue-43"],
+    ["fix/replace-filter", "review/replace-filter"], ["fix/replace-filter", "feature/supply-filter"]]) {
+    assert.deepEqual(warning(mine, theirs), [])
+  }
+  assert.deepEqual(warning("fix/issue-43", "another/issue-43", 0), [])
+})
 
 test("git's worktree list reads as directories and branches, leaving out one git would prune", () => {
   const text = `${porcelain(["/r/main", "main"], ["/r/wt/a", "feature-a"], ["/r/wt/b", "detached"])}\nworktree /r/bare\nbare\n\nworktree /r/odd\nHEAD 0123\n\nworktree /r/gone\nHEAD 0123\nbranch refs/heads/gone\nprunable gitdir file points to non-existent location\n`
@@ -253,6 +267,9 @@ test("with a real repo and a linked worktree, boot names both", async () => {
   git(main, "commit", "-qm", "first")
   const linked = path.join(base, "linked")
   git(main, "worktree", "add", "-q", linked, "-b", "feature")
+  const local = await localWorktrees(linked)
+  assert.equal(local.branch, "feature")
+  assert.deepEqual(local.trees.map(tree => tree.branch), ["main", "feature"])
   const result = await otherSessions({ cwd: linked, env: {}, now: Date.now, platform: "win32", home: base })
   assert.equal(result.worktrees, 2)
   assert.match(view(result)[1], /^- ~\/linked \(feature\): you are here$/u)

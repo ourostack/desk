@@ -108,10 +108,15 @@ async function assertTaskLocal(taskPath, file, name) {
 // The factory binder reads this line from every spawn prompt. It names the task relative to the person prefix,
 // and only when that is exactly `<track>/<slug>` and the binder would accept it; anything else omits the rule
 // rather than naming the wrong task.
-// The second rule is only true while the first is there, so they come and go together.
-function deskTaskRule(deskRoot, person, taskPath) {
-  const line = `Desk-Task: ${path.relative(personPrefix(deskRoot, person), taskPath).split(path.sep).join("/")}`
-  return parseDeskTaskLine(line) === null ? [] : [line, "Never call task_focus; your work is credited through the Desk-Task line."]
+function deskTaskRules(deskRoot, person, taskPath) {
+  const task = path.relative(personPrefix(deskRoot, person), taskPath).split(path.sep).join("/")
+  const line = `Desk-Task: ${task}`
+  const signoff = "Never call task_signoff."
+  if (parseDeskTaskLine(line) === null) return [signoff]
+  return [
+    line, "Never call task_focus; your work is credited through the Desk-Task line.", signoff,
+    `Before implementation or follow-up edits, read desk_context for ${task}. Check task.before_editing against your assignment; coordinate with the lead if work overlaps.`,
+  ]
 }
 
 // Real path of the deepest part of `target` that exists, plus the rest, so a link into a private folder is seen.
@@ -209,8 +214,7 @@ export async function resolveSuperpowersContext(input) {
     scratchFolderName: scratchName,
     prBodyFileName: `pr-body-${scratchName}.md`,
     briefRules: [
-      ...deskTaskRule(deskRoot, person, taskPath),
-      "Never call task_signoff.",
+      ...deskTaskRules(deskRoot, person, taskPath),
       authorityRule(goQuote === null ? null : goQuote.trim(), goScope === null ? null : goScope.trim()),
       reportRule(path.join(artifactDirectory, "implementation-report.md"), path.join(artifactDirectory, "review-report.md")),
       scratchRule(scratchName),

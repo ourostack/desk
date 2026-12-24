@@ -113,15 +113,16 @@ async function readTrackContext(deskRoot, person, track, trackArchived, maxChars
   }
 }
 
-async function readLogTail(deskRoot, taskDir, maxChars) {
+async function readLog(taskDir) {
   const logFile = path.join(taskDir, "log.md")
-  let raw
   try {
-    raw = await fs.readFile(logFile, "utf8")
+    return { logFile, all: parseLogEntries(await fs.readFile(logFile, "utf8")) }
   } catch {
     return null
   }
-  const all = parseLogEntries(raw)
+}
+
+function logTail(deskRoot, { logFile, all }, maxChars) {
   const selected = []
   let used = 0
   let truncated = false
@@ -169,7 +170,7 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
-export async function desk_context({ deskRoot, input = {}, person = null, env, gh }) {
+export async function desk_context({ deskRoot, input = {}, person = null, statusContext = {}, env, gh, inspect }) {
   const track = validateFolderSegment("track", input.track)
   const slug = validateFolderSegment("slug", input.slug)
   const tokenBudget = validateBudget(input.token_budget)
@@ -180,9 +181,10 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
     throw Object.assign(new Error(`desk_context: Check the track and slug with desk_search, then try again: card not found at ${track}/${slug}.`), { code: "desk_context_card_not_found" })
   }
 
-  const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
-  const settled = await settledLinks({ card, env, gh })
   const taskDir = path.dirname(found.file)
+  const [card, revision, log] = await Promise.all([readMarkdown(found.file), fileRevision(found.file), readLog(taskDir)])
+  const task = found.archived ? undefined : { track, slug, launchCwd: statusContext.launchCwd, latest: log?.all.at(-1)?.text }
+  const settled = await settledLinks({ card, env, gh, inspect, task })
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
   const status = typeof card.data.status === "string" ? card.data.status : null
@@ -210,7 +212,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
 
   // 3. Tail of log.md (up to 60% of what remains).
   const logCap = Math.floor(remaining * 0.6)
-  const logRaw = await readLogTail(deskRoot, taskDir, logCap)
+  const logRaw = log && logTail(deskRoot, log, logCap)
   const logUsed = logRaw?.usedChars ?? 0
   remaining = Math.max(0, remaining - logUsed)
 

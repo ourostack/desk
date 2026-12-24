@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
+import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const pull = (state, closedAt = null) => ({ __typename: "PullRequest", state, closedAt })
@@ -103,4 +104,153 @@ test("task_focus and desk_context put it beside a quiet card's next step and lea
   assert.deepEqual(tight.task.settled_links, focused.settled_links, "a small budget cuts the card, not this")
   const ended = await taskFocus({ ...call, input: { ...call.input, turn_end: { kind: "done", shipped: "abc1234" } } })
   assert.equal(ended.settled_links, undefined)
+})
+
+test("a follow-up sees another checkout on focused creation and resume, without a claim or issue", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter", title: "Replace filter", repos: [{ name: "sample/pumps" }] }
+  const current = path.join(deskRoot, "own")
+  const other = path.join(deskRoot, "private-location")
+  for (const dir of [current, other]) {
+    await fs.mkdir(path.join(dir, ".git"), { recursive: true })
+    await fs.writeFile(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
+    await fs.writeFile(path.join(dir, ".git", "config"), '[remote "origin"]\nurl = https://github.com/sample/pumps.git\n')
+  }
+  let branch = "work/replace-filter"
+  const inspect = async (_, args) => args[0] === "rev-parse" ? current :
+    `worktree ${current}\nbranch refs/heads/my/replace-filter\n\nworktree ${other}\nbranch refs/heads/${branch}\n`
+  const statusContext = { launchCwd: current, focus: { set() {} } }
+  const call = { deskRoot, input, statusContext, inspect }
+  const created = await task_create({ ...call, input: { ...input, focus: true } })
+  assert.match(created.before_editing, /worktree list/u)
+  assert.doesNotMatch(created.before_editing, /private-location|work\/|owner|claimed/u)
+  const peer = { ...call, statusContext: { launchCwd: other }, inspect: (file, args) => args[0] === "rev-parse" ? other : inspect(file, args) }
+  const [a, b] = await Promise.all([taskFocus(call), desk_context(peer)])
+  assert.equal(a.before_editing, created.before_editing)
+  assert.equal(b.task.before_editing, a.before_editing)
+  assert.match(a.before_editing, /coordinate/iu)
+  for (branch of ["review/replace-filter", "work/replace-filter-tests", "main"]) {
+    assert.equal((await taskFocus(call)).before_editing, undefined)
+  }
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  const original = await fs.readFile(file, "utf8")
+  const resources = "## Resources\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n"
+  branch = "topic/other-name"
+  await fs.writeFile(file, `${original}\n${resources}| branch:sample/pumps#topic/other-name | step install | - | remove | - | - |\n`)
+  assert.match((await taskFocus(call)).before_editing, /resource on this card/u)
+  await fs.writeFile(file, `${original}\n${resources}| worktree:${other} | step install | - | remove | - | named transfer |\n`)
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await fs.writeFile(file, `${original}\n**Next step:** Fix https://github.com/sample/pumps/issues/17.\n`)
+  branch = "work/issue-17-pump"
+  const offline = async () => ({ timedOut: true, stdout: "" })
+  assert.match((await taskFocus({ ...call, gh: offline })).before_editing, /issue #17/u)
+  branch = "work/issue-170"
+  const mine = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "my/replace-filter" } } } }) })
+  assert.equal((await taskFocus({ ...call, gh: mine })).before_editing, undefined)
+  const fork = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: {
+    ...pull("OPEN"), headRefName: "my/replace-filter", headRepository: { nameWithOwner: "fork/pumps" },
+  } } } }) })
+  assert.match((await taskFocus({ ...call, gh: fork })).before_editing, /sample\/pumps#17/u)
+  await fs.writeFile(file, `${original}\n**Next step:** Fix https://github.com/sample/valves/issues/17.\n`)
+  branch = "work/issue-17-pump"
+  assert.equal((await taskFocus({ ...call, gh: offline })).before_editing, undefined)
+  await fs.writeFile(file, original)
+  branch = "work/replace-filter"
+  await fs.writeFile(file, original.replace("sample/pumps", "sample/valves"))
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await fs.writeFile(file, original)
+  await fs.utimes(path.join(other, ".git", "HEAD"), new Date(0), new Date(0))
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  assert.equal((await taskFocus({ ...call, inspect: async () => { throw new Error("git unavailable") } })).before_editing, undefined)
+  assert.equal((await taskFocus({ ...call, inspect: async () => "" })).before_editing, undefined)
+})
+
+test("current handoffs and delegated steps distinguish assignment from work; callbacks and reviews stay quiet", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const write = (body, status = "processing") => fs.writeFile(file, `---\nstatus: ${status}\n---\n${body}\n`)
+  const call = { deskRoot, input }
+  await write("**Next step:** Handed off to the installation worker for implementation.")
+  assert.match((await taskFocus(call)).before_editing, /handoff.*confirm/iu)
+  assert.match((await desk_context(call)).task.before_editing, /handoff.*confirm/iu)
+  const callback = await taskFocus({ ...call, input: { ...input, turn_end: { kind: "done", shipped: "abc1234" } } })
+  assert.equal(callback.before_editing, undefined)
+  const steps = "## Steps\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-filter | - | pumps | in progress | task:water/install-kit |"
+  await write(steps)
+  assert.match((await taskFocus(call)).before_editing, /fit-filter.*delegated|delegated.*fit-filter/iu)
+  for (const body of [steps.replace("in progress", "delivered"), steps.replace("water/install-kit", "water/replace-filter"),
+    "**Next step:** Assigned to the reviewer for review.", "**Next step:** Review the implementation.\n\n" + steps,
+    "## Progress log\n- 2025-01-01: Handed off to another worker.", "**Next step:** Build the filter."]) {
+    await write(body)
+    assert.equal((await taskFocus(call)).before_editing, undefined)
+  }
+  await write("**Next step:** Assigned to the installation worker.", "done")
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await write("**Next step:** Assigned to the installation worker.")
+  await fs.mkdir(path.join(deskRoot, "water", "_archive"))
+  await fs.rename(path.dirname(file), path.join(deskRoot, "water", "_archive", input.slug))
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+})
+
+test("only the latest implementation handoff counts, and a worker never gets its own assignment back as a conflict", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const dir = path.join(deskRoot, "water", "replace-filter")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "task.md"), "---\nstatus: processing\n---\n**Next step:** Fit the filter.\n")
+  const log = path.join(dir, "log.md")
+  const call = { deskRoot, input }
+  await fs.writeFile(log, "## 2026-12-24 15:12\n\nChild session: private-worker\n\nAssigned to install the filter.\n")
+  const focus = await taskFocus(call)
+  assert.match(focus.before_editing, /log.*confirm/iu)
+  assert.doesNotMatch(focus.before_editing, /private-worker/u)
+  assert.equal((await desk_context(call)).task.before_editing, focus.before_editing)
+  assert.equal((await taskFocus({ ...call, env: { COPILOT_AGENT_SESSION_ID: "private-worker" } })).before_editing, undefined)
+  await fs.appendFile(log, "\n## 2026-12-24 15:13\n\nChild session: other-worker\n\nAssigned to review the filter.\n")
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+  await fs.appendFile(log, "\n## 2026-12-24 15:14\n\nChild session: other-worker\n\nAssigned to fit the filter.\n")
+  await fs.writeFile(path.join(dir, "task.md"), "---\nstatus: processing\n---\n**Next step:** Review the filter.\n")
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+})
+
+test("only an open implementation linked to this work prompts coordination, in the existing GitHub read", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17.\n")
+  const pr = { ...pull("OPEN"), number: 42, headRefName: "fix/issue-17" }
+  const issue = { __typename: "Issue", state: "OPEN", closedByPullRequestsReferences: { nodes: [pr] } }
+  let item = issue
+  let calls = 0
+  const gh = async (args) => {
+    calls++
+    assert.match(args[5], /closedByPullRequestsReferences\(first: \d+\)/u)
+    return { stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: item } } }) }
+  }
+  const call = { deskRoot, input, gh }
+  const focused = await taskFocus(call)
+  assert.match(focused.before_editing, /sample\/pumps#42.*coordinate/iu)
+  assert.equal(calls, 1)
+  item = { ...pr, number: 17 }
+  assert.match((await desk_context(call)).task.before_editing, /sample\/pumps#17/u)
+  item = { ...pr, number: 17, headRefName: "review/issue-17" }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = pull("MERGED", "2026-02-03T10:20:30Z")
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = { __typename: "Issue", state: "OPEN" }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: [{ ...pr, repository: { nameWithOwner: "sample/valves" } }] } }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: {} } }
+  const partial = await task_create({ ...call, input: { ...input, slug: "new-job", title: "New job", focus: true, body: "Fix sample/pumps#17" } })
+  assert.equal(partial.status, "created")
+  assert.equal(partial.before_editing, undefined)
+  const failed = await taskFocus({ ...call, gh: async () => { throw new Error("offline") } })
+  assert.equal(failed.before_editing, undefined)
+  assert.match(failed.settled_links.not_checked, /sample\/pumps#17/u)
+  await fs.appendFile(file, "\n## Background\nFor comparison see sample/pumps#8.\n")
+  assert.equal((await taskFocus({ ...call, gh: fakeGh() })).before_editing, undefined)
 })

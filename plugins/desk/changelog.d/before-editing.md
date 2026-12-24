@@ -1,0 +1,1 @@
+Desk now flags a possible overlap before you edit. Opening a task or creating one in focus can point to a matching worktree, an open pull request or a recorded handoff. At startup, Desk can also match two worktrees by issue or branch topic without a task card. The notice asks you to coordinate if the work overlaps and never blocks an edit.

@@ -92,6 +92,7 @@ test("Superpowers context prints exact paths without introducing a second progre
       "Desk-Task: track/outcome",
       "Never call task_focus; your work is credited through the Desk-Task line.",
       "Never call task_signoff.",
+      "Before implementation or follow-up edits, read desk_context for track/outcome. Check task.before_editing against your assignment; coordinate with the lead if work overlaps.",
       authorityRule(null, null),
       reportRule(path.join(artifactDirectory, "implementation-report.md"), path.join(artifactDirectory, "review-report.md")),
       scratchRule(expectedScratch),
@@ -540,6 +541,7 @@ test("the mapped brief names its task first, in a form the factory binder accept
   assert.equal(output.briefRules[0], "Desk-Task: track/outcome")
   assert.deepEqual(parseDeskTaskLine(output.briefRules[0]), { track: "track", slug: "outcome" })
   assert.equal(output.briefRules[1], "Never call task_focus; your work is credited through the Desk-Task line.")
+  assert.ok(output.briefRules.some(line => /implementation.*desk_context for track\/outcome.*before_editing/u.test(line)))
 })
 
 test("a person-off desk names the task from the desk root", async () => {
