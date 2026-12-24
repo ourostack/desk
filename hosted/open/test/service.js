@@ -32,7 +32,7 @@ async function outside() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false };
+  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     let body = "";
@@ -52,7 +52,7 @@ async function outside() {
       const asked = codes.get(sent.get("code"));
       codes.delete(sent.get("code"));
       if (!asked || createHash("sha256").update(sent.get("code_verifier")).digest("base64url") !== asked.code_challenge) return json({ error: "invalid_grant" }, 400);
-      const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, ...state.wrong };
+      const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, auth_time: Math.floor(Date.now() / 1000) - (state.remembers && asked.prompt !== "login" ? 60 : 0), ...state.wrong };
       const token = await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(state.forged ? stranger : privateKey);
       return json({ id_token: token });
     }

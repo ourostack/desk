@@ -1,7 +1,7 @@
 // Signing in. Claude's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
-import { ACCOUNT, changeWays, failed } from "./account.js";
+import { ACCOUNT, failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { addToClaude, ALWAYS_ALLOW, button, form, go, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -40,13 +40,13 @@ async function notWorking(env, headers, back) {
   return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If Claude already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to Claude and press <strong>Connect</strong>."}</p>`, { status: 503, headers });
 }
 
-// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about the ways in to a desk (account.js).
-export async function toSignIn(env, wanted, headers, back, { change, prompt = "create" } = {}) {
+// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js).
+export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
   await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
-  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change }, headers });
+  const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change, again, sent: Date.now() }, headers });
   const query = { client_id: env.ENTRA_CLIENT, response_type: "code", response_mode: "query", redirect_uri: `${env.PUBLIC_URL}/callback`, scope: SCOPE, prompt, state, nonce, code_challenge: await sha256(verifier), code_challenge_method: "S256" };
   return go(`${env.ENTRA_URL}/oauth2/v2.0/authorize?${new URLSearchParams(query)}`, sent);
 }
@@ -58,7 +58,10 @@ async function identity(env, code, { verifier: proof, nonce }) {
   const { id_token: token } = await response.json();
   const tenantId = env.ENTRA_TENANT;
   verifier ??= createIdTokenVerifier({ issuer: `https://${tenantId}.ciamlogin.com/${tenantId}/v2.0`, clientId: env.ENTRA_CLIENT, tenantId, jwksUri: `${env.ENTRA_URL}/discovery/v2.0/keys`, fetch: (...args) => fetch(...args) });
-  return verifier.verify(token, { nonce });
+  const person = await verifier.verify(token, { nonce });
+  // When they last really signed in: coming back from Microsoft doesn't show that, because it lets a browser it remembers straight through.
+  const { auth_time: signedIn } = JSON.parse(new TextDecoder().decode(Uint8Array.fromBase64(token.split(".")[1], { alphabet: "base64url" })));
+  return { ...person, signedIn: signedIn * 1000 };
 }
 
 export async function cameBack(request, env) {
@@ -72,10 +75,15 @@ export async function cameBack(request, env) {
     await count(env, false, "error_sign_in");
     return startAgain("We couldn't confirm that sign-in.", headers, data.back);
   }
+  // Microsoft lets a browser it remembers straight through, and on a shared computer that can be someone else. So only signing in just now counts, and anyone it let through is asked again. The clocks may differ by a few seconds, and a step that could cost someone their desk can't use a sign-in that came later for something else.
+  const { back, change } = data;
+  if (!(person.signedIn > Math.max(data.sent - 5000, change ? Date.now() - 120_000 : 0))) {
+    if (data.again) return startAgain("We couldn't confirm that sign-in.", headers, back);
+    return toSignIn(env, wanted, headers, back, { change, prompt: "login", again: true });
+  }
   await finishedSignIn(env);
-  const { back } = data;
-  if (data.change) {
-    return changeWays(request, env, person, data.change, headers).catch(async (error) => {
+  if (change) {
+    return signedInFor(request, env, person, change, headers).catch(async (error) => {
       console.error(error);
       await count(env, false, "error_page");
       return failed(headers);
@@ -107,6 +115,7 @@ export async function cameBack(request, env) {
 
 export async function start(request, env) {
   const { request: wanted, data, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
+  if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   if ((await request.formData()).has("other")) return toSignIn(env, wanted, headers, data.back, { prompt: "login" });
   if (!data.newcomer) return startAgain("That page is out of date.", headers);
   const made = await makeDesk(env, data.newcomer, request);
@@ -126,6 +135,7 @@ async function finish(env, wanted, back, { account, ours }, headers) {
 // Who is looking at our own pages, for an hour: `account.since.code`, where the code is made with KEY.
 const COOKIE = "__Host-desk-person";
 const HOUR = 3600;
+export const FORGET = `${COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
 async function remember(env, account, headers) {
   const said = `${account}.${Date.now()}`;
   headers.append("set-cookie", `${COOKIE}=${said}.${await code(env, `page ${said}`)}; Path=/; Max-Age=${HOUR}; Secure; HttpOnly; SameSite=Lax`);

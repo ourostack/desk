@@ -17,6 +17,14 @@ async function open(who) {
   service.ouro.person = who;
   return { web, page: await web.visit(`${service.url}/account`) };
 }
+/** Presses "Add a way to sign in" and signs in as `other`, then once more as `who`, as they already do. */
+async function adding(web, page, who, other) {
+  service.ouro.person = other;
+  const now = await web.press(page, "Add a way to sign in");
+  if (!/One more step/.test(now.html)) return now;
+  service.ouro.person = who;
+  return web.press(now, "Continue");
+}
 const folder = (t) => {
   const at = mkdtempSync(join(tmpdir(), "desk-zip-"));
   t.after(() => rmSync(at, { recursive: true, force: true }));
@@ -31,7 +39,10 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
   const { web, page } = await open(who);
   assert.match(page.html, /You have one way to sign in/);
-  const response = await fetch(`${service.url}/account/desk.zip`, { headers: { cookie: [...web.cookies].map((one) => one.join("=")).join("; ") } });
+  service.ouro.person = who;
+  const ready = await web.press(page, "Download a copy");
+  const file = new URL(/href="(\/account\/desk\.zip[^"]+)"/.exec(ready.html)[1].replaceAll("&amp;", "&"), service.url);
+  const response = await fetch(file, { headers: { cookie: [...web.cookies].map((one) => one.join("=")).join("; ") } });
   assert.match(response.headers.get("content-disposition"), /Desk\.zip/);
   const at = folder(t);
   writeFileSync(join(at, "desk.zip"), Buffer.from(await response.arrayBuffer()));
@@ -41,7 +52,10 @@ test("a downloaded desk has every note as a file, and its whole history as a Git
   assert.equal(run(join(at, "again"), "git", "log", "--format=%s").trim().split("\n").length, 2);
   assert.match(run(join(at, "again"), "git", "show", `HEAD~1:notes/${first.note}.md`), /Lisbon in May/);
   assert.equal(run(join(at, "again"), "git", "fsck", "--full").trim(), "");
-  assert.equal((await fetch(`${service.url}/account/desk.zip`, { redirect: "manual" })).status, 303, "nobody else gets it");
+  assert.equal((await fetch(file, { redirect: "manual" })).status, 303, "nobody else gets it");
+  const late = new URL(file);
+  late.searchParams.set("at", Number(late.searchParams.get("at")) + 1);
+  for (const other of [late, `${service.url}/account/desk.zip`]) assert.match((await web.visit(other)).html, /Take a copy/, "nor does this page without signing in again");
 });
 
 test("a zip can hold more files than the old format counts", async (t) => {
@@ -61,8 +75,7 @@ test("a second way in opens the same desk, and never one that is someone else's"
   await connect(service, kit);
   const add = async (who) => {
     const { web, page } = await open(mail);
-    service.ouro.person = who;
-    return web.press(page, "Add a way to sign in");
+    return adding(web, page, mail, who);
   };
   assert.match((await add(mail)).html, /You already sign in that way/);
   assert.match((await add(kit)).html, /That opens another desk/);
@@ -89,13 +102,12 @@ test("a lost way in can be removed by signing in with the one to keep", async ()
   await (await connect(service, mail)).save({ title: "Spare key", text: "With Jo." });
   const { web, page } = await open(mail);
   assert.doesNotMatch(page.html, /Keep only one/);
-  service.ouro.person = apple;
-  const both = await web.press(page, "Add a way to sign in");
+  const both = await adding(web, page, mail, apple);
   service.ouro.person = person();
   assert.match((await web.press(both, "Keep only one")).html, /nothing changed/);
   assert.match((await web.visit(`${service.url}/account`)).html, /You have 2 ways/);
   service.ouro.person = mail;
-  assert.match((await web.press(both, "Keep only one")).html, /only the way you just used signs in here[\s\S]*You have one way to sign in/);
+  assert.match((await web.press(both, "Keep only one")).html, /Only the way you just used signs in here[\s\S]*You have one way to sign in/);
   assert.match((await (await connect(service, mail)).search({ words: "key" })).text, /With Jo/);
   const leaving = async () => (await service.rows(`SELECT person FROM leaving WHERE person = '${apple.oid}'`)).length;
   assert.equal(await leaving(), 1);
@@ -120,6 +132,38 @@ test("a copy that can't be finished fails, and says it has ended", async () => {
   await reading;
   await new Promise(setImmediate);
   assert.equal(ended, 3);
+});
+
+test("a page left signed in lets nobody else take the desk or delete it", async () => {
+  const [who, next] = [person(), person()];
+  const sam = await connect(service, who);
+  const { web, page } = await open(who);
+  assert.match((await adding(web, page, next, next)).html, /doesn.*t open this desk[\s\S]*nothing changed/);
+  service.ouro.person = next;
+  // The button for this only shows when there are two ways in, but anyone can send what it sends.
+  const keep = () => web.visit(`${service.url}/account`, { method: "POST", body: new URLSearchParams({ one: "1" }), headers: { origin: service.url } });
+  assert.match((await keep()).html, /nothing changed/);
+  assert.match((await web.press(await web.press(page, "Delete my desk"), "Delete my desk")).html, /nothing changed/);
+  // Microsoft may answer with the right person, who never signed in again.
+  assert.match((await web.press(page, "Download a copy")).html, /nothing changed/);
+  service.ouro.person = who;
+  service.ouro.wrong = { auth_time: Math.floor(Date.now() / 1000) - 60 };
+  assert.match((await web.press(await web.press(page, "Delete my desk"), "Delete my desk")).html, /confirm that sign-in/);
+  service.ouro.wrong = {};
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200);
+  assert.match((await web.visit(`${service.url}/account`)).html, /You have one way/);
+  service.ouro.person = next;
+  assert.match((await web.press(page, "Sign out here")).html, /signed out here/);
+  assert.match((await web.visit(`${service.url}/account`)).html, /This opens no desk yet/, "whoever is next signs in as themselves");
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200, "and Claude stays connected");
+});
+
+test("a computer Microsoft remembers someone on asks whoever connects Claude there to sign in", async (t) => {
+  service.ouro.remembers = true;
+  t.after(() => { service.ouro.remembers = false; });
+  const sam = await connect(service, person());
+  assert.equal(service.ouro.asked.prompt, "login", "asked again, instead of being let through");
+  assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200);
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
@@ -150,6 +194,7 @@ test("a deleted desk is shut at once, then erased with everything only its owner
   page = await web.press(await web.visit(`${service.url}/account`), "Delete my desk");
   assert.match(page.html, /can't be undone[\s\S]*only you are in it: Just me[\s\S]*You leave Trip plan[\s\S]*Your Ouro sign-in[\s\S]*Download a copy[\s\S]*Delete my desk/);
   assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 200, "asking changes nothing");
+  service.ouro.person = samIs;
   assert.match((await web.press(page, "Delete my desk")).html, /being deleted/);
   assert.equal((await rpc(service, sam.tokens.access_token, "tools/list")).status, 401);
   await assert.rejects(connect(service, samIs), /This desk is closed/);

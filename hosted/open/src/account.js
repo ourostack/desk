@@ -1,12 +1,13 @@
 // The page where someone takes a copy of their desk, adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
-import { addWay, closeDesk, count, keepOneWay, signOut, waysIn } from "./accounts.js";
+import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
 import { button, escapeHtml, form, go, show } from "./html.js";
-import { toSignIn, whoIsHere } from "./signin.js";
+import { FORGET, toSignIn, whoIsHere } from "./signin.js";
 import { spacesOf } from "./spaces.js";
 
 export const ACCOUNT = "/account";
 const back = `<a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Go back</a>`;
-const DOWNLOAD = `<a class="ouro-button ouro-button-secondary" href="${ACCOUNT}/desk.zip">Download a copy</a>`;
+const DOWNLOAD = button("Download a copy", "copy", true);
+const READY = 5 * 60_000;
 
 export async function account(request, env) {
   const { pathname, origin, searchParams } = new URL(request.url);
@@ -14,16 +15,23 @@ export async function account(request, env) {
   // A form on someone else's site can't press our buttons.
   const pressed = post && request.headers.get("origin") === origin ? await request.formData() : new FormData();
   const person = await whoIsHere(request, env);
-  if (!person) return pressed.has("add") || pressed.has("one") ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
-  if (pathname === `${ACCOUNT}/desk.zip`) return copy(env, person);
-  if (pressed.has("add")) return toSignIn(env, null, undefined, ACCOUNT, { change: { desk: person.id } });
-  if (pressed.has("one")) return toSignIn(env, null, undefined, ACCOUNT, { change: { desk: person.id, keep: true }, prompt: "login" });
+  if (pressed.has("here")) return show("You're signed out here", `<p>Claude can still open your desk wherever it's connected.</p><p><a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Sign in again</a></p>`, { headers: new Headers({ "set-cookie": FORGET }) });
+  if (!person) return ["add", "one", "copy", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
+  if (pathname === `${ACCOUNT}/desk.zip`) {
+    const [at, proof] = [searchParams.get("at"), searchParams.get("proof")];
+    return Date.now() - at < READY && proof === (await code(env, `copy ${person.id}.${at}`)) ? copy(env, person) : go(ACCOUNT);
+  }
+  // This page can have been left open on a computer other people use, so whatever could cost someone their desk, or hand over all of it, asks them to sign in once more.
+  const again = (step) => toSignIn(env, null, undefined, ACCOUNT, { change: { desk: person.id, step }, prompt: "login" });
+  if (pressed.has("add")) return again("new");
+  if (pressed.has("one")) return again("keep");
+  if (pressed.has("copy")) return again("copy");
   if (pressed.has("out")) {
     await signOut(env, person);
     return show("You're signed out everywhere", "<p>To use your desk again, open Claude's connector settings, find Desk and press <strong>Connect</strong>.</p>");
   }
-  if (pressed.has("delete")) return pressed.has("sure") ? remove(env, person) : askFirst(env, person);
-  return whole(env, person, searchParams.has("added") ? "Done. Both ways now open this desk." : searchParams.has("one") ? "Done. From now on, only the way you just used signs in here. Claude stays connected until you sign out everywhere." : "");
+  if (pressed.has("delete")) return pressed.has("sure") ? again("delete") : askFirst(env, person);
+  return whole(env, person, searchParams.has("added") ? "Done. Both ways now open this desk." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
 }
 
 // Otherwise the new way they are about to use would open, or make, another desk.
@@ -34,9 +42,10 @@ async function whole(env, person, done) {
   return show(
     "Your desk",
     (done && `<p class="ouro-lede">${done}</p>`) +
-      `<h2>Take a copy</h2><p>Every note as a file you can read, with your desk's history. Notes in shared spaces aren't in it.</p><div class="ouro-button-row">${DOWNLOAD}</div>` +
-      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
+      `<h2>Take a copy</h2><p>Every note as a file you can read, with your desk's history. Notes in shared spaces aren't in it.</p>${form(ACCOUNT, [], DOWNLOAD)}` +
+      `<h2>Another way in</h2><p>${ways === 1 ? "You have one way to sign in. Add Apple or another email address, so you can still get in if you lose it. If Ouro hasn't seen it before, choose Create one on the next page." : `You have ${ways} ways to sign in. If you lost one, or added one by mistake, keep only one: you'll sign in with the one to keep. The others' Ouro sign-ins are deleted, unless you use them for something else from Ouro.`}</p>${form(ACCOUNT, [], button("Add a way to sign in", "add", true) + (ways > 1 ? button("Keep only one", "one", true) : ""))}` +
       `<h2>Lost a phone or computer?</h2><p>Sign out everywhere, and Claude can't open your desk until you connect it again. Your notes stay.</p>${form(ACCOUNT, [], button("Sign out everywhere", "out", true))}` +
+      `<h2>On a shared computer?</h2><p>This page stays signed in for an hour. Claude isn't affected.</p>${form(ACCOUNT, [], button("Sign out here", "here", true))}` +
       `<h2>Delete your desk</h2><p>We'll ask once more before anything goes.</p>${form(ACCOUNT, [], button("Delete my desk", "delete", true))}`,
   );
 }
@@ -53,7 +62,7 @@ async function askFirst(env, person) {
   const [alone, shared] = [spaces.filter(({ people }) => people.length === 1), spaces.filter(({ people }) => people.length > 1)];
   return show(
     "Delete your desk?",
-    `<p>All its notes and their history are erased today. This can't be undone, so download a copy first if you might want them.</p><ul>` +
+    `<p>All its notes and their history are erased today. This can't be undone, so download a copy first if you might want them.</p><p>You'll sign in once more, and then it's deleted.</p><ul>` +
       (alone.length ? `<li>Erased too, because only you are in it: ${titles(alone)}.</li>` : "") +
       (shared.length ? `<li>You leave ${titles(shared)}. What's there stays with the others.</li>` : "") +
       `<li>Your Ouro sign-in, which holds your email address, is deleted too, unless you use it for something else from Ouro.</li>` +
@@ -62,29 +71,51 @@ async function askFirst(env, person) {
   );
 }
 
-async function remove(env, person) {
+async function remove(env, person, headers) {
   await closeDesk(env, person);
-  return show("Your desk is being deleted", "<p>Claude can't open it any more, and it's erased within the hour. You can remove Desk from Claude's connector settings.</p>");
+  return show("Your desk is being deleted", "<p>Claude can't open it any more, and it's erased within the hour. You can remove Desk from Claude's connector settings.</p>", { headers });
 }
 
 /** What someone sees when their account page, or something on it, fails. */
 export const failed = (headers) => show("That didn't work", `<p>Something went wrong on our side. Your account page shows how things are now.</p><p><a class="ouro-button" href="${ACCOUNT}">Open your account page</a></p>`, { status: 503, headers });
 
-/** What someone sees after signing in to add that way to `desk`, or to `keep` only that one. */
-export async function changeWays(request, env, person, { desk, keep }, headers) {
+/** What happens after someone signs in for a `step` that needs it: in the `new` way they are adding, and otherwise as they already do. `way` is the one to `add`. */
+export async function signedInFor(request, env, person, { desk, step, way }, headers) {
   const here = await whoIsHere(request, env);
   if (!here) return signInFirst(headers);
   if (here.id !== desk) return go(ACCOUNT, headers);
   await count(env, here.ours, "signed_in");
-  if (keep) {
-    return (await keepOneWay(env, here, person))
-      ? go(`${ACCOUNT}?one`, headers)
-      : show("That doesn't open this desk", `<p>So there's nothing to keep, and nothing changed. Sign in with one you already use here.</p>${form(ACCOUNT, [], button("Try again", "one") + back)}`, { status: 409, headers });
+  if (step === "new") {
+    const refused = await refuse(env, here, person, headers);
+    if (refused) return refused;
+    // Last, so that this page is no use to anyone who can't already open the desk.
+    const next = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { change: { desk, step: "add", way: person } }, headers });
+    return show("One more step", `<p>To show this desk is yours, sign in the way you did before. Then ${person.email ? `<strong>${escapeHtml(person.email)}</strong>` : "the new way"} opens it too.</p>${form(`/start?state=${encodeURIComponent(next.state)}`, [], button("Continue") + back)}`, { headers: next.headers });
   }
-  const result = await addWay(env, here, person);
-  if (result === "added") return go(`${ACCOUNT}?added`, headers);
+  if (!(await opens(env, here, person))) {
+    return show("That doesn't open this desk", `<p>So nothing changed. Sign in with one you already use here.</p>${form(ACCOUNT, [], button("Try again", { add: "add", keep: "one", copy: "copy", delete: "delete" }[step]) + back)}`, { status: 409, headers });
+  }
+  if (step === "delete") return remove(env, here, headers);
+  if (step === "copy") {
+    const at = Date.now();
+    const file = `${ACCOUNT}/desk.zip?${new URLSearchParams({ at, proof: await code(env, `copy ${desk}.${at}`) })}`;
+    return show("Your copy is ready", `<p>It has all your notes, so keep it somewhere only you can open. This page works for five minutes.</p><div class="ouro-button-row"><a class="ouro-button" href="${escapeHtml(file)}">Download</a>${back}</div>`, { headers });
+  }
+  if (step === "keep") {
+    await keepOneWay(env, here, person);
+    return go(`${ACCOUNT}?one`, headers);
+  }
+  return (await addWay(env, here, way)) ? go(`${ACCOUNT}?added`, headers) : ((await refuse(env, here, way, headers)) ?? failed(headers));
+}
+
+/** The page for a sign-in that can't be another way in to the desk, or null when it can. */
+async function refuse(env, here, way, headers) {
   const again = (words) => `<p>${words}</p>${form(ACCOUNT, [], button("Try another", "add") + back)}`;
-  return result === "same"
-    ? show("You already sign in that way", again("Choose the other one: Apple if you use your email, or a different email address."), { headers })
-    : show("That opens another desk", again("It already has a desk of its own, so it can't open this one too. Nothing changed on either desk."), { status: 409, headers });
+  switch (await whyNot(env, here, way)) {
+    case "same":
+      return show("You already sign in that way", again("Choose the other one: Apple if you use your email, or a different email address."), { headers });
+    case "other":
+      return show("That opens another desk", again("It already has a desk of its own, so it can't open this one too. Nothing changed on either desk."), { status: 409, headers });
+  }
+  return null;
 }
