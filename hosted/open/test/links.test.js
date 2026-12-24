@@ -122,7 +122,7 @@ test("a shared note says who saved it last and when, from here or from a checkou
   await save(keys.jo, { note, add: "- jo: dishes" });
   const today = new Date().toISOString().slice(0, 10);
   assert.match((await search(keys.sam, { note })).text, new RegExp(`^last changed: ${today} \\d\\d:\\d\\d UTC by jo$`, "m"));
-  assert.match((await search(keys.sam, { space: "Home" })).text, new RegExp(`Rota \\(jo, ${today}\\)`));
+  assert.match((await search(keys.sam, { space: "Home" })).text, new RegExp(`Rota \\(changed by jo ${today}\\)`));
   assert.equal(git(repository.at, "log", "-2", "--format=%an", "main", "--", `_shared/notes/${note.slice("_shared/".length)}.md`), "jo\nsam");
   // Written before Desk opened it, by someone with a checkout.
   assert.match((await search(keys.sam, { note: "_shared/trips/packing.md" })).text, /^last changed: .* by Sam$/m);
@@ -170,7 +170,7 @@ test("what someone wants another person to know is told to them until it's done,
   assert.match(left.text, /jo hears about it the next time/);
   const file = `_shared/notes/${left.note.slice("_shared/".length)}.md`;
   assert.match(inMain(file), /^---\nby: sam\nfor: jo\nuntil: 2026-01-02\nstatus: open\n---\n\n# Hall is booked\n/);
-  const line = new RegExp(`Left for them by other people\\.[\\s\\S]*- ${left.note}: Hall is booked \\(open, for jo, past 2026-01-02, sam, .*\\), from sam`);
+  const line = new RegExp(`Left for them by other people\\.[\\s\\S]*- ${left.note}: Hall is booked \\(open, for jo, past 2026-01-02, changed by sam .*\\), from sam`);
   assert.match((await search(keys.jo)).text, line, "a late one is still told");
   assert.doesNotMatch((await search(keys.sam)).text, /Left for them/);
   assert.match((await search(keys.jo, { note: left.note })).text, /^This was only good until 2026-01-02\./m);

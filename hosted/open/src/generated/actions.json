@@ -52,7 +52,7 @@
         },
         "for": {
           "label": "For",
-          "description": "Tell this person: the name of someone in the space the note is in. Their assistant brings it up until it is done. Only when they want that person told; a note that only mentions someone uses about. With note, empty takes it off.",
+          "description": "Tell this person: the name of someone in the space the note is in. Their assistant brings it up until it is done. Desk can't say whether they have seen it: open only means not done. Only when they want that person told; a note that only mentions someone uses about. With note, empty takes it off.",
           "maxLength": 100,
           "optional": true,
           "kind": "string"
@@ -66,14 +66,14 @@
         },
         "until": {
           "label": "Until",
-          "description": "The last day it holds, as 2027-03-31, when they give one, such as an offer or a code that runs out. It stays, and says when it is past. Not a reminder. With note, empty takes it off.",
+          "description": "The last day it holds, as 2027-03-31, when they give one, such as an offer or a code that runs out. It covers the whole note, so what runs out needs a note of its own. The note stays, and says when it is past. Not a reminder. With note, empty takes it off.",
           "maxLength": 10,
           "optional": true,
           "kind": "string"
         },
         "note": {
           "label": "Note",
-          "description": "Only to change or forget one: the note's name, as desk_search gave it.",
+          "description": "Only to change or forget one: the note's name, as desk_search gave it, or AGENTS.md for how they like things.",
           "maxLength": 250,
           "optional": true,
           "kind": "string"
