@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1497 — 2026-12-24
+
+The first search on a desk Desk has not indexed yet no longer waits for the archive, unless it asks for it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1496 — 2026-12-24
 
 **Exact-word search ranks the right file first in a Crew desk and in other registered desks.** That search reads only the files holding one of the words, and it judged how rare each word was among those files alone. The word most of them shared then counted for nothing, so "my bio" put a travel note saying "My read" above the bio. Every file now counts, matched or not.
