@@ -161,7 +161,7 @@ test("in the clone, Git takes GitHub credentials from the token socket and not f
 });
 
 test("ensureClone checks out the desk's Markdown and settings and keeps the rest in Git, on a fresh clone and on an existing full one", async (t) => {
-  const kept = [".desk/delivery.json", "_meta/desk.json", "job.v2/task.md", "work/job/evidence/notes.md", "work/job/task.md"];
+  const kept = [".desk/delivery.json", "_meta/desk.json", "_shared/plans/map.json", "desks/ari/_meta/organization.json", "job.v2/task.md", "work/job/evidence/notes.md", "work/job/task.md"];
   const leftOut = ["job.v2/run.txt", "work/job/evidence/PHOTO.JPG", "work/job/evidence/run.json", "work/job/evidence/shot.png"];
   const files = Object.fromEntries([...kept, ...leftOut].map((file) => [file, `${file}\n`]));
   const { root, git, calls } = fakeRemote(t, files);

@@ -11,9 +11,10 @@ const shellQuote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
 export const CREDENTIAL_HELPER = `!node ${shellQuote(HELPER_PATH)}`;
 
 // Runs git and resolves with its stdout, or rejects with its stderr.
-export function runGit(args, { cwd, env = process.env } = {}) {
+// `timeoutMs` ends a Git that has stopped getting anywhere.
+export function runGit(args, { cwd, env = process.env, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, env, encoding: "utf8" }, (error, stdout, stderr) => {
+    execFile("git", args, { cwd, env, encoding: "utf8", timeout: timeoutMs }, (error, stdout, stderr) => {
       if (error) reject(new Error(`git ${args.filter((a) => !a.startsWith("credential.")).join(" ")} failed: ${stderr.trim() || error.message}`));
       else resolve(stdout);
     });
@@ -33,7 +34,10 @@ async function configure(dir, git) {
 // What the clone checks out: the desk's Markdown (cards, logs, lessons) and its settings, which is all Desk's tools read. Evidence files, most of
 // a desk and growing every day, stay in Git: Desk's moves and staging keep them (`--sparse`), and its hosted instructions tell the agent they
 // aren't on disk here (runtime/hosted.js). The last pattern that matches a path decides.
-export const CHECKED_OUT = ["/*", "!*.*", "*.md", "/_meta/**", "/.*", "/.*/**"];
+export const CHECKED_OUT = ["/*", "!*.*", "*.md", "**/_meta/**", "/_shared/**/*.json", "/pages/**/*.json", "/.*", "/.*/**"];
+
+// Several times what cloning takes. Every session waits on one clone, so a stalled one must end for another to start.
+const STALLED_MS = 60_000;
 
 // Git lists every file it wants in one request, and splits that request once it outgrows this buffer (1 MB by default). GitHub answered split
 // ones with "HTTP 400" and "not our ref", which failed starts. This holds over a million files.
@@ -52,13 +56,13 @@ export async function ensureClone({ dir, repo, git = runGit }) {
     throw new Error(`${dir} holds files but is not a Git checkout; refusing to clone over it.`);
   }
   if (!present) {
-    await git(["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`, "clone", "--quiet", "--no-checkout", "--filter=blob:none", `https://github.com/${repo}.git`, dir]);
+    await git(["-c", "credential.helper=", "-c", `credential.helper=${CREDENTIAL_HELPER}`, "clone", "--quiet", "--no-checkout", "--filter=blob:none", `https://github.com/${repo}.git`, dir], { timeoutMs: STALLED_MS });
   }
   // On an existing clone this also removes left-out files that are unchanged on disk.
   try {
     await configure(dir, git);
     await git(["-C", dir, "sparse-checkout", "set", "--no-cone", ...CHECKED_OUT]);
-    if (!present && (await hasCommit(dir, git))) await git(["-c", POST_BUFFER, "-C", dir, "checkout", "--quiet", (await git(["-C", dir, "symbolic-ref", "--short", "HEAD"])).trim()]);
+    if (!present && (await hasCommit(dir, git))) await git(["-c", POST_BUFFER, "-C", dir, "checkout", "--quiet", (await git(["-C", dir, "symbolic-ref", "--short", "HEAD"])).trim()], { timeoutMs: STALLED_MS });
   } catch (error) {
     // A fresh clone that never checked out would look present next start, with every file staged as deleted: empty the directory (it may be a
     // volume mount, so it stays) so the next start clones again.

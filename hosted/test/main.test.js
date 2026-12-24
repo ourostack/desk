@@ -2,7 +2,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -257,6 +257,14 @@ test("pushDesk names every commit it could not push anywhere", async (t) => {
   stderr.mock.restore();
   assert.deepEqual(left, [sha]);
   assert.ok(lines.some((line) => line.includes(`DESK WRITES NOT PUSHED: 1 commit(s) in ${dir}`) && line.includes(sha)), lines.join(""));
+});
+
+test("pushDesk runs Desk's push for a write that isn't committed yet", async (t) => {
+  const { dir, env, git } = deskWithUnpushedWrite(t);
+  git("-C", dir, "reset", "-q", "--soft", "HEAD~1");
+  const ran = join(dir, "..", "ran");
+  await pushDesk({ dir, args: ["-e", `require("fs").writeFileSync(${JSON.stringify(ran)}, "")`], env, git: runGit });
+  assert.ok(existsSync(ran));
 });
 
 test("pushDesk stops a push that runs past its time limit", async (t) => {

@@ -16,8 +16,8 @@ export const page = (status, message, title = "Hosted Desk", code) => ({ status,
 // `late` ends it, and its refresh opens the same address again, so the page carries on by itself without a script.
 export function startingPage() {
   const [opening, closing] = document(
-    "Waking up your desk · Hosted Desk",
-    `<p>Hosted Desk was asleep. This can take a minute, and the page carries on by itself.</p><progress aria-label="Starting Hosted Desk"></progress></main>`,
+    "Starting Hosted Desk",
+    `<p>This can take a minute. Keep this page open and you'll continue automatically.</p><progress aria-label="Starting Hosted Desk"></progress>`,
   ).split("</main>");
   const end = (seconds, note = "") => `${note}<meta http-equiv="refresh" content="${seconds}"></main>${closing}`;
   return { opening, ready: end(0), late: end(5, "<p>It's taking longer than usual. Trying again.</p>") };

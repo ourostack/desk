@@ -12,6 +12,8 @@ const KEEP_MS = SLEEP_AFTER_MS + 5 * 60_000;
 const PAGE_AFTER_MS = 3_000;
 const START_WAIT_MS = 100_000;
 const PROBE_EVERY_MS = 350;
+// One look at a booting container can hang; the next may not.
+const PROBE_MS = 5_000;
 
 const FORWARDED_ENV_KEYS = [
   "DESK_PUBLIC_URL",
@@ -76,6 +78,15 @@ function containerEnv(env) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The answer when the gateway can't be reached yet: JSON-RPC for /mcp, OAuth's error shape for the rest.
+export function notReady(pathname) {
+  const message = "Hosted Desk is still starting. Try again in a few seconds.";
+  const body = pathname === "/mcp"
+    ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code: "starting" } }, id: null }
+    : { error: "temporarily_unavailable", error_description: message };
+  return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": "starting" } });
+}
+
 export const isPerson = (request) => request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html");
 
 // Answers a browser, showing the starting page while the gateway wakes. `forward` sends a request to the Durable Object. It runs in the Worker,
@@ -121,12 +132,12 @@ export function createGateway({ container, storage, env, log = console.log }) {
     }
   }
 
-  // True once the gateway answers, waiting at most `waitMs`, even when a look at a booting container hangs. A container that exits
+  // True once the gateway answers, waiting at most `waitMs`. A container that exits
   // meanwhile (a failed start, or the end of the idle stop below) is started again.
   async function ready(waitMs) {
     const deadline = Date.now() + waitMs;
     for (;;) {
-      const reason = await Promise.race([problem(), pause(deadline - Date.now()).then(() => "no answer yet")]);
+      const reason = await Promise.race([problem(), pause(Math.min(PROBE_MS, deadline - Date.now())).then(() => "no answer yet")]);
       if (reason === undefined) return true;
       if (Date.now() + PROBE_EVERY_MS >= deadline) {
         log(`container not ready after ${waitMs} ms: ${reason}`);
@@ -134,15 +145,6 @@ export function createGateway({ container, storage, env, log = console.log }) {
       }
       await pause(PROBE_EVERY_MS);
     }
-  }
-
-  // The answer when the start outlasted its wait: JSON-RPC for /mcp, OAuth's error shape for the rest.
-  function notReady(pathname) {
-    const message = "Hosted Desk is still starting. Try again in a few seconds.";
-    const body = pathname === "/mcp"
-      ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code: "starting" } }, id: null }
-      : { error: "temporarily_unavailable", error_description: message };
-    return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": "starting" } });
   }
 
   async function fetch(request) {

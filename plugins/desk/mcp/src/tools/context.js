@@ -5,13 +5,13 @@
 // current file revision (`hash`, `mtime_ms`) so the agent can pass `expected_hash` / `expected_mtime`
 // to `task_update`. Reuses findCard, readMarkdown, readShelf/shelfForTask, and fileRevision.
 
-import { execFile } from "node:child_process"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { findCard } from "./task-focus.js"
 import { readMarkdown } from "../util/fm.js"
 import { fileRevision } from "../util/revision.js"
 import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
+import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -84,18 +84,8 @@ async function listArtifactFiles(taskDir, deskRoot) {
     }
   }
   await walk(taskDir)
-  return [...found, ...(await leftOutFiles(taskDir, deskRoot))].slice(0, MAX_ARTIFACT_FILES)
-}
-
-// Tracked files a sparse checkout leaves off this disk (a hosted desk keeps only what Desk reads): the task has them, so they are listed too.
-// `git ls-files -t` marks them `S`. Nothing outside a Git desk.
-function leftOutFiles(taskDir, deskRoot) {
-  return new Promise((resolve) => {
-    execFile("git", ["-C", taskDir, "ls-files", "-t", "-z"], { windowsHide: true, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => {
-      const names = error ? [] : stdout.split("\0").filter((line) => line.startsWith("S ")).map((line) => line.slice(2))
-      resolve(names.filter((name) => !name.split("/").some((part) => part.startsWith("."))).map((name) => deskRelativePath(deskRoot, path.join(taskDir, name))))
-    })
-  })
+  const leftOut = (await leftOutFiles(taskDir)).filter((name) => !name.split("/").some((part) => part.startsWith(".")))
+  return [...found, ...leftOut.map((name) => deskRelativePath(deskRoot, path.join(taskDir, name)))].slice(0, MAX_ARTIFACT_FILES)
 }
 
 async function readTrackContext(deskRoot, person, track, trackArchived, maxChars) {

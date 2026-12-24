@@ -65,7 +65,7 @@ test("a person who opens a sleeping desk sees a page that carries on by itself, 
   assert.equal(opened.value.headers.get("cache-control"), "no-store");
   const reader = opened.value.body.getReader();
   const opening = new TextDecoder().decode((await reader.read()).value);
-  assert.match(opening, /Waking up your desk/);
+  assert.match(opening, /Starting Hosted Desk/);
   assert.doesNotMatch(opening, /refresh|TCP|healthz|unavailable/);
   const rest = await elapse(t, reader.read());
   assert.match(new TextDecoder().decode(rest.value.value), /<meta http-equiv="refresh" content="0">/);

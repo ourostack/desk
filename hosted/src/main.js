@@ -337,7 +337,10 @@ async function unpushed(dir, git) {
 export async function pushDesk({ dir, args, env, git, timeoutMs = 60_000, retryMs = 2_000 }) {
   const deadline = Date.now() + timeoutMs;
   let ahead = await unpushed(dir, git);
-  while (ahead.length > 0 && Date.now() < deadline) {
+  // Desk commits log entries in batches, so a write may still be uncommitted; its push commits it.
+  let dirty = (await git(["-C", dir, "status", "--porcelain"])).trim() !== "";
+  while ((ahead.length > 0 || dirty) && Date.now() < deadline) {
+    dirty = false;
     const push = spawn(process.execPath, args, { stdio: ["ignore", "ignore", "inherit"], env });
     const exited = new Promise((resolve) => {
       push.once("close", resolve);
@@ -359,7 +362,7 @@ export async function pushDesk({ dir, args, env, git, timeoutMs = 60_000, retryM
   if (ahead.length === 0) return ahead;
   const branch = `hosted-unpushed-${ahead[0].slice(0, 12)}`;
   try {
-    await git(["-C", dir, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`]);
+    await git(["-C", dir, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`], { timeoutMs: 30_000 });
     log(`DESK WRITES ON A BRANCH: ${ahead.length} commit(s) could not join main and wait on ${branch}`);
   } catch (error) {
     log(`DESK WRITES NOT PUSHED: ${ahead.length} commit(s) in ${dir} are not on origin and will be lost: ${ahead.join(" ")} (${error.message})`);
@@ -430,9 +433,9 @@ export async function main(env = process.env, deps = {}) {
     // binding's (or a neutral one when it can't be read).
     let lastAuthor = parts ? null : authorOf({ login: config.allowedLogins[0] });
     relay = createRelay({
+      ready: () => openDesk().catch(openDesk),
       spawnDesk: async ({ auth }) => {
         const author = authorFor ? await authorFor(auth.extra.accountId) : authorOf(auth.extra);
-        await openDesk().catch(openDesk);
         lastAuthor = author;
         return spawn(process.execPath, deskChildArgs(config), {
           stdio: "pipe",

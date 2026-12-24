@@ -33,6 +33,15 @@ npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" -C "$build" hosted plugins
+# The code has to start before it goes live: the address below answers without it.
+mkdir "$build/try"
+tar -xzf "$build/code.tgz" -C "$build/try"
+PORT=8099 DESK_SIGNING_KEY=$(openssl rand -hex 32) node "$build/try/hosted/src/main.js" 2> "$build/try.log" &
+gateway=$!
+for _ in $(seq 300); do curl -fsS http://127.0.0.1:8099/healthz > "$build/healthz" 2>/dev/null && break; sleep 0.2; done
+kill "$gateway" || true
+grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "The gateway did not start; nothing was deployed to desk.ouro.bot" >&2; exit 1; }
+
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/

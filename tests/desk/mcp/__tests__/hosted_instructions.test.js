@@ -334,3 +334,11 @@ test("hostedInstructions names the files a sparse checkout leaves out, and says 
   writeFileSync(path.join(bare, ".git", "config"), "[core]\n\tsparseCheckout = true\n")
   assert.doesNotMatch(hostedInstructions({ root: bare, pluginRoot }), leftOut, "sparse checkout on with no pattern file names nothing")
 })
+
+test("hostedInstructions names the branches that hold writes an earlier hosted Desk could not join to main", async () => {
+  const { desk, pluginRoot } = await scratchDesk()
+  assert.doesNotMatch(hostedInstructions({ root: desk, pluginRoot }), /could not join/u)
+  mkdirSync(path.join(desk, ".git"), { recursive: true })
+  writeFileSync(path.join(desk, ".git", "packed-refs"), `${"a".repeat(40)} refs/remotes/origin/hosted-unpushed-0123456789ab\n${"b".repeat(40)} refs/remotes/origin/main\n`)
+  assert.match(hostedInstructions({ root: desk, pluginRoot }), /safe on GitHub, on `hosted-unpushed-0123456789ab`,/u)
+})

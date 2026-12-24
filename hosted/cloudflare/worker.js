@@ -3,7 +3,7 @@
 // serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
-import { answerPerson, createGateway, isPerson } from "./gateway.js";
+import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
 
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
@@ -47,7 +47,11 @@ export default {
     // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
     if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
     const id = env.DESK_GATEWAY.idFromName("primary");
-    const forward = (sent) => env.DESK_GATEWAY.get(id).fetch(sent);
+    // The object throws when a deploy replaces it in the middle of a request.
+    const forward = (sent) => env.DESK_GATEWAY.get(id).fetch(sent).catch((error) => {
+      console.log(`forward failed: ${error?.message ?? error}`);
+      return notReady(pathname);
+    });
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
   },
 };

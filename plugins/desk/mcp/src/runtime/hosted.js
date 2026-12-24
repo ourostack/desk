@@ -86,6 +86,7 @@ export function hostedInstructions({ root, pluginRoot }) {
     `Tools Desk refuses here:\n${list(HOSTED_UNAVAILABLE)}`,
     `Skills to skip, because they need a shell:\n${list(HOSTED_SHELL_SKILLS)}`,
     ...leftOutNote(root),
+    ...rescuedNote(root),
     DESK_STATUS_FIRST,
   ].join("\n\n"))
   return `${sections.join("\n\n")}\n`
@@ -99,6 +100,14 @@ function leftOutNote(root) {
   if (excluded.length === 0) return []
   const list = (patterns) => patterns.map((pattern) => `\`${pattern}\``).join(", ")
   return [`Some files are left out of this hosted copy of the desk: files matching ${list(excluded)} are not on disk here${kept.length === 0 ? "" : `, except those matching ${list(kept)}`}. They are still in the desk on GitHub and on the user's own machines, and Desk's tools keep them when a task moves or is archived. A card can name a screenshot, log or PDF you cannot open here: it is not missing, so never report it lost, recreate it or remove the reference. Say it is left out of the hosted copy, and if the work needs it, ask the user to open it on their machine.`]
+}
+
+// Writes a stopping hosted Desk could not join to main wait on a branch of their own (hosted/src/main.js), which its next clone packs as a remote ref.
+function rescuedNote(root) {
+  const refs = typeof root === "string" ? readText(path.join(root, ".git", "packed-refs")) ?? "" : ""
+  const branches = [...refs.matchAll(/ refs\/remotes\/origin\/(hosted-unpushed-\S+)$/gmu)].map(([, branch]) => `\`${branch}\``)
+  if (branches.length === 0) return []
+  return [`Tell the user first: earlier writes made through hosted Desk could not join the desk's main branch. They are safe on GitHub, on ${branches.join(", ")}, and are missing from this copy until that branch is merged and deleted.`]
 }
 
 // The patterns of the sparse checkout at or above `root`, when sparse checkout is on: `excluded` (`!*.png`, without the `!`) and the ones after

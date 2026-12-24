@@ -224,7 +224,7 @@ test("desk_context handles archived tracks, minimal/missing metadata, hidden fil
   await assert.rejects(() => desk_context({ deskRoot: root }), (err) => err.code === "desk_context_invalid_segment")
 })
 
-test("desk_context lists the evidence a hosted desk's sparse checkout leaves off its disk", async () => {
+test("evidence a hosted desk's sparse checkout leaves off its disk is still listed and still proves a task done", async () => {
   const root = await mkTempDeskRoot()
   await track_create({ deskRoot: root, input: { slug: "ops", title: "Ops", scope: "Operations; not products" } })
   await task_create({ deskRoot: root, input: { track: "ops", slug: "job", title: "A job", body: "## Outcome\n\nDone.\n\n**Next step:** go." } })
@@ -240,4 +240,7 @@ test("desk_context lists the evidence a hosted desk's sparse checkout leaves off
   await assert.rejects(fs.access(path.join(evidence, "shot.png")), "left off the disk")
   const { artifacts } = await desk_context({ deskRoot: root, input: { track: "ops", slug: "job" } })
   assert.deepEqual(artifacts.files, ["ops/job/evidence/notes.md", "ops/job/evidence/shot.png"])
+  const done = { track: "ops", slug: "job", status: "done", evidence: { kind: "non_code", ref: "ops/job/evidence/shot.png", screenshot: "ops/job/evidence/shot.png" } }
+  await assert.rejects(task_update({ deskRoot: root, input: { ...done, evidence: { ...done.evidence, ref: "ops/job/evidence/none.png" } } }), "a file the desk doesn't have is still refused")
+  await task_update({ deskRoot: root, input: done })
 })
