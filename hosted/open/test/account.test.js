@@ -158,6 +158,8 @@ test("a page left signed in lets nobody else take the desk or delete it", async 
   service.ouro.person = who;
   service.ouro.wrong = { auth_time: Math.floor(Date.now() / 1000) - 60 };
   assert.match((await web.press(page, "Delete my desk")).html, /confirm that sign-in/);
+  await service.tick();
+  assert.ok(service.ouro.news.some(({ event }) => /refused as too old, even after asking again/.test(event)), "and Slugger hears");
   service.ouro.wrong = {};
   // Someone presses a button and leaves Microsoft's page waiting. The owner signs in there, and is asked.
   assert.match((await web.press(page, "Delete my desk")).html, /Delete your desk\?/);
@@ -195,12 +197,22 @@ test("a sign-in left waiting for the owner connects nobody's Claude without aski
   service.ouro.person = who;
   const asked = await web.press(await web.visit(theirs.address), "Continue");
   assert.match(asked.html, /Connect this desk to Claude\?[\s\S]*choose Not now/);
+  assert.ok(asked.html.includes(who.email), "it names whose desk");
   assert.match((await web.press(asked, "Not now")).html, /Nothing was connected/);
   assert.match((await web.press(asked, "Connect")).html, /already used/, "and the question can't be answered again");
   const later = await web.press(await web.visit((await client(service)).address), "Continue");
   const phone = await open(who);
   assert.match((await phone.web.press(phone.page, "Sign out everywhere")).html, /signed out everywhere/);
   assert.match((await web.press(later, "Connect")).html, /nothing was connected/, "signing out everywhere takes the question back");
+  // Nor someone new's, whose first desk it would be.
+  const newcomer = person();
+  service.ouro.person = newcomer;
+  const other = browser(service);
+  const make = await other.press(await other.visit((await client(service)).address), "Continue");
+  assert.match(make.html, /Make your desk[\s\S]*connects it to the Claude that sent you here[\s\S]*choose Not now/);
+  assert.ok(make.html.includes(newcomer.email));
+  assert.match((await other.press(make, "Not now")).html, /Nothing was connected/);
+  assert.equal((await service.rows(`SELECT 1 FROM ways_in WHERE person = '${newcomer.oid}'`)).length, 0, "and no desk was made");
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
