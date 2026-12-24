@@ -1626,6 +1626,71 @@ test("a rebuilt commit whose sources' dates Git cannot read is still delivered, 
   assert.ok(subjectsOnOrigin(origin).includes("desk: save"))
 })
 
+test("a fetch that loses a loose object to a sibling finishes before another worker can see a block (#3312)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "here"] }), "first")
+  await commit(desk, "tasks/b.md", "b\n", "second")
+  const oid = bare(origin, ["rev-parse", "main:tasks/ship.md"]).trim()
+  const object = `.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+  const before = git(desk, ["rev-parse", "@{u}"])
+  let fetches = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch") && ++fetches === 1) {
+      // The sibling has unpacked the object, but has not advanced the tracking ref. Only another fetch can give us the new tip.
+      git(desk, ["-c", "fetch.unpackLimit=100", "fetch", "-q", "--no-tags", "--refmap=", "origin", "refs/heads/main"])
+      assert.equal(git(desk, ["rev-parse", "@{u}"]), before)
+      assert.ok(existsSync(path.join(desk, object)))
+      return { status: 128, stderr: `error: unable to write file ${object}: Permission denied\nfatal: failed to write object\nfatal: unpack-objects failed\n` }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit, fileProblem: () => assert.fail("not filed") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(fetches, 2)
+  assert.equal(bare(origin, ["rev-list", "--count", "--merges", "main"]).trim(), "1")
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "first", "elsewhere", "seed notes", "seed card"])
+  assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
+  assert.equal(bare(origin, ["show", "main:tasks/b.md"]), "b\n")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), bare(origin, ["rev-parse", "main"]))
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
+test("fetch refuses missing, unreadable and unrelated objects and reports the retry's own failure (#3312)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const before = bare(origin, ["rev-parse", "main"]).trim()
+  await commit(desk, "tasks/b.md", "b\n", "local")
+  const object = `.git/objects/${before.slice(0, 2)}/${before.slice(2)}`
+  const broken = `.git/objects/ab/${"1".repeat(38)}`
+  await write(desk, broken, "not a Git object")
+  const deny = file => `error: unable to write file ${file}: Permission denied`
+  for (const [first, second, layout] of [
+    [deny(`.git/objects/ab/${"0".repeat(38)}`)],
+    [deny(broken)],
+    [deny(path.join(elsewhere, object))],
+    [deny(".git/index")],
+    [`error: unable to write file ${object}: No space left on device`],
+    [deny(object), undefined, { status: 128, stderr: "fatal: not a git repository" }],
+    [deny(object), deny(object)],
+    [deny(object), "fatal: Authentication failed"],
+  ]) {
+    let fetches = 0
+    const spawnGit = (cmd, args, opts) => {
+      if (args.includes("fetch")) return { status: 128, stderr: ++fetches === 1 ? first : second }
+      if (layout && args.includes("--git-path") && args.at(-1) === "objects") return layout
+      return spawnSync(cmd, args, opts)
+    }
+    const outcome = deliver({ root: path.join(desk, "tasks"), spawnGit })
+    assert.equal(outcome.state, "failed")
+    assert.equal(outcome.reason, second === "fatal: Authentication failed" ? "auth_failed" : "fetch_failed")
+    assert.equal(outcome.error, second ?? first)
+    assert.equal(fetches, second ? 2 : 1, first)
+  }
+  assert.equal(bare(origin, ["rev-parse", "main"]).trim(), before)
+})
+
 test("a fetch that loses the tracking branch to another worker's fetch uses what that one fetched, once its lock file is gone", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")

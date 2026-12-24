@@ -1,0 +1,1 @@
+When Windows refuses a Git object write during a fetch and another push worker has already saved that object, Desk fetches again before reporting a block. This keeps a worker that finishes the push from reporting another worker’s temporary failure ([#3312](https://github.com/ourostack/desk/issues/3312)).
