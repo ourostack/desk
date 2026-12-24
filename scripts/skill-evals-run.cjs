@@ -81,7 +81,7 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
-function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 } = {}) {
+function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 }) {
   if (platform === "win32") {
     child.kill();
     return null;
@@ -422,7 +422,7 @@ function landOnOrigin(workspace, { overlay, branch, base, message, world }) {
 }
 
 // Stop any detached background server or browser daemon whose command line still references this case's scratch folder.
-async function stopScratchProcesses(directory, { platform = process.platform, kill = process.kill, spawn = spawnSync, realpath = fs.realpathSync, delayMs = 250 } = {}) {
+async function stopScratchProcesses(directory, { platform = process.platform, kill = process.kill, spawn = spawnSync, realpath = fs.realpathSync, delayMs = 250 }) {
   if (platform === "win32") return;
   const markers = new Set([directory]);
   try { markers.add(realpath(directory)); } catch { /* directory may already be gone */ }
