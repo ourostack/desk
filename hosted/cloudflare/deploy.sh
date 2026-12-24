@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Deploys the commit checked out here to hooks.ouro.bot and desk.ouro.bot, and fails unless that commit is what answers at both afterwards.
-# The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs); otherwise both addresses go back to the versions
+# Deploys the commit checked out here to hooks.ouro.bot, desk.ouro.bot and crew.ouro.bot, and fails unless that commit is what answers at each afterwards.
+# The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs); otherwise they go back to the versions
 # they ran before. Going back restores the code and settings, not the container's image or a D1 migration.
 # Needs CLOUDFLARE_API_TOKEN with Workers Scripts Edit, plus D1 Edit when the commit brings a new D1 migration. The gateway's code travels as
 # a Worker asset, so the container's image (hosted/Dockerfile: Node, Git, gh) is published only when it changes (README.md).
@@ -12,20 +12,22 @@ build=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$build"' EXIT
 
 wrangler() { npx --yes wrangler@4.170.0 "$@"; }
-live() { curl -fsS -o /dev/null -D - "$1" | tr -d '\r' | sed -n 's/^x-desk-version: //p' || true; }
+live() { curl -sS -o /dev/null -D - "$1" | tr -d '\r' | sed -n 's/^x-desk-version: //p' || true; }
 
 serving() { wrangler deployments status --json --config "$1" | jq -er '.versions | max_by(.percentage).version_id'; }
 
-# ship <wrangler config> <address that names the live version>
+# ship <wrangler config> <address that names the live version>...
 ship() {
   wrangler versions upload --config "$1" --tag "${version:0:12}" --message "$(git log -1 --format=%s | cut -c1-100)" --var "DESK_VERSION:$version" | tee "$build/upload.txt"
   wrangler versions deploy "$(sed -n 's/^Worker Version ID: //p' "$build/upload.txt")@100%" --config "$1" -y
-  for _ in $(seq 60); do
-    if [ "$(live "$2")" = "$version" ]; then echo "$2 runs $version"; return; fi
-    sleep 5
+  for address in "${@:2}"; do
+    for _ in $(seq 60); do
+      if [ "$(live "$address")" = "$version" ]; then echo "$address runs $version"; continue 2; fi
+      sleep 5
+    done
+    echo "old-version-answers: $address runs $(live "$address"), not $version" >&2
+    exit 1
   done
-  echo "old-version-answers: $2 runs $(live "$2"), not $version" >&2
-  exit 1
 }
 
 [ -s ~/.ouro/probe-hosted-check.json ] || { echo "no-check-sign-in: nothing was deployed, because the new version could not be checked" >&2; exit 1; }
@@ -52,7 +54,7 @@ grep -qx ok "$build/healthz" || { cat "$build/try.log" >&2; echo "gateway-did-no
 
 mkdir "$build/hosted/public/code"
 mv "$build/code.tgz" "$build/hosted/public/code/$version.tgz"
-ship "$config/wrangler.jsonc" https://desk.ouro.bot/
+ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
 
 if ! node hosted/infra/save-check.mjs --real --version "$version"; then
   wrangler versions deploy "$desk_before@100%" --config "$config/wrangler.jsonc" -y
