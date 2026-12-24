@@ -48,7 +48,7 @@
         },
         {
           "code": "no-check-sign-in",
-          "means": "This machine lacks the sign-in or the made-up Crew's link for the check that decides whether the new version stays (~/.ouro/probe-hosted-check.json, ~/.ouro/hosted-check-crew.json), so nothing was deployed; exit 1.",
+          "means": "This machine lacks a private file the check needs (~/.ouro/probe-hosted-check.json or ~/.ouro/hosted-check-crew.json), so nothing was deployed; exit 1.",
           "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, copy the Crew's link from the vault, then deploy again."
         },
         {
