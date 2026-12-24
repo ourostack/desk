@@ -20,11 +20,13 @@ esac`,
   npm: "exit 0",
   sleep: "exit 0",
   curl: `for url; do :; done
-case "$url" in *127.0.0.1*) [ "$FAIL" = gateway ] || printf 'ok\\n'; exit 0;; *hooks*) worker=hooks;; *) worker=desk;; esac
+# Like a real gateway, it answers only once it runs: deploy.sh kills it after the answer, and a shell killed before it becomes node cleans up the build.
+case "$url" in *127.0.0.1*) until [ -e "$STATE/started" ]; do :; done; [ "$FAIL" = gateway ] || printf 'ok\\n'; exit 0;; *hooks*) worker=hooks;; *) worker=desk;; esac
 runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && runs=old;; esac
 [ "$runs" = new ] && runs=$(git rev-parse HEAD)
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
+  *src/main.js*) echo > "$STATE/started";;
   *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; [ "$FAIL" != both ];;
   *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; esac;;
 esac`,
