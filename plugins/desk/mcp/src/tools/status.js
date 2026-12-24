@@ -6,6 +6,8 @@ import { activeTasks } from "../desk/active-tasks.js"
 import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
+import { readUpstreamRefs } from "../runtime/fast-refs.js"
+import { crewCountSource } from "../runtime/unmerged-saves.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { createStatusInspection, waitForStatusInspection as waitForInspectionChild } from "../runtime/status-inspection.js"
@@ -42,6 +44,12 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
+  const delivery = recorded?.crew_delivery
+  const countMatches = source => {
+    if (!source) return false
+    const refs = readUpstreamRefs(deskRoot)
+    return refs && source === crewCountSource(delivery, refs, recorded.unpushed)
+  }
   if (recorded?.blocked) {
     const paths = Array.isArray(recorded.paths) ? recorded.paths : []
     const blocking = blockingEntriesFor(recorded)
@@ -51,10 +59,10 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       paths,
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
-      unpushed: recorded.unpushed ?? null,
+      unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
-        : recorded.reason === "pending_unreadable" && typeof recorded.error === "string" && recorded.error.trim() !== ""
+        : ["pending_unreadable", "publication_unverified"].includes(recorded.reason) && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: recorded.error }
           : {}),
       ...sloBreaches,
@@ -62,8 +70,12 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     }
   }
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
+  // A merge receipt can arrive before the worker knows which saves it skipped.
+  const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
   return {
     blocked: false,
+    ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
+      : delivery ? { unpushed: null } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
