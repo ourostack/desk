@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
+import { TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
@@ -80,18 +81,21 @@ async function save(args, context) {
     case "saved":
       return {
         text: args.forget
-          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.handle ? "the space's history until everyone has left it" : "their desk's history until they delete the desk"}.`
+          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
           : `Saved. A later chat can find it.${shared}\nnote: ${from(place, name)}\nversion: ${version}`,
       };
     case "same":
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
     case "waiting":
       if (args.forget) return refuse("save_waiting", "It's gone from their desk, but the second copy doesn't show that yet. Desk keeps trying by itself, so don't ask again. Tell them it's still being removed.");
+      if (account.github && !place.handle) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
       return refuse("save_waiting", "That isn't safely saved yet. It's on their desk, but the second copy didn't go through. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved.");
     case "stale":
       return refuse("note_changed", `Nothing was changed, because the note has changed since you read it. This is the note now. Make the change to this text and call desk_save again with this version.\n\n${whole(place, rest.note)}`);
     case "missing":
       return refuse("note_missing", `Nothing was changed, because there is no note called ${args.note}. ${others.length ? `The newest notes there:\n${list(place, others)}` : `${theirs(place)} is empty.`}`);
+    case "long":
+      return refuse("note_too_long", `Nothing was changed, because that note is too long for Desk to change. ${account.github && !place.handle ? "They can change it in their repository on GitHub, or save" : "Save"} what is new as a note of its own.`);
     case "full":
       return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.`);
   }
@@ -123,6 +127,7 @@ async function search({ words, note, space: called }, context) {
   const after = [
     space && about(env, account, space),
     ...down.map(({ place }) => `Desk couldn't look in ${place.title} just now.`),
+    ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, so these may have it too:\n${lines(place, long)}`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");
@@ -161,6 +166,8 @@ async function share({ title, space: called, notes = [] }, context) {
   }));
   const missing = picked.filter(({ state }) => state !== "found").map(({ name }) => name);
   if (missing.length) return refuse("note_missing", `Nothing was shared, because there is no note called ${missing.join(" or ")}. Find it with desk_search, then call this again.`);
+  const long = picked.filter(({ notes: [note] }) => note.version === TOO_LONG).map(({ name }) => name);
+  if (long.length) return refuse("note_too_long", `Nothing was shared, because ${long.join(" and ")} ${long.length === 1 ? "is" : "are"} too long for Desk to copy. Share the rest, or a shorter note with the part they need.`);
   const made = !space;
   space ??= await makeSpace(env, account, title);
   if (space.refused === "today") return refuse("too_many_spaces", "Nothing was shared, because they have started a lot of spaces today. They can start another tomorrow, or use one they have.");
@@ -185,7 +192,7 @@ async function share({ title, space: called, notes = [] }, context) {
 }
 
 async function account(_args, { env }) {
-  return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
+  return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, move it to their own GitHub, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
 }
 
 async function run({ name, arguments: args = {} }, context) {
