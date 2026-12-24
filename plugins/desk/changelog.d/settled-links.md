@@ -1,0 +1,1 @@
+Opening a task with `task_focus` or `desk_context` now says which pull requests and issues the card names have merged or closed on GitHub, and when. A card that still says "waiting for the merge" no longer misleads the next agent. Desk changes nothing on the card.
