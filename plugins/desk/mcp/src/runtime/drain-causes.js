@@ -8,10 +8,12 @@ import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 const issueNumber = n => Number.isSafeInteger(n) && n > 0
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
 const iso = now => new Date(now).toISOString()
-const empty = () => ({ cycle: "unknown", evaluatedAt: null, lastCompleteAt: null, lastCheckedAt: null, deferred: [], causes: [], provisional: [], retired: [] })
+const empty = () => ({ cycle: "unknown", evaluatedAt: null, lastCompleteAt: null, completeStep: 0, lastCheckedAt: null, deferred: [], causes: [], provisional: [], retired: [] })
 const checkedChanges = entry => ["full", "delta", "unchanged"].includes(entry.cycle) && !entry.gap && !entry.deferred.length && entry.lastCompleteAt !== null
 const owner = drain => JSON.stringify([drain.account, drain.session])
-const readKey = state => createHash("sha256").update(JSON.stringify([state.lastPollAt, state.lastOkAt, state.cursor, state.syncedAt, state.login, state.openCount])).digest("hex")
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex")
+const readKey = state => digest([state.lastPollAt, state.lastOkAt, state.cursor, state.syncedAt, state.login, state.openCount])
+const membership = entry => digest([entry.completeStep, entry.causes, entry.provisional, entry.retired, entry.deferred])
 
 // Acks leave this join key alone. A legacy poll can change the read without advancing the step.
 export function stampPoll(drain, state, before, now) {
@@ -35,59 +37,88 @@ export function causeObservation({ full, issues }, deferred) {
 }
 
 const byNumber = list => new Map(list.map(item => [item.number, item]))
-const causeOf = (number, updatedAt, firstObservedAt) => ({ number, updatedAt, firstObservedAt, firstOfferDeadline: null })
+const earlier = (a, b) => Date.parse(a) <= Date.parse(b) ? a : b
 
-function evaluate(previous, generation, observation, offered, now, seconds, moved) {
-  const { cycle, revisions, deferred = [] } = observation
-  const gap = previous.gap || generation.step !== (previous.generation?.step ?? 0) + 1
-  const next = { ...previous, generation, gap, cycle: moved ? "unknown" : cycle, evaluatedAt: iso(now) }
+// Only the winning read may replace the inventory. Every writer can contribute earlier facts about a continuing
+// lifecycle. A retirement fences both old poll steps and old GitHub revisions, including events still awaiting an ack.
+function evaluate(previous, generation, observation, offered, now, seconds) {
+  const { cycle, revisions, deferred = [] } = observation ?? { cycle: "unknown" }
+  const { step } = generation
+  const priorStep = previous.generation?.step ?? 0
+  const late = step < priorStep || (!observation && step === priorStep)
+  const gap = previous.gap || step !== priorStep + 1
+  const next = late ? { ...previous } : { ...previous, generation, gap, cycle, evaluatedAt: iso(now) }
   const known = byNumber([...previous.causes, ...previous.provisional])
   const retired = byNumber(previous.retired)
   const unresolved = new Set(previous.deferred)
+  const retire = (number, updatedAt) => {
+    known.delete(number)
+    retired.set(number, { number, updatedAt, step })
+  }
+  const observe = (number, updatedAt, observedAt) => {
+    const existing = known.get(number)
+    const boundary = retired.get(number) ?? existing?.after
+    if (boundary && (step <= boundary.step || Date.parse(updatedAt) <= Date.parse(boundary.updatedAt))) return
+    if (step <= (existing?.bornAfter ?? previous.completeStep)) return
+    const cause = existing ?? { number, updatedAt, firstOfferDeadline: null, judgedStep: 0, bornAfter: previous.completeStep, after: boundary }
+    cause.firstObservedAt = earlier(cause.firstObservedAt, observedAt)
+    known.set(number, cause)
+    retired.delete(number)
+    return cause
+  }
   if (revisions) {
     for (const [number, { updatedAt, closed }] of revisions) {
       const before = known.get(number) ?? retired.get(number)
       const difference = Date.parse(updatedAt) - Date.parse(before?.updatedAt)
+      if (late) {
+        if (!closed) observe(number, updatedAt, iso(now))
+        continue
+      }
       if (difference < 0 || (difference === 0 && closed !== retired.has(number))) {
         next.cycle = "unknown"
         continue
       }
       unresolved.delete(number)
-      if (closed) {
-        known.delete(number)
-        retired.set(number, { number, updatedAt })
-      } else {
-        retired.delete(number)
-        const prior = known.get(number)
-        known.set(number, prior ? { ...prior, updatedAt } : causeOf(number, updatedAt, next.evaluatedAt))
+      if (closed) retire(number, updatedAt)
+      else {
+        const cause = observe(number, updatedAt, next.evaluatedAt)
+        if (cause) {
+          cause.updatedAt = updatedAt
+          cause.judgedStep = step
+        } else next.cycle = "unknown"
       }
     }
-    if (next.cycle === "full" && !deferred.length) {
+    if (!late && next.cycle === "full" && !deferred.length) {
       next.lastCompleteAt = next.evaluatedAt
+      next.completeStep = step
       next.gap = false
-      for (const [number, { updatedAt }] of known) if (!revisions.has(number)) {
-        known.delete(number)
-        retired.set(number, { number, updatedAt })
+      // Each complete absence advances the fence even if the issue was already retired.
+      for (const [number, { updatedAt }] of [...retired, ...known]) if (!revisions.has(number)) {
+        retire(number, iso(Math.max(now, Date.parse(updatedAt))))
       }
       unresolved.clear()
     }
   }
-  for (const number of deferred) unresolved.add(number)
+  for (const number of deferred) {
+    if (late && (step <= next.completeStep || step < known.get(number)?.judgedStep || retired.has(number))) continue
+    unresolved.add(number)
+  }
   next.deferred = [...unresolved].sort((a, b) => a - b)
   if (next.cycle === "unknown") next.gap = true
   if (checkedChanges(next)) next.lastCheckedAt = next.evaluatedAt
-  // An intervening held poll may be the first writer to see the offer. An offer alone never seeds an inventory.
   for (const { number, updatedAt, seenAt } of offered) {
     if (!issueNumber(number) || !timestamp(updatedAt) || !timestamp(seenAt) || retired.has(number)) continue
-    const observed = Math.max(Date.parse(generation.startedAt), Math.min(now, Date.parse(seenAt)))
-    const cause = known.get(number) ?? causeOf(number, updatedAt, iso(observed))
-    if (cause.updatedAt === updatedAt && observed < Date.parse(cause.firstObservedAt)) cause.firstObservedAt = iso(observed)
-    cause.firstOfferDeadline ??= iso(now + seconds * 1000)
-    known.set(number, cause)
+    const observed = Math.max(Date.parse(generation.startedAt), Math.min(now, Date.parse(seenAt), Date.parse(next.evaluatedAt)))
+    const cause = observe(number, updatedAt, iso(observed))
+    if (cause && (!cause.firstOfferDeadline || step < cause.offerStep)) {
+      cause.offerStep = step
+      cause.firstOfferDeadline = iso(now + seconds * 1000)
+    }
   }
   next.causes = next.lastCompleteAt ? [...known.values()] : []
   next.provisional = next.lastCompleteAt ? [] : [...known.values()]
   next.retired = [...retired.values()]
+  next.membership = membership(next)
   return next
 }
 
@@ -105,13 +136,14 @@ function validEntry(entry) {
   if (byNumber(all).size !== all.length || !all.every(item => issueNumber(item.number) && timestamp(item.updatedAt))) return false
   return open.every(c => ordered(generation.startedAt, c.firstObservedAt) && ordered(c.firstObservedAt, evaluatedAt)
     && (c.firstOfferDeadline === null || (timestamp(c.firstOfferDeadline) && Date.parse(c.firstOfferDeadline) > Date.parse(c.firstObservedAt))))
+    && entry.membership === membership(entry)
 }
 
 // A newer writer's schema or an unreadable file must survive a rollback. Don't treat either as an empty inventory.
 function parse(text) {
-  if (text === null) return { version: 2, drains: {} }
+  if (text === null) return { version: 3, drains: {} }
   const data = JSON.parse(text)
-  if (data.version !== 2 || !data.drains || typeof data.drains !== "object" || Array.isArray(data.drains) || !Object.values(data.drains).every(validEntry)) return null
+  if (data.version !== 3 || !data.drains || typeof data.drains !== "object" || Array.isArray(data.drains) || !Object.values(data.drains).every(validEntry)) return null
   return data
 }
 
@@ -128,23 +160,16 @@ function save(file, stateFile, drains, states, now, { observations, moved, store
     for (const { repo, causeOfferSeconds } of eligible) {
       const generation = states[repo].pollGeneration
       if (!generation || live[repo]?.pollGeneration?.epoch !== generation.epoch || live[repo].pollGeneration.step < generation.step) continue
-      if (moved.has(repo) && JSON.stringify(generation) !== JSON.stringify(stored[repo]?.pollGeneration)) continue
+      let observation = observations.get(repo) ?? { cycle: "held" }
+      if (moved.has(repo)) {
+        // An ack left the read intact. Another poll won the read, but this caller still offers the saved batch.
+        const ackOnly = JSON.stringify(generation) === JSON.stringify(stored[repo]?.pollGeneration)
+        observation = ackOnly ? { ...observation, cycle: "unknown" } : null
+      }
       const previous = data.drains[repo]?.generation.epoch === generation.epoch ? data.drains[repo] : empty()
       const offered = offers.get(repo) ?? []
-      // A late writer may shorten the deadline for that exact revision, never revive or replace it.
-      if (live[repo].pollGeneration.step > generation.step) {
-        const events = byNumber(offered)
-        for (const cause of [...previous.causes, ...previous.provisional]) {
-          const deadline = now + causeOfferSeconds * 1000
-          if (events.get(cause.number)?.updatedAt === cause.updatedAt && Date.parse(cause.firstObservedAt) <= now && deadline < Date.parse(cause.firstOfferDeadline)) {
-            cause.firstOfferDeadline = iso(deadline)
-            changed = true
-          }
-        }
-        continue
-      }
-      if (Date.parse(previous.evaluatedAt) > now) continue
-      data.drains[repo] = evaluate(previous, generation, observations.get(repo) ?? { cycle: "held" }, offered, now, causeOfferSeconds, moved.has(repo))
+      if (Date.parse(previous.evaluatedAt) > now && generation.step >= previous.generation.step) continue
+      data.drains[repo] = evaluate(previous, generation, observation, offered, now, causeOfferSeconds)
       changed = true
     }
     return changed ? `${JSON.stringify(data)}\n` : null
@@ -156,14 +181,14 @@ function report(entry, state, now, maxAge, problem) {
   const lastOkAt = state?.lastOkAt ?? null
   const current = !problem && evaluatedAt === lastOkAt && evaluatedAt === state?.lastPollAt && entry.generation?.step === state.pollGeneration?.step
     && entry.generation.read === readKey(state) && Date.parse(evaluatedAt) <= now && now - Date.parse(lastCompleteAt) < maxAge
-  const checked = current && lastCheckedAt === evaluatedAt && checkedChanges(entry)
+  const checked = current && lastCheckedAt === evaluatedAt && checkedChanges(entry) && (cycle !== "full" || entry.causes.length === state.openCount)
   const full = checked && cycle === "full" && lastCompleteAt === evaluatedAt
   const source = (at, complete) => ({ coverage: complete ? "complete" : "unknown", ageSeconds: at && Date.parse(at) <= now ? Math.floor((now - Date.parse(at)) / 1000) : null })
   let freshness = "unknown"
   if (full) freshness = "fresh"
   else if (checked) freshness = "partial"
   else if (lastCompleteAt || deferred.length) freshness = "stale"
-  const causes = entry.causes.map(cause => ({ ...cause, overdue: Date.parse(cause.firstOfferDeadline) <= now }))
+  const causes = entry.causes.map(({ number, updatedAt, firstObservedAt, firstOfferDeadline }) => ({ number, updatedAt, firstObservedAt, firstOfferDeadline, overdue: Date.parse(firstOfferDeadline) <= now }))
   return { cycle, evaluatedAt, lastOkAt, lastCompleteAt, freshness, sources: { inventory: source(lastCompleteAt, full), changes: source(lastCheckedAt, checked) }, deferred, causes, ...(problem && { problem }) }
 }
 

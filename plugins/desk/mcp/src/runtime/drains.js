@@ -919,13 +919,13 @@ export function drainStatusLines(drains, states, now, causeState = {}) {
     const session = sessionOf(drain, state)
     const head = `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
     const causes = causeSummary(causeState[drain.repo])
-    if (!state?.lastPollAt) return `${head}: not polled yet${causes}${state?.hold ? `, held: ${state.hold}` : ""}`
+    if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
-    const good = (ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded") + causes
+    const good = ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded"
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
-    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}`
+    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}${causes}`
   })]
 }
 
@@ -972,7 +972,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   const report = drainReport(paths, drains, states, now, { observations, moved, stored, wakes, configured: () => readDrainConfig(paths.config) })
   for (const wake of wakes) {
     const info = report.causeState?.[wake.repo]
-    if (info) wake.causeState = { freshness: info.freshness, lastCompleteAt: info.lastCompleteAt }
+    if (info) {
+      const current = new Map(info.causes.map(cause => [cause.number, cause.updatedAt]))
+      const stale = info.lastCompleteAt && wake.events.some(event => current.get(event.number) !== event.updatedAt)
+      wake.causeState = { freshness: stale ? "stale" : info.freshness, lastCompleteAt: info.lastCompleteAt }
+    }
   }
   return { at: new Date(now).toISOString(), wakes, errors, calls, ...report }
 }
