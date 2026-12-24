@@ -10,29 +10,30 @@ export function reached(steps, number) {
   return step;
 }
 
-/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation, and each desk is kept twice, there and in its store. */
-export function cost({ saves, bytes }) {
+/** This month's cost in dollars beyond the Workers plan: a save is one Artifacts operation, each desk is kept twice, there and in its store, and Ouro's sign-in is billed for each person who used it (its price list says the first 50,000 are free, and our bills charge from the first). */
+export function cost({ saves, bytes, people }) {
   const size = bytes / GB;
-  return (Math.max(0, saves - 10_000) / 1000) * 0.15 + Math.max(0, size - 1) * 0.5 + Math.max(0, size - 5) * 0.2;
+  return (Math.max(0, saves - 10_000) / 1000) * 0.15 + Math.max(0, size - 1) * 0.5 + Math.max(0, size - 5) * 0.2 + people * 0.03;
 }
 
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
   const month = today.slice(0, 7);
-  const [people, landed, late, saves, bytes] = (
+  const [people, landed, late, saves, bytes, active] = (
     await env.DB.batch([
       env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE ours = 0"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(bytes) AS n FROM accounts"),
+      env.DB.prepare("SELECT count(*) AS n FROM accounts WHERE last >= ?").bind(`${month}-01`),
     ])
   ).map(({ results }) => results[0].n ?? 0);
   const news = [];
   const step = reached(PEOPLE, people);
   if (step) news.push([`people-${step}`, "people", people]);
   if (late >= 3 && late * 10 >= landed) news.push([`saves-${today}`, "saves_failing", late]);
-  const dollars = cost({ saves, bytes });
+  const dollars = cost({ saves, bytes, people: active });
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "cost", Math.round(dollars)]);
   if (news.length) await env.DB.batch(news.map((one) => env.DB.prepare("INSERT OR IGNORE INTO news (name, what, number) VALUES (?, ?, ?)").bind(...one)));
