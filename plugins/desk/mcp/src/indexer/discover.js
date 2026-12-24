@@ -318,10 +318,9 @@ export function isIndexable(relPath) {
   // A track's own card, so a track with no tasks is still found.
   if (isTrackCard(segments)) return true
 
-  // Every other Markdown file inside a track (a task's runbook, notes or evidence, at any depth) is desk context too.
-  if (inTrack(segments) && base.endsWith(".md")) return true
-
-  return false
+  // Every other Markdown file a person keeps is desk context too: a task's runbook or evidence at any depth, or a plain note in no track
+  // (`notes/dentist.md`). Loose files count on a Crew member's own desk, but not at a repository's root, where a README lives.
+  return base.endsWith(".md") && !/^[_.]/u.test(segments[0]) && (segments.length > 1 || (rawSegments[0] === "desks" && rawSegments.length > 2))
 }
 
 /**

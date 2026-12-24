@@ -439,6 +439,31 @@ test("desk_search reads one whole file by path, within the same member and exclu
   }
 })
 
+test("a Crew member finds the plain notes on their own desk, and never another member's", async () => {
+  const fixture = await machine(registry + crew)
+  const team = path.join(fixture.env.HOME, "team")
+  await writeFile(team, "_meta/desks.md", roster)
+  await writeFile(team, "desks/red/reminders.md", "cinnabar reminder")
+  await writeFile(team, "desks/red/notes/dentist.md", "cinnabar dentist")
+  await writeFile(team, "desks/red/_meta/scratch.md", "cinnabar scratch")
+  await writeFile(team, "desks/blue/reminders.md", "cinnabar theirs")
+  for (const input of [{ query: "cinnabar" }, { newest: true }]) {
+    const { results } = await desk_search({ ...fixture, input: { ...input, desks: ["team"] } })
+    const found = results.map((hit) => hit.path).filter((file) => /reminders|dentist|scratch/u.test(file)).sort()
+    assert.deepEqual(found, ["desks/red/notes/dentist.md", "desks/red/reminders.md"])
+  }
+})
+
+test("a desk of one's own finds a plain note in any folder, and leaves the repository's own files alone", async () => {
+  const fixture = await machine()
+  const studio = path.join(fixture.env.HOME, "here")
+  await writeFile(studio, "notes/keys.md", "cinnabar keys")
+  await writeFile(studio, "README.md", "cinnabar readme")
+  await writeFile(studio, "_scratch/keys.md", "cinnabar scratch")
+  const { results } = await desk_search({ ...fixture, input: { query: "cinnabar", desks: "current" } })
+  assert.deepEqual(results.map((hit) => hit.path), ["notes/keys.md"])
+})
+
 test("reading one file says who last changed it and what they changed", async () => {
   const fixture = await machine(registry + crew)
   const team = path.join(fixture.env.HOME, "team")
