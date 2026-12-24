@@ -43,7 +43,7 @@ function save(root, file, text) {
   return git(root, "rev-parse", "HEAD")
 }
 
-async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed = [] } = {}) {
+async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed = [], seedLink = false, updateShared = true } = {}) {
   const home = await mkTempRoot("desk-crew-sync-")
   const root = join(home, "team")
   const peer = join(home, "peer")
@@ -55,6 +55,7 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed
   write(root, "desks/blue/work/plan/task.md", "Cobalt: hidden from red")
   write(root, shared, "Cobalt: waiting")
   for (const file of seed) write(root, file, file === ".gitattributes" ? "# Original\n" : `Original ${file}`)
+  if (seedLink) fs.symlinkSync("../before", join(root, "pointer"))
   git(home, "init", "-q", "--bare", "--initial-branch=main", "origin")
   git(root, "init", "-q", "--initial-branch=main")
   git(root, "add", ".")
@@ -69,7 +70,7 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed
   git(peer, "merge", "-q", "--squash", "FETCH_HEAD")
   git(peer, "commit", "-qm", "Update Desk cards (#1)")
   const merge = git(peer, "rev-parse", "HEAD")
-  save(peer, shared, "Cobalt: ready")
+  if (updateShared) save(peer, shared, "Cobalt: ready")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
   const read = async (name, input, identity = env.DESK_IDENTITY) => {
@@ -323,6 +324,79 @@ for (const late of [false, true]) test(`a branch lock ${late ? "at the branch up
   assert.equal(git(root, "status", "--porcelain"), "")
   assert.equal(catchUpBehind({ root, env }).state, "caught_up")
   assert.equal(readFileSync(join(root, "incoming"), "utf8"), "Published")
+})
+
+for (const missing of ["hard links", "attribute source", "reverse smudge", "filter lost at update-ref"]) test(`a deletion-only squash keeps rollback possible: ${missing} (#3254)`, async t => {
+  const { root, peer, env } = await crew({ seed: ["obsolete"], updateShared: false })
+  const head = git(root, "rev-parse", "HEAD")
+  git(peer, "update-index", "--force-remove", "--", "obsolete")
+  git(peer, "commit", "-qm", "Retire obsolete")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.equal(git(root, "diff", "--name-status", "HEAD", "origin/main"), "D\tobsolete")
+  const late = missing === "filter lost at update-ref"
+  if (missing === "reverse smudge" || late) {
+    write(root, ".git/info/attributes", "obsolete filter=stop\n")
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", "cat")
+    git(root, "config", "filter.stop.smudge", late ? "cat" : "false")
+  }
+  const lock = join(root, ".git/refs/heads/main.lock")
+  let moved = false
+  const spawnGit = (cmd, args, opts) => {
+    if (missing === "attribute source" && args.some(arg => arg.startsWith("--attr-source="))) return { status: 129, stderr: "unsupported" }
+    if (args.includes("read-tree") && args.includes("-u")) moved = true
+    if (args.includes("update-ref")) {
+      if (late) git(root, "config", "filter.stop.smudge", "false")
+      writeFileSync(lock, "Busy", { flag: "wx" })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const refused = missing === "hard links" && t.mock.method(fs, "linkSync", () => { throw new Error("unsupported") })
+  syncBuiltinESMExports()
+  let result
+  try { result = catchUpBehind({ root, env, spawnGit }) } finally {
+    if (refused) refused.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(result.state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(readFileSync(join(root, "obsolete"), "utf8"), "Original obsolete")
+  assert.equal(moved, late)
+  if (late) fs.renameSync(lock, join(env.HOME, "released"))
+  if (missing === "reverse smudge" || late) git(root, "config", "filter.stop.smudge", "cat")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.existsSync(join(root, "obsolete")), false)
+})
+
+for (const tracked of [true, false]) test(`a ${tracked ? "tracked" : "local"} link stays separate from its targets during a squash (#3254)`, async t => {
+  if (process.platform === "win32") return t.skip("creating file symlinks requires Windows privileges")
+  const { root, peer, env } = await crew({ seedLink: tracked, updateShared: false })
+  write(env.HOME, "before", "Original target")
+  write(env.HOME, "after", "New target")
+  if (tracked) fs.renameSync(join(peer, "pointer"), join(env.HOME, "old-peer-link"))
+  else fs.symlinkSync("../before", join(root, "pointer"))
+  fs.symlinkSync("../after", join(peer, "pointer"))
+  git(peer, "add", "--", "pointer")
+  git(peer, "commit", "-qm", "Point to after")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const lock = join(root, ".git/refs/heads/main.lock")
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) writeFileSync(lock, "Busy", { flag: "wx" })
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(fs.readlinkSync(join(root, "pointer")), "../before")
+  assert.equal(fs.existsSync(lock), tracked)
+  if (tracked) fs.renameSync(lock, join(env.HOME, "released"))
+  else fs.renameSync(join(root, "pointer"), join(env.HOME, "saved-link"))
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.readlinkSync(join(root, "pointer")), "../after")
+  assert.equal(readFileSync(join(env.HOME, "before"), "utf8"), "Original target")
+  assert.equal(readFileSync(join(env.HOME, "after"), "utf8"), "New target")
+  assert.equal(git(root, "status", "--porcelain"), "")
 })
 
 test("rollback after a refused branch update leaves a replaced addition alone, even with identical bytes", async () => {

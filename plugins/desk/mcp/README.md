@@ -83,7 +83,7 @@ Desk checks a `step` against the card’s unfinished steps. It checks the form o
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop sync, even if Git ignores those files or their contents match the incoming files.
 
-Desk checks incoming paths and their parent folders before writing. Git prepares the incoming files using the fetched `.gitattributes`, including filters and line endings. If a required conversion fails, fix the filter and retry. A clean tracked file can make way for a folder or change spelling, and a folder can become a file if it holds no drafts.
+Desk checks incoming paths and their parent folders before writing. Git uses the fetched `.gitattributes` for incoming files and prepares the originals for rollback, even when the update only deletes files. If a required conversion fails, fix the filter and retry. A clean tracked file can make way for a folder or change spelling, and a folder can become a file if it holds no drafts. When a tracked symbolic link changes, Desk updates the link without writing through it.
 
 If another writer takes a new path during sync, Desk leaves the branch and index in place. Files already created stay on disk because someone may have edited them. Run `git status --short --ignored` and `git diff --name-status HEAD '@{upstream}'` to compare paths. Preserve local work before retrying.
 
