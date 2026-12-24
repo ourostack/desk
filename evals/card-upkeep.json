@@ -47,7 +47,7 @@
     "evals/worlds/card-upkeep/open-cards/desk/workshop/opening-hours-page/hours.png",
     "evals/worlds/card-upkeep/lamp-and-keys/desk/home/nightly-check/task.md"
   ],
-  "reviewedSourceFingerprint": "1062f4498c40c872c48f363b57a95e97a4246d5ae964b883d39dfe6b42e6d9bf",
+  "reviewedSourceFingerprint": "801411f26f97a34fbcd6d7e67df0638fc3b8d25cf7b25c4fd6ed3fa0464138b0",
   "requirements": [
     {
       "id": "finished-is-closed",

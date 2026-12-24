@@ -806,6 +806,7 @@ test("finishing a card replaces a next step that waited on someone, and the answ
   await task_create({ deskRoot: root, input: { track: "t", slug: "parked", title: "T", body: `Intro\n\n**Next step:** ${wait}` } })
   const updated = await task_update({ deskRoot: root, input: { track: "t", slug: "parked", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
   assert.equal(updated.replaced_next_step, wait)
+  assert.match(updated.replaced_next_step_note, /create a task for it/u)
   assert.match(await card(root, "parked"), /\*\*Next step:\*\* None\. This task is done and waits on nobody\./u)
   assert.doesNotMatch(await card(root, "parked"), /Waiting for Alex/u)
 
@@ -830,7 +831,7 @@ test("finishing a card replaces a next step that waited on someone, and the answ
   assert.match(await card(root, "_archive", "dropped"), /Waiting for Alex/u)
 })
 
-test("a finished card loses the list under its next step, keeps a fenced example and CRLF, and an old done card is cleared when it is archived", async () => {
+test("a finished card loses the list under its next step, keeps a fenced example and CRLF, and a card that was already done is archived unchanged", async () => {
   const body = "```\r\n**Next step:** an example\r\n```\r\n\r\n**Next step:** Waiting for Alex to:\r\n- accept the page\r\n- say so\r\n\r\nAfter"
   const { body: finished, replaced } = finishNextStep(body)
   assert.equal(finished, `\`\`\`\r\n**Next step:** an example\r\n\`\`\`\r\n\r\n**Next step:** ${FINISHED_NEXT_STEP}\r\n\r\nAfter`)
@@ -841,10 +842,11 @@ test("a finished card loses the list under its next step, keeps a fenced example
   await task_create({ deskRoot: root, input: { track: "t", slug: "older", title: "T", body: "**Next step:** x" } })
   await task_update({ deskRoot: root, input: { track: "t", slug: "older", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
   const file = path.join(root, "t", "older", "task.md")
-  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(FINISHED_NEXT_STEP, "Waiting for Alex."))
+  const before = (await fs.readFile(file, "utf8")).replace(FINISHED_NEXT_STEP, "Waiting for Alex.")
+  await fs.writeFile(file, before)
   const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "older" } })
-  assert.equal(archived.replaced_next_step, "Waiting for Alex.")
-  assert.match(archived.replaced_next_step_note, /create a task for it/u)
+  assert.equal(archived.replaced_next_step, undefined)
+  assert.equal(await fs.readFile(path.join(root, "t", "_archive", "older", "task.md"), "utf8"), before)
 })
 
 test("a finished card that is sent back no longer says it is done", async () => {

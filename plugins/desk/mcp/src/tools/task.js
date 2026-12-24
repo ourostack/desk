@@ -1929,7 +1929,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         if (await writeDerivedCells(filePath, archiveBump.derived))
           search?.noteChange(relPath(deskRoot, filePath))
       }
-      if (finalStatus === "done") {
+      // Only a card this archive finishes: one that was already done is archived byte for byte, so a half-published archive can be retried.
+      if (archiveBump?.status === "done") {
         const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
         const body = expected.slice(head.length)
         const finished = finishNextStep(body)
