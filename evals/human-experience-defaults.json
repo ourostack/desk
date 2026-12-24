@@ -13,7 +13,7 @@
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release",
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release.cmd"
   ],
-  "reviewedSourceFingerprint": "7100695b76f8ffdc84d3aa9694b4e77ea9867d6e1db2cbf10c360085f1f668a4",
+  "reviewedSourceFingerprint": "812d49a4a6610a58df098e168f38ca8325e44ee5e29f807719e55cb72fce77e6",
   "requirements": [
     {
       "id": "experience-first-status",
