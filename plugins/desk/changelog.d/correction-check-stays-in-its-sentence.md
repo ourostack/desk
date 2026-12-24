@@ -1,0 +1,1 @@
+A correction made with `task_update` `correct` in the middle of a sentence now puts its `(checked <date>: ...)` note before a following comma, semicolon or colon, so it reads as part of the words it checked.
