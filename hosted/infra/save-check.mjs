@@ -176,8 +176,10 @@ const check = async () => {
   };
   const using = async (url, work) => {
     await work.catch(async (error) => {
+      // A desk people use that needs the room can cut an answer short; only the next call hears that it was busy.
+      const reason = await ask(url, { headers: route, signal: AbortSignal.timeout(10_000) }).then(() => error, (next) => (next.busy ? next : error));
       await finished(url).catch(() => {});
-      throw error;
+      throw reason;
     });
     await finished(url);
   };
