@@ -647,7 +647,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       )
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
-      const checkout = catchUpBehind({ root, spawnGit, delivered })
+      const checkout = catchUpBehind({ root, env, spawnGit, delivered })
+      if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
+        return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
+      }
       // A fast-forward push proves the remote is reachable and holds this desk's history, so an earlier pull failure no longer describes the desk.
       updateSyncStatus(root, env, (current) => ({
         blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null,

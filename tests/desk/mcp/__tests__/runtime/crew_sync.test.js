@@ -1,0 +1,251 @@
+import assert from "node:assert/strict"
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { test } from "node:test"
+import { mkTempRoot } from "../_temp_roots.js"
+import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
+import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
+import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
+import { readGitTimestampContextAsync } from "../../../../../plugins/desk/mcp/src/desk/freshness.js"
+
+const mine = "desks/red/work/plan/task.md"
+const shared = "_shared/results.md"
+function git(root, ...args) {
+  return execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trimEnd()
+}
+function write(root, file, text) {
+  mkdirSync(dirname(join(root, file)), { recursive: true })
+  writeFileSync(join(root, file), text)
+}
+function save(root, file, text) {
+  write(root, file, text)
+  git(root, "add", "--", file)
+  git(root, "commit", "-qm", "Save card", "--", file)
+  return git(root, "rev-parse", "HEAD")
+}
+
+async function crew() {
+  const home = await mkTempRoot("desk-crew-sync-")
+  const root = join(home, "team")
+  const peer = join(home, "peer")
+  const env = { ...process.env, HOME: home, DESK_IDENTITY: "example-red" }
+  write(home, ".config/desk/registry-path", "~/registry.md\n")
+  write(home, "registry.md", "| desk | local path | repo |\n|---|---|---|\n| studio | ~/here | example/one |\n\n| crew | local path | repo |\n|---|---|---|\n| team | ~/team | example/team |\n")
+  write(home, "here/work/plan/task.md", "Local notes")
+  write(root, "_meta/desks.md", "| alias | identity |\n|---|---|\n| red | example-red |\n| blue | example-blue |\n")
+  write(root, "desks/blue/work/plan/task.md", "Cobalt: hidden from red")
+  write(root, shared, "Cobalt: waiting")
+  git(home, "init", "-q", "--bare", "--initial-branch=main", "origin")
+  git(root, "init", "-q", "--initial-branch=main")
+  git(root, "add", ".")
+  git(root, "commit", "-qm", "Seed")
+  git(root, "remote", "add", "origin", join(home, "origin"))
+  git(root, "push", "-qu", "origin", "main")
+  git(home, "clone", "-q", "origin", peer)
+  const onto = git(root, "rev-parse", "HEAD")
+  for (const text of ["Draft", "Reviewed"]) recordToolCommit(root, env, save(root, mine, text))
+  git(peer, "fetch", "-q", root, "main")
+  git(peer, "merge", "-q", "--squash", "FETCH_HEAD")
+  git(peer, "commit", "-qm", "Update Desk cards (#1)")
+  const merge = git(peer, "rev-parse", "HEAD")
+  save(peer, shared, "Cobalt: ready")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const read = async (name, input, identity = env.DESK_IDENTITY) => {
+    const reply = await callTool({ deskRoot: join(home, "here"), env: { ...env, DESK_IDENTITY: identity }, name, input })
+    assert.ok(!reply.isError, reply.content[0].text)
+    assert.doesNotMatch(reply.content[0].text, /hidden from red/u)
+    return JSON.parse(reply.content[0].text)
+  }
+  return { root, peer, env, read, onto, merge }
+}
+
+test("a default recall and search warn about the old Crew result, even with no hits or a whole-file read (#3229)", async () => {
+  const { root, env, read } = await crew()
+  const history = await readGitTimestampContextAsync(root, [shared], { person: "red" })
+  assert.deepEqual([...history.commitTimes.keys()].sort(), ["_meta/desks.md", shared, mine])
+  const current = await callTool({ deskRoot: root, env, person: "red", name: "desk_search", input: { query: "Cobalt", desks: "current" } })
+  assert.deepEqual(JSON.parse(current.content[0].text).desk_freshness, [{ desk: "team", behind: 2 }])
+  for (const [name, input] of [["desk_recall", { topic: "Cobalt" }], ["desk_search", { query: "Cobalt" }], ["desk_search", { newest: true }], ["desk_search", { path: shared }], ["desk_search", { query: "absent" }]]) {
+    const page = await read(name, input)
+    if (input.query !== "absent") assert.match(JSON.stringify(page), /Cobalt: waiting/u)
+    assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 2)
+    assert.match(page.note, /team.*2 commits behind.*fetch/u)
+  }
+  const outsider = await read("desk_search", { query: "Cobalt" }, "outsider")
+  assert.ok(!outsider.desk_freshness?.some(item => item.desk === "team"))
+  assert.equal(outsider.results.length, 0)
+  write(root, ".git/refs/remotes/origin/main", `${"f".repeat(40)}\n`)
+  const failed = await read("desk_search", { query: "Cobalt" })
+  assert.equal(failed.desk_freshness[0].behind, null)
+  write(root, ".git/refs/heads/main", `${"f".repeat(40)}\n`)
+  assert.equal((await read("desk_recall", { topic: "Cobalt" })).desk_freshness[0].behind, null)
+  git(root, "branch", "--unset-upstream")
+  const unknown = await read("desk_recall", { topic: "Cobalt", desks: ["team"] })
+  assert.equal(unknown.desk_freshness[0].behind, null)
+  assert.match(unknown.note, /team.*unknown/u)
+})
+
+test("session sync follows a squash and later teammate edits; the next pull fast-forwards (#3229)", async () => {
+  const { root, peer, env, read } = await crew()
+  const sync = () => syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("do not publish the squash again") })
+  assert.equal(git(root, "rev-list", "--left-right", "--count", "HEAD...origin/main"), "2\t2")
+  write(root, shared, "Unfinished local edit")
+  assert.equal((await syncWorkspace({ root, env, scheduleDelivery: () => {} })).state, "unresolved")
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Unfinished local edit")
+  write(root, shared, "Cobalt: waiting")
+  await sync()
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+  for (const [name, input] of [["desk_recall", { topic: "Cobalt" }], ["desk_search", { query: "Cobalt" }]]) {
+    const page = await read(name, input)
+    assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 0)
+    assert.match(page.results[0].snippet, /Cobalt: ready/u)
+  }
+  save(peer, shared, "Cobalt: shipped")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  await sync()
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: shipped")
+})
+
+test("the worker recognizes the published batch instead of replaying intermediate card drafts (#3229)", async () => {
+  const { root, peer, env } = await crew()
+  const before = git(peer, "rev-parse", "HEAD")
+  const result = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(result.result, "ok")
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.equal(git(root, "rev-parse", "origin/main"), before)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Reviewed")
+})
+
+for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {
+  const { root, env, merge, peer } = await crew()
+  if (overlap) {
+    save(peer, mine, "Updated elsewhere")
+    git(peer, "push", "-q")
+  }
+  const head = git(root, "rev-parse", "HEAD")
+  const receipt = { head, branch: `desk/publish/${head}`, base: "main", url: "https://github.example/example/team/pull/1" }
+  updateSyncStatus(root, env, {
+    publication: { ...receipt, source_head: head, pending_checks: true },
+    unmerged_saves: [{ ...receipt, local: true, since: "2026-12-01T00:00:00Z" }],
+  })
+  const spawnGit = (cmd, args, opts) => {
+    if (cmd === "gh") {
+      assert.equal(args[1], "view")
+      return { status: 0, stdout: JSON.stringify({ state: "MERGED", baseRefName: "main", headRefOid: head, mergeCommit: { oid: merge } }) }
+    }
+    assert.ok(!args.includes("push") && !args.includes("cherry-pick"))
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root, env, spawnGit, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(result.result, "ok")
+  assert.equal(git(root, "rev-parse", "HEAD"), overlap ? head : git(peer, "rev-parse", "HEAD"))
+  assert.equal(git(root, "show", `origin/main:${mine}`), overlap ? "Updated elsewhere" : "Reviewed")
+})
+
+test("the merge relay's squash must match the exact PR at its merge and the fetched tip (#3229)", async () => {
+  const { root, peer, onto, merge } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  let reported = onto
+  const spawnGit = (cmd, args, opts) => {
+    if (cmd === "git") {
+      if (args.includes("get-url")) return { status: 0, stdout: "https://github.example/example/team.git" }
+      return spawnSync(cmd, args, opts)
+    }
+    assert.equal(cmd, "gh")
+    const receipt = { number: 1, url: "https://github.example/example/team/pull/1", headRefOid: head, baseRefName: "main", state: "MERGED", mergeCommit: { oid: reported } }
+    if (args.includes("list")) return { status: 0, stdout: JSON.stringify([receipt]) }
+    if (args.includes("view")) return { status: 0, stdout: JSON.stringify(receipt) }
+    assert.ok(args.includes("DELETE"))
+    return { status: 0 }
+  }
+  const verify = () => publishPullRequest({ root, git: runner(spawnGit, root), spawnGit, head, onto,
+    upstream: { remote: "origin", merge: "refs/heads/main", tracking: "refs/remotes/origin/main" }, policy: { required_checks: ["test"] } })
+  assert.throws(verify, /upstream/u)
+  reported = merge
+  assert.equal(verify().head, git(peer, "rev-parse", "HEAD"))
+  save(peer, mine, "Changed by someone else")
+  git(peer, "push", "-q")
+  assert.throws(verify, /upstream/u)
+  assert.equal(catchUpBehind({ root, delivered: git(root, "rev-list", "origin/main..HEAD").split("\n") }).state, "diverged")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("staged edits, unstaged edits, untracked files and a held publication survive catch-up (#3229)", async () => {
+  const { root, env, onto, merge } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const delivered = git(root, "rev-list", "origin/main..HEAD").split("\n")
+  updateSyncStatus(root, env, { delivered, partial_delivery: true })
+  await syncWorkspace({ root, env, scheduleDelivery: () => {} })
+  const held = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(held.result, "blocked")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  updateSyncStatus(root, env, { partial_delivery: false, publication: { source_head: head, merge: onto } })
+  assert.equal(catchUpBehind({ root, env, delivered }).state, "diverged")
+  updateSyncStatus(root, env, { publication: { source_head: head, merge } })
+  write(root, shared, "Another writer staged this")
+  git(root, "add", "--", shared)
+  write(root, shared, "Another writer is editing this")
+  write(root, "draft", "Not committed")
+  assert.equal(catchUpBehind({ root, env, delivered }).state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "show", `:${shared}`), "Another writer staged this")
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Another writer is editing this")
+  assert.equal(readFileSync(join(root, "draft"), "utf8"), "Not committed")
+})
+
+test("a local-only commit and a linked checkout never follow the squash (#3229)", async () => {
+  const { root, env } = await crew()
+  const linked = join(env.HOME, "linked")
+  git(root, "worktree", "add", "-q", "-b", "topic", linked, "HEAD")
+  git(linked, "branch", "--set-upstream-to=origin/main")
+  const tip = git(linked, "rev-parse", "HEAD")
+  assert.equal((await syncWorkspace({ root: linked, env })).nothingToSync, "worktree")
+  const local = save(root, "untouched", "Local only")
+  assert.equal(catchUpBehind({ root, delivered: git(root, "rev-list", "origin/main..HEAD").split("\n") }).state, "diverged")
+  assert.equal(git(root, "rev-parse", "HEAD"), local)
+  assert.equal(git(linked, "rev-parse", "HEAD"), tip)
+})
+
+test("an equivalent patch with different bytes is not delivery proof (#3229)", async () => {
+  const { root, peer, env } = await crew()
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  const local = save(root, mine, "Keep  both spaces\n")
+  recordToolCommit(root, env, local)
+  save(peer, mine, "Keep both spaces\n")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.equal(git(root, "cherry", "origin/main"), `- ${local}`)
+  assert.equal(catchUpBehind({ root, env }).state, "diverged")
+  assert.equal(git(root, "rev-parse", "HEAD"), local)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Keep  both spaces\n")
+})
+
+for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
+  const { root, env } = await crew()
+  let raced = false
+  let expected = git(root, "rev-parse", "HEAD")
+  const spawnGit = (cmd, args, opts) => {
+    if (!raced && args.includes(step)) {
+      raced = true
+      if (race === "commit") expected = save(root, "late", "Late commit")
+      else {
+        write(root, shared, "Late edit")
+        git(root, "add", shared)
+      }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = catchUpBehind({ root, env, spawnGit })
+  assert.ok(raced)
+  assert.equal(result.state, "behind")
+  if (race === "commit" || step === "read-tree") assert.equal(git(root, "rev-parse", "HEAD"), expected)
+  if (race === "commit") assert.equal(git(root, "show", "HEAD:late"), "Late commit")
+  else assert.equal(git(root, "show", `:${shared}`), "Late edit")
+})

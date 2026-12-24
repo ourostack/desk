@@ -29,6 +29,9 @@ import { isDeepStrictEqual } from "node:util"
 
 import { loadGrayMatter } from "../desk/organization.js"
 import { nextStepText } from "../desk/card-text.js"
+import { isCrewWorkspace } from "../desk/crew-roster.js"
+import { isLinkedCheckout } from "../util/paths.js"
+import { operationAnswer } from "../util/cas-commit.js"
 import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
@@ -39,7 +42,7 @@ import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
-import { abandonedComment, clearPendingIsolation, closeSaved, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
+import { abandonedComment, clearPendingIsolation, closeSaved, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -688,23 +691,60 @@ function failure(result, reason) {
  * ancestor or as rebased copies with nothing left undelivered) up to the upstream's last fetched commit, the way
  * `git checkout` would: a file another session changed, or an untracked file in the way, stops the move instead of
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
- * Local only: it never fetches, and `diverged` means the checkout still holds undelivered local commits, which it leaves alone.
+ * Local only: it never fetches, and `diverged` means delivery of the whole local history could not be verified.
  */
-export function catchUpBehind({ root, spawnGit = spawnSync, known = null, delivered = [] }) {
+export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [] }) {
   const git = runner(spawnGit, root)
   const upstream = known ?? upstreamOf(git)
   if (upstream === null) return { state: "no_upstream" }
   const head = known?.head ?? git(["rev-parse", "HEAD"]).stdout.trim()
   const target = known?.target ?? git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
+  if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return { state: "diverged" }
   if (head === target) return { state: "current" }
   // `known.ancestor` is set when the background fetch already proved `head` is an ancestor of `target`.
-  // A checkout whose commits were all delivered as rebased copies is not an ancestor of `target`, yet holds nothing
-  // unpublished, so it can follow its upstream safely too.
-  if (known?.ancestor !== true && git(["merge-base", "--is-ancestor", head, target]).status !== 0) {
+  if (known?.ancestor !== true && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
+    if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
   }
+
   return followsUpstream({ git, upstream, head, target })
+}
+
+// Unlike a fast-forward, following a squash replaces local history. Never clear a staged
+// move, adopt an identical draft or try a compensating checkout over a concurrent edit.
+function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered }) {
+  const { branch, tracking } = upstream
+  const ref = `refs/heads/${branch}`
+  const remote = git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+  if (isLinkedCheckout(root) || upstream.merge !== ref || tracking !== `refs/remotes/origin/${branch}` ||
+      !(remote.status === 0 ? remote.stdout.trim() === tracking : remote.status === 1 && branch === "main") ||
+      ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key])) return { state: "diverged" }
+  const published = publishedCrewBatch({ root, env, git, head, target, delivered })
+  if (!published) return { state: "diverged" }
+  if (published === "upstream_changed") return { state: "behind", reason: published }
+  const moved = { state: "behind", reason: "moved" }
+  const dirty = { state: "behind", reason: "local_changes", paths: [] }
+  // Let Git refresh file stamps in `status`: an editor can restore the original
+  // bytes but leave a stale stamp that would make read-tree refuse every retry.
+  const local = { GIT_NO_REPLACE_OBJECTS: "1" }
+  const matches = (args, expected = "") => {
+    const read = git(args, undefined, local)
+    return read.status === 0 && !read.error && read.stdout.trimEnd() === expected
+  }
+  const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
+  const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
+    matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
+  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])) return dirty
+  if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
+  const updated = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
+  if (updated.status !== 0 || updated.error) return dirty
+  if (!stillAt(head) || !clean(target)) return moved
+  // Git checks both refs in the same transaction. If another writer moved either one,
+  // leave their index and files alone. The branch reflog keeps the original tip.
+  const changed = git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", "--stdin"], undefined, local,
+    `verify ${tracking} ${target}\nupdate ${ref} ${target} ${head}\n`)
+  return changed.status === 0 && !changed.error && stillAt(target) && clean(target) ? { state: "caught_up" } : moved
 }
 
 // ---------------------------------------------------------------------------
@@ -971,8 +1011,8 @@ function isolationFailed({ reason, paths, blocking, error, errorDetail, policy, 
   })
 }
 
-function deliveredResult({ git, topGit, root, env, upstream, head, target, delivered, skipped, publication = null, activeQuarantine, promoted, retirePending }) {
-  const checkout = skipped.length === 0 ? followsUpstream({ git, upstream, head, target }) : { state: "behind", reason: "skipped_commits" }
+function deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target, delivered, skipped, publication = null, activeQuarantine, promoted, retirePending }) {
+  const checkout = skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) : { state: "behind", reason: "skipped_commits" }
   const mergedRetire = skipped.length === 0 ? confirmedMergedReceipts({ topGit, root, env, head, target }) : []
   const retire = [...new Set([...(promoted?.candidates ?? []), ...(retirePending ?? []), ...mergedRetire])]
   return {
@@ -1350,9 +1390,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const commits = pending.commits
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
-        return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })
+        return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })
       }
-      return { state: "nothing", delivered: [], skipped: [], checkout: followsUpstream({ git, upstream, head, target: onto }) }
+      return { state: "nothing", delivered: [], skipped: [], checkout: followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) }
     }
     let policy
     try { policy = publicationPolicy(git, onto) } catch (error) {
@@ -1402,6 +1442,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       }
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
+      // Replaying the individual saves after a squash can reintroduce an intermediate draft.
+      if (!fastForward && !promoted && isCrewWorkspace(root)) {
+        const checkout = followCrewBatch({ root, env, spawnGit, git, upstream, head, target: onto, delivered })
+        if (checkout.state !== "diverged") return { state: "delivered", delivered: commits, skipped: [], checkout }
+      }
       usedWorktree = !fastForward
       // Pending publication PRs must stay replayable: recovery cannot rebase a merge commit.
       built = fastForward ? { head, replayed: commits, skipped: [] } : replay({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead: policy === null && !linearOnly ? head : null })
@@ -1466,7 +1511,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           })
         }
         const reconciled = [...new Set([...(promoted?.delivered ?? []), ...activeQuarantine.withheld_commits, ...built.replayed])]
-        return deliveredResult({ git, topGit, root, env, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
+        return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
       }
       const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes", source: built.head, unread })
       if (collapsed === null) {
@@ -1480,7 +1525,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     // Nothing left to push on top of `onto` (for example, every commit was skipped due to unresolved merge conflicts).
     if (built.head === onto) {
       cleanup()
-      const checkout = built.skipped.length === 0 ? followsUpstream({ git, upstream, head, target: onto }) : { state: "behind", reason: "skipped_commits" }
+      const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : { state: "behind", reason: "skipped_commits" }
       return { state: "delivered", delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], skipped: built.skipped, checkout, ...promotedMeta(activeQuarantine, promoted) }
     }
 
@@ -1550,7 +1595,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       }
       const allDelivered = collapsedSynthetic ? collapsedDeliveredCommits : [...new Set([...(promoted?.delivered ?? []), ...built.replayed])]
       return deliveredResult({
-        git, topGit, root, env, upstream, head, target: initial.target, delivered: allDelivered, skipped: built.skipped,
+        git, topGit, spawnGit, root, env, upstream, head, target: initial.target, delivered: allDelivered, skipped: built.skipped,
         publication: initial.publication, activeQuarantine, promoted,
         retirePending: [...(collapsedSynthetic && policy !== null ? [built.head] : []), ...closedAbandoned],
       })
@@ -1594,7 +1639,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           const repairedDelivered = [...new Set([...(promoted?.delivered ?? []), ...candidateCommits])]
           if (builtTree === ontoTree) {
             cleanup()
-            return deliveredResult({ git, topGit, root, env, upstream, head, target: effectiveOnto, delivered: repairedDelivered, skipped: built.skipped, activeQuarantine, promoted })
+            return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: effectiveOnto, delivered: repairedDelivered, skipped: built.skipped, activeQuarantine, promoted })
           }
           const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes", source: built.head, unread })
           if (repairedCommit === null) {
@@ -1621,7 +1666,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
             git(["update-ref", upstream.tracking, repairedPush.target])
             const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: repairedPush.target, branch: upstream.branch, publication: repairedPush.publication })
             return deliveredResult({
-              git, topGit, root, env, upstream, head, target: repairedPush.target, delivered: repairedDelivered, skipped: built.skipped,
+              git, topGit, spawnGit, root, env, upstream, head, target: repairedPush.target, delivered: repairedDelivered, skipped: built.skipped,
               publication: repairedPush.publication, activeQuarantine, promoted,
               retirePending: [repairedCommit, ...closedAbandoned],
             })
@@ -1902,9 +1947,12 @@ function clearAbandonedMoves(git, head) {
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
-function followsUpstream({ git, upstream, head, target }) {
+function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target }) {
   if (upstream.merge !== `refs/heads/${upstream.branch}`) return { state: "other_branch" }
   if (git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== upstream.branch) return { state: "other_branch" }
+  if (root && isCrewWorkspace(root) && head !== target &&
+      git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0)
+    return followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
   return catchUp({ git, upstream, head, target })
 }
 
