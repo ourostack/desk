@@ -3,15 +3,15 @@
   "errors": [
     {
       "code": "unknown-door",
-      "means": "The service has only desk_save and desk_search, and the name called is neither.",
-      "fix": "Call desk_save or desk_search."
+      "means": "The service has only desk_save, desk_search and space_share, and the name called is none of them.",
+      "fix": "Call desk_save, desk_search or space_share."
     }
   ],
   "doors": [
     {
       "id": "mcp:open desk_save",
       "group": "desk-open-notes",
-      "when": "A person asks their Claude to remember, change or forget something on their private hosted desk at my.ouro.bot",
+      "when": "A person asks their Claude to remember, change or forget something on their private hosted desk at my.ouro.bot, or in a space they share there",
       "effect": "write",
       "errors": [
         {
@@ -45,6 +45,11 @@
           "fix": "Pick the note from the list in the reply, or call desk_search with a few words."
         },
         {
+          "code": "space-missing",
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
+        },
+        {
           "code": "save-waiting",
           "means": "The note is on the desk, but its second copy didn't go through, so it isn't safely saved yet.",
           "fix": "Tell the person it is still being saved. The service retries by itself, so don't save it again."
@@ -64,13 +69,18 @@
     {
       "id": "mcp:open desk_search",
       "group": "desk-open-notes",
-      "when": "A person asks their Claude about something they may have saved on their private hosted desk at my.ouro.bot in an earlier chat",
+      "when": "A person asks their Claude about something they, or people they share a space with, may have saved at my.ouro.bot in an earlier chat, or who can see a shared space",
       "effect": "read",
       "errors": [
         {
           "code": "wrong-input",
           "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
           "fix": "Correct the input the reply names, then call again."
+        },
+        {
+          "code": "space-missing",
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
         },
         {
           "code": "note-missing",
@@ -81,6 +91,44 @@
           "code": "search-failed",
           "means": "Something failed inside the service, so nothing was searched.",
           "fix": "Call desk_search once more; if it fails again, tell the person their desk can't be read just now."
+        }
+      ]
+    },
+    {
+      "id": "mcp:open space_share",
+      "group": "desk-open-notes",
+      "when": "A person asks their Claude to keep notes together with someone at my.ouro.bot, or to invite or remove them",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "needs-space",
+          "means": "Notes were named with nowhere to put them, or the title is a space other people are in already, so nothing was shared.",
+          "fix": "Call space_share again with space for the one they mean, or another title to start one."
+        },
+        {
+          "code": "space-missing",
+          "means": "The person isn't in a shared space with the name given, or is in more than one; the reply lists them.",
+          "fix": "Use the name in brackets from the reply, or call space_share with a title to start a space."
+        },
+        {
+          "code": "note-missing",
+          "means": "A note to copy isn't on this person's desk or in their spaces, so nothing was shared.",
+          "fix": "Find the note with desk_search, then call space_share again with the name it gives."
+        },
+        {
+          "code": "too-many-spaces",
+          "means": "The person has made as many shared spaces as they can today, or at all.",
+          "fix": "Use a space they have, or tell the person what the reply says about making room."
+        },
+        {
+          "code": "wrong-input",
+          "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
+          "fix": "Correct the input the reply names, then call again."
+        },
+        {
+          "code": "share-failed",
+          "means": "Something failed inside the service, so the space or the copies may be only partly done.",
+          "fix": "Call space_share with nothing filled in to see their spaces before trying again."
         }
       ]
     }

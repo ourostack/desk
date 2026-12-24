@@ -8,7 +8,7 @@ Hosted Desk runs on Cloudflare with zero idle container floor:
 
 ## Deploy
 
-[`deploy.sh`](deploy.sh) puts the checked-out commit live at all three addresses, then has [`save-check.mjs`](../infra/save-check.mjs) use it as a person's agent does: sign in, save, find the save on GitHub, and read one card from the real desk. If that fails twice, they go back to the versions they ran before, that version gets the same check, and the script fails. It needs a machine with the check's sign-in and `gh`, so run it by hand: the [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) has neither.
+[`deploy.sh`](deploy.sh) puts the checked-out commit live at all three addresses, then has [`save-check.mjs`](../infra/save-check.mjs) use it as a person's agent does: sign in, save, find the save on GitHub, and read one card from the real desk. If that fails twice, or any step after the first address changed fails, whatever changed goes back to the version it ran before, that version gets the same check, and the script fails. It needs a machine with the check's sign-in and `gh`, so run it by hand: the [deploy workflow](../../.github/workflows/hosted-deploy-cloudflare.yml) has neither.
 
 - **The check's desk** is made up, as big and as busy as a real one ([`make-check-desk.mjs`](../infra/make-check-desk.mjs)), in a private repository, `DESK_CHECK_REPO`. A request with an `x-desk-check` header reaches it, in a container of its own; everything else, sign-in included, is the same path.
 - **The outage watch** runs `save-check.mjs --watch` every hour, long after the container has gone to sleep, so every run is a cold start. Twice a day it adds `--real`.

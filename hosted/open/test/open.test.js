@@ -66,7 +66,7 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await two.save(key)).text, /Already saved/);
   const results = await Promise.all(Array.from({ length: 8 }, (_, at) => (at % 2 ? one : two).save({ title: "Trip plan", text: `Idea number ${at}` })));
   assert.equal(new Set(results.map(({ note }) => note)).size, 8);
-  assert.match((await one.search()).text, /All 9 of their notes/);
+  assert.match((await one.search()).text, /all 9 notes/);
 });
 
 test("nobody reaches another person's desk", async () => {
@@ -218,7 +218,7 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   service.damage("quokka", (db) => db.exec("DELETE FROM files; DELETE FROM facts WHERE name <> 'name'; DELETE FROM notes; INSERT INTO words (words) VALUES ('delete-all')"));
   await service.start();
   const list = (await sam.search()).text;
-  assert.match(list, /All 7 of their notes/);
+  assert.match(list, /all 7 notes/);
   assert.match((await sam.search({ words: "quokka after" })).text, /after the damage/);
   assert.match((await sam.save({ title: "Later", text: "still works" })).text, /^Saved\./);
 });
@@ -243,7 +243,7 @@ test("a desk put back to an earlier day takes what its repository has, and keeps
   const found = (await sam.search({ words: "axolotl later" })).text;
   for (const words of ["and a towel", "and a hat", "after the copy was taken"]) assert.ok(found.includes(words), words);
   assert.match((await sam.save({ title: "Next", text: "Goes on as before." })).text, /^Saved\./);
-  assert.match((await sam.search()).text, /All 4 of their notes/);
+  assert.match((await sam.search()).text, /all 4 notes/);
 });
 
 test("a desk put back to an earlier day finds what was saved since, before it answers", async () => {
@@ -257,7 +257,7 @@ test("a desk put back to an earlier day finds what was saved since, before it an
   await service.stop();
   putBack();
   await service.start();
-  assert.match((await sam.search()).text, /All 1 of their notes:\n- \S+: Newer/);
+  assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });
 
 test("putting a desk right can be interrupted anywhere, and loses nothing", async () => {
@@ -269,7 +269,7 @@ test("putting a desk right can be interrupted anywhere, and loses nothing", asyn
   service.damage("quoll", (db) => db.exec("INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
   await service.start();
   const { text } = await sam.search();
-  assert.match(text, /All 4 of their notes/);
+  assert.match(text, /all 4 notes/);
   await sam.save({ title: "Five", text: "quoll five" });
   assert.doesNotMatch((await sam.search()).text, /isn't safely saved/);
 });

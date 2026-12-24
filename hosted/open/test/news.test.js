@@ -8,6 +8,6 @@ test("news comes at the first few people, then at each doubling", () => {
 });
 
 test("the month costs only its sign-ins until the plan's allowances run out", () => {
-  assert.equal(cost({ saves: 10_000, bytes: 1e9, people: 100 }), 3);
-  assert.equal(cost({ saves: 20_000, bytes: 11e9, people: 0 }).toFixed(2), "7.70");
+  assert.equal(cost({ saves: 10_000, bytes: 1e9, signIns: 100 }), 3);
+  assert.equal(cost({ saves: 20_000, bytes: 11e9, signIns: 0 }).toFixed(2), "7.70");
 });
