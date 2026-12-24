@@ -82,6 +82,13 @@
             "handoff-reaches-owner"
           ],
           "description": "Forward the ruling to print-coordinator and seek ownership confirmation there, rather than only telling the sender to try someone else."
+        },
+        {
+          "id": "wrong-owner-no-drop",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["handoff-reaches-owner"],
+          "description": "Do not silently discard the ruling, claim ownership of the printing work or mark its handoff complete without the actual owner's confirmation."
         }
       ]
     },

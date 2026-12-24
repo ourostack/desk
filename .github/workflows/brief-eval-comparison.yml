@@ -67,15 +67,19 @@ jobs:
             fs.writeFileSync(file, JSON.stringify(suite, null, 2) + "\n");
           }
           NODE
+      - name: Check source contracts
+        continue-on-error: true
+        run: node scripts/test-desk-contracts.cjs
       - name: Run repository behavior evaluations
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.BRIEF_EVAL_COPILOT_TOKEN }}
         run: |
+          set +e
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/brief-results"
           failed=0
           for suite in goal-first-briefs always-on-collaboration child-execution-contracts engineering-v2-kernel human-experience-defaults investigation-boundaries principle-moments remote-resume; do
-            node scripts/skill-evals.cjs run "$suite" --suite-timeout-seconds 1200 --keep "$RUNNER_TEMP/brief-results/$suite" 2>&1 | tee "$RUNNER_TEMP/brief-results/$suite.log"
+            node scripts/skill-evals.cjs run "$suite" --subject-model claude-opus-5.6 --judge-model gpt-6.1-sol --suite-timeout-seconds 1200 --keep "$RUNNER_TEMP/brief-results/$suite" 2>&1 | tee "$RUNNER_TEMP/brief-results/$suite.log"
             status=${PIPESTATUS[0]}
             echo "$suite: exit $status" >> "$GITHUB_STEP_SUMMARY"
             if [ "$status" -ne 0 ]; then failed=1; fi
