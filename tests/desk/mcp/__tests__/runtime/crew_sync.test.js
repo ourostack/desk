@@ -816,6 +816,7 @@ test("session sync reports incomplete Git tip reads even when Git exits successf
     const code = await runSessionSyncCli({ argv: ["--root", root], env, io: { stdout: stream, stderr: stream }, syncFn })
     assert.equal(code, 0, "a session hook must not block startup")
     assert.match(output, reason)
+    assert.match(output, /no usable commit ID/u)
     assert.match(output, /Fix:.*git/iu)
     assert.equal(readSyncStatus({ root, env }).last_pull.state, "unresolved")
     assert.equal(git(root, "rev-parse", "HEAD"), head)
@@ -896,7 +897,7 @@ for (const mode of ["automatic", "explicit"]) test(`${mode} catch-up resolves it
 
 test("recovery explains whether Git is merging or a tracked file has local edits (#3274 review)", async () => {
   const { root, env, recover, head, target } = await mixedSquash()
-  for (const [arg, detail] of [["MERGE_HEAD", /could not say.*in progress/iu], ["status", /could not check.*tracked/iu]]) {
+  for (const [arg, detail] of [["MERGE_HEAD", /could not say.*in progress/iu], ["status", /git status.*tracked files.*Fix:.*git status --porcelain/iu]]) {
     const spawnGit = (cmd, args, opts) => args.includes(arg) ? { status: 1 } : spawnSync(cmd, args, opts)
     const failed = await pushCli(root, env, { recover, spawnGit })
     assert.equal(failed.code, 1)
@@ -969,7 +970,7 @@ test("a failed backup or interrupted update leaves the old Crew checkout usable 
   }
   const blocked = await pushCli(root, env, { recover, spawnGit: refuse(ref) })
   assert.equal(blocked.code, 1)
-  assert.match(blocked.output, /could not save.*refs\/desk/u)
+  assert.match(blocked.output, /backup at refs\/desk.*old Crew tip.*Fix:.*git for-each-ref/u)
   assert.equal(git(root, "for-each-ref", ref), "")
   check()
   const interrupted = await pushCli(root, env, { recover, spawnGit: refuse("--stdin") })

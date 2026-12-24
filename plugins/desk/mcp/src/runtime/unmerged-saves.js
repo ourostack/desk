@@ -106,7 +106,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const hold = detail => ({ state: "diverged", reason: "publication_unverified", detail })
   const fork = git(["merge-base", head, target], undefined, local)
   const base = fork.stdout.trim()
-  if (failed(fork) || !OBJECT_ID.test(base)) return hold("Git could not verify a common ancestor for the Crew branches")
+  if (failed(fork) || !OBJECT_ID.test(base)) return hold("The Crew branches have no verified common ancestor; check their history with git merge-base HEAD '@{upstream}'")
   if (base === target) return "local"
   const record = readCheckedObject(syncStatusPath({ root, env }))
   const status = record.value
