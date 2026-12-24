@@ -78,6 +78,42 @@ export function replaceNextStep(body, text) {
   return replaced ? out.join(eol) : appendParagraph(body, paragraph, eol)
 }
 
+/** What a finished card's next step says, so an old wait never outlives the work. */
+export const FINISHED_NEXT_STEP = "None. This task is done and waits on nobody."
+/** What it says once finished work is sent back, until the agent sets the real one. */
+export const REOPENED_NEXT_STEP = "Sent back. Work out what is still wrong, then set the next step."
+
+/**
+ * A finishing card: a next step it still carries, such as a wait for someone's answer, gives way to `FINISHED_NEXT_STEP`,
+ * with any list right under it. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
+ * changed. A card with no next step gets none.
+ */
+export function finishNextStep(body) {
+  const { eol, lines, fenced } = scan(body)
+  const kept = []
+  const old = []
+  for (let index = 0; index < lines.length;) {
+    if (fenced[index] || !lines[index].startsWith(NEXT_STEP_MARKER)) {
+      kept.push(lines[index])
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    while (index < lines.length && lines[index].trim() !== "" && !HEADING.test(lines[index]) && !LABEL_LINE.test(lines[index]) && !fenced[index]) index += 1
+    if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
+    old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
+  }
+  const replaced = oneLine(old.join(" "))
+  return old.length === 0 || replaced === FINISHED_NEXT_STEP ? { body, replaced: null } : { body: kept.join(eol), replaced }
+}
+
+/** The body of a card whose finished work comes back: `FINISHED_NEXT_STEP` would now be false, so it gives way to `REOPENED_NEXT_STEP`. */
+export function reopenNextStep(body) {
+  const { eol, lines, fenced } = scan(body)
+  return lines.map((line, index) => (!fenced[index] && line === `${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}` ? `${NEXT_STEP_MARKER} ${REOPENED_NEXT_STEP}` : line)).join(eol)
+}
+
 /**
  * The body with `- <date>: <note>` added at the end of its `## Progress log` section (the first such heading outside
  * a fenced code block); the section is created at the end of the card when it is missing.

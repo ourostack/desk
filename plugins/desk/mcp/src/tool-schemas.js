@@ -139,7 +139,7 @@ const RESOURCE = {
 
 const TASK_PROGRESS = {
   note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; completion needs `status: done` with `evidence`."),
-  next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped."),
+  next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped. Finished work waits on nobody: move it to done, not to a step that waits for acceptance."),
 }
 
 const CHILD_SESSION = text("The session id of a child you delegated this work to, written as a `Child session:` line at the top of the `log` entry (pass `log` too), so a drain or coordinator can find who owns the work. Read your own child's id from the host that started it.")

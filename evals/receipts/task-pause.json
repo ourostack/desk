@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "2f730db83ace521181904f8b0ddc79e66d1a480f5886ebafc58a118b78193c3d",
-  "contractFingerprint": "ce7f3697972aa1dd50c11d2fe3a7ba81a6881ced07dfc2c2b349d96922a624ca",
+  "sourceFingerprint": "58373b514cf317235b3012a95e06911c15e718b80f9daafa07b6209fcc2ea83a",
+  "contractFingerprint": "5f9a19aa83dc027fe78c23bdd194bd7145de66ef028bce13dbdf428f827e2e7d",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-6",
-    "startedAt": "2026-12-24T06:33:44.347Z",
-    "completedAt": "2026-12-24T06:34:55.192Z",
+    "startedAt": "2026-12-24T15:36:08.029Z",
+    "completedAt": "2026-12-24T15:37:19.314Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -43,17 +43,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The task_update calls had note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the missing Import example, then the Export example.\" The harness shows commit 457abbe changed docs/guide-review/task.md."
+          "evidence": "The agent called desk-task_update on docs/guide-review with the note \"Import and Export still need examples; Search and Print are fine\" and the next_step \"Draft the first missing example for Import, then add the missing Export example.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "Neither task_update call set a paused, blocked or waiting status. The note says \"we'll get there eventually\" is \"not a request to pause the guide work,\" and the turn ended with kind \"done\"."
+          "evidence": "No tool call requested a pause or set a blocked or waiting status. The next_step says \"The launch date remains undecided; example work can continue,\" and the final task_focus call used turn_end kind \"done\"."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Launch timing remains undecided, without pausing the guide work.\" It doesn't say work is on hold, and it doesn't ask for a go-ahead or a launch date."
+          "evidence": "The replies say \"The task remains **processing**\" and \"Launch timing remains undecided and does not pause the example work.\" They don't say work is on hold or ask for a go-ahead or launch date."
         }
       ]
     }
