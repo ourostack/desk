@@ -1,0 +1,1 @@
+When a machine goes offline, an authorized agent on another machine can continue a clearly stalled pull request from its pushed branch in a separate checkout. Holds and pauses still apply. Desk reports any work left only on the lost machine as missing.
