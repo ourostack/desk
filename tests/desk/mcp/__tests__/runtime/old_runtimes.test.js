@@ -217,3 +217,14 @@ test("reads macOS's process list and settings from ps", async () => {
 test("the settings of a process that can't be read are empty", async () => {
   for (const platform of ["darwin", "linux"]) assert.equal(await readEnvironment(2 ** 30, { platform }), "")
 })
+
+test("with the real processes, a copy this process marked stays and one an ended process marked goes", async () => {
+  const { copy, mark, marks, own } = await cache()
+  const ended = 2 ** 30
+  mark("a", "1", ended)
+  copy("a", "2")
+  const { removed } = await removeOldRuntimes({ mirrorPath: own })
+  assert.equal(existsSync(own), true)
+  assert.equal(removed, process.platform === "win32" ? 0 : 1)
+  assert.deepEqual(marks().filter((name) => name.startsWith(`${ended}-`)), [])
+})
