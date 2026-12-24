@@ -80,7 +80,7 @@ async function save(args, context) {
     case "saved":
       return {
         text: args.forget
-          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.handle ? "the space's history until everyone has left it" : "their desk's history until they delete the desk"}.`
+          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
           : `Saved. A later chat can find it.${shared}\nnote: ${from(place, name)}\nversion: ${version}`,
       };
     case "same":

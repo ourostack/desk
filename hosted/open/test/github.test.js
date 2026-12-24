@@ -50,6 +50,7 @@ test("a desk moves to its owner's GitHub with all its history, and Claude saves 
   await sam.save({ note: first.note, version: first.version, text: "Lisbon in June." });
   const { web, page } = await open(who);
   const how = await web.press(page, "Move to GitHub");
+  assert.match(how.html, /href="\/account">Go back/);
   assert.match(how.html, /Make a new repository[\s\S]*Only select repositories/);
   assert.match((await web.visit(`${service.url}/github`)).html, /can't open a private repository of yours yet/);
 
@@ -130,13 +131,14 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
   assert.ok(late.isError && /GitHub repository didn't take it[\s\S]*\/account/.test(late.text), late.text);
   assert.match((await desk.search({ words: "boat" })).text, /Nine\.[\s\S]*isn't safely saved yet/);
   const page = await web.visit(`${service.url}/account`);
-  assert.match(page.html, /We can't reach it right now/);
+  assert.match(page.html, /Desk can't save there right now/);
 
   // Chosen again: the waiting note goes there.
   repository.installation = 8;
-  const back = await web.press(await choose(web, "sam/away"), "Move it");
+  assert.match((await web.press(page, "Choose it again")).html, /Give Desk by Ouro [\s\S]*sam\/away[\s\S]*href="\/account">Go back/);
+  const back = await web.press(await choose(web, "sam/away"), "Use it");
   assert.match(back.html, /Your desk is on GitHub now/);
-  assert.ok(!/can't reach it/.test(back.html));
+  assert.ok(!/can't save there/.test(back.html));
   assert.ok(!(await desk.save({ title: "Shoes", text: "43." })).isError);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 3);
 
@@ -144,7 +146,7 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
   await service.stop();
   await service.start();
   const ours = await web.press(await web.visit(`${service.url}/account`), "Keep it with us again");
-  assert.match(ours.html, /We keep your desk again/);
+  assert.match(ours.html, /We keep your desk again[\s\S]*Check that before you delete the repository/);
   assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
   assert.match((await desk.search({ words: "boat" })).text, /Nine/);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 3, "GitHub keeps what it had");
@@ -162,6 +164,69 @@ test("a lost desk comes back from GitHub, and changes there turn up within a min
   const found = await desk.search({ words: "key" });
   assert.match(found.text, /With Jo now/);
   assert.ok(!/blue pot/.test(found.text));
+});
+
+test("a download from GitHub that fails halfway loses nothing", async (t) => {
+  const { desk, repository, web, page } = await moved("sam/halfway", [{ title: "Teapot", text: "Under the zebra shelf." }]);
+  edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
+  service.github.state.halfway = true;
+  t.after(() => (service.github.state.halfway = false));
+  const late = await desk.save({ title: "Boat", text: "Nine o'clock ferry." });
+  assert.ok(late.isError && /isn't safely saved yet/.test(late.text), late.text);
+  assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
+  // Back with us while the download still fails: everything the desk had is in our repository, and the page doesn't call the one on GitHub spare.
+  const ours = await web.press(page, "Keep it with us again");
+  assert.match(ours.html, /anything changed only there isn't here/);
+  await service.stop();
+  service.damage("zebra", (db) => { for (const table of ["files", "facts", "notes", "carried"]) db.exec(`DELETE FROM ${table}`); db.exec("INSERT INTO words (words) VALUES ('delete-all')"); });
+  await service.start();
+  assert.match((await desk.search({ words: "zebra" })).text, /zebra shelf/);
+  assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
+});
+
+test("what was saved during a failed download goes to GitHub with what changed there", async (t) => {
+  const { desk, repository } = await moved("sam/both");
+  edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
+  service.github.state.halfway = true;
+  await desk.save({ title: "Boat", text: "Nine o'clock ferry." });
+  service.github.state.halfway = false;
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 4);
+  for (const words of ["ferry", "Size", "Blue"]) assert.match((await desk.search({ words })).text, new RegExp(words));
+  assert.equal(git(repository.at, "fsck", "--full"), "");
+});
+
+test("two people can't keep their desks in one repository", async () => {
+  await moved("team/shared", []);
+  const who = person();
+  await (await connect(service, who)).save({ title: "Diary", text: "Mine." });
+  const { web } = await open(who);
+  const page = await choose(web, "team/shared");
+  assert.ok(!page.html.includes("Use team/shared"));
+  await assert.rejects(service.rows("UPDATE accounts SET github = (SELECT github FROM accounts WHERE github LIKE '%team/shared%')"));
+});
+
+test("a repository that refuses saves says so on the account page, and one that was emptied is filled again", async () => {
+  const { desk, repository, web } = await moved("sam/refuses");
+  git(repository.at, "config", "http.receivepack", "false");
+  assert.ok((await desk.save({ title: "Pen", text: "Red." })).isError);
+  assert.match((await web.visit(`${service.url}/account`)).html, /can't save there right now/);
+  git(repository.at, "config", "http.receivepack", "true");
+  git(repository.at, "update-ref", "-d", "refs/heads/main");
+  assert.ok(!/can't save there/.test((await web.visit(`${service.url}/account`)).html));
+  assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 2);
+});
+
+test("an empty repository is found among many", async (t) => {
+  const seed = mkdtempSync(join(tmpdir(), "desk-hub-"));
+  t.after(() => rmSync(seed, { recursive: true, force: true }));
+  git(seed, "init", "-q", "-b", "main");
+  add("index.html", "hello")(seed);
+  for (let number = 0; number < 12; number += 1) git(seed, "push", "-q", service.github.make(`many/full${number}`, { size: 9 }).at, "main");
+  const who = person();
+  await connect(service, who);
+  service.github.make("many/empty");
+  assert.match((await (await open(who)).web.visit(`${service.url}/github`)).html, /Use many\/empty/);
 });
 
 test("deleting a desk leaves the repository on GitHub, and says so", async () => {

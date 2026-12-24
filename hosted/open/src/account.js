@@ -1,12 +1,10 @@
 // The page where someone takes a copy of their desk, moves it to GitHub (move.js), adds a second way in, signs out everywhere or deletes it. A person does these here, so that nothing written in a note can.
 import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
-import { button, escapeHtml, form, go, named, show } from "./html.js";
+import { ACCOUNT, back, button, escapeHtml, form, go, named, show } from "./html.js";
 import { askToMove, how, move, whereItIs } from "./move.js";
 import { FORGET, toSignIn, whoIsHere } from "./signin.js";
 import { spacesOf } from "./spaces.js";
 
-export const ACCOUNT = "/account";
-const back = `<a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Go back</a>`;
 const DOWNLOAD = button("Download a copy", "copy", true);
 const READY = 5 * 60_000;
 // What a page shown after signing in lets its buttons do, for as long as READY.
@@ -38,9 +36,9 @@ export async function account(request, env) {
     return show("You're signed out everywhere", "<p>To use your desk again, open Claude's connector settings, find Desk and press <strong>Connect</strong>.</p>");
   }
   if (pressed.has("delete")) return again("delete");
-  if (pressed.has("github")) return how(env);
+  if (pressed.has("github")) return how(env, person);
   if (pressed.has("ours")) return move(env, person, null);
-  return whole(env, person, searchParams.has("moved") ? "Done. Your desk is on GitHub now." : searchParams.has("back") ? "Done. We keep your desk again. The repository on GitHub is still there, so delete it there if you don't want it." : searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
+  return whole(env, person, searchParams.has("moved") ? "Done. Your desk is on GitHub now." : searchParams.has("back") ? "Done. We keep your desk again. The repository on GitHub is still there, so delete it there if you don't want it." : searchParams.has("behind") ? "Done. We keep your desk again. GitHub couldn't be read, so anything changed only there isn't here. Check that before you delete the repository." : searchParams.has("added") ? "Done. That way opens this desk too now." : searchParams.has("one") ? "Done. Only the way you just used signs in here now. Claude is still connected." : "");
 }
 
 // Otherwise the new way they are about to use would open, or make, another desk.
@@ -128,7 +126,7 @@ export async function signedInFor(request, env, person, { desk, step, way }, hea
     return show("Your copy is ready", `<p>It has all your notes, so keep it somewhere only you can open. This page works for five minutes. On a shared computer, sign out on your account page when you're done.</p><div class="ouro-button-row"><a class="ouro-button" href="${escapeHtml(file)}">Download</a>${back}</div>`, { headers });
   }
   if (step === "delete") return askFirst(env, here, Object.entries(await pass(env, desk, step)), headers);
-  if (step === "github") return askToMove(env, way, Object.entries(await pass(env, desk, step, JSON.stringify(way))), headers);
+  if (step === "github") return askToMove(env, here, way, Object.entries(await pass(env, desk, step, JSON.stringify(way))), headers);
   const { tid, oid, email } = step === "keep" ? person : way;
   const yes = Object.entries(await pass(env, desk, step, JSON.stringify({ tid, oid, email })));
   return step === "keep"

@@ -5,16 +5,34 @@ import { sqlFiles } from "./files.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
+// Where a pack is downloaded, away from the repository.
+const ASIDE = "/new";
+// Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
+export const FULL = 50_000_000;
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
 const text = new TextEncoder();
 // A stalled request must fail, because everything else on the desk waits behind it.
-const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
+const within = (seconds) => ({
+  async request(options) {
+    const response = await web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) });
+    return { ...response, body: upToFull(response.body) };
+  },
+});
+async function* upToFull(body) {
+  let size = 0;
+  for await (const part of body) {
+    if ((size += part.byteLength) > FULL) throw new Error("That repository is too big to be a desk");
+    yield part;
+  }
+}
 const AUTHOR = { name: "Desk", email: "desk@users.noreply.ouro.bot" };
 
 export function openRepo(sql) {
   const at = { fs: sqlFiles(sql), gitdir };
-  const head = () => git.resolveRef({ ...at, ref: BRANCH }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
+  // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
+  sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
+  const head = () => git.resolveRef({ ...at, ref: MAIN }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
   const entries = async (tree) => (tree ? (await git.readTree({ ...at, oid: tree })).tree : []);
 
   // The tree `oid` with `bytes` at `path`, or without that file when `bytes` is null. Null when nothing is left in it.
@@ -39,13 +57,12 @@ export function openRepo(sql) {
         return joined(parts.map(({ data }) => new Uint8Array(data)));
       };
       return [
-        ["HEAD", () => `ref: refs/heads/${BRANCH}\n`],
+        ["HEAD", () => `ref: ${MAIN}\n`],
         ["config", () => "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"],
-        [`refs/heads/${BRANCH}`, () => `${commit}\n`],
+        [MAIN, () => `${commit}\n`],
         ...objects.map(({ path }) => [path.slice(gitdir.length + 1), () => read(path)]),
       ];
     },
-    clear: () => sql.exec("DELETE FROM files"),
     has: (commit) => git.readCommit({ ...at, oid: commit }).then(() => true, (error) => { if (error.code === "NotFoundError") return false; throw error; }),
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
@@ -55,7 +72,7 @@ export function openRepo(sql) {
       let tree = parent && (await git.readCommit({ ...at, oid: parent })).commit.tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
       tree ??= await git.writeTree({ ...at, tree: [] });
-      return git.commit({ ...at, ref: BRANCH, message, tree, parent: parent ? [parent] : [], author: AUTHOR });
+      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: AUTHOR });
     },
 
     // Sends every commit `remote` doesn't have. A long history goes `batch` commits at a time, because each push is built in memory.
@@ -96,24 +113,35 @@ export function openRepo(sql) {
 
     read: async (oid) => new TextDecoder().decode((await git.readBlob({ ...at, oid })).blob),
 
-    // Fills an empty store from the desk's repository and returns its last commit, or null when it has none. Git sends one pack, which is taken apart here: reading a single object from a pack means
-    // loading all of it, every time.
+    /** Downloads all that `remote` has beside what is here, and changes nothing yet: a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
+     * exactly that one, at once. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
     async restore({ url, authorization }) {
-      const cache = {};
-      const { fetchHead } = await git.fetch({ ...at, http: within(120), url, cache, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization } });
-      if (!fetchHead) return null;
       const files = at.fs.promises;
-      const packs = `${gitdir}/objects/pack`;
-      for (const pack of (await files.readdir(packs)).filter((name) => name.endsWith(".pack"))) {
-        const { oids } = await git.indexPack({ ...at, dir: packs, filepath: pack, cache });
+      const aside = { fs: at.fs, gitdir: ASIDE, cache: {} };
+      const clear = () => sql.exec("DELETE FROM files WHERE path = ?1 OR path LIKE ?1 || '/%'", ASIDE);
+      clear();
+      await git.init({ ...aside, bare: true, defaultBranch: BRANCH });
+      const { fetchHead } = await git.fetch({ ...aside, http: within(120), url, ref: BRANCH, remoteRef: BRANCH, singleBranch: true, tags: false, headers: { authorization } });
+      const objects = new Set();
+      const packs = `${ASIDE}/objects/pack`;
+      for (const pack of fetchHead ? (await files.readdir(packs)).filter((name) => name.endsWith(".pack")) : []) {
+        const { oids } = await git.indexPack({ ...aside, dir: packs, filepath: pack });
         for (const oid of oids) {
-          const { type, object } = await git.readObject({ ...at, oid, format: "content", cache });
-          await files.writeFile(`${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`, await loose(type, object));
+          const { type, object } = await git.readObject({ ...aside, oid, format: "content" });
+          const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+          await files.writeFile(path, await loose(type, object));
+          objects.add(path);
         }
-        for (const end of ["pack", "idx"]) await files.unlink(`${packs}/${pack.replace(/pack$/, end)}`);
       }
-      await git.writeRef({ ...at, ref: `refs/heads/${BRANCH}`, value: fetchHead, force: true });
-      return fetchHead;
+      clear();
+      return {
+        head: fetchHead ?? null,
+        take() {
+          if (!fetchHead) return;
+          for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+          at.fs.writeText(`${gitdir}/${MAIN}`, `${fetchHead}\n`);
+        },
+      };
     },
   };
 }

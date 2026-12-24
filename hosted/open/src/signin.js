@@ -1,10 +1,10 @@
 // Signing in. Claude's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
-import { ACCOUNT, failed, signedInFor } from "./account.js";
+import { failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
-import { addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
+import { ACCOUNT, addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });

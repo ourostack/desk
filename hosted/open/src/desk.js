@@ -3,11 +3,9 @@
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { githubRemote } from "./github.js";
-import { MAIN, openRepo } from "./repo.js";
+import { FULL, MAIN, openRepo } from "./repo.js";
 import { zip } from "./zip.js";
 
-// Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
-export const FULL = 50_000_000;
 const FOLDER = "notes/";
 const RETRY = 60_000;
 const WHOLE = 5;
@@ -56,7 +54,7 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL)");
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
-    // Notes the repository didn't have when this store was filled from it again, until they are committed on top.
+    // Notes the repository didn't have when this store took what is there, until they are committed on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
     this.repo = openRepo(this.sql);
   }
@@ -67,7 +65,7 @@ export class Desk extends DurableObject {
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
   async search({ words = "", note, known }) {
     // A save that is being sent doesn't hold this up.
-    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
+    if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
     if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
@@ -114,50 +112,53 @@ export class Desk extends DurableObject {
     for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
   }
 
-  /** Whether one of someone's GitHub repositories can take this desk: an empty one, the one it is in, or one with nothing but this desk in it, as after a move that stopped halfway. */
+  /** Whether one of someone's GitHub repositories can take this desk: an empty one that no other desk is in, the one it is in, or one with nothing but this desk in it, as after a move that stopped halfway. */
   fits(github) {
     return this.#next(async () => {
       await this.#ready();
-      return this.#isIn(github) || this.#fits(await githubRemote(this.env, github));
+      return this.#isIn(github) || this.#fits(github, await githubRemote(this.env, github));
     });
   }
 
   #isIn = ({ id }) => JSON.parse(this.#fact("github"))?.id === id;
 
-  async #fits(remote) {
+  async #fits({ id }, remote) {
+    if (await this.env.DB.prepare("SELECT 1 FROM accounts WHERE json_extract(github, '$.id') = ? AND id <> ?").bind(id, this.#fact("name")).first()) return false;
     for (const [ref, commit] of await this.repo.refs(remote)) if (ref !== MAIN || !(await this.repo.has(commit))) return false;
     return true;
   }
 
-  /** Whether its repository can be reached now. */
+  /** Whether its repository can be read and takes what it doesn't have yet. */
   reachable() {
     return this.#next(async () => {
       await this.#ready();
-      return this.#look();
+      return (await this.#look()) && this.#send();
     });
   }
 
-  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. False when that repository has something else in it. */
+  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, or false when the new one has something else in it. */
   move(github) {
     return this.#next(async () => {
       await this.#ready();
       // Desk was taken off their repository and put back on it.
       const same = github && this.#isIn(github);
+      // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
+      const read = same || (await this.#look());
       if (!same) {
-        // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
-        if (!(await this.#look()) && !this.#fact("github")) throw new Error("Our repository can't be read");
-        const remote = github ? await githubRemote(this.env, github) : await this.#artifacts();
-        if (github && !(await this.#fits(remote))) return false;
-        const head = await this.repo.push(remote);
-        if (head && (await this.repo.refs(remote)).get(MAIN) !== head) throw new Error("The repository has something else");
+        if (!read && !this.#fact("github")) throw new Error("Our repository can't be read");
         // Whichever way this ends, the alarm reads where the desk is, and erases ours if it is on GitHub.
         this.#fact("left", "1");
         await this.ctx.storage.setAlarm(Date.now() + RETRY);
+        const remote = github ? await githubRemote(this.env, github) : await this.#artifacts();
+        if (github && !(await this.#fits(github, remote))) return false;
+        const head = await this.repo.push(remote);
+        if (head !== this.#fact("indexed")) throw new Error("The desk's history isn't what its notes say");
+        if (head && (await this.repo.refs(remote)).get(MAIN) !== head) throw new Error("The repository has something else");
       }
       this.#token = null;
-      await this.env.DB.prepare("UPDATE accounts SET github = ? WHERE id = ?").bind(github && JSON.stringify(github), this.#fact("name")).run();
+      await this.env.DB.prepare("UPDATE accounts SET github = ?, sent = ? WHERE id = ?").bind(github && JSON.stringify(github), await this.repo.head(), this.#fact("name")).run();
       await this.#look();
-      return true;
+      return { read };
     });
   }
 
@@ -218,7 +219,10 @@ export class Desk extends DurableObject {
   async #save({ title, text, note, version, forget, known }) {
     note = note?.normalize("NFC");
     await this.#ready(known);
-    if (this.#fact("github")) await this.#look();
+    if (this.#fact("github")) {
+      await this.#look();
+      await this.#ready();
+    }
     const old = note && this.#note(note);
     if (note && !old) return { state: "missing", others: this.#names() };
     if (old && old.version !== version) return { state: "stale", note: old };
@@ -272,6 +276,7 @@ export class Desk extends DurableObject {
 
   async #ready(known) {
     if (this.#fact("erased")) throw new Error("This desk was erased");
+    if (this.#fact("open") === "carry") await this.#carry();
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
     if (known && !this.#fact("github") && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
@@ -284,8 +289,11 @@ export class Desk extends DurableObject {
     this.#looked = Date.now();
     try {
       const there = (await this.repo.refs(await this.#remote())).get(MAIN) ?? null;
-      if (there === null) this.#fact("sent", null);
-      else if (there !== this.#fact("sent")) await this.#rejoin();
+      if (there === null) {
+        // Emptied, so all of it goes there again.
+        this.#fact("sent", null);
+        if (await this.repo.head()) await this.ctx.storage.setAlarm(Date.now() + RETRY);
+      } else if (there !== this.#fact("sent")) await this.#rejoin();
       return true;
     } catch (error) {
       console.error(error);
@@ -314,28 +322,33 @@ export class Desk extends DurableObject {
     return true;
   }
 
-  async #restore() {
-    const remote = await this.#remote();
-    // Open again only when all of it is done (in #carry), so an interruption anywhere starts it over.
-    this.#fact("open", null);
-    this.repo.clear();
+  // Takes everything from the repository, then puts `carried` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
+  async #restore(carried = []) {
+    const { head, take } = await this.repo.restore(await this.#remote());
+    if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
-    const head = await this.repo.restore(remote);
-    if (head) this.#fact("sent", head);
+    this.ctx.storage.transactionSync(() => {
+      take();
+      if (head) this.#fact("sent", head);
+      for (const { path, was, content } of carried) this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
+      this.#fact("open", "carry");
+    });
     await this.#carry();
   }
 
   // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the notes only this store has on top.
   async #rejoin() {
     const [before, now] = [await this.repo.files(this.#fact("sent")), await this.repo.files(await this.repo.head())];
+    const carried = [];
     for (const path of new Set([...before.keys(), ...now.keys()])) {
       const [was, is] = [before.get(path), now.get(path)];
-      if (was !== is) this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was ?? null, is ? await this.repo.read(is) : null);
+      if (was !== is) carried.push({ path, was: was ?? null, content: is ? await this.repo.read(is) : null });
     }
-    await this.#restore();
+    await this.#restore(carried);
     await this.#ready();
   }
 
+  // Safe to call again, when it was stopped anywhere.
   async #carry() {
     const carried = this.sql.exec("SELECT path, was, content FROM carried").toArray();
     if (!carried.length) return this.#fact("open", "1");
@@ -347,10 +360,11 @@ export class Desk extends DurableObject {
     };
     for (const { path, was, content } of carried) {
       const now = there.get(path) ?? null;
-      if (now === (content === null ? null : await blobOf(content))) continue;
+      const wanted = content === null ? null : await blobOf(content);
+      if (now === wanted) continue;
       if (now === was) await keep(path, content);
       // Changed in both: the other one stays, and this one is kept beside it.
-      else if (content !== null) await keep(`${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content);
+      else if (content !== null && ![...there.values()].includes(wanted)) await keep(`${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content);
     }
     if (files.length) await this.repo.commit(files, "Keep notes the repository didn't have");
     // Together: open without them carried, or carried and not open, would lose them.
