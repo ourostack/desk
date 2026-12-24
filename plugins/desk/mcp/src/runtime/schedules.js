@@ -132,6 +132,8 @@ function judgeGate(run, now) {
 }
 
 const scheduleWakeId = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, schedule.session, schedule.prompt, nextAt])).digest("hex").slice(0, 16)
+// The due slot alone, so a prompt or session edited inside the slot keeps it: a runner that lost an ack can still tell it already delivered this run.
+const scheduleOccurrence = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, nextAt])).digest("hex").slice(0, 16)
 
 function span(ms) {
   const minutes = Math.max(0, Math.round(ms / MINUTE_MS))
@@ -208,6 +210,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], gat
       id,
       name: schedule.name,
       session: schedule.session,
+      nextAt: state.nextAt,
+      occurrence: scheduleOccurrence(schedule, state.nextAt),
       seenAt: state.owedAt,
       message,
       replaces: schedule.prompt,

@@ -40,6 +40,7 @@ node <state>/ouroboros-skills/desk/drains/run.mjs schedule status   # one line p
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
 - If the runner cannot deliver (the session still has the last prompt queued, or the app refused), it reports the failure with `--error`, the schedule stays due and the same wake comes back with the next poll: one prompt waits, never a pile.
 - Each wake names its prompt as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
+- Each wake also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
 
 ## Gating a schedule with `when`
 
