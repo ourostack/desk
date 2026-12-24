@@ -26,6 +26,7 @@ const FORWARDED_ENV_KEYS = [
   "DESK_APP_CLIENT_ID",
   "DESK_APP_CLIENT_SECRET",
   "DESK_REPO",
+  "DESK_CREW",
   "DESK_ALLOWED_LOGINS",
   "DESK_REDIRECTS",
   "DESK_MULTI_TENANT",
@@ -81,7 +82,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // The answer when the gateway can't be reached yet: JSON-RPC for /mcp, OAuth's error shape for the rest.
 export function notReady(pathname) {
   const message = "Hosted Desk is still starting. Try again in a few seconds.";
-  const body = pathname === "/mcp"
+  const body = pathname.startsWith("/mcp")
     ? { jsonrpc: "2.0", error: { code: -32000, message, data: { code: "starting" } }, id: null }
     : { error: "temporarily_unavailable", error_description: message };
   return Response.json(body, { status: 503, headers: { "cache-control": "no-store", "retry-after": "5", "x-desk-error-code": "starting" } });

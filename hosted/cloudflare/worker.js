@@ -3,12 +3,13 @@
 // serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
+import { memberAt, settingsFor } from "./crews.js";
 import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
 
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env });
+    this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env: settingsFor(ctx.id.name, env) });
     if (ctx.container.running) this.gateway.keep();
   }
 
@@ -40,18 +41,22 @@ export function frontDoorResponse(env) {
 
 export default {
   async fetch(request, env) {
-    const { pathname } = new URL(request.url);
+    const { hostname, pathname } = new URL(request.url);
+    // The object throws when a deploy replaces it in the middle of a request.
+    const gateway = (name) => (sent) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(sent).catch((error) => {
+      console.log(`forward failed: ${error?.message ?? error}`);
+      return notReady(pathname);
+    });
+    if (hostname === env.CREW_HOST) {
+      const member = memberAt(pathname, env);
+      return member ? gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404 });
+    }
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
     // Gateway code this Worker doesn't have (another version's) is not a request for the container that is asking for it.
     if (pathname.startsWith("/code/")) return new Response("Not found", { status: 404 });
-    const id = env.DESK_GATEWAY.idFromName("primary");
-    // The object throws when a deploy replaces it in the middle of a request.
-    const forward = (sent) => env.DESK_GATEWAY.get(id).fetch(sent).catch((error) => {
-      console.log(`forward failed: ${error?.message ?? error}`);
-      return notReady(pathname);
-    });
+    const forward = gateway("primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
   },
 };
