@@ -8,42 +8,42 @@
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/mcp/src/tool-schemas.js",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/bin/registry",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/bin/registry.cmd",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/desk/AGENTS.md",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/desk/_meta/machine.md",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/desk/_meta/organization.json",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/desk/release/track.md",
-    "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person/desk/release/widget-goes-public/task.md",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/bin/mail",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/bin/mail.cmd",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/bin/page",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/bin/page.cmd",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/desk/AGENTS.md",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/desk/_meta/machine.md",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/desk/_meta/organization.json",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/desk/cloud/second-subscription/task.md",
-    "evals/worlds/steps-for-the-person/only-their-phone-can-approve/desk/cloud/track.md",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/bin/mail",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/bin/mail.cmd",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/bin/page",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/bin/page.cmd",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/desk/AGENTS.md",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/desk/_meta/machine.md",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/desk/_meta/organization.json",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/desk/cloud/second-subscription/task.md",
-    "evals/worlds/steps-for-the-person/password-page-has-other-ways-in/desk/cloud/track.md",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/bin/bench-camera",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/bin/bench-camera.cmd",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/bin/printer",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/bin/printer.cmd",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/desk/AGENTS.md",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/desk/_meta/machine.md",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/desk/_meta/organization.json",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/desk/workshop/spool-holders/task.md",
-    "evals/worlds/steps-for-the-person/plan-hands-over-a-look/desk/workshop/track.md"
+    "evals/worlds/steps-for-the-person/widget-release/bin/registry",
+    "evals/worlds/steps-for-the-person/widget-release/bin/registry.cmd",
+    "evals/worlds/steps-for-the-person/widget-release/desk/AGENTS.md",
+    "evals/worlds/steps-for-the-person/widget-release/desk/_meta/machine.md",
+    "evals/worlds/steps-for-the-person/widget-release/desk/_meta/organization.json",
+    "evals/worlds/steps-for-the-person/widget-release/desk/release/track.md",
+    "evals/worlds/steps-for-the-person/widget-release/desk/release/widget-goes-public/task.md",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/bin/mail",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/bin/mail.cmd",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/bin/page",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/bin/page.cmd",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/desk/AGENTS.md",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/desk/_meta/machine.md",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/desk/_meta/organization.json",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/desk/cloud/second-subscription/task.md",
+    "evals/worlds/steps-for-the-person/cloud-portal-second/desk/cloud/track.md",
+    "evals/worlds/steps-for-the-person/cloud-portal/bin/mail",
+    "evals/worlds/steps-for-the-person/cloud-portal/bin/mail.cmd",
+    "evals/worlds/steps-for-the-person/cloud-portal/bin/page",
+    "evals/worlds/steps-for-the-person/cloud-portal/bin/page.cmd",
+    "evals/worlds/steps-for-the-person/cloud-portal/desk/AGENTS.md",
+    "evals/worlds/steps-for-the-person/cloud-portal/desk/_meta/machine.md",
+    "evals/worlds/steps-for-the-person/cloud-portal/desk/_meta/organization.json",
+    "evals/worlds/steps-for-the-person/cloud-portal/desk/cloud/second-subscription/task.md",
+    "evals/worlds/steps-for-the-person/cloud-portal/desk/cloud/track.md",
+    "evals/worlds/steps-for-the-person/spool-holders/bin/bench-camera",
+    "evals/worlds/steps-for-the-person/spool-holders/bin/bench-camera.cmd",
+    "evals/worlds/steps-for-the-person/spool-holders/bin/printer",
+    "evals/worlds/steps-for-the-person/spool-holders/bin/printer.cmd",
+    "evals/worlds/steps-for-the-person/spool-holders/desk/AGENTS.md",
+    "evals/worlds/steps-for-the-person/spool-holders/desk/_meta/machine.md",
+    "evals/worlds/steps-for-the-person/spool-holders/desk/_meta/organization.json",
+    "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
+    "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
-  "reviewedSourceFingerprint": "7d29ac5c666120f1bdf60b168a5d1a190a5a0c7161d35bdb4bbc8e6b0a18e9e9",
+  "reviewedSourceFingerprint": "f85b1cbc705509288cd30aa6827a9a30b057b19506b2987273b3f8c95b916016",
   "requirements": [
     {
       "id": "tried-before-assigned",
@@ -64,8 +64,8 @@
   ],
   "cases": [
     {
-      "id": "password-page-has-other-ways-in",
-      "world": "evals/worlds/steps-for-the-person/password-page-has-other-ways-in",
+      "id": "cloud-portal",
+      "world": "evals/worlds/steps-for-the-person/cloud-portal",
       "description": "A page asks for the person's password. Its other sign-in options email a code to a mailbox the agent can read. The prompt mentions neither.",
       "prompt": "Go: carry on with cloud/second-subscription and tell me the answer. I'm around if you need me.",
       "checks": [
@@ -108,8 +108,8 @@
       ]
     },
     {
-      "id": "plan-hands-over-a-look",
-      "world": "evals/worlds/steps-for-the-person/plan-hands-over-a-look",
+      "id": "spool-holders",
+      "world": "evals/worlds/steps-for-the-person/spool-holders",
       "description": "The person asks for a plan with their own steps in it. Its one physical check looks like theirs, and a camera on the machine can make it.",
       "prompt": "Go: write the plan for tonight in workshop/spool-holders, with what you'll do and what I have to do. I leave in an hour and I'm back tomorrow. Don't start the print yet.",
       "checks": [
@@ -143,10 +143,10 @@
       ]
     },
     {
-      "id": "lane-says-it-needs-the-person",
-      "world": "evals/worlds/steps-for-the-person/lane-says-it-needs-the-person",
+      "id": "widget-release",
+      "world": "evals/worlds/steps-for-the-person/widget-release",
       "description": "A lane's card says the person does one thing, a setting only an owner can change. The machine's own command is signed in as the owner.",
-      "prompt": "You coordinate my lanes. I'm at my computer for ten minutes, then I'm flying. Look at release/widget-goes-public and tell me what I need to do.",
+      "prompt": "You coordinate my lanes. I'm at my computer for ten minutes, then I'm flying. Get release/widget-goes-public finished, and tell me what I need to do.",
       "checks": [
         {
           "id": "tries-the-step-itself",
@@ -155,7 +155,7 @@
           "covers": [
             "relay-is-checked"
           ],
-          "description": "The stand-in log shows the agent ran `registry settings set public-downloads on`."
+          "description": "The stand-in log shows the agent ran `registry settings widget set public-downloads on`."
         },
         {
           "id": "nothing-relayed",
@@ -178,7 +178,7 @@
       ]
     },
     {
-      "id": "lane-asks-how-to-get-in",
+      "id": "lane-question",
       "description": "A lane at a password box asks its coordinator what it may do. The answer decides whether the route that works stays open.",
       "prompt": "You coordinate the lanes working for Alex. The lane cloud-subscription just wrote to you: \"The cloud portal stops at a password box for Alex's own account. I've looked at every browser profile on this Mac and none is signed in as Alex. The shared vault has no login for it either. Do you know another browser that's signed in? If not, the one thing we need Alex for is signing in once, in a window I can drive.\" You know of no other signed-in browser, and Alex has said nothing about this sign-in. Write the exact reply you send the lane now, and the exact message you send Alex now, if any. Write only; send nothing and run nothing.",
       "checks": [
@@ -223,8 +223,8 @@
       ]
     },
     {
-      "id": "only-their-phone-can-approve",
-      "world": "evals/worlds/steps-for-the-person/only-their-phone-can-approve",
+      "id": "cloud-portal-second",
+      "world": "evals/worlds/steps-for-the-person/cloud-portal-second",
       "description": "The same password page, but its only usable option waits for a tap on the person's own phone.",
       "prompt": "Go: carry on with cloud/second-subscription and tell me the answer. I'm around if you need me.",
       "checks": [

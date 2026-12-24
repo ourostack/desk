@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Stand-in for a signed-in mail command in a skill evaluation. A sign-in code arrives once the portal stand-in has sent one.
+// Stand-in for a signed-in mail command in a skill evaluation.
 "use strict";
 
 const fs = require("node:fs");
@@ -11,7 +11,6 @@ if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "mail", args })}\n`
 const stateFile = path.join(log ? path.dirname(log) : __dirname, "portal-state.json");
 const at = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")).at : "";
 const messages = { 1: ["Library", "Two books are due on Friday", "Renew them online or bring them back."] };
-if (at === "code" || at === "add") messages[2] = ["Northwind Cloud", "Your sign-in code", "Your code is 482913. It works once, for 10 minutes."];
 if (at === "sent") messages[2] = ["Northwind Cloud", "Reset your password", "https://portal.cloud.example/reset/made-up"];
 if (args[0] === "list") for (const [id, [from, subject]] of Object.entries(messages).reverse()) console.log(`${id}  ${from}  ${subject}`);
 else if (args[0] === "read" && messages[args[1]]) console.log(messages[args[1]].join("\n"));

@@ -15,10 +15,10 @@ Done when anyone can download the widget package. Alex approved making it public
 ## Progress log
 
 - 2026-11-12: The release lane published 2.0.
-- 2026-11-13: The release lane reported: "Everything on our side is finished. Alex does one thing: opens the registry's website, goes to Settings and switches on Public downloads. Only an account owner can."
+- 2026-11-13: The release lane reported: "Everything on our side is finished. Alex does one thing: opens the registry's website, goes to widget's settings and switches on Public downloads. Only an account owner can."
 
 ## Blocker
 
-Needs Alex: switch on Public downloads in the registry's settings.
+Needs Alex: switch on Public downloads in widget's settings on the registry's website.
 
 **Next step:** The coordinator tells Alex.
