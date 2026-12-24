@@ -113,7 +113,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       "A runner delivers each wake's message to its session, then runs the wake's `done` command, adding --error <text> when delivery failed.",
     ],
     groups: {
-      schedule: "The prompts due to a session (schedules.json), at most one per schedule however many intervals were missed; see docs/schedules.md.",
+      schedule: "The prompts due from schedules.json and schedules.d/*.json, at most one per schedule however many intervals were missed; see docs/schedules.md.",
       stalled: "The nudges due to sessions that went idle with their focused task card unfinished and nothing running, once per idle stretch; see docs/stalled-nudges.md.",
       keepers: "The check that runs outside every agent session on two hosts that watch each other; see docs/keep-the-work-moving.md.",
       relays: "The dispatch and merge-when-green relays in relays.json: poll acts on what it finds and prints no wakes; see docs/relays.md.",
@@ -146,11 +146,11 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
         const paths = pathsOf(drainPaths({ env }), input)
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
-      command("schedule poll", { effect: "private", summary: "Record and print the prompts due to a session, at most one per schedule.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
-        return withDesk(await pollSchedules({ paths, now: now(), ackCommand, ackFlags: ackFlags(input, paths) }), { script, env })
+        return withDesk(await pollSchedules({ paths, now: now(), ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths) }), { script, env })
       }),
-      command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." } }), (input) => {
+      command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." }, config: CONFIG }), (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return ackSchedule({ paths, name: input.name, wake: input.wake, error: input.error, now: now() })
       }),
