@@ -97,7 +97,7 @@ test("task_focus reads the card's next step, and null when the card has none", a
   assert.match(withStep.before_handover, /each thing they asked for, in their own words.*Fix each difference, or say it in your message to them/u)
   const closing = async (turn_end) => "before_handover" in (await taskFocus({ deskRoot: root, input: { turn_end }, statusContext }))
   assert.equal(await closing({ kind: "no_ready_work", checked: "the card" }), false)
-  assert.equal(await closing({ kind: "done" }), true)
+  assert.equal(await closing({ kind: "done", shipped: "https://github.com/example/app/pull/1" }), true)
   await task_update({ deskRoot: root, input: { track: "tr", slug: "stepped-work", status: "cancelled" } })
   assert.equal("before_handover" in (await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })), false)
 })
