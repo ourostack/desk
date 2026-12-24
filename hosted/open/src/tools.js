@@ -95,7 +95,7 @@ async function save(args, context) {
     case "missing":
       return refuse("note_missing", `Nothing was changed, because there is no note called ${args.note}. ${others.length ? `The newest notes there:\n${list(place, others)}` : `${theirs(place)} is empty.`}`);
     case "long":
-      return refuse("note_too_long", "Nothing was changed, because that note is too long for Desk to change. They can change it in their repository on GitHub, or save what is new as a note of its own.");
+      return refuse("note_too_long", `Nothing was changed, because that note is too long for Desk to change. ${account.github && !place.handle ? "They can change it in their repository on GitHub, or save" : "Save"} what is new as a note of its own.`);
     case "full":
       return refuse("desk_full", `Nothing was saved, because ${place.handle ? place.title : "their desk"} is full. Everything on it is still there to find. Removing notes doesn't make room, because it keeps its history.`);
   }
