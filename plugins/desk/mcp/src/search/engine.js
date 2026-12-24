@@ -376,8 +376,14 @@ export function createSearchEngine(options) {
   // `active`: the caller searches outside the archive only.
   async function current(active = false) {
     if (!built || dirty || watcherFailed || db === null || refreshing !== null) {
+      const joined = refreshing !== null
       const refreshed = refresh()
       await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      // A refresh that was already running may have listed the desk's files before a save this search follows.
+      if (!joined || !dirty) return
+      if (refreshing !== refreshed) await refresh()
+      // The archive is still being read, so only the saved files are read beside it. They stay listed for the next refresh.
+      else await rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() }, changed: [...changedFiles] })
     }
   }
 
