@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { other, heldFile, statusOf, git, write, save, protectedCrew } from "./_crew_sync_fixtures.js"
 import { catchUpBehind, deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { finalUnpushedCheck, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { caughtUpStatus, finalUnpushedCheck, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 
 test("a refused protected branch leaves the Crew save available to retry (#3287 R3)", async () => {
@@ -39,11 +39,13 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
   assert.equal(refused.reason, "publication_blocked")
   assert.equal((await statusOf(root, env)).unpushed, 1)
   if (retry === "prior proposal") updateSyncStatus(root, env, { blocked_count_target: undefined })
-  if (retry === "session") {
+  if (retry === "worker" || retry === "session") {
     save(peer, "unrelated.md", "Teammate")
     git(peer, "push", "-q")
     assert.equal(await fetchAhead({ root, env }), "fetched")
     assert.equal((await statusOf(root, env)).unpushed, null)
+  }
+  if (retry === "session") {
     assert.equal(finalUnpushedCheck({ root, env }).state, "unpushed")
     assert.equal((await statusOf(root, env)).unpushed, 1)
   }
@@ -57,8 +59,15 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
     publication: { head: published, base: "main", url: "https://github.example/example/team/pull/10" }, error: "Another proposal",
   })
   const before = readSyncStatus({ root, env })
+  let recounted
   const resume = (cmd, args, opts) => {
     assert.ok(!args.includes("push"))
+    if (retry === "worker" && cmd === "git" && args.includes("fetch") && !recounted) {
+      assert.equal(finalUnpushedCheck({ root, env }).state, "unpushed")
+      recounted = readSyncStatus({ root, env })
+      assert.equal(recounted.unpushed, 1)
+      assert.notEqual(recounted.blocked_count_target, before.blocked_count_target)
+    }
     if (newer && args.includes("update-ref")) updateSyncStatus(root, env, newer)
     if (retry === "worker" && args.includes("update-ref")) updateSyncStatus(root, env, { fetchedAt: 1234, ffReady: null })
     return standIn(cmd, args, opts)
@@ -87,7 +96,14 @@ for (const retry of ["worker", "session", "dirty", "prior proposal", "concurrent
   assert.equal(sync.blocked, false, JSON.stringify({ result, sync, published }))
   assert.equal(readSyncStatus({ root, env }).unpushed, 0)
   assert.equal(finalUnpushedCheck({ root, env }).state, "clean")
-  if (retry === "worker") assert.equal(readSyncStatus({ root, env }).fetchedAt, 1234)
+  if (retry === "worker") {
+    const { fetchedAt, checkout } = readSyncStatus({ root, env })
+    assert.equal(fetchedAt, 1234)
+    assert.ok(recounted)
+    assert.deepEqual(caughtUpStatus({ ...recounted, blocked_count_source: before.blocked_count_source }, checkout, before), {})
+    assert.deepEqual(caughtUpStatus(recounted, checkout, { ...before, blocked_count_source: null }), {})
+    assert.equal((await work(resume)).result, "ok")
+  }
   if (dirty) {
     assert.equal(result.result, "behind")
     assert.equal(sync.unpushed, 0)

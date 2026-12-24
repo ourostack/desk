@@ -465,11 +465,24 @@ function changedBlock(current, observed) {
     .some(key => !isDeepStrictEqual(current[key], observed?.[key]))
 }
 
-// Catch-up retires the checkpoint. Compare publication state, not fetch times or fast-forward hints.
+function verifiedRefusal(status) {
+  const { crew_delivery: delivery, publication, unpushed } = status
+  const target = status.blocked_count_target ?? delivery.target
+  return status.blocked && status.reason === "publication_blocked" && !delivery.candidate && unpushed > 0 &&
+    status.blocked_count_source === crewCountSource(delivery, { head: delivery.head, target }, unpushed) &&
+    (isDeepStrictEqual(publication, delivery.prefix) ||
+      delivery.batches.some(batch => batch.head === publication?.head && batch.merge === publication.merge))
+}
+
 function changedCheckout(current, observed) {
-  return changedBlock(current, observed) || current?.crew_delivery &&
-    ["blocked", "blocked_count_source", "blocked_count_target", "unmerged_saves", "publication", "delivered", "checkout", "partial_delivery", "quarantine", "pending_isolations"]
-      .some(key => !isDeepStrictEqual(current[key], observed[key]))
+  if (changedBlock(current, observed)) return true
+  if (!current?.crew_delivery) return false
+  if (["blocked", "unmerged_saves", "publication", "delivered", "checkout", "partial_delivery", "quarantine", "pending_isolations"]
+    .some(key => !isDeepStrictEqual(current[key], observed[key]))) return true
+  // Session end can recount an unchanged refusal against a newer fetch. Both
+  // counts must still identify the same saves before we retire the checkpoint.
+  if (current.blocked_count_source === observed.blocked_count_source && current.blocked_count_target === observed.blocked_count_target) return false
+  return !verifiedRefusal(current) || !verifiedRefusal(observed)
 }
 
 const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
@@ -480,15 +493,9 @@ export function caughtUpStatus(current, checkout, observed) {
     isDeepStrictEqual(current.publication, observed?.publication)
   const merged = checkout.followed && current?.publication?.source_head === checkout.followed && current.publication.merge &&
     isDeepStrictEqual(current.publication, observed?.publication)
-  // Session end can recount the same saves against a later fetch. The reservation's
-  // original target is the count target only for older records without a separate tip.
-  const delivery = current?.crew_delivery
-  const refused = checkout.followed && !checkout.backup && delivery?.head === checkout.followed && !delivery.candidate &&
-    current.blocked_count_source === crewCountSource(delivery, { head: checkout.followed, target: current.blocked_count_target ?? delivery.target }, current.unpushed) &&
-    (isDeepStrictEqual(current.publication, delivery.prefix) ||
-      delivery.batches.some(batch => batch.head === current.publication?.head && batch.merge === current.publication.merge))
+  const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
-  const resolved = setAside || current?.reason === "publication_unverified" || ((settled || merged || refused) && current.reason === "publication_blocked")
+  const resolved = setAside || refused || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
     ...(setAside ? { paths: [], blocking: [] } : {}),
