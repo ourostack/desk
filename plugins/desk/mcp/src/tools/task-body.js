@@ -183,7 +183,7 @@ export function correctBody(body, corrections, date) {
     const before = body.slice(body.lastIndexOf("\n", at - 1) + 1, at)
     const inCode = fenced[last] || (`${before}${right}${close ?? ""}`.split("`").length - 1) % 2 === 1
     const stamp = close === undefined || row || inCode ? "" : ` (checked ${date}: ${checked})`
-    return { at, end: end + (old?.[0].length ?? close?.length ?? 0), text: `${right}${close ?? ""}${stamp}`, log: `- Was: ${oneLine(wrong)}\n- Now: ${oneLine(right)} (checked: ${checked})` }
+    return { at, end: end + (old?.[0].length ?? close?.length ?? 0), text: `${right}${close ?? ""}`.replace(/[,;:]?$/u, (mark) => `${stamp}${mark}`), log: `- Was: ${oneLine(wrong)}\n- Now: ${oneLine(right)} (checked: ${checked})` }
   })
   let text = body
   let from = Infinity
