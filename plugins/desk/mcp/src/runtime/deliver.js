@@ -452,13 +452,15 @@ export function removeWorktree(git, paths) {
 }
 
 // Makes the private worktree at `head`. Git reads every other worktree's record first, and fails on one another worker is making or removing
-// at that moment, so that is tried again.
+// at that moment; another worker's `git worktree prune` can also delete the emptied `.git/worktrees` between this add making it and writing
+// into it. Both are tried again.
+const SIBLING_WORKTREE_RACE = /failed to read .*commondir|could not (?:create directory of|open) '[^']*worktrees[\\/][^']*'.*No such file or directory/u
 function addWorktree(git, paths, head) {
   mkdirSync(paths.hooks, { recursive: true })
   for (let attempt = 1; ; attempt += 1) {
     removeWorktree(git, paths)
     const added = git(["-c", `core.hooksPath=${paths.hooks}`, "worktree", "add", "--detach", "--force", "--no-checkout", paths.tree, head], CHECKOUT_TIMEOUT_MS)
-    if (added.status === 0 || attempt === 5 || !/failed to read .*commondir/u.test(added.stderr)) return added
+    if (added.status === 0 || attempt === 5 || !SIBLING_WORKTREE_RACE.test(added.stderr)) return added
   }
 }
 

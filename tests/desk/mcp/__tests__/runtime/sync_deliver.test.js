@@ -1007,6 +1007,24 @@ test("a worktree Git refuses to add because another worker's is half made is add
   assert.equal(deliver({ root: desk, spawnGit: refusing(2).spawnGit }).state, "delivered")
 })
 
+test("a worktree whose folder another worker's prune removed mid-add is added on the next try", async () => {
+  // `git worktree prune` deletes `.git/worktrees` once it is empty, between another add making that folder and its own one inside it.
+  const pruned = [
+    "Preparing worktree (detached HEAD 872d563)\nfatal: could not create directory of '.git/worktrees/x.deliver': No such file or directory\n",
+    "Preparing worktree (detached HEAD a541002)\nfatal: could not open '.git/worktrees/x.deliver/locked' for writing: No such file or directory\n",
+  ]
+  for (const stderr of pruned) {
+    const { desk, elsewhere } = await mkShared()
+    await commit(elsewhere, "tasks/other.md", "o\n", "elsewhere")
+    git(elsewhere, ["push", "-q", "origin", "main"])
+    await commit(desk, "tasks/b.md", "b\n", "here")
+    let adds = 0
+    const spawnGit = intercept((args) => args.includes("worktree") && args.includes("add") && (adds += 1) === 1, () => ({ status: 128, stdout: "", stderr }))
+    assert.equal(deliver({ root: desk, spawnGit }).state, "delivered", stderr)
+    assert.equal(adds, 2)
+  }
+})
+
 test("mergeDeskText repeated concurrent status/flow/returns merges never duplicate created, flow, or returns keys (#2464)", () => {
   const union = (_base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
   const cardOf = (fields, body = "\n# Leadership update deck\n") => serializeMarkdown(fields, body)
@@ -1392,6 +1410,30 @@ for (const [step, race] of [
     assert.equal(await fs.readFile(path.join(desk, "another.md"), "utf8"), "untracked\n")
   } else if (race === "early draft") assert.equal(git(desk, ["status", "--porcelain"]), "?? another.md\n")
   else assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("a worker whose sibling moves the checkout to the same commit first finds it current and ends well", async () => {
+  // The interleaving concurrent push workers can hit: both workers read the same branch and move the files, then the sibling's
+  // compare-and-swap lands first, so this worker's own is refused while the branch already points where it was going.
+  const siblingFirst = (root) => (cmd, args, opts) => {
+    if (args.includes("update-ref") && args.includes("-m")) {
+      const [target, head] = args.slice(-2)
+      git(root, ["update-ref", "-m", "sibling worker catches up", "HEAD", target, head])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const { origin, desk } = await mkDiverged()
+  assert.deepEqual(deliver({ root: desk, spawnGit: siblingFirst(desk) }).checkout, { state: "current" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), bare(origin, ["rev-parse", "main"]))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+
+  const again = await mkDiverged()
+  let said = ""
+  const io = { stdout: { write: () => {} }, stderr: { write: (line) => { said += line } } }
+  const runWorker = (options) => runPushWorker({ ...options, clock: instantClock, spawnGit: siblingFirst(again.desk), fileProblem: () => assert.fail("not filed") })
+  assert.equal(await runSyncPushCli({ argv: ["--root", again.desk, "--debounce-ms", "0"], env: process.env, io, runWorker }), 0, said)
+  assert.notEqual(readSyncStatus({ root: again.desk, env: process.env }).checkout?.state, "behind")
+  assert.equal(git(again.desk, ["rev-parse", "HEAD"]), bare(again.origin, ["rev-parse", "main"]))
 })
 
 test("a private pick refused by Git runs again only after that index lock is gone", async (t) => {
