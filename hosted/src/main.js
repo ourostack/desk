@@ -1,6 +1,6 @@
 // Starts the hosted Desk gateway from its environment: clones the desk,
-// serves installation tokens to Git, and relays each Claude session to its
-// own Desk child (`node <plugin>/mcp/index.js --root <clone>`).
+// serves installation tokens to Git, and relays each person's tool calls to
+// their Desk child (`node <plugin>/mcp/index.js --root <clone>`).
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
@@ -194,9 +194,9 @@ export async function startDiscovery(discovery, { boundMs = START_DISCOVERY_BOUN
   }
 }
 
-// Every 60 s, re-reads each account with an open session and closes all of that account's sessions, idle ones too,
+// Every 60 s, re-reads each account with a running Desk and ends that Desk, idle or not,
 // when its Desk access is off or it is gone (spec item 11). A read that fails is retried once after `retryMs`; the
-// sessions close only if the cache then can't vouch for the account either (its row is older than 60 s).
+// Desk ends only if the cache then can't vouch for the account either (its row is older than 60 s).
 export function startAccountSweep({ relay, accounts, intervalMs = 60_000, retryMs = 2_000, log: write = log }) {
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function read(accountId) {
@@ -214,8 +214,8 @@ export function startAccountSweep({ relay, accounts, intervalMs = 60_000, retryM
   async function sweepOnce() {
     for (const accountId of relay.openAccounts()) {
       const { row, unconfirmed } = await read(accountId);
-      if (unconfirmed) write(`sweep: account ${accountId} can't be confirmed; closed ${relay.closeAccount(accountId)} session(s)`);
-      else if (!row?.deskAccess) write(`sweep: account ${accountId} has Desk access off; closed ${relay.closeAccount(accountId)} session(s)`);
+      if (unconfirmed) write(`sweep: account ${accountId} can't be confirmed; ended ${relay.closeAccount(accountId)} Desk(s)`);
+      else if (!row?.deskAccess) write(`sweep: account ${accountId} has Desk access off; ended ${relay.closeAccount(accountId)} Desk(s)`);
     }
   }
   let running = null;
@@ -289,6 +289,22 @@ export function buildGateway({ config, relay, parts, log: write }) {
   return { provider, app };
 }
 
+// Desk's own front door, told what a Desk child would tell it. A child starts only once the desk is cloned; this answers before that, without the
+// desk's own AGENTS.md until the clone is there. The first desk_status carries it either way.
+export async function deskFrontDoor({ pluginDir, cloneDir, issuer, crew }) {
+  const load = (file) => import(pathToFileURL(join(pluginDir, "mcp", "src", file)));
+  const [{ startFrontDoor }, { hostedInstructions }, { deskVersion }] = await Promise.all(["runtime/front-door.js", "runtime/hosted.js", "package-metadata.js"].map(load));
+  return ({ auth, ...streams }) =>
+    startFrontDoor({
+      ...streams,
+      serverVersion: deskVersion({ DESK_PLUGIN_ROOT: pluginDir }) ?? undefined,
+      serverIcons: [{ src: iconUrl(issuer) }],
+      instructions: hostedInstructions({ root: cloneDir, pluginRoot: pluginDir, person: crew ? auth.extra.login : undefined }),
+    });
+}
+
+const iconUrl = (issuer) => new URL("/assets/desk-logo.png", issuer).href;
+
 export const deskChildArgs = (config) => [join(config.pluginDir, "mcp", "index.js"), "--root", config.cloneDir];
 
 const passedThrough = (baseEnv) => Object.fromEntries(PASSED_THROUGH.filter((name) => baseEnv[name] !== undefined).map((name) => [name, baseEnv[name]]));
@@ -309,7 +325,6 @@ export function deskChildEnv({ config, user, author = authorOf(user), person, so
     PATH: [SHIM_DIR, baseEnv.PATH].filter(Boolean).join(delimiter),
     GIT_TERMINAL_PROMPT: "0",
     DESK_HOSTED: "1",
-    ...(config.issuer ? { DESK_MCP_ICON_URL: new URL("/assets/desk-logo.png", config.issuer).href } : {}),
     DESK: config.cloneDir,
     ...(person ? { DESK_PERSON: person } : {}),
     GIT_AUTHOR_NAME: name,
@@ -414,8 +429,8 @@ export async function main(env = process.env, deps = {}) {
 
     const gitEnv = { ...passedThrough(env), GIT_TERMINAL_PROMPT: "0", DESK_TOKEN_SOCKET: socketPath };
     const git = (args, options) => runGit(args, { ...options, env: gitEnv });
-    // The clone runs beside the gateway, which answers and signs people in without it; only a session waits. A failed clone is tried again by
-    // the session that waited on it, or by the next one.
+    // The clone runs beside the gateway, which answers and signs people in without it; only a tool call waits. A failed clone is tried again
+    // by the Desk that waited on it, or by the next one.
     let clone;
     let cloned = false;
     const openDesk = () =>
@@ -439,6 +454,7 @@ export async function main(env = process.env, deps = {}) {
     const authorOfLogin = (user) => (config.crew ? memberAuthor(user.login, config.issuer) : authorOf(user));
     let lastAuthor = parts ? null : authorOfLogin({ login: config.crew ? "crew" : config.allowedLogins[0] });
     relay = createRelay({
+      frontDoor: await deskFrontDoor(config),
       ready: () => openDesk().catch(openDesk),
       spawnDesk: async ({ auth }) => {
         const author = authorFor ? await authorFor(auth.extra.accountId) : authorOfLogin(auth.extra);

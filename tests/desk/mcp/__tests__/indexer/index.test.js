@@ -220,6 +220,8 @@ test("an edit rewrites only the sections that changed and drops sections that ar
     // A stale duplicate row for one section, and stored fields that no longer match the file, are all replaced.
     db.prepare(`INSERT INTO chunks (doc_id, chunk_index, text_hash, text, heading, start_offset, end_offset)
       SELECT doc_id, chunk_index, text_hash, text, heading, start_offset, end_offset FROM chunks WHERE chunk_index = 0`).run()
+    db.exec("INSERT INTO chunks_fts(rowid, text) SELECT id, text FROM chunks ORDER BY id DESC LIMIT 1")
+    const searchable = (word) => db.prepare("SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?").pluck().get(word)
     for (const [index, column, value] of [[1, "text", "tampered"], [2, "heading", "tampered"]]) {
       db.prepare(`UPDATE chunks SET ${column} = ? WHERE chunk_index = ? AND id = (SELECT MIN(id) FROM chunks WHERE chunk_index = ?)`)
         .run(value, index, index)
@@ -231,6 +233,7 @@ test("an edit rewrites only the sections that changed and drops sections that ar
     const after = rows()
     assert.deepEqual(after.map((row) => row.text.trim().split("\n").at(-1)), ["first", "second", "third", "fourth"])
     assert.equal(after[0].id, before[0].id, "an unchanged section keeps its row")
+    assert.deepEqual(["first", "second", "third", "fourth", "tampered"].map(searchable), [1, 1, 1, 1, 0], "search has each section once, as the file has it")
 
     for (const column of ["start_offset", "end_offset"]) {
       db.prepare(`UPDATE chunks SET ${column} = ${column} + 1 WHERE chunk_index = 0`).run()
