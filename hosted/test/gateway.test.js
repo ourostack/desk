@@ -5,8 +5,9 @@ import { createGateway } from "../cloudflare/gateway.js";
 
 const MINUTE = 60_000;
 
-// A container that answers `startMs` after each start; the starts numbered in `fails` exit instead.
-function fakeContainer({ startMs, fails = [] }) {
+// A container that answers `startMs` after each start; the starts numbered in `fails` exit instead. With `hangs`, a request to it while it
+// boots waits instead of failing.
+function fakeContainer({ startMs, fails = [], hangs = false }) {
   const calls = { starts: 0, keep: [], signals: [], forwarded: [] };
   let up = 0;
   const container = {
@@ -21,6 +22,7 @@ function fakeContainer({ startMs, fails = [] }) {
     signal: (n) => calls.signals.push(n),
     getTcpPort: () => ({
       fetch: async (input) => {
+        if (hangs && Date.now() < up) await new Promise((resolve) => setTimeout(resolve, up - Date.now()));
         if (!up || Date.now() < up) throw new Error("The container is not listening in the TCP address 10.0.0.1:8080");
         if (typeof input === "string") return new Response("ok");
         calls.forwarded.push({ url: input.url, method: input.method, proto: input.headers.get("x-forwarded-proto"), body: await input.text() });
@@ -70,6 +72,14 @@ test("a person who opens a sleeping desk sees a page that carries on by itself, 
   assert.equal((await reader.read()).done, true);
   const again = await elapse(t, gateway.fetch(person("/authorize?client_id=c")));
   assert.equal(await again.value.text(), "from the gateway");
+});
+
+test("a booting container that leaves requests hanging doesn't hold up the page", async (t) => {
+  const { gateway } = setup(t, { startMs: 50_000, hangs: true });
+  const opened = await elapse(t, gateway.fetch(person("/authorize")));
+  assert.equal(opened.value.status, 503);
+  assert.ok(opened.ms <= 3_500, `the page came after ${opened.ms} ms`);
+  assert.match((await elapse(t, opened.value.text())).value, /content="0"/);
 });
 
 test("the page keeps trying when a start takes longer than the wait", async (t) => {

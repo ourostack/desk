@@ -9,7 +9,7 @@ export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.gateway = createGateway({ container: ctx.container, storage: ctx.storage, env });
-    if (ctx.container.running) ctx.blockConcurrencyWhile(() => this.gateway.keep());
+    if (ctx.container.running) this.gateway.keep();
   }
 
   fetch(request) {

@@ -58,27 +58,31 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createGateway({ container, storage, env, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
-  const keep = () => container.setInactivityTimeout(KEEP_MS);
+  const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
 
-  // True once the gateway answers, waiting at most `waitMs`. A container that exits meanwhile (a failed start, or the end of the idle stop
-  // below) is started again.
+  // One look at the gateway: undefined when it answers, otherwise why it doesn't.
+  async function problem() {
+    try {
+      if (!container.running) {
+        container.start({ enableInternet: true, env: containerEnv(env) });
+        log("container starting");
+      }
+      const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");
+      await probe.body?.cancel();
+      if (!probe.ok) return `healthz HTTP ${probe.status}`;
+      await keep();
+    } catch (error) {
+      return error?.message ?? String(error);
+    }
+  }
+
+  // True once the gateway answers, waiting at most `waitMs`, even when a look at a booting container hangs. A container that exits
+  // meanwhile (a failed start, or the end of the idle stop below) is started again.
   async function ready(waitMs) {
     const deadline = Date.now() + waitMs;
     for (;;) {
-      let reason;
-      try {
-        if (!container.running) {
-          container.start({ enableInternet: true, env: containerEnv(env) });
-          log("container starting");
-        }
-        await keep();
-        const probe = await container.getTcpPort(CONTAINER_PORT).fetch("http://container/healthz");
-        await probe.body?.cancel();
-        if (probe.ok) return true;
-        reason = `healthz HTTP ${probe.status}`;
-      } catch (error) {
-        reason = error?.message ?? String(error);
-      }
+      const reason = await Promise.race([problem(), pause(deadline - Date.now()).then(() => "no answer yet")]);
+      if (reason === undefined) return true;
       if (Date.now() + PROBE_EVERY_MS >= deadline) {
         log(`container not ready after ${waitMs} ms: ${reason}`);
         return false;
@@ -135,7 +139,6 @@ export function createGateway({ container, storage, env, log = console.log }) {
   // Ten minutes after the last request: SIGTERM has the gateway push the desk before it exits (hosted/src/main.js).
   async function alarm() {
     if (!container.running) return;
-    await keep();
     container.signal(15);
     log("container stopping after 10 idle minutes");
   }
