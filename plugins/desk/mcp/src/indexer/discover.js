@@ -129,7 +129,13 @@ export async function readablePath(deskRoot, rel, { person }) {
   const parts = rel.split("/")
   if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\\") || part.includes("\0"))) return false
   const allowed = memberReads(person)
-  return (!allowed || allowed(rel)) && inWalk(parts, rel, await loadExclusionRules({ deskRoot, allowed }))
+  return (!allowed || allowed(rel)) && inWalk(parts, rel, await rulesAbove(deskRoot, [rel]))
+}
+
+// The `.gitignore` rules that can reach `paths`: those of the folders above them. A look through every folder of the desk for one saved file kept its search waiting until the whole desk was read.
+function rulesAbove(deskRoot, paths) {
+  const above = new Set(paths.flatMap((rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))
+  return loadExclusionRules({ deskRoot, allowed: (dir) => above.has(dir) })
 }
 
 /** The indexable files of the desk, or only those among the desk-relative paths in `changed`, each `{ path, absPath, mtimeMs, size }`. Nothing is read. */
@@ -137,11 +143,16 @@ export async function listFiles(deskRoot, { signal, strict, changed = null, pers
   throwIfAborted(signal)
   // Prune before either walk, including .gitignore discovery.
   const allowed = memberReads(person)
-  const enter = (dir) => (!allowed || allowed(dir)) && (!activeOnly || !isArchived(`${dir}/`))
-  const rules = await loadExclusionRules({ deskRoot, allowed: enter })
   let paths = []
-  if (changed === null) await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed, enter)
-  else paths = [...changed].filter((rel) => (!activeOnly || !isArchived(rel)) && inScope(rel, rules))
+  if (changed === null) {
+    const enter = (dir) => (!allowed || allowed(dir)) && (!activeOnly || !isArchived(`${dir}/`))
+    const rules = await loadExclusionRules({ deskRoot, allowed: enter })
+    await walk(deskRoot, deskRoot, paths, signal, rules, strict, allowed, enter)
+  } else {
+    const named = [...changed].filter((rel) => (!allowed || allowed(rel)) && (!activeOnly || !isArchived(rel)))
+    const rules = await rulesAbove(deskRoot, named)
+    paths = named.filter((rel) => inScope(rel, rules))
+  }
   const files = []
   for (const rel of paths) {
     throwIfAborted(signal)

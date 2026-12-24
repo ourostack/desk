@@ -76,6 +76,13 @@
           "maxLength": 100,
           "optional": true,
           "kind": "string"
+        },
+        "folder": {
+          "label": "Folder",
+          "description": "Only for a new note that belongs in a folder, new or there already, when they name one or its like are there: as in the names desk_search gives, such as trips/japan. Left out, Desk picks a place.",
+          "maxLength": 200,
+          "optional": true,
+          "kind": "string"
         }
       },
       "output": {}

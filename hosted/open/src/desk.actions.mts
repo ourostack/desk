@@ -18,6 +18,7 @@ export const deskSave = defineAction({
     version: field.string({ label: "Version", description: "Only to rewrite or forget one: the version desk_search gave with it, so a newer change is never lost. Not needed with add, find or status.", maxLength: 40, optional: true }),
     forget: field.boolean({ label: "Forget", description: "true removes the note.", optional: true }),
     space: field.string({ label: "Space", description: "Only for a new note that belongs in a space they share, where other people read it: the space's name. Left out, the note goes on their own desk.", maxLength: 100, optional: true }),
+    folder: field.string({ label: "Folder", description: "Only for a new note that belongs in a folder, new or there already, when they name one or its like are there: as in the names desk_search gives, such as trips/japan. Left out, Desk picks a place.", maxLength: 200, optional: true }),
   },
   output: {},
 });

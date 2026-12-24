@@ -26,7 +26,9 @@ async function* upToFull(body) {
     yield part;
   }
 }
-const AUTHOR = { name: "Desk", email: "desk@users.noreply.ouro.bot" };
+// Whoever saved is the commit's author, by the name others here know them by. Their address stays out of it.
+const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
+const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
 export function openRepo(sql) {
   const at = { fs: sqlFiles(sql), gitdir };
@@ -108,12 +110,36 @@ export function openRepo(sql) {
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
-    async commit(files, message) {
+    async commit(files, message, by) {
       const parent = await head();
       let tree = parent && (await git.readCommit({ ...at, oid: parent })).commit.tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
       tree ??= await git.writeTree({ ...at, tree: [] });
-      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: AUTHOR });
+      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
+    },
+
+    /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back. */
+    async changes(until, each) {
+      const markdown = async (was, is, folder, found) => {
+        if (was === is) return found;
+        const [before, after] = (await Promise.all([was, is].map(entries))).map((list) => new Map(list.map((entry) => [entry.path, entry])));
+        for (const path of new Set([...before.keys(), ...after.keys()])) {
+          const [a, b] = [before.get(path), after.get(path)];
+          if (a?.oid === b?.oid) continue;
+          const inside = (one) => (one?.type === "tree" ? one.oid : null);
+          if (inside(a) || inside(b)) await markdown(inside(a), inside(b), `${folder}${path}/`, found);
+          if (path.endsWith(".md") && b?.type === "blob") found.push(folder + path);
+        }
+        return found;
+      };
+      let oid = await head();
+      for (let far = 0; oid && oid !== until && far < 2000; far += 1) {
+        const { commit } = await git.readCommit({ ...at, oid });
+        const parent = commit.parent[0];
+        const was = parent ? (await git.readCommit({ ...at, oid: parent })).commit.tree : null;
+        for (const path of await markdown(was, commit.tree, "", [])) each(path, plain(commit.author.name), commit.author.timestamp * 1000);
+        oid = parent;
+      }
     },
 
     // Sends every commit `remote` doesn't have. A long history goes `batch` commits at a time, because each push is built in memory.
