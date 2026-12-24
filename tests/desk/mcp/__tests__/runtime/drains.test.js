@@ -1598,6 +1598,274 @@ function cli(argv, extra = {}) {
   return runDrainsCli({ argv, script: SCRIPT, io, ...extra }).then((code) => ({ code, out: out.join(""), err: err.join("") }))
 }
 
+const tracked = { ...DRAIN, causeOfferSeconds: 120 }
+
+async function causeWorld(issues = [], drain = tracked) {
+  const w = await world(issues, { drain })
+  w.file = `${w.paths.state}.causes.json`
+  w.configure = (...drains) => writeFileSync(w.paths.config, JSON.stringify({ drains }))
+  w.run = async (command, seconds) => {
+    const result = await cli([command, "--config", w.paths.config, "--state", w.paths.state], { connect: w.connect, now: () => NOW + seconds * 1000 })
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out)
+  }
+  w.report = async (command, seconds) => (await w.run(command, seconds)).causeState[DRAIN.repo]
+  return w
+}
+
+test("cause tracking starts with a complete inventory, never with ordinary markers, a delta or a 304", async () => {
+  const w = await causeWorld([issue(1, T(0))], DRAIN)
+  const off = await w.run("poll", 0)
+  assert.equal(off.causeState, undefined)
+  assert.throws(() => readFileSync(w.file), { code: "ENOENT" })
+  w.configure(tracked)
+  assert.equal((await w.report("status", 1)).freshness, "unknown")
+  w.api.changedIssues = async () => ({ issues: [issue(2, T(1))] })
+  const delta = await w.report("poll", 10)
+  assert.equal(delta.sources.inventory.coverage, "unknown")
+  assert.deepEqual(delta.causes, [])
+  w.api.changedIssues = async () => ({ notModified: true })
+  const unchanged = await w.report("poll", 20)
+  assert.equal(unchanged.freshness, "unknown")
+  assert.equal(unchanged.sources.inventory.ageSeconds, null)
+  w.issues = [issue(3, T(3))]
+  const seeded = await w.report("poll", 3600)
+  assert.equal(seeded.freshness, "fresh")
+  assert.deepEqual(seeded.causes.map(c => c.number), [3])
+  assert.equal(seeded.sources.inventory.coverage, "complete")
+  assert.equal(JSON.parse(readFileSync(w.file)).version, 1)
+  assert.equal(w.state().causeState, undefined)
+  assert.throws(() => parseDrainConfig(JSON.stringify({ drains: [{ ...tracked, causeOfferSeconds: 0 }] })), /causeOfferSeconds/u)
+})
+
+test("cause status cannot certify an inventory before polling or after a poll by an older runner", async () => {
+  const w = await causeWorld([issue(1, T(5))])
+  const unpolled = await w.report("status", 0)
+  assert.equal(unpolled.lastOkAt, null)
+  assert.equal(unpolled.freshness, "unknown")
+  assert.doesNotMatch((await w.run("status", 0)).status.join("\n"), /0 overdue/u)
+  assert.throws(() => readFileSync(w.file), { code: "ENOENT" })
+  await w.run("poll", 10)
+  w.configure(DRAIN)
+  await w.run("poll", 20)
+  w.configure(tracked)
+  const behind = await w.report("status", 30)
+  assert.equal(behind.freshness, "stale")
+  assert.equal(behind.sources.inventory.coverage, "unknown")
+  assert.equal(behind.causes[0].number, 1)
+})
+
+test("cause tracking rejects a late close older than the last confirmed open revision", async () => {
+  const w = await causeWorld([issue(1, T(5))])
+  await w.run("poll", 0)
+  w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(2)), state: "closed" }] })
+  const stale = await w.report("poll", 60)
+  assert.equal(stale.freshness, "stale")
+  assert.equal(stale.sources.changes.coverage, "unknown")
+  assert.equal(stale.causes[0].number, 1)
+  w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(6)), state: "closed" }] })
+  assert.deepEqual((await w.report("poll", 120)).causes, [])
+})
+
+test("cause deadlines start with the first offer, include every issue beyond the title cap, and age on 304s and holds without waking", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  const first = await w.run("poll", 0)
+  assert.deepEqual(first.wakes, [])
+  assert.equal(first.causeState[DRAIN.repo].causes[0].firstOfferDeadline, null)
+  w.issues = Array.from({ length: 22 }, (_, i) => issue(i + 1, T(1), `New title ${i + 1}`))
+  const offered = await w.run("poll", 60)
+  const wake = offered.wakes[0]
+  assert.match(wake.message, /and 2 more/u)
+  assert.equal(wake.causeState.causes.length, 22)
+  assert.deepEqual(wake.causeState, offered.causeState[DRAIN.repo])
+  const firstCause = wake.causeState.causes[0]
+  assert.equal(firstCause.firstObservedAt, "2026-11-13T06:00:00.000Z")
+  assert.equal(firstCause.firstOfferDeadline, "2026-11-13T06:03:00.000Z")
+  assert.equal(wake.causeState.causes[21].firstOfferDeadline, firstCause.firstOfferDeadline)
+  const offeredAgain = await w.run("poll", 120)
+  assert.equal(offeredAgain.wakes[0].id, wake.id)
+  assert.equal(offeredAgain.wakes[0].causeState.causes[0].firstOfferDeadline, firstCause.firstOfferDeadline)
+  assert.equal(JSON.parse((await cli(wake.done.slice(2), { now: () => NOW + 120_000 })).out).changed, true)
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.quota = () => ({ at: "2026-11-13T06:03:00Z", remaining: 1, limit: 5000, reset: NOW / 1000 + 600 })
+  const unchanged = await w.run("poll", 180)
+  assert.deepEqual(unchanged.wakes, [])
+  const after = unchanged.causeState[DRAIN.repo]
+  assert.equal(after.cycle, "unchanged")
+  assert.equal(after.causes.filter(c => c.overdue).length, 22)
+  assert.equal(after.sources.inventory.ageSeconds, 60)
+  assert.equal(after.sources.changes.ageSeconds, 0)
+  w.connect = async () => assert.fail("a held poll cannot read GitHub")
+  const held = await w.run("poll", 240)
+  assert.deepEqual(held.wakes, [])
+  const saved = held.causeState[DRAIN.repo]
+  assert.equal(saved.cycle, "held")
+  assert.equal(saved.freshness, "stale")
+  assert.equal(saved.evaluatedAt, "2026-11-13T06:04:00.000Z")
+  assert.equal(saved.sources.changes.ageSeconds, 60)
+  assert.equal(saved.sources.inventory.ageSeconds, 120)
+  assert.deepEqual(saved, await w.report("status", 240))
+  assert.equal((await w.report("status", 270)).sources.changes.ageSeconds, 90)
+})
+
+test("cause freshness preserves the entire deferred set and the previous full read across partial polls", async () => {
+  const w = await causeWorld([1, 2, 3, 4, 5].map(n => issue(n, T(0))))
+  await w.run("poll", 0)
+  w.comments = async () => { throw new Error("Read failed") }
+  w.issues = [1, 2, 3, 4].map(n => issue(n, T(1)))
+  const out = await w.run("poll", 60)
+  const partial = out.causeState[DRAIN.repo]
+  assert.equal(partial.lastOkAt, "2026-11-13T06:01:00.000Z")
+  assert.equal(partial.lastCompleteAt, "2026-11-13T06:00:00.000Z")
+  assert.equal(partial.freshness, "stale")
+  assert.equal(partial.sources.changes.coverage, "unknown")
+  assert.equal(partial.sources.inventory.coverage, "unknown")
+  assert.deepEqual(partial.deferred, [1, 2, 3, 4])
+  assert.deepEqual(partial.causes.map(c => c.number), [1, 2, 3, 4, 5])
+  assert.match(out.status.join("\n"), /last ok poll .*causes: stale.*deferred #1, #2, #3, #4/u)
+  w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(2)), state: "closed" }, issue(6, T(2)), { number: 8, pull_request: {} }] })
+  const delta = await w.report("poll", 120)
+  assert.deepEqual(delta.deferred, [2, 3, 4])
+  assert.deepEqual(delta.causes.map(c => c.number), [2, 3, 4, 5, 6])
+  w.api.changedIssues = async () => ({ notModified: true })
+  const unchanged = await w.report("poll", 180)
+  assert.deepEqual(unchanged.deferred, [2, 3, 4])
+  assert.equal(unchanged.freshness, "stale")
+  w.comments = async () => []
+  w.api.changedIssues = async () => ({ issues: w.issues.slice(1) })
+  const caughtUp = await w.report("poll", 240)
+  assert.deepEqual(caughtUp.deferred, [])
+  assert.equal(caughtUp.sources.inventory.coverage, "unknown")
+  assert.equal(caughtUp.sources.changes.coverage, "complete")
+  assert.equal(caughtUp.lastCompleteAt, partial.lastCompleteAt)
+  assert.equal(caughtUp.freshness, "partial")
+  w.issues = []
+  assert.deepEqual((await w.report("poll", 3660)).causes, [])
+})
+
+test("cause tracking never calls a failed, malformed, deferred or skipped first read a complete inventory", async () => {
+  const w = await causeWorld([issue(1, T(0))], DRAIN)
+  await w.run("poll", 0)
+  w.configure(tracked)
+  w.comments = async () => { throw new Error("network unavailable") }
+  w.issues = [issue(1, T(2)), issue(2, T(3))]
+  const first = await w.report("poll", 60)
+  assert.equal(first.sources.inventory.coverage, "unknown")
+  assert.deepEqual(first.deferred, [1])
+  assert.deepEqual(first.causes, [])
+  w.issues = [issue(3, "invalid")]
+  const invalid = await w.report("poll", 120)
+  assert.equal(invalid.cycle, "unknown")
+  assert.deepEqual(invalid.deferred, [1])
+  w.issues = [issue(4, T(4))]
+  const valid = await w.report("poll", 180)
+  assert.equal(valid.freshness, "fresh")
+  assert.equal((await w.report("status", 3780)).freshness, "stale")
+  w.configure({ ...tracked, everySeconds: 180 })
+  w.connect = async () => { throw new Error("offline") }
+  const skipped = await w.report("poll", 240)
+  assert.equal(skipped.cycle, "held")
+  assert.equal(skipped.lastOkAt, valid.lastOkAt)
+  const failure = await w.run("poll", 360)
+  assert.equal(failure.errors[0].error, "offline")
+  const failed = failure.causeState[DRAIN.repo]
+  assert.equal(failed.cycle, "failed")
+  assert.equal(failed.freshness, "stale")
+  assert.equal(failed.sources.changes.ageSeconds, 180)
+  assert.equal(failed.causes[0].number, 4)
+})
+
+test("cause tracking leaves unknown sidecar versions and damaged data intact without blocking ordinary wakes", async () => {
+  const w = await causeWorld()
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(0))]
+  for (const text of ['{"version":2,"drains":{}}', '{"version":1,"drains":{"acme/widgets":{}}}', "{"]) {
+    writeFileSync(w.file, text)
+    const result = await w.run("poll", 60)
+    assert.equal(result.wakes[0].events[0].number, 1)
+    assert.equal(result.wakes[0].causeState.freshness, "unknown")
+    assert.match(result.status.join("\n"), /Check .*causes\.json.*drains poll/u)
+    assert.equal(readFileSync(w.file, "utf8"), text)
+  }
+})
+
+test("cause tracking reports the last known issues if it cannot recheck the config before saving", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  w.api.openIssues = async () => {
+    writeFileSync(w.paths.config, "{")
+    return [issue(2, T(1))]
+  }
+  const result = await w.run("poll", 60)
+  assert.equal(result.wakes[0].events[0].number, 2)
+  const state = result.causeState[DRAIN.repo]
+  assert.equal(state.freshness, "stale")
+  assert.deepEqual(state.causes.map(c => c.number), [1])
+  assert.match(state.problem, /config/u)
+})
+
+test("cause tracking ignores stale success and failure receipts, including a delivery after rollback", async () => {
+  const w = await causeWorld()
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(0))]
+  const wake = (await w.run("poll", 10)).wakes[0]
+  w.issues.push(issue(2, T(1)))
+  const batch = (await w.run("poll", 20)).wakes[0]
+  const before = readFileSync(w.file, "utf8")
+  for (const error of ["history_preserved", undefined]) {
+    const ack = ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, error, now: NOW + 30_000 })
+    assert.equal(ack.changed, false)
+    assert.equal(readFileSync(w.file, "utf8"), before)
+    assert.equal(w.state().pending.length, 2)
+  }
+  w.configure(DRAIN)
+  assert.equal((await w.run("poll", 40)).causeState, undefined)
+  assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: batch.id, now: NOW + 50_000 }).changed, true)
+  assert.equal(readFileSync(w.file, "utf8"), before)
+  assert.equal((await w.run("status", 60)).causeState, undefined)
+})
+
+test("cause deferrals survive a delivery during the read even when the ordinary poll yields to that ack", async () => {
+  const w = await causeWorld()
+  await w.run("poll", 0)
+  w.issues = [issue(1, T(1))]
+  const wake = (await w.run("poll", 60)).wakes[0]
+  w.issues = [issue(1, T(2))]
+  w.comments = async () => {
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + 121_000 })
+    throw new Error("offline")
+  }
+  const result = await w.run("poll", 120)
+  assert.deepEqual(result.wakes, [])
+  assert.deepEqual(w.state().pending, [])
+  assert.deepEqual(result.causeState[DRAIN.repo].deferred, [1])
+  assert.equal((await w.report("status", 180)).freshness, "stale")
+})
+
+test("cause state keeps a newer inventory when an older poll returns last, and ignores a callback after opt-out", async () => {
+  const w = await causeWorld([issue(1, T(0))])
+  await w.run("poll", 0)
+  const poll = (seconds, openIssues) => pollDrains({ paths: w.paths, connect: async () => ({ login: "maintainer", openIssues }), now: NOW + seconds * 1000, ackCommand: [] })
+  const old = await poll(60, async () => {
+    await poll(120, async () => [issue(2, T(1))])
+    return []
+  })
+  const current = await w.report("status", 120)
+  assert.deepEqual(current.causes.map(c => c.number), [2])
+  assert.equal(current.evaluatedAt, "2026-11-13T06:02:00.000Z")
+  assert.equal(old.wakes[0].causeState.causes[0].number, 2)
+  await poll(130, async () => {
+    await poll(130, async () => [issue(3, T(2))])
+    return []
+  })
+  assert.deepEqual((await w.report("status", 130)).causes.map(c => c.number), [3])
+  const saved = readFileSync(w.file, "utf8")
+  await poll(90, async () => [])
+  assert.equal(readFileSync(w.file, "utf8"), saved, "a clock rollback cannot erase later observations")
+  await poll(180, async () => { w.configure(DRAIN); return [] })
+  assert.equal(readFileSync(w.file, "utf8"), saved)
+})
+
 test("poll, ack and status run end to end through the command line, with the state and config passed as flags", async () => {
   const dir = await mkTempRoot("desk-drains-")
   const config = path.join(dir, "config.json")

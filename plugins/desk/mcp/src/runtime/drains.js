@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
+import { causeObservation, causeReport, causeSummary } from "./drain-causes.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -193,13 +194,14 @@ export function parseDrainConfig(raw, file) {
   const seen = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`drains[${index}] is not an object`)
-    const { repo, session, account, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds } = entry
+    const { repo, session, account, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds, causeOfferSeconds } = entry
     if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw bad(`drains[${index}].repo is not "owner/name"`)
     if (!isText(session)) throw bad(`drains[${index}].session is not a session id`)
     if (account !== undefined && !isText(account)) throw bad(`drains[${index}].account is not a GitHub login`)
     if (ignoredBodyTrailers !== undefined && (!textList(ignoredBodyTrailers) || ignoredBodyTrailers.some((key) => key.includes(":")))) throw bad(`drains[${index}].ignoredBodyTrailers is not a list of trailer keys such as "Active-at"`)
     if (ignoredLabels !== undefined && !textList(ignoredLabels)) throw bad(`drains[${index}].ignoredLabels is not a list of label names such as "agent:drain"`)
     if (everySeconds !== undefined && (!Number.isInteger(everySeconds) || everySeconds < 60)) throw bad(`drains[${index}].everySeconds is not a whole number of seconds, 60 or more`)
+    if (causeOfferSeconds !== undefined && (!Number.isInteger(causeOfferSeconds) || causeOfferSeconds < 1 || causeOfferSeconds > 2147483647)) throw bad(`drains[${index}].causeOfferSeconds must be a whole number of seconds from 1 to 2147483647`)
     if (ignoreLabels !== undefined) checkIgnoreLabels(ignoreLabels, `drains[${index}].ignoreLabels`, bad)
     if (ignoreComments !== undefined) checkIgnoreComments(ignoreComments, `drains[${index}].ignoreComments`, bad)
     if (seen.has(repo)) throw bad(`drains[${index}].repo ${repo} is listed twice`)
@@ -211,6 +213,7 @@ export function parseDrainConfig(raw, file) {
       ...(ignoredBodyTrailers === undefined ? {} : { ignoredBodyTrailers: ignoredBodyTrailers.map((key) => key.trim()) }),
       ...(ignoredLabels === undefined ? {} : { ignoredLabels: ignoredLabels.map((name) => name.trim()) }),
       ...(everySeconds === undefined ? {} : { everySeconds }),
+      ...(causeOfferSeconds === undefined ? {} : { causeOfferSeconds }),
       ...(ignoreLabels === undefined ? {} : { ignoreLabels: ignoreLabels.map((pattern) => pattern.trim()) }),
       ...(ignoreComments === undefined ? {} : { ignoreComments: ignoreComments.map(({ author, match }) => ({ author: author.trim(), ...(match === undefined ? {} : { match }) })) }),
     }
@@ -761,6 +764,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
   let left = null
+  let observation
   try {
     const knownLogin = state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
     api = await connect(drain.account, { login: knownLogin })
@@ -771,6 +775,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
     const listed = await listIssues(api, drain, state, now)
     if (!listed.untouched) {
       const { deferred } = await recordChanges(api, drain, state, listed, { now, desk })
+      if (drain.causeOfferSeconds) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
@@ -780,7 +785,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
         const specific = deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
-    }
+    } else if (drain.causeOfferSeconds) observation = { cycle: "unchanged" }
     state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -800,6 +805,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
   state.calls = api?.calls?.() ?? { total: 0, notModified: 0 }
   delete state.hold
   state.lastPollAt = new Date(now).toISOString()
+  return observation
 }
 
 async function recordChanges(api, drain, state, { full, issues }, { now, desk }) {
@@ -907,19 +913,26 @@ export function quotaLines(drains, states, now) {
 }
 
 /** One line per drain: its last successful poll and how far behind that is, the last attempt, open issues, events waiting and for how long, last wake and last error. Quota lines come first. */
-export function drainStatusLines(drains, states, now) {
+export function drainStatusLines(drains, states, now, causeState = {}) {
   return [...quotaLines(drains, states, now), ...drains.map((drain) => {
     const state = states[drain.repo]
     const session = sessionOf(drain, state)
     const head = `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
-    if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}`
+    const causes = causeSummary(causeState[drain.repo])
+    if (!state?.lastPollAt) return `${head}: not polled yet${causes}${state?.hold ? `, held: ${state.hold}` : ""}`
     const ok = lastOk(state)
-    const good = ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded"
+    const good = (ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded") + causes
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
     return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}`
   })]
+}
+
+export function drainReport(paths, drains, states, now, poll) {
+  const enabled = drains.filter(drain => drain.causeOfferSeconds)
+  const causeState = enabled.length ? causeReport(`${paths.state}.causes.json`, enabled, states, now, FULL_SYNC_MS, poll) : undefined
+  return { status: drainStatusLines(drains, states, now, causeState), ...(causeState && { causeState }) }
 }
 
 /**
@@ -933,15 +946,16 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   const stored = readDrainStates(paths.state)
   const polled = Object.fromEntries(drains.map((drain) => [drain.repo, structuredClone(stored[drain.repo]) ?? blank()]))
   const skipped = new Set()
+  const observations = new Map()
   for (const drain of drains) {
     const hold = quotaHold(accountQuota(drains, polled, drain.account, now), polled[drain.repo].lastPollAt, now)
     const last = polled[drain.repo].lastPollAt
     // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
     else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
-    else await pollDrain(drain, polled, { connect, now, desk })
+    else observations.set(drain.repo, await pollDrain(drain, polled, { connect, now, desk }) ?? { cycle: "failed" })
   }
-  const { states } = savePolled(paths.state, stored, polled)
+  const { states, moved } = savePolled(paths.state, stored, polled)
   const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const state = states[drain.repo]
     const events = state.pending
@@ -954,7 +968,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
-  return { at: new Date(now).toISOString(), wakes, errors, calls, status: drainStatusLines(drains, states, now) }
+  const report = drainReport(paths, drains, states, now, { observations, moved, wakes, configured: () => readDrainConfig(paths.config) })
+  for (const wake of wakes) if (report.causeState?.[wake.repo]) wake.causeState = report.causeState[wake.repo]
+  return { at: new Date(now).toISOString(), wakes, errors, calls, ...report }
 }
 
 /** Count one more `history_preserved` refusal by `session`, and say why the session is gone once the run of them is long enough, else null. */

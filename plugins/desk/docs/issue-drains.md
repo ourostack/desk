@@ -35,6 +35,18 @@ Only `repo` and `session` are required. `session` is opaque to Desk: the runner 
 
 `state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. A first poll on a repository only records what is open. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
 
+## Which issues still need attention?
+
+Add `"causeOfferSeconds": 900` to one drain to track open issues and flag those still open 15 minutes after Desk first offered them in a wake. Choose a whole number of seconds from 1 to 2147483647. Omit the field to turn tracking off. Tracking uses the existing polls and never schedules a wake.
+
+`poll` and `status` return `causeState` keyed by repository. Each wake also carries its repository's `causeState`. Use `freshness` to judge the read: `lastOkAt` can advance even when Desk defers issues. `lastCompleteAt` advances only on a full read with no deferrals.
+
+- `fresh`: Desk read the full inventory. `partial`: it checked changes only, including a 304. `stale`: an issue was deferred, a poll failed or was held, or the last full read is at least an hour old. `unknown`: Desk has no verified inventory yet or cannot read the tracking file.
+- `sources.inventory` and `sources.changes` each report `coverage` (`complete` or `unknown`) and `ageSeconds` since the last successful check of that source (`null` if unknown). `deferred` lists every issue number still awaiting a decision. A delta can settle an issue it lists. A 304 or a hold cannot settle one.
+- `causes` starts with the first complete inventory, which can take up to the next hourly sync if you enable tracking between polls. Each open issue has a `number`, `updatedAt`, `firstObservedAt`, `firstOfferDeadline` (`null` until offered) and `overdue`. The list includes issues beyond the 20 titles in a wake. Every cycle checks deadlines, even when it skips GitHub. A retry or a delivery receipt cannot reset one. An explicit close or absence from a complete inventory retires the cause.
+
+Desk saves these records separately in `state.json.causes.json` (with `--state`, append `.causes.json` to that path). Disabling tracking leaves the file in place. An older runner can keep delivering wakes without updating these records.
+
 ## What wakes a drain
 
 An issue is news when something other than the drain changed it since the revision last recorded: a new issue, a title or body edit, a comment, a reopen, an assignment change, or a label change. These are not news:
