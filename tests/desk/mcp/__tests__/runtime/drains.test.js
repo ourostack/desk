@@ -1388,6 +1388,37 @@ test("a drain whose account is low on quota is not polled, the quota is shared b
   assert.equal(readDrainStates(paths.state)["corp/apps"].hold, undefined)
 })
 
+test("GitHub keeps two counts for one token: a fuller, later reading never hides the lower one before its reset, in a connection, a drain's state or an account's drains", async () => {
+  const soon = Math.floor(NOW / 1000) + 600
+  const answers = [[20, soon], [4000, soon + 1800]]
+  const fetchImpl = async () => {
+    const [remaining, reset] = answers.shift()
+    return response([], { headers: { "x-ratelimit-remaining": String(remaining), "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset) } })
+  }
+  const api = await connectGithub("work", { spawn: () => ({ status: 0, stdout: "tok" }), fetchImpl, login: "work", clock: () => NOW })
+  await api.changedIssues("o/r", "2026-11-13T00:58:00Z")
+  await api.changedIssues("o/r", "2026-11-13T00:58:00Z")
+  assert.equal(api.quota().remaining, 20)
+
+  const w = await world([issue(1, T(0))])
+  const reading = (remaining, reset, at = NOW) => ({ remaining, limit: 5000, reset, at: new Date(at).toISOString() })
+  const polled = {}
+  const poll = async (quota, now) => {
+    w.api.quota = () => quota
+    await pollDrain(DRAIN, polled, { connect: async () => w.api, now })
+    return polled[DRAIN.repo].quota.remaining
+  }
+  assert.equal(await poll(reading(20, soon), NOW), 20)
+  assert.equal(await poll(reading(4000, soon + 1800), NOW), 20)
+  assert.equal(await poll(reading(4000, soon + 1800), soon * 1000), 4000, "past its reset the lower reading is replaced")
+
+  const drains = [{ repo: "a/b", account: "work" }, { repo: "c/d", account: "work" }]
+  const states = { "a/b": { quota: reading(20, soon, NOW - 1000) }, "c/d": { quota: reading(4000, soon + 1800) } }
+  assert.match(quotaLines(drains, states, NOW)[0], /^quota work: 20\/5000/u)
+  assert.match(quotaLines(drains, states, soon * 1000)[0], /^quota work: 4000\/5000/u)
+  assert.match(quotaLines(drains, states, (soon + 1800) * 1000)[0], /^quota work: 4000\/5000/u, "with every window past its reset, the newest is shown")
+})
+
 test("quota lines name each account once, with the active account when none is configured, and show nothing before a reading", () => {
   const drains = [{ repo: "a/b", session: "12345678-0", account: "work" }, { repo: "c/d", session: "12345678-1" }, { repo: "e/f", session: "12345678-2", account: "work" }]
   const reading = (remaining, at) => ({ remaining, limit: 5000, reset: Math.floor(NOW / 1000) + 600, at })
