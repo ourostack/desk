@@ -159,7 +159,7 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel) {
 async function checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known }) {
   const rel = path.relative(deskRoot, absolute).split(path.sep).join("/")
   if (!(await (existing === undefined ? readablePath : readableFile)(deskRoot, rel, { person }))) {
-    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private", and spell an existing file as desk_search does: desk_search could not read this one back, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
+    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private", and spell an existing file as desk_search lists it: desk_search skips any other name, which would hide this file from everyone, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
   }
   if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
 }
