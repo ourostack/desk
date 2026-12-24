@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#which-issues-still-need-attention) can now show which issues remain open after a wake, when each first became due and which issues a poll deferred. Set `causeOfferSeconds` on a drain to see the last complete read alongside the last successful poll.

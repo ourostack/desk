@@ -35,6 +35,25 @@ Only `repo` and `session` are required. `session` is opaque to Desk: the runner 
 
 `state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. A first poll on a repository only records what is open. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
 
+## Which issues still need attention?
+
+Add `"causeOfferSeconds": 900` to one drain to track open issues and flag those still open 15 minutes after Desk first offered them in a wake. Choose a whole number of seconds from 1 to 2147483647. Omit the field to turn tracking off. Tracking uses the existing polls and never schedules a wake.
+
+`poll` and `status` return `causeState` keyed by repository. Use `freshness` to judge the read: `lastOkAt` can advance even when Desk defers issues. `lastCompleteAt` advances only on a full read with no deferrals. Use `poll.causeState[wake.repo]` for the full list. A wake carries `lastCompleteAt` and its own `freshness`. A waiting event can be stale even after a fresh inventory if its issue closed or changed. Check the current issue before acting. Acknowledge delivery as usual.
+
+- `fresh`: Desk read the full inventory. `partial`: it checked changes only, including a 304. `stale`: an issue was deferred, a poll failed or was held, or the last full read is at least an hour old. `unknown`: Desk has no verified inventory yet or cannot read the tracking file.
+- `sources.inventory` and `sources.changes` each report `coverage` (`complete` or `unknown`) and `ageSeconds` since the last successful check of that source (`null` if unknown). `deferred` lists every issue number still awaiting a decision. A delta can settle an issue it lists. A 304 or a hold cannot settle one.
+- `sources["issue:12"]` reports issue 12's `observedAgeSeconds` since Desk first saw it and `ageSeconds` since its last successful check, or since that first sighting if no check has succeeded. Repeated deferrals leave both clocks running. Coverage stays `unknown` until the inventory is seeded. After that, one issue can have a complete check while another is still deferred.
+- `causes` starts with the first complete inventory, which can take up to the next hourly sync if you enable tracking between polls. Desk keeps earlier observations and offers provisional until that read confirms the issue is open. Each open issue has a `number`, `updatedAt`, `firstObservedAt`, `firstOfferDeadline` (`null` until offered) and `overdue`. The list includes issues beyond the 20 titles in a wake. Every cycle checks deadlines, even when it skips GitHub. A retry or a delivery receipt cannot reset one. An explicit close or absence from a complete inventory retires the cause. Reopening requires a revision newer than the close or the check that found the issue absent. An older wake cannot start a deadline for the reopened issue.
+
+Desk saves these records separately in `state.json.causes.json` (with `--state`, append `.causes.json` to that path). A poll identifier in ordinary state puts overlapping reads in order. Only the winning read updates the inventory. Any runner that offers a wake can supply the first offer. Desk uses the earliest offer in the first poll that offered the issue, with the delay configured then. This includes a waiting wake first offered on a hold or a 304 after tracking starts. The offer alone cannot confirm that the issue is still open.
+
+If a result arrives out of order, Desk keeps the last confirmed inventory and waits for the missing read. Coverage is unknown. `firstOfferDeadline` and `overdue` are both `null` when Desk cannot verify a deadline. Desk keeps up to four outstanding polls. If a missing read falls outside that window, a later full list cannot tell which issues closed and reopened during the gap. Desk marks those deadlines unknown until the affected issues close. A confirmed close after the gap gives a reopened issue its own deadline, even while other issues remain uncertain. After four polls, Desk combines old closure times into one cutoff. An unfamiliar issue with an older or equal revision needs a newer revision before Desk can confirm it.
+
+When tracking is on and GitHub limits how many edit-history pages Desk can read, a new scan joins behind waiting scans. An issue edited on every poll cannot keep taking the only available page. A failed read counts as a turn.
+
+Polling with tracking disabled leaves the tracking file in place. Re-enabling tracking, re-adding a removed drain or changing the configured account or session starts a new inventory. If the saved list fails its consistency check or the file version is unsupported, Desk reports unknown coverage, leaves the file untouched and continues delivering ordinary wakes.
+
 ## What wakes a drain
 
 An issue is news when something other than the drain changed it since the revision last recorded: a new issue, a title or body edit, a comment, a reopen, an assignment change, or a label change. These are not news:
