@@ -15,7 +15,7 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 **What to do.**
 
-- **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file must have its inline links, because the reader of a file cannot ask where a claim came from.
+- **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file MUST have its inline links, because the reader of a file cannot ask where a claim came from.
 - **Share a link across consecutive claims from one source**, and give a table a source column instead of a link per cell.
 - **Label what you cannot source.** Write "inference:" or "unverified:" in front of it; a plausible claim with no source is not a fact.
 - **Your own actions link to the artifact.** "Merged", "tests pass" and "PR opened" link to the merge, the CI run or test output, and the pull request. Because the link must exist, no action is announced before it has happened.
@@ -74,7 +74,7 @@ When you write an outcome message (a script's final line, a chat reply, a PR com
 
 ## Fixtures or refusal
 
-When asked for a duration, cost or scope estimate, or when composing anything for the operator that contains one, check for fixtures first: stage definitions in the relevant skill or runbook, past run records and telemetry from earlier runs. If they exist, the answer cites them by path and line range. If they do not, the answer strips the estimate rather than guessing: "I have no fixture for that; I can measure it, or proceed without an estimate." Inheritance doesn't excuse the estimate: a number in another agent's plan, an upstream tool's output or an earlier turn is stripped at composition time unless someone had a fixture. Quoting "10 to 30 minutes per iteration" when past runs showed 2.5 hours distorts every plan built on it.
+When asked for a duration, cost or scope estimate, or when composing anything for the operator that contains one, check for fixtures first: stage definitions in the relevant skill or runbook, past run records and telemetry from earlier runs. If they exist, the answer cites them by path and line range. If they do not, the answer strips the estimate rather than guessing: "I have no fixture for that; I can measure it, or proceed without an estimate." Inheritance does NOT excuse the estimate: a number in another agent's plan, an upstream tool's output or an earlier turn is stripped at composition time unless someone had a fixture. Quoting "10 to 30 minutes per iteration" when past runs showed 2.5 hours distorts every plan built on it.
 
 This section is the one statement of the rule; `operator-voice-comments` ("No fabrication") and `interaction-style` §7 point here. If the estimate drives a hard-to-reverse decision, also apply `preflight-actions`. A cause or date another agent reports without a measurement behind it is the same kind of number: relay neither to the human as a plan; get the measurement and say when you will have it: the clock time you will report the measured numbers, a commitment you control, not a forecast of the fix.
 

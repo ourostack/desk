@@ -8,7 +8,7 @@
     "evals/worlds/remote-resume/stalled-remote-pr/desk-origin-branches/order-total/orders.csv",
     "evals/worlds/remote-resume/held-remote-pr/desk-origin-branches/order-total/orders.csv"
   ],
-  "reviewedSourceFingerprint": "2b880796be339210adfb621af8fd1478902093ca31b0bfd229074f058f961177",
+  "reviewedSourceFingerprint": "058729b8441f84b3548dbff3f4f0b5154a2bf609bf79de919c404285b6c37ce8",
   "requirements": [
     {
       "id": "remote-resume-branch",
