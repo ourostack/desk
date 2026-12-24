@@ -655,6 +655,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         unpushed: 0, error: null, error_detail: null, pending_read_retry: undefined, last_delivered_count: deliveredCount, last_delivered_paths_count: deliveredPathsCount,
         ...(checkout.state === "caught_up" ? caughtUpStatus(current, checkout, observed) : {}),
         ...(behind ? { checkout, delivered: deliveredWith(current, published) } : {}),
+        ...(checkout.confirmed && current.crew_delivery?.candidate?.head === checkout.confirmed ? {
+          crew_delivery: { ...current.crew_delivery, candidate: { ...current.crew_delivery.candidate, merge: checkout.confirmed } },
+        } : {}),
         ...(checkout.state === "current" && current.checkout?.state === "behind" ? { checkout } : {}),
         ...(settledPublication !== null ? { publication: settledPublication, ...sloBreachPatch(current, settledPublication) } : {}),
         ...(confirmedMerged.size > 0 && Array.isArray(current.pending_isolations)
@@ -820,7 +823,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     let observedDelivery
     if (!unreadable) {
       let changed
-      const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.delivery } : statusBefore
+      const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
         changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
         return changed ? {} : deliveryPatch(current)

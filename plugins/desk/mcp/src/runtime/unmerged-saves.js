@@ -115,8 +115,8 @@ const hold = detail => ({ state: "diverged", reason: "publication_unverified", d
 // actual tree changes to the Git object *before* it leaves the machine. A
 // commit message from another checkout never grants that authority.
 const replayRefs = "refs/desk/crew-replays/"
-const replayRef = ({ onto, head, commits, empty, files, reservation }) => replayRefs +
-  createHash("sha256").update(JSON.stringify([onto, head, commits, empty, files, reservation])).digest("hex")
+const replayRef = ({ onto, head, commits, empty, files, reservation, direct }) => replayRefs +
+  createHash("sha256").update(JSON.stringify([onto, head, commits, empty, files, reservation, ...(direct ? ["direct"] : [])])).digest("hex")
 
 function replayPins(git) {
   const read = git(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", replayRefs], undefined, local)
@@ -125,7 +125,7 @@ function replayPins(git) {
 
 const pinned = (pins, batch) => pins.has(`${replayRef(batch)} ${batch.head} `)
 
-export function pinCrewReplay(git, onto, built, commits = built.replayed, empty = built.empty) {
+export function pinCrewReplay(git, onto, built, { commits = built.replayed, empty = built.empty, direct = false } = {}) {
   const picks = crewChanges(git, onto, built.head)
   const paths = batchPaths(git, onto, built.head)
   if (!picks || !paths || picks.size + empty.length !== commits.length ||
@@ -136,7 +136,7 @@ export function pinCrewReplay(git, onto, built, commits = built.replayed, empty 
       files.set(file, { file, before: files.get(file)?.before ?? before, after })
     }
   }
-  const batch = { onto, head: built.head, commits, empty, files: [...files.values()], reservation: randomUUID() }
+  const batch = { onto, head: built.head, commits, empty, files: [...files.values()], reservation: randomUUID(), ...(direct ? { direct } : {}) }
   git(["update-ref", "--no-deref", replayRef(batch), built.head, "0".repeat(built.head.length)], undefined, local)
   return pinned(replayPins(git), batch) ? batch : null
 }
@@ -147,7 +147,7 @@ export function retireCrewReplays(git, batches) {
     [...refs].map(([ref, id]) => `delete ${ref} ${id}\n`).join(""))
 }
 
-function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known }) {
+function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known, proof }) {
   const token = `${head}:${target}`
   const batches = checkpoint ? checkpoint.batches : []
   const invalid = hold("Git could not verify which local saves reached the published Crew branch")
@@ -160,6 +160,21 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
   const pins = proven.length && replayPins(git)
   const order = new Map([[receipt.merge, 0]])
   for (const id of [...history.keys()].reverse()) order.set(id, order.size)
+  // A direct push can only advance the branch to this exact object. After a
+  // lost reply, verify it in fetched history, even if later edits replaced
+  // every byte. A missing log row alone cannot authorize another replay.
+  let retry
+  if (candidate?.direct && !candidate.merge) {
+    if (!pinned(pins, candidate) || !order.has(candidate.onto)) return invalid
+    if (order.has(candidate.head)) {
+      proven[proven.length - 1] = { ...candidate, merge: candidate.head }
+      proof.confirmed = candidate.head
+    } else {
+      const fork = git(["merge-base", candidate.head, target], undefined, local)
+      if (failed(fork) || fork.stdout.trim() !== candidate.onto) return invalid
+      retry = proven.pop()
+    }
+  }
   const done = new Map()
   const sources = [...changes.ours.keys()]
   const covered = new Set(sources.slice(sources.indexOf(checkpoint?.head)))
@@ -168,6 +183,7 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
     if (!batch || !pinned(pins, batch) || !(order.get(previous) <= order.get(batch.onto)) ||
         !(batch.head === batch.onto ? batch.merge === batch.onto : order.get(batch.onto) < order.get(batch.merge))) return invalid
     if (batch.head !== batch.merge) {
+      if (batch.direct) return invalid
       const merged = new Map(history.get(batch.merge)?.files.map(item => [item.file, item.after]))
       if (!batch.files.length || batch.files.some(({ file, after }) => merged.get(file) !== after)) return invalid
     }
@@ -202,7 +218,7 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
   }
   if (countingOpen) return { waiting: pending.length }
   if (!pending.length) return "published"
-  const recovery = { commits: [...pending].reverse(), files: [...files], token }
+  const recovery = { commits: [...pending].reverse(), files: [...files], token: retry ? undefined : token }
   const listed = git(["rev-list", "--right-only", "--cherry-pick", "--no-merges", `${target}...${head}`], undefined, local)
   const waiting = new Set(listed.stdout.split("\n"))
   if (ambiguous || failed(listed) || pending.some(id => !waiting.has(id)))
@@ -214,12 +230,16 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
     return false
   })
   if (!safe.length) return { ...hold("A later published edit overlaps an earlier save. Review the earlier save before retrying"), recovery }
-  return { state: "diverged", pending: safe, waiting: pending.length, prefix: receipt, batches: proven, checkpoint, recovery: { ...recovery, unpublished: !overlaps.size } }
+  if (retry?.onto === target) {
+    const eligible = new Set(safe)
+    if (retry.commits.some(id => !eligible.has(id) || !covered.has(id))) return invalid
+  }
+  return { state: "diverged", pending: safe, waiting: pending.length, prefix: receipt, batches: proven, checkpoint, retry, recovery: { ...recovery, unpublished: !overlaps.size } }
 }
 
 // A squash leaves all the original ids on this side of the fork. Walk the *whole* local
 // chain, including commits that cherry-pick would omit, before replacing that history.
-export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, retire = [] }) {
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {} }) {
   const fork = git(["merge-base", head, target], undefined, local)
   const base = fork.stdout.trim()
   if (failed(fork) || !OBJECT_ID.test(base)) return hold("The Crew branches have no verified common ancestor; check their history with git merge-base HEAD '@{upstream}'")
@@ -228,7 +248,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const status = record.value
   if (record.state === "unreadable") return hold("Desk could not read the Crew sync record")
   const checkpoint = status?.crew_delivery
-  const countingOpen = inspectOnly && checkpoint?.candidate && Array.isArray(status.unmerged_saves) &&
+  const countingOpen = inspectOnly && checkpoint?.candidate && !checkpoint.candidate.direct && Array.isArray(status.unmerged_saves) &&
     status.unmerged_saves.length === 1 && status.unmerged_saves[0]?.head === checkpoint.candidate.head
   if (status?.partial_delivery || status?.quarantine ||
       [status?.pending_isolations, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
@@ -266,9 +286,11 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
     if (prefix.recovery) return { ...prefix, recovery: {
       token, commits: [...tail, ...prefix.recovery.commits], files: [...new Set([...changes.paths, ...prefix.recovery.files])],
     } }
-    const result = crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known: readToolCommits(root, env) })
+    const result = crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known: readToolCommits(root, env), proof })
+    if (inspectOnly && result.retry) return hold("The previous push ended without confirmation. Run sync to check the fetched branch before retrying")
+    proof.observed = status
     if (checkpoint && (result === "published" || result.recovery))
-      retire.push(...checkpoint.batches, ...(checkpoint.candidate ? [checkpoint.candidate] : []))
+      proof.retire = [...checkpoint.batches, ...(checkpoint.candidate ? [checkpoint.candidate] : [])]
     return result
   }
   if (receipt?.head !== head && commits.has(receipt?.head))
@@ -389,13 +411,12 @@ export function savesFor({ root, env, now }) {
   return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url, receipt }) }
 }
 
-// Reserve the exact replay before the PR branch can leave this machine. A
-// lost API reply or process exit leaves an unresolved candidate, never a
-// reason to replay the same drafts on top of somebody else's newer edit.
-export function bindCrewReplay(root, env, previous, next) {
+// Reserve the exact replay before any push. A lost reply or process exit
+// must not turn a delivered change into permission to replay an old draft.
+export function bindCrewReplay(root, env, previous, next, observed) {
   try {
     const written = updateSyncStatus(root, env, current =>
-      isDeepStrictEqual(current.crew_delivery, previous) && (previous || isDeepStrictEqual(current.publication, next.prefix))
+      (!observed || isDeepStrictEqual(current, observed)) && isDeepStrictEqual(current.crew_delivery, previous) && (previous || isDeepStrictEqual(current.publication, next.prefix))
         ? { crew_delivery: next } : {})
     return isDeepStrictEqual(written?.crew_delivery, next) && isDeepStrictEqual(readSyncStatus({ root, env })?.crew_delivery, next)
   } catch {
@@ -1181,7 +1202,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   if (checkpoint?.candidate?.head === save.head) {
     const original = checkpoint.candidate
     if (!pinned(replayPins(git), original)) return "waiting"
-    const candidate = pinCrewReplay(git, main, built, original.commits, original.empty)
+    const candidate = pinCrewReplay(git, main, built, original)
     if (!candidate) return "waiting"
     replacement = { ...checkpoint, target: main, candidate }
     if (!bindCrewReplay(root, env, checkpoint, replacement)) {

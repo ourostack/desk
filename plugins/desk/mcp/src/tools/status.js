@@ -69,7 +69,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const refs = delivery && readUpstreamRefs(deskRoot)
   return {
     blocked: false,
-    ...(refs && refs.head === delivery.head && refs.target === delivery.candidate?.merge && recorded.checkout?.state === "behind"
+    ...(refs && refs.head === delivery.head && recorded.checkout?.state === "behind" &&
+      (refs.target === delivery.candidate?.merge || refs.target === recorded.checkout.target)
       ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,

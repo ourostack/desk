@@ -83,7 +83,7 @@ Desk checks a `step` against the card’s unfinished steps. It checks the form o
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
 
-You can keep saving while the checkout is behind. Once Desk verifies the earlier publication, the next sync sends only the newer saves still missing from the remote. It applies them to the latest fetched files in a separate checkout and follows the workspace’s usual conflict and pull request rules. Before opening a pull request, Desk records which saves it contains. If publication stops, Desk checks the result before sending anything again.
+You can keep saving while the checkout is behind. Once Desk verifies the earlier publication, the next sync sends only the newer saves still missing from the remote. It applies them to the latest fetched files in a separate checkout and follows the workspace’s usual conflict and pull request rules. Before a direct push or a pull request, Desk records the exact commit and the saves it contains. If the worker stops before confirming a push, the next sync checks the fetched history before retrying.
 
 While the checkout is behind, Desk keeps the replayed commits under local Git references in `refs/desk/crew-replays/`. Leave these references in place so Desk can verify a squash after the pull request branch disappears. Desk removes them when the checkout catches up. If a teammate published a later change to the same file, Desk holds the earlier draft for review and can still send independent saves.
 
