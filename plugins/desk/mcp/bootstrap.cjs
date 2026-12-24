@@ -632,7 +632,7 @@ function reexec(options) {
   return new Promise(function (resolve) {
     var child;
     try {
-      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: "inherit", env: options.env, windowsHide: true });
+      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: "inherit", env: options.env, cwd: options.cwd, windowsHide: true });
     } catch (error) {
       resolve(options.onSpawnError(error));
       return;
@@ -726,6 +726,9 @@ function start(o, stderr, serve) {
 
   // A host keeps one server per session for days, so this process stays small: it starts the real server on demand under the selected Node and ends it when idle (idle-proxy.cjs). An injected importIndex (for the current Node) or DESK_MCP_IDLE_MS=0 runs index.js directly instead.
   var proxy = idleMs > 0 && (!selection.node.current || o.importIndex === undefined);
+  // A host can delete its worktree while the proxy sleeps. Keep the launch path for admission, but don't pin the directory or let a later child inherit a deleted cwd.
+  var launchCwd = process.cwd();
+  if ((proxy || !selection.node.current) && o.chdir) o.chdir(path.parse(process.execPath).root);
   if (proxy) {
     return new Promise(function (resolve) {
       // Read while this copy's folder is still there: a host may remove it later, and the copy that replaces it must be the same Desk.
@@ -742,7 +745,7 @@ function start(o, stderr, serve) {
         },
         exists: fs.existsSync,
         args: args,
-        env: env,
+        env: Object.assign({}, env, { DESK_MCP_LAUNCH_CWD: launchCwd }),
         idleMs: idleMs,
         spawn: o.spawn,
         stdin: o.stdin,
@@ -780,6 +783,7 @@ function start(o, stderr, serve) {
     indexFile: indexFile,
     args: args,
     env: env,
+    cwd: launchCwd,
     stderr: stderr,
     spawn: either(o.spawn, childProcess.spawn),
     signals: either(o.signals, process),
@@ -791,7 +795,7 @@ function start(o, stderr, serve) {
 
 // Degrade, never die: anything that throws while the bootstrap picks or starts a Node is served as degraded:bootstrap_failed, so the host's handshake still completes.
 function run(options) {
-  var o = either(options, {});
+  var o = either(options, { chdir: process.chdir });
   var stderr = either(o.stderr, process.stderr);
   function serve(payload, initialLines) {
     return serveDegraded({ stdin: either(o.stdin, process.stdin), stdout: either(o.stdout, process.stdout), payload: payload, initialLines: initialLines });

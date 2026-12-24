@@ -262,6 +262,7 @@ const TASK_FOCUS = "task_focus"
 export function withStartupBoot({
   callTool,
   env,
+  cwd,
   stateDir,
   waitMs = SERVER_WAIT_MS,
   allowInTest = false,
@@ -286,7 +287,7 @@ export function withStartupBoot({
       const pluginRoot = hasText(env.DESK_PLUGIN_ROOT) ? env.DESK_PLUGIN_ROOT : null
       const paths = bootPaths({ stateDir, key })
       if (first && !existsSync(paths.start)) {
-        start({ key, folder: env.CLAUDE_PROJECT_DIR, sessionId: env.COPILOT_AGENT_SESSION_ID, env, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
+        start({ key, folder: env.CLAUDE_PROJECT_DIR || cwd, sessionId: env.COPILOT_AGENT_SESSION_ID, env, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
       }
       if (!wasDelivered(paths)) {
         const { boot } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
@@ -302,7 +303,7 @@ export function withStartupBoot({
         const id = `${track}/${slug}`
         if (hasText(track) && hasText(slug) && call.input.clear !== true && !routed.has(id)) {
           routed.add(id)
-          const text = await taskBoot({ env, track, slug, script: served })
+          const text = await taskBoot({ env, cwd, track, slug, script: served })
           if (hasText(text)) result = append(result, text)
         }
       }
@@ -322,11 +323,11 @@ function bootScriptOf(root) {
 
 // The boot for one named task, as text: what `session-boot.js --task <track/slug> --task-only` printed. Loaded when needed, so the
 // server's start never loads the boot's modules. With `script`, a newer release's own boot script prints it, as its own process.
-export async function defaultTaskBoot({ env, track, slug, waitMs = 10_000, bootFn, script = null, exec = execFile }) {
+export async function defaultTaskBoot({ env, cwd, track, slug, waitMs = 10_000, bootFn, script = null, exec = execFile }) {
   if (script !== null && script !== BOOT_SCRIPT) {
     const printed = await new Promise((resolve) => {
       try {
-        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { env, timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
+        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { env, cwd, timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
       } catch {
         resolve(null)
       }
@@ -337,7 +338,7 @@ export async function defaultTaskBoot({ env, track, slug, waitMs = 10_000, bootF
     const run = bootFn ?? (await import("./boot.js")).bootOnce
     const { formatBootText } = await import("./boot-text.js")
     const result = await Promise.race([
-      run({ env, taskQuery: `${track}/${slug}`, taskOnly: true }),
+      run({ env, cwd, taskQuery: `${track}/${slug}`, taskOnly: true }),
       new Promise((resolve) => setTimeout(resolve, waitMs, null)),
     ])
     return result === null ? `Push route and repos for ${track}/${slug} were not checked in time; run gh auth status before you push.` : formatBootText(result)

@@ -1,0 +1,1 @@
+You can now update and archive a task in the same session after removing the project worktree you started in. Desk remembers the launch path for desk selection and relative paths, even after the server goes idle.

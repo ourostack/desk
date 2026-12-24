@@ -544,14 +544,18 @@ test("bootstrap.cjs runs the proxy when its own Node is the right one, index.js 
   const current = { path: process.execPath, version: process.version, abi: process.versions.modules }
   const base = { env: { PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, args: ["--root", "/d"], current, mcpRoot: path.dirname(bootstrapPath) }
   const spawns = []
+  let directory = process.cwd()
   const stdin = new PassThrough()
   const proxied = bootstrap.run({
     ...base, stdin, stdout: new PassThrough(), stderr: { write() {} }, signals: new EventEmitter(),
+    chdir: (next) => { directory = next },
     setTimer: () => 1, clearTimer() {}, exit() {}, kill() {},
     spawn: (...call) => { spawns.push(call); return Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new PassThrough(), kill() {} }) },
   })
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(spawns.length, 1)
+  assert.notEqual(directory, process.cwd(), "the proxy must release the host's working folder")
+  assert.equal(spawns[0][2].env.DESK_MCP_LAUNCH_CWD, process.cwd())
   assert.deepEqual(spawns[0][1], ["--max-semi-space-size=4", path.join(path.dirname(bootstrapPath), "index.js"), "--root", "/d"])
   void proxied
 
