@@ -42,8 +42,8 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
-import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishPullRequest } from "./pr-publication.js"
-import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, savesFor } from "./unmerged-saves.js"
+import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
+import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -591,6 +591,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
   }
   const pickFailure = (result) => ({ error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(result) }) })
   const replayed = []
+  const noops = []
   const skipped = []
   for (const commit of commits) {
     let archivedSlug
@@ -605,7 +606,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
       }
       archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
     }
-    const picked = pick("--allow-empty-message", ...(recordSource ? ["-x"] : []), commit)
+    const picked = pick("--allow-empty-message", commit)
     if (picked.status === 0) {
       replayed.push(commit)
       continue
@@ -617,8 +618,14 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
+      if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
+        wt(["cherry-pick", "--abort"])
+        skipped.push({ commit, paths: conflicted })
+        continue
+      }
       const finished = pick(empty ? "--skip" : "--continue")
       if (finished.status === 0) {
+        if (empty) noops.push(commit)
         replayed.push(commit)
         continue
       }
@@ -628,7 +635,7 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
     skipped.push({ commit, paths: unresolved })
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
-  const built = { head, replayed, skipped }
+  const built = { head, replayed, skipped, ...(recordSource ? { empty: noops } : {}) }
   if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
@@ -754,7 +761,8 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
       !(remote.status === 0 ? remote.stdout.trim() === tracking : remote.status === 1 && branch === "main") ||
       ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
     return { state: "diverged", reason: "publication_unverified", detail: "Crew sync requires the original checkout tracking origin’s default branch; check git branch -vv and any Git directory overrides" }
-  const published = publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly })
+  const retire = []
+  const published = publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, retire })
   if (inspectOnly) return published
   if (published === "local") return { state: "diverged" }
   if (recovery) {
@@ -807,6 +815,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     }
     if (stillAt(target)) {
       if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
+      retireCrewReplays(git, retire)
       return { state: "caught_up", ...(published === "settled" ? { settled: head } : { followed: head }), ...(backup ? { backup, ...published.recovery } : {}) }
     }
     // A competing commit won the branch. The same two-tree check leaves edits
@@ -1772,8 +1781,18 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
 
     // Nothing left to push on top of `onto` (for example, every commit was skipped due to unresolved merge conflicts).
+    if (crew.prefix && built.replayed.length) {
+      const candidate = pinCrewReplay(git, onto, built)
+      if (!candidate) {
+        cleanup()
+        const detail = "Git did not retain the Crew replay. Check local Git storage and retry sync"
+        return failedState("publication_unverified", detail, { checkout: { detail } })
+      }
+      crew.delivery.candidate = candidate
+    }
     if (built.head === onto) {
       cleanup()
+      if (crew.delivery?.candidate) crew.delivery.candidate.merge = onto
       const checkout = built.skipped.length === 0 ? followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target: onto }) : { state: "behind", reason: "skipped_commits" }
       return { state: "delivered", delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], skipped: built.skipped, checkout, ...promotedMeta(activeQuarantine, promoted) }
     }
@@ -1813,9 +1832,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       })
     } else {
       if (crew.prefix && policy !== null) {
-        crew.delivery.candidate = { head: built.head, onto, commits: built.replayed }
         if (!bindCrewReplay(root, env, crew.previous, crew.delivery)) {
           cleanup()
+          retireCrewReplays(git, [crew.delivery.candidate])
           const detail = "The Crew publication record changed or was not writable. Check the sync folder and retry sync before publishing"
           return failedState("publication_unverified", detail, { checkout: { detail } })
         }
@@ -1828,7 +1847,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
     if (initial.ok) {
       cleanup()
-      if (crew.prefix) crew.delivery.candidate = { head: built.head, onto, commits: built.replayed, merge: initial.publication?.merge ?? initial.target }
+      if (crew.prefix) crew.delivery.candidate.merge = initial.publication?.merge ?? initial.target
       git(["update-ref", upstream.tracking, initial.target])
       const closedAbandoned = closeAbandoned({ spawnGit, root, env, abandoned, target: initial.target, branch: upstream.branch, publication: initial.publication })
       if (remoteQuarantineConflicts.length > 0) {
@@ -1853,17 +1872,22 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         }
       }
       const allDelivered = collapsedSynthetic ? collapsedDeliveredCommits : [...new Set([...(promoted?.delivered ?? []), ...built.replayed])]
-      return deliveredResult({
+      const result = deliveredResult({
         git, topGit, spawnGit, root, env, upstream, head, target: initial.target, delivered: allDelivered, skipped: built.skipped,
         publication: initial.publication, activeQuarantine, promoted,
         retirePending: [...(collapsedSynthetic && policy !== null ? [built.head] : []), ...closedAbandoned],
       })
+      if (crew.prefix && result.checkout.state === "caught_up") retireCrewReplays(git, [crew.delivery.candidate])
+      return result
     }
 
-    if (crew.prepared && confirmedUnpublishedError(initial.error)) {
+    if (crew.prefix && (!crew.prepared || confirmedUnpublishedError(initial.error))) {
       const released = { ...crew.delivery }
       delete released.candidate
-      if (bindCrewReplay(root, env, crew.delivery, released)) crew.delivery = released
+      if (!crew.prepared || bindCrewReplay(root, env, crew.delivery, released)) {
+        retireCrewReplays(git, [crew.delivery.candidate])
+        crew.delivery = released
+      }
     }
     if (initial.requalify === true && attempt < REQUALIFY_ATTEMPTS) {
       cleanup()

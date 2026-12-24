@@ -724,18 +724,26 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // checks are still pending, keep qualifying that PR instead of spawning a competing duplicate PR while it finishes;
     // as soon as it merges on a retry, the loop immediately delivers any queued local commits on top of the merged main.
     const tracked = statusBefore?.publication
-    const settledPending = tracked
+    const settledPending = tracked && !tracked.merge
       ? settled.pending?.find((item) => item.url === tracked.url || item.replaces === tracked.url)
       : undefined
     if (settledPending !== undefined) {
       const publication = { ...settledPending.publication, source_head: tracked.source_head ?? headBeforeDeliver }
       const unpushed = crewQueue(root, env, spawnGit, statusBefore)?.waiting ?? pending.commits.length
-      updateSyncStatus(root, env, (current) => ({
-        blocked: true, reason: "publication_blocked", unpushed,
-        error: settledPending.error, publication,
-        ...sloBreachPatch(current, publication),
-        at: new Date().toISOString(),
-      }))
+      let changed
+      const after = updateSyncStatus(root, env, current => {
+        changed = !isDeepStrictEqual(current, statusBefore)
+        return changed ? {} : {
+          blocked: true, reason: "publication_blocked", unpushed,
+          error: settledPending.error, publication,
+          ...sloBreachPatch(current, publication),
+          at: new Date().toISOString(),
+        }
+      })
+      if (changed) {
+        if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
+        continue
+      }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
