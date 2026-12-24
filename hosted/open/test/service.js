@@ -44,6 +44,8 @@ function github(folder) {
       const { Status: status = "200", ...rest } = headers;
       response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
     });
+    // Git may answer without reading the whole request, and then its answer says why.
+    child.stdin.on("error", () => {});
     child.stdin.end(body);
   };
   return {
