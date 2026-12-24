@@ -1,6 +1,17 @@
 name: Brief evaluation comparison
 
 on:
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+        required: true
+      candidate:
+        type: string
+        required: true
+    secrets:
+      BRIEF_EVAL_COPILOT_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       baseline:
