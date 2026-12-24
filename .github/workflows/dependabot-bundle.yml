@@ -1,0 +1,98 @@
+name: Finish Dependabot updates to Desk's server
+
+# Desk ships its server's packages as a committed bundle, and every Desk change needs a changelog note. Dependabot
+# changes only package.json and package-lock.json, so this adds the other two to its pull request.
+# `bundle` installs the updated packages with a token that can only read this public repository. `commit` can write,
+# runs nothing from the pull request, and commits the bundle and the note alone.
+# A push with this workflow's token leaves the pull request without checks. ourostack/.github's rearm-merges reopens
+# such a pull request within a few ticks, which starts them, and merges it once they are green.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "plugins/desk/mcp/package.json"
+      - "plugins/desk/mcp/package-lock.json"
+
+permissions: {}
+
+concurrency:
+  group: dependabot-bundle-${{ github.event.pull_request.number }}-${{ github.event.sender.login }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    name: Rebuild the bundle
+    # The sender too, so a person's push, or this workflow's own, does not start it again.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.sender.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: plugins/desk/mcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: npm ci --ignore-scripts
+
+      - name: Replace the bundle and its support matrix
+        # The matrix scripts load packages when they can, so the packages go first: none of their code runs here.
+        run: |
+          rm -rf artifacts/runtime-deps/*/any-any-node-any
+          npm run runtime:deps-pack:build -- --output-root artifacts/runtime-deps
+          npm run runtime:deps-pack:verify
+          rm -rf node_modules
+          npm run runtime:support-matrix:generate
+          npm run runtime:support-matrix:verify
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-deps
+          path: plugins/desk/mcp/artifacts/runtime-deps
+          if-no-files-found: error
+          retention-days: 7
+
+  commit:
+    name: Commit the bundle and a changelog note
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - run: rm -rf plugins/desk/mcp/artifacts/runtime-deps
+
+      # v8 keeps every file inside the path; v4 to v6 let a crafted name out of it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-deps
+          path: plugins/desk/mcp/artifacts/runtime-deps
+
+      - name: Commit and push
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          note="plugins/desk/changelog.d/dependabot-$NUMBER.md"
+          echo "Packages that Desk's server is built with move to newer versions ([#$NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$NUMBER))." > "$note"
+          git config core.hooksPath /dev/null
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$note" plugins/desk/mcp/artifacts/runtime-deps
+          # Dependabot rebuilds a branch only while every commit but its own says this.
+          git commit --quiet --message "Rebuild Desk's package bundle [dependabot skip]"
+          git push origin "HEAD:refs/heads/$BRANCH"
