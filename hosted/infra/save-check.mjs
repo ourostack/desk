@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Uses hosted Desk the way a person's agent does, and says whether it works: signs in, opens several connections to a made-up desk
-// (make-check-desk.mjs) at once, as Claude does, uses each, saves, and finds the save on GitHub's main; then does the same in a made-up Crew, by private link. A container that has been asleep starts for each, and
+// (make-check-desk.mjs) at once, as Claude does, uses each, saves, asks 24 things at once, and finds the save on GitHub's main; then does the same in a made-up Crew, by private link. A container that has been asleep starts for each, and
 // someone else pushes to the first desk meanwhile. deploy.sh runs it on each new version, and the outage watch every hour.
 //
 //   node hosted/infra/save-check.mjs [--real] [--watch] [--version <commit>]
@@ -28,6 +28,10 @@ const CALL_MS = 60_000;
 // Claude gives up on Connect after about 12 seconds, and opens this many connections at once when several chats use Desk.
 const CONNECT_MS = 10_000;
 const CONNECTIONS = 8;
+// What several chats ask at the same moment. The search of the archive waits for the whole desk to be indexed, and must not hold up the others.
+const CARD_INPUT = { track: "checks", slug: "save-check" };
+const MIX = [["desk_search", { query: "save" }], ["desk_context", CARD_INPUT], ["desk_search", { query: "save", scope: "all" }], ["desk_status", {}]];
+const AT_ONCE = 24;
 let slowestConnect = 0;
 const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
 const CREW_LINK = join(homedir(), ".ouro", "hosted-check-crew.json");
@@ -144,15 +148,17 @@ async function save(card, opening) {
   // One section per machine and hour, so the card stays small and two runs don't write over each other.
   const heading = `${hostname()} ${new Date().getUTCHours()}h`;
   await Promise.all([
-    step("save", call("task_update", { track: "checks", slug: "save-check", replace_section: { heading, markdown: id } })),
+    step("save", call("task_update", { ...CARD_INPUT, replace_section: { heading, markdown: id } })),
     ...others.map((other) => step("search from another connection", other("desk_search", { query: "save" }))),
   ]);
+  const calls = [call, ...others];
+  await Promise.all(Array.from({ length: AT_ONCE }, (_, i) => step(`${AT_ONCE} calls at once`, calls[i % calls.length](...MIX[i % MIX.length]))));
   await busy;
   for (const until = Date.now() + 90_000; ; await pause(3_000)) {
     if ((await step("read GitHub", gh(`${card}?ref=main`, "-H", "accept: application/vnd.github.raw"))).includes(id)) break;
     if (Date.now() > until) throw new Error("save: it said it saved, but the save did not reach GitHub's main within 90 s");
   }
-  if (!(await step("read back", call("desk_context", { track: "checks", slug: "save-check" }))).includes(id)) throw new Error("read back: the desk doesn't show its own save");
+  if (!(await step("read back", call("desk_context", CARD_INPUT))).includes(id)) throw new Error("read back: the desk doesn't show its own save");
 }
 
 async function readReal() {

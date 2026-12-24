@@ -243,6 +243,10 @@ export function createDeskSession(deps) {
   // Admission may resolve in parallel, but never replaces a destination while
   // an operation is using its authority, search engine, or write branch.
   let operationTail = Promise.resolve()
+  // The part of it a read waits for: up to the last operation that runs alone.
+  let aloneTail = operationTail
+  // Whether the running admission is only checking the destination. Until it finds another one, no call goes to the back of the queue for it.
+  let onlyChecking = false
   let operationsInFlight = 0
 
   function invalidateStatus() {
@@ -277,11 +281,13 @@ export function createDeskSession(deps) {
     return outcomes.find((error) => error !== null) ?? null
   }
 
-  function operation(work) {
+  // Reads run beside each other; anything else runs alone, in the order it came.
+  function operation(work, read = false) {
     let release
     const done = new Promise((resolve) => { release = resolve })
-    const previous = operationTail
-    operationTail = previous.then(() => done)
+    const previous = read ? aloneTail : operationTail
+    operationTail = Promise.all([operationTail, previous.then(() => done)])
+    if (!read) aloneTail = operationTail
     operationsInFlight += 1
     return previous.then(() => work(release)).finally(() => { operationsInFlight -= 1; release() })
   }
@@ -328,7 +334,8 @@ export function createDeskSession(deps) {
       runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (its plugin.json version was not readable)`, next.latest)
       return
     }
-    await operation(() => {
+    await operation(async () => {
+      onlyChecking = false
       const from = servingIdentity().plugin.version
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
@@ -339,8 +346,9 @@ export function createDeskSession(deps) {
       rememberLoadedVersion(context.runtime)
       runtimeRefresher.swapped({ from, to })
       log(`runtime swapped: ${from ?? "unreadable"} to ${to}`)
+      // Started inside this turn, so the calls behind it join the new admission instead of finding no authority.
+      await admission.refresh({ force: true, waitMs: 0 })
     })
-    await admission.refresh({ force: true, waitMs: 0 })
   }
 
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
@@ -410,6 +418,7 @@ export function createDeskSession(deps) {
 
   // The automatic state-branch switch belongs to the session's first admission attempt only, whatever that attempt ends in (ready, any degraded state, or a throw). After it, only desk_doctor's switch_state_branch repair switches.
   async function admitOnce(revalidateOnly = false) {
+    onlyChecking = revalidateOnly
     let outcome
     try {
       outcome = await admitAttempt(revalidateOnly)
@@ -421,6 +430,7 @@ export function createDeskSession(deps) {
     } finally {
       context.startupDone = true
       context.phase = null
+      onlyChecking = false
     }
     // A new root can finish in the same state as the previous root, without a
     // state transition. Its own start record must still receive the outcome.
@@ -450,7 +460,22 @@ export function createDeskSession(deps) {
 
     setPhase("resolving_inputs")
     const inputs = await deps.resolveInputs()
-    await operationTail
+    const ownershipKey = (value) => JSON.stringify({
+      root: value.root.root,
+      activation: value.activation,
+      person: args.person ?? null,
+      member: value.member ?? null,
+    })
+    const key = inputs.rootError ? null : ownershipKey(inputs)
+    const same = () => key !== null && !context.resolutionFailed && resolvedOwnershipKey === key
+    // Calls that are running keep their destination: only a different one waits for them all. A check that finds the same one waits for none, or one long search would use up the wait of every call behind it.
+    if (!(revalidateOnly && same())) {
+      if (same()) await aloneTail
+      if (!same()) {
+        onlyChecking = false
+        await operationTail
+      }
+    }
     if (disposed) return null
     if (inputs.rootError) {
       forgetDesk()
@@ -475,14 +500,7 @@ export function createDeskSession(deps) {
         }, deps)
       }
     }
-    const ownershipKey = (value) => JSON.stringify({
-      root: value.root.root,
-      activation: value.activation,
-      person: args.person ?? null,
-      member: value.member ?? null,
-    })
-    const key = ownershipKey(inputs)
-    const unchanged = !context.resolutionFailed && resolvedOwnershipKey === key
+    const unchanged = same()
     if (!inputs.activationError) deps.rememberBinding?.(inputs.launchBinding)
     if (revalidateOnly && unchanged) {
       context.root = inputs.root
@@ -760,6 +778,7 @@ export function createDeskSession(deps) {
     if (binding.signal === key) return
     binding.signal = key
     binding.dirty = true
+    onlyChecking = false
     context.headTriggered = true
     invalidateStatus()
     if (context.stateBranch) context.stateBranch = { ...context.stateBranch, ok: false }
@@ -997,12 +1016,12 @@ export function createDeskSession(deps) {
   }
 
   // Runs `work` once admission is settled, inside the operation queue.
-  async function admitted({ waitMs, revalidateOnly, pending, work, signal }) {
+  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false }) {
     // A background attempt (a .git/HEAD change, a retry on the backoff) can start after this call's own
     // attempt settled and before its turn to dispatch. Never dispatch across it: join it and gate again, a
     // bounded number of times and only while the call's wait budget lasts, instead of refusing a call that
     // arrived while the session was admitted. The budget bounds the waits on admission; waiting for earlier
-    // operations to finish (operation()) is not counted against it, as before.
+    // operations to finish (operation()) is not counted against it.
     const deadline = Date.now() + waitMs
     let budget = waitMs
     for (let gate = 0; ; gate += 1) {
@@ -1020,9 +1039,9 @@ export function createDeskSession(deps) {
       if (signal?.aborted || Date.now() >= deadline) return pending()
       const result = await operation((release) => {
         if (disposed || signal?.aborted) return pending()
-        if (admission.running) return gate < GATE_REJOINS ? GATE_RETRY : pending()
+        if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
         return work(release)
-      })
+      }, read)
       if (result !== GATE_RETRY) return result
       budget = deadline - Date.now()
       // No budget left: refuse now rather than queue another revalidation.
@@ -1059,7 +1078,7 @@ export function createDeskSession(deps) {
         startupDestination = resolvedOwnershipKey
       }
       return await admitted({
-        waitMs, signal,
+        waitMs, signal, read: requirement === "read",
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
         pending: () => signal?.aborted ? cancelled(name) : pendingRefusal(name),
         work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),

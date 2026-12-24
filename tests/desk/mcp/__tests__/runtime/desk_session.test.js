@@ -1791,6 +1791,125 @@ test("gated calls that arrive together are all dispatched, none refused as admit
   }
 })
 
+// A session whose calls named in `held` don't answer until released; `ran` lists each call as it starts.
+async function sessionWithHeldCalls(t, overrides = {}) {
+  const ran = []
+  const held = new Map()
+  const runtime = fakeRuntime({ callTool: async ({ name, input, deskRoot }) => {
+    ran.push(input.id)
+    if (input.hold) await new Promise((resolve) => held.set(input.id, resolve))
+    return { content: [{ type: "text", text: JSON.stringify({ tool: name, root: deskRoot }) }] }
+  } })
+  // The session's own timers don't keep the process alive, so a call that wrongly waits would end the run instead of being refused.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => {
+    clearInterval(alive)
+    for (const release of held.values()) release()
+  })
+  const made = await makeSession(t, { runtime, ...overrides })
+  await made.session.start()
+  const call = (name, id, hold = false) => made.session.callTool({ name, input: { id, hold } })
+  return { ...made, ran, call, release: (id) => held.get(id)(), holding: (id) => waitUntil(() => held.has(id)) }
+}
+
+test("reads sent beside a long search answer while it still runs, and none is refused for waiting", { timeout: 30_000 }, async (t) => {
+  // A search that includes the archive waits for the whole index: on a large hosted desk it held 17 of 24 calls past their wait.
+  const { session, call, release, holding } = await sessionWithHeldCalls(t)
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  const kinds = ["desk_search", "desk_context", "desk_status"]
+  const results = await Promise.all(Array.from({ length: 24 }, (_, i) => call(kinds[i % 3], i)))
+  assert.deepEqual(results.map((result) => result.isError === true), Array(24).fill(false))
+  release("long")
+  assert.equal((await long).isError, undefined)
+  assert.equal(session.admission.snapshot().state, "ready")
+})
+
+test("a save sent during a burst of reads runs alone, in order, and later reads follow it", async (t) => {
+  const { call, ran, release, holding } = await sessionWithHeldCalls(t)
+  const reads = [call("desk_search", "read 1", true), call("desk_context", "read 2", true)]
+  await Promise.all([holding("read 1"), holding("read 2")])
+  const saves = [call("task_update", "save 1", true)]
+  await flush()
+  saves.push(call("task_update", "save 2", true))
+  await flush()
+  const later = call("desk_search", "read 3")
+  await flush()
+  assert.deepEqual(ran.toSorted(), ["read 1", "read 2"], "a save waits for the reads before it")
+  release("read 1")
+  await reads[0]
+  await flush()
+  assert.equal(ran.length, 2, "for all of them")
+  release("read 2")
+  await holding("save 1")
+  await flush()
+  assert.deepEqual(ran.slice(2), ["save 1"], "nothing runs beside a save")
+  release("save 1")
+  await holding("save 2")
+  await flush()
+  assert.deepEqual(ran.slice(2), ["save 1", "save 2"])
+  release("save 2")
+  await Promise.all([...reads, ...saves, later])
+  assert.deepEqual(ran.slice(2), ["save 1", "save 2", "read 3"])
+})
+
+test("saves sent together run in the order they were sent, among reads too", async (t) => {
+  const { session, call, ran } = await sessionWithHeldCalls(t)
+  const sent = Array.from({ length: 24 }, (_, i) => i)
+  const together = () => Promise.all(sent.map((i) => call(i % 3 ? "desk_search" : "task_update", i)))
+  const saves = sent.filter((i) => i % 3 === 0)
+  assert.deepEqual((await together()).filter((result) => result.isError), [])
+  assert.deepEqual(ran.splice(0).filter((i) => i % 3 === 0), saves)
+  const calls = together()
+  void session.admission.refresh({ force: true, waitMs: 0 })
+  assert.deepEqual((await calls).filter((result) => result.isError), [])
+  assert.deepEqual(ran.filter((i) => i % 3 === 0), saves, "and when the branch is checked again meanwhile")
+})
+
+test("saves sent while a new version waits for a long search run on it, with their authority checked again", async (t) => {
+  const pluginRoot = await mkTempRoot("desk-session-swap-queue-")
+  writeFileSync(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: "9.0.1" }))
+  const replacement = fakeRuntime()
+  const runtimeRefresher = {
+    ready: false, poke() {}, describe: () => ({}), swapped() {},
+    take() {
+      this.ready = false
+      return { loaded: { runtimeServer: replacement, runtimeStatus: { plugin_root: pluginRoot } } }
+    },
+  }
+  const { call, ran, release, holding } = await sessionWithHeldCalls(t, { runtimeRefresher })
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  runtimeRefresher.ready = true
+  const saves = [call("task_update", "save 1"), call("task_update", "save 2")]
+  await flush()
+  release("long")
+  assert.equal((await long).isError, undefined)
+  assert.deepEqual((await Promise.all(saves)).filter((result) => result.isError), [])
+  assert.deepEqual(ran, ["long"])
+  assert.equal(replacement.calls.length, 2)
+})
+
+test("a branch change during a long search is checked at once, and another desk waits for the search", async (t) => {
+  let destination
+  const made = await sessionWithHeldCalls(t, { resolveInputs: async () => inputs({ root: destination ?? "/desk-a" }) })
+  const { session, call, release, holding } = made
+  const long = call("desk_search", "long", true)
+  await holding("long")
+  const before = session.admission.snapshot().attempts
+  // What a .git/HEAD change asks for.
+  await session.admission.refresh({ force: true, waitMs: 1000 })
+  assert.equal(session.admission.snapshot().attempts, before + 1)
+  assert.equal(payload(await call("desk_search", "beside")).root, "/desk-a")
+  destination = "/desk-b"
+  const moved = call("desk_search", "moved")
+  await flush()
+  assert.equal(session.context.root.root, "/desk-a", "the search keeps its desk")
+  release("long")
+  assert.equal(payload(await long).root, "/desk-a")
+  assert.equal(payload(await moved).root, "/desk-b")
+})
+
 test("a call whose wait budget is spent refuses as admitting instead of rejoining", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime, focusWaitMs: 0 })
