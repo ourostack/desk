@@ -22,16 +22,19 @@ function world() {
   const people = new Map();
   const signIns = [];
   const deleted = new Set();
-  const state = { broken: null, ahead: 0 };
+  // Someone else was here before any of them.
+  const state = { broken: null, ahead: 0, before: { person: "someone else", app: "desk", at: now - 6 * DAY } };
   globalThis.fetch = async (address, { method = "GET" } = {}) => {
     const url = new URL(address);
     const json = (value, status = 200) => new Response(status === 204 ? null : JSON.stringify(value), { status });
-    const path = url.pathname.replace("/v1.0", "");
+    const path = url.pathname.replace(/^\/(v1\.0|beta)/, "");
     if (path.endsWith("/token")) return json({ access_token: "t" });
     if (state.broken && path.includes(state.broken)) return json({}, 500);
     if (path === "/auditLogs/signIns") {
-      const from = Date.parse(url.searchParams.get("$filter").split(" ge ")[1]);
-      const found = signIns.filter(({ at, listed = 0 }) => listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
+      const [, since, silent] = /^createdDateTime ge (\S+)( and signInEventTypes.any.t: t eq 'nonInteractiveUser'.)?$/.exec(url.searchParams.get("$filter"));
+      if (Boolean(silent) !== url.pathname.startsWith("/beta/")) return json({}, 400);
+      const from = Date.parse(since);
+      const found = [state.before, ...signIns].filter(({ app, at, listed = 0, on = app === "desk" ? "both" : "typed" }) => (on === "both" || on === (silent ? "silent" : "typed")) && listed <= now + state.ahead && at >= Math.max(from, now + state.ahead - 7 * DAY)).map(({ person, app, at }) => ({ userId: person, appId: app, createdDateTime: new Date(at).toISOString() }));
       // One a page, so that a job reading only the first page fails here.
       const at = Number(url.searchParams.get("page") ?? 0);
       url.searchParams.set("page", at + 1);
@@ -225,4 +228,34 @@ test("Another run about to delete them doesn't make this one forget them", async
   assert.ok(!w.deleted.has(id));
   await w.run(2 * HOUR);
   assert.deepEqual(w.rows("SELECT * FROM removed"), []);
+});
+
+test("Another app that let them straight in counts too", async () => {
+  const w = world();
+  const id = w.leaver();
+  w.signIns.push({ person: id, app: "another Ouro app", at: w.now - 2 * DAY - 2 * HOUR, on: "silent" });
+  await w.run();
+  assert.equal(w.deleted.size, 0);
+  assert.deepEqual(w.rows("SELECT person FROM seen WHERE elsewhere = 1"), [{ person: id }]);
+});
+
+test("The job's record starts with the oldest sign-in it read", async () => {
+  const w = world();
+  // Within the days it looks back, but older than anything on the list.
+  const id = w.leaver({ age: 4.5 * DAY });
+  w.state.before.at = w.now - 4 * DAY;
+  await w.run();
+  assert.equal(w.deleted.size, 0);
+  assert.deepEqual(w.rows("SELECT person FROM kept"), [{ person: id }]);
+});
+
+test("Either of Microsoft's lists missing around the time they left deletes nobody", async () => {
+  for (const on of ["silent", "typed"]) {
+    const w = world();
+    w.leaver();
+    w.signIns.at(-1).on = on;
+    await w.run();
+    assert.equal(w.deleted.size, 0);
+    assert.equal(w.rows("SELECT * FROM kept").length, 1);
+  }
 });

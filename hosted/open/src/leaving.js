@@ -1,7 +1,8 @@
 // Deletes the Ouro sign-in of someone whose desk is gone, unless they use it for something else. A Worker of its own (leaving.jsonc) with no web address, so that the one strangers reach never holds the right to delete people.
 import { count, listed } from "./accounts.js";
 
-const GRAPH = "https://graph.microsoft.com/v1.0";
+const MICROSOFT = "https://graph.microsoft.com";
+const GRAPH = `${MICROSOFT}/v1.0`;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 // Microsoft keeps its list of sign-ins for seven days, and may add to it late, so nobody is deleted sooner than that.
@@ -17,7 +18,7 @@ async function signIn(env) {
   const { access_token: token } = await answer.json();
   /** Null when there is no such thing. Any other failure stops what asked, so nothing is deleted on half an answer. */
   const ask = async (path, method = "GET") => {
-    const response = await fetch(path.startsWith(GRAPH) ? path : `${GRAPH}${path}`, { method, headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
+    const response = await fetch(path.startsWith(MICROSOFT) ? path : `${GRAPH}${path}`, { method, headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`Microsoft answered ${response.status} to ${method} ${path.split("?")[0].replaceAll(/[\da-f-]{36}/g, "…")}`);
     return response.status === 204 ? {} : response.json();
@@ -35,21 +36,25 @@ async function signIn(env) {
   return { ask, all };
 }
 
-/** Notes everyone who signed in, and whether to another app. Returns since when nobody could have been missed, and when each sign-in to Desk was. */
+/** Notes everyone who signed in, and whether to another app. Returns since when nobody could have been missed, and when each of Microsoft's two lists has a sign-in to Desk. */
 async function watch(env, { all }, now) {
   const last = await env.DB.prepare("SELECT since, until FROM watched WHERE tenant = ?").bind(env.ENTRA_TENANT).first();
-  const since = last && now - last.until < LOOK_BACK - LATE ? last.since : now - LOOK_BACK;
   // All of it each time, because what comes late can be days old.
-  const signIns = await all(`/auditLogs/signIns?$top=1000&$filter=createdDateTime ge ${new Date(now - READ).toISOString()}`);
+  const from = `/auditLogs/signIns?$top=1000&$filter=createdDateTime ge ${new Date(now - READ).toISOString()}`;
+  // Someone let straight in to an app, with nothing to type, can be on the second list alone, which Microsoft has only in beta. A sign-in to Desk is on both.
+  const lists = await Promise.all([all(from), all(`${MICROSOFT}/beta${from} and signInEventTypes/any(t: t eq 'nonInteractiveUser')`)]);
+  const times = (list) => list.map(({ createdDateTime }) => Date.parse(createdDateTime));
   // An empty list may be one that has stopped working, so it doesn't count as having looked.
-  if (!signIns.length) return { since, visits: [] };
+  if (lists.some((list) => !list.length)) return { since: now, visits: [] };
+  // A new record starts with the oldest sign-in on both lists: nothing shows that Microsoft was keeping one before that.
+  const since = last && now - last.until < LOOK_BACK - LATE ? last.since : Math.max(now - LOOK_BACK, ...lists.map((list) => times(list).reduce((a, b) => Math.min(a, b))));
   const people = new Map();
-  for (const { userId, appId } of signIns) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
+  for (const { userId, appId } of lists.flat()) if (userId) people.set(userId, people.get(userId) || appId !== env.ENTRA_CLIENT);
   await env.DB.batch([
     env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))),
     env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now),
   ]);
-  return { since, visits: signIns.filter(({ appId }) => appId === env.ENTRA_CLIENT).map(({ createdDateTime }) => Date.parse(createdDateTime)) };
+  return { since, visits: lists.map((list) => times(list.filter(({ appId }) => appId === env.ENTRA_CLIENT))) };
 }
 
 const hasDesk = (env, person) => env.DB.prepare("SELECT 1 FROM ways_in WHERE tenant = ? AND person = ?").bind(env.ENTRA_TENANT, person).first();
@@ -82,7 +87,7 @@ async function settle(env, { ask, all }, { person, left }, { since, visits }, no
   // Roles, groups, an app they were let into or agreed to, and anything they own.
   for (const what of ["memberOf", "appRoleAssignments", "oauth2PermissionGrants", "ownedObjects"]) if ((await all(`/users/${person}/${what}`)).length) return "stay";
   // They signed in to Desk once, and somebody did just before this sign-in was given up, so a list without those has other things missing too.
-  if (!was || !visits.some((at) => at <= left && at > left - HOUR) || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
+  if (!was || !visits.length || !visits.every((times) => times.some((at) => at <= left && at > left - HOUR)) || !(Date.parse(them.createdDateTime) >= since)) return "unsure";
   if (await hasDesk(env, person)) return "stay";
   await env.DB.prepare("INSERT OR REPLACE INTO removed VALUES (?, ?, NULL)").bind(person, now).run();
   await ask(`/users/${person}`, "DELETE");
