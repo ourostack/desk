@@ -24,8 +24,18 @@ const SIGN_IN = join(homedir(), ".ouro", "probe-hosted-check.json");
 const args = process.argv.slice(2);
 
 const run = promisify(execFile);
-const gh = async (...rest) => (await run("gh", ["api", ...rest], { timeout: 30_000, maxBuffer: 1 << 26 })).stdout;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Tried three times: GitHub being slow to answer this machine says nothing about hosted Desk.
+async function gh(...rest) {
+  for (let left = 2; ; left -= 1) {
+    try {
+      return (await run("gh", ["api", ...rest], { timeout: 30_000, maxBuffer: 1 << 26 })).stdout;
+    } catch (error) {
+      if (left === 0) throw new Error(`GitHub did not answer this machine: ${error.stderr || error.message}`);
+      await pause(5_000);
+    }
+  }
+}
 const step = (name, work) => work.catch((error) => {
   throw new Error(`${name}: ${error.message}`);
 });
@@ -124,6 +134,6 @@ try {
   console.log(`OK hosted Desk signed in, saved, and the save is on GitHub (${Math.round((Date.now() - began) / 1000)} s)`);
 } catch (error) {
   const code = "desk-not-working";
-  console.log(`DOWN ${code}: ${error.message}`);
+  console.log(`DOWN ${code}: ${error.message.replace(/\s+/g, " ").trim()}`);
   process.exitCode = 1;
 }
