@@ -669,36 +669,40 @@ test("the default notice is sent only on a live channel, with a callback, so a c
   }
 })
 
-// The ceiling is armed when the worker starts, on real time. These two tests arm it far away and move the worker's clock
-// to 1 s before it when the evaluator asks for time, so the steps before the evaluator, however slow the machine, never
-// reach the first ceiling, and the moved ceiling is measured from the grant.
-const FAR_CEILING_MS = 60 * 1000
-const toOneSecondBeforeCeiling = (clock) => clock.advance(FAR_CEILING_MS - 1000)
-
-test("the ceiling moves with the grant: a step that runs past the old ceiling but inside the moved one is not cut off", () => scratch(async (ctx) => {
-  const exits = []
-  const clock = fakeClock()
-  const impls = fakes([])
-  const inner = impls.evaluate
-  impls.evaluate = async (env, options) => { toOneSecondBeforeCeiling(clock); await options.extendDeadline(30000); return inner(env, options) }
-  impls.mirror = () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: "done" }), 1500))
-  await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls, clock: clock.read, ceilingMs: FAR_CEILING_MS, exit: (code) => exits.push(code), notify: () => {} })
-  await new Promise((resolve) => setTimeout(resolve, 50))
-  assert.deepEqual(exits, [])
-}))
-
-test("the moved ceiling still ends a step that hangs past it", () => scratch(async (ctx) => {
-  const late = []
-  const grants = []
-  const clock = fakeClock()
-  const hung = fakes([])
-  const inner = hung.evaluate
-  hung.evaluate = async (env, options) => { toOneSecondBeforeCeiling(clock); grants.push(await options.extendDeadline(100)); return inner(env, options) }
-  hung.mirror = () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: "done" }), 1500))
-  await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls: hung, clock: clock.read, ceilingMs: FAR_CEILING_MS, exit: (code) => late.push(code), notify: () => {} })
-  assert.deepEqual(grants, [100], "the evaluator step ran and was granted its 100 ms")
-  assert.deepEqual(late, [0])
-}))
+for (const [name, grantMs, hangs] of [
+  ["the ceiling moves with the grant: a step that runs past the old ceiling but inside the moved one is not cut off", 4000, false],
+  ["the moved ceiling still ends a step that hangs past it", 100, true],
+]) {
+  test(name, (t) => scratch(async (ctx) => {
+    // Keep the worker's clock and its timers together so status writes spend none of the grant.
+    const { timers } = t.mock
+    timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() })
+    const exits = []
+    const impls = fakes([])
+    const { evaluate, mirror } = impls
+    let granted, beforeCeiling, beforeReturn
+    impls.evaluate = async (env, options) => {
+      timers.tick(1000)
+      granted = await options.extendDeadline(grantMs)
+      return evaluate(env, options)
+    }
+    impls.mirror = async (env, options) => {
+      timers.tick(1000) // The old ceiling.
+      timers.tick(grantMs - 1)
+      beforeCeiling = [...exits]
+      if (hangs) timers.tick(1)
+      beforeReturn = [...exits]
+      return mirror(env, options)
+    }
+    const outcome = await runLoopWorker(ctx.env, { deskRoot: ctx.desk, pluginVersion: "9.9.9", impls, ceilingMs: 2000, exit: (code) => exits.push(code), notify: () => {} })
+    assert.equal(granted, grantMs)
+    assert.equal(outcome.steps.mirror, "done")
+    assert.deepEqual(beforeCeiling, [], "the step is still running 1 ms before the moved ceiling")
+    assert.deepEqual(beforeReturn, hangs ? [0] : [], "only a hung step is cut off while it runs")
+    timers.tick(1)
+    assert.deepEqual(exits, beforeReturn, "no timer survives worker cleanup")
+  }))
+}
 
 test("the worker ends the process itself if a step hangs past the ceiling, and not when it finishes in time", () => scratch(async (ctx) => {
   const exits = []
