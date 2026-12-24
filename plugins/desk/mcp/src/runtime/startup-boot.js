@@ -21,6 +21,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { resolveDeskStateDir } from "./last-start.js"
+import { sessionHost } from "./other-sessions.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 
@@ -107,7 +108,7 @@ function writeText(file, text) {
  * The boot is the plugin's own `session-boot.js`, detached, in the session's folder, with the session id in its environment so it
  * binds the desk the server will. A boot that cannot be spawned leaves a one-sentence result in its place.
  */
-export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskStateDir({ env }), script = BOOT_SCRIPT, spawn = nodeSpawn, now = Date.now, fresh = false }) {
+export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskStateDir({ env }), script = BOOT_SCRIPT, spawn = nodeSpawn, now = Date.now, fresh = false, hostOptions }) {
   if (key === null || key === undefined) return { state: "failed", paths: null }
   try {
     assertNotRealStateUnderTest(stateDir)
@@ -117,8 +118,13 @@ export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskS
     pruneStale(path.dirname(paths.start), now())
     const childEnv = { ...env }
     if (hasText(sessionId)) childEnv.COPILOT_AGENT_SESSION_ID = sessionId
-    // The process that started this hook or server is the session's own host: the boot leaves it, and its ancestors, out of "other sessions".
-    childEnv.DESK_SESSION_HOST_PID = String(process.ppid)
+    const host = sessionHost(hostOptions)
+    delete childEnv.DESK_SESSION_HOST_PID
+    delete childEnv.DESK_SESSION_HOST_START
+    if (host) {
+      childEnv.DESK_SESSION_HOST_PID = String(host.pid)
+      if (host.started) childEnv.DESK_SESSION_HOST_START = host.started
+    }
     const failed = (reason) => {
       try {
         writeText(paths.text, `Desk boot: it could not start (${reason}). desk_status reports the desk's state.\n`)

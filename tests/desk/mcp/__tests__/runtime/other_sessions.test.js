@@ -7,6 +7,7 @@ import { mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { describe, otherSessions, parseProcesses, parseWorktrees, sessionProcesses } from "../../../../../plugins/desk/mcp/src/runtime/other-sessions.js"
+import { bootContext, bootKey, startBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 // Paths are written POSIX-style and resolved for the platform; output is compared with the drive and backslashes removed.
@@ -27,14 +28,30 @@ test("only one process per session counts, and never this session's own", () => 
     "  100     1 1-02:03:04 /bin/agency copilot --server --stdio",
     "  101   100    05:10 /cache/copilot-runtime --server --stdio",
     "  102   101       00:09 /cache/copilot extension_bootstrap.mjs",
-    "  200     1       07:30 /usr/local/bin/copilot --resume",
+    "  200     1       07:30 /bin/node /usr/local/bin/copilot --resume",
+    "  201   200       07:29 /cache/copilot-runtime --server",
     "  300     1    10:00:00 /bin/agency copilot --server --stdio",
     "  301   300       00:01 /cache/copilot-runtime --server",
     "  400     1       00:02 /usr/bin/vim copilot-notes.md",
   ].join("\n"))
   assert.deepEqual(rows.find((row) => row.pid === 100).up, ((24 + 2) * 60 + 3) * 60 * 1000 + 4000)
   assert.deepEqual(sessionProcesses(rows).map((row) => row.pid), [100, 200, 300])
+  assert.deepEqual(sessionProcesses(rows, { hostPid: 102 }).map((row) => row.pid), [200, 300], "the live hook still identifies its ancestor")
   assert.deepEqual(sessionProcesses(rows, { hostPid: 301 }).map((row) => row.pid), [100, 200], "the session that runs boot is left out through its parent chain")
+})
+
+test("a runtime behind a shell belongs to its Copilot wrapper, but a separate Claude session still counts", () => {
+  const rows = parseProcesses([
+    "100 1 08:28 /bin/agency copilot",
+    "101 100 08:25 /bin/sh",
+    "102 101 08:23 /cache/copilot-runtime",
+    "200 102 01:00 /bin/node /lib/node_modules/@anthropic-ai/claude-code/cli.js",
+    "201 200 00:59 /bin/copilot",
+    "300 1 03:00 /usr/bin/vim /bin/claude",
+  ].join("\n"))
+  assert.deepEqual(sessionProcesses(rows).map((row) => row.pid), [100, 200, 201])
+  assert.deepEqual(sessionProcesses(rows, { hostPid: 102 }).map((row) => row.pid), [200, 201])
+  assert.deepEqual(sessionProcesses(rows, { hostPid: 200 }).map((row) => row.pid), [100, 201])
 })
 
 function machine({ trees, processes = "", cwds = {}, throwPs = false }) {
@@ -68,17 +85,83 @@ test("boot lists the other worktrees and sessions here, this one first, and the 
   assert.match(view(result).at(-1), /^Rules while others work here: in a shared checkout \(the main one, or any folder another session uses\) never stash, reset, clean, switch branches or delete files you did not create, even when asked to tidy it; never touch, move or remove another session's worktree\. Do that work in your own worktree instead \(`git worktree add <dir> -b <branch> origin\/main`\), and remove only what you created\.$/u)
 })
 
-test("a lone session says nothing, and a machine without ps still names the other worktrees", async () => {
-  const alone = await otherSessions({ cwd: "/r/main", env: {}, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"]], processes: "  500     1 02:00 /bin/agency copilot --server\n", cwds: { 500: "/r/main" } }) })
+const copilot = "100 1 08:28 Wed Dec 23 23:00:00 2026 /bin/agency copilot --server\n101 100 08:25 Wed Dec 23 23:00:03 2026 /bin/copilot-runtime --stdio"
+const peer = "200 1 03:28 Wed Dec 23 23:05:00 2026 /bin/agency copilot --private nonpublic\n201 200 03:25 Wed Dec 23 23:05:03 2026 /bin/copilot-runtime"
+const here = "/r/wt/me"
+const report = (env, processes, cwds) => otherSessions({
+  cwd: here, env, platform: "darwin", home: "/h", now: () => Date.parse("2026-12-23T23:08:28Z"),
+  inspect: machine({ trees: [["/r/main", "main"], [here, "work"]], processes, cwds }),
+})
+
+for (const [name, host, pid] of [["Copilot", copilot, 101], ["Claude Code", "110 1 08:25 Wed Dec 23 23:00:03 2026 /bin/claude --resume", 110]]) {
+  test(`${name}: the detached boot still knows its session after the hook shell exits`, async () => {
+    const folder = await mkTempRoot("session-hook-")
+    const sessionId = name === "Copilot" ? "session" : undefined
+    const env = sessionId ? {} : { CLAUDE_PROJECT_DIR: folder }
+    const before = `${host}\n102 ${pid} 00:01 Wed Dec 23 23:08:27 2026 /bin/sh`
+    let child
+    startBoot({
+      key: bootKey({ folder, sessionId }), folder, sessionId, env, fresh: true, stateDir: folder,
+      hostOptions: { platform: "darwin", parentPid: 102, inspect: (_, args) => before.split("\n").find((line) => line.startsWith(`${args.at(-1)} `)) },
+      spawn: (_, __, options) => { child = options.env; return {} },
+    })
+    assert.equal(child.DESK_SESSION_HOST_PID, String(pid), "the nearest host survives shell 102")
+    assert.equal(child.DESK_SESSION_HOST_START, "2026-12-23T23:00:03Z")
+    const cwds = { 100: here, 101: here, 110: here, 200: here, 201: here }
+    const alone = await report(child, host, cwds)
+    assert.equal(alone.sessions, 0)
+    assert.doesNotMatch(alone.lines[1], /besides yours/u)
+    const shared = await report(child, `${host}\n${peer}`, cwds)
+    assert.equal(shared.sessions, 1)
+    assert.match(shared.lines[1], /1 session besides yours.*PID 200.*2026-12-23T23:05:00Z/u)
+    assert.doesNotMatch(shared.lines.join("\n"), /nonpublic|--private|PID (?:100|101|110|201)/u)
+    assert.match(shared.lines.at(-1), /never stash, reset, clean/u)
+  })
+}
+
+test("a missing, unrelated or reused host PID leaves this folder uncertain without losing sessions elsewhere", async () => {
+  const rows = `${copilot}\n${peer}\n300 1 03:00 /bin/claude\n400 1 00:03 /bin/sh`
+  for (const env of [{}, { DESK_SESSION_HOST_PID: "102" }, { DESK_SESSION_HOST_PID: "400" }, { DESK_SESSION_HOST_PID: "101", DESK_SESSION_HOST_START: "2026-12-23T22:00:00Z" }]) {
+    const result = await report(env, rows, { 100: here, 200: here, 300: "/r/main" })
+    assert.equal(result.sessions, null)
+    assert.doesNotMatch(result.lines.join("\n"), /besides yours|\d+ other running/u)
+    assert.match(result.lines[1], /may include yours.*PID 100.*PID 200/u)
+    assert.match(result.lines[2], /1 session running/u)
+  }
+  const gone = await report({ DESK_SESSION_HOST_PID: "102" }, copilot, { 100: here, 101: here })
+  assert.doesNotMatch(gone.lines.join("\n"), /besides yours|1 other running/u)
+  assert.match(gone.lines[1], /may be your session/u)
+})
+
+test("a partial folder lookup still identifies a peer without claiming an exact count or start time", async () => {
+  const result = await report({ DESK_SESSION_HOST_PID: "101" }, `${copilot}\n200 1 03:28 /bin/copilot\n300 1 05:00 /bin/claude`, { 200: here })
+  assert.equal(result.sessions, null)
+  assert.match(result.lines[1], /at least 1 session besides yours.*PID 200.*about 2026-12-23T23:05:00Z/u)
+})
+
+test("a shared folder keeps the session evidence within Claude's boot preview", async () => {
+  const others = Array.from({ length: 8 }, (_, i) => `${300 + i} 1 03:00 /bin/copilot`)
+  const cwds = Object.fromEntries(others.map((_, i) => [300 + i, here]))
+  const result = await report({ DESK_SESSION_HOST_PID: "100" }, [copilot, ...others].join("\n"), { 101: here, ...cwds })
+  assert.equal(result.sessions, 8)
+  assert.match(result.lines[1], /8 sessions besides yours.*PID 300.*more/u)
+  assert.doesNotMatch(result.lines[1], /PID 101|PID 307/u)
+  const text = formatBootText({ status: "ready", degraded: [], pending: [], other_sessions: result })
+  const context = bootContext({ boot: { text, seconds: 1 }, maxChars: 1500 })
+  assert.match(context.text, /never stash, reset, clean/u)
+  assert.ok(context.text.length <= 1500)
+})
+
+test("a lone identified session says nothing, and a machine without ps still names the other worktrees", async () => {
+  const alone = await otherSessions({ cwd: "/r/main", env: { DESK_SESSION_HOST_PID: "500" }, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"]], processes: "  500     1 02:00 /bin/agency copilot --server\n", cwds: { 500: "/r/main" } }) })
   assert.equal(alone, null, "the only session in the only worktree: nobody else")
-  const crowded = await otherSessions({ cwd: "/r/main", env: {}, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"]], processes: "  500     1 02:00 /bin/agency copilot --server\n  501     1 03:00 /bin/agency copilot --server\n", cwds: { 500: "/r/main", 501: "/r/main" } }) })
-  assert.equal(crowded.sessions, 1, "two sessions in one shared checkout: one of them is this one")
-  assert.match(view(crowded)[1], /^- \/r\/main \(the shared main checkout, main\): you are here; 1 session besides yours$/u)
   const noPs = await otherSessions({ cwd: "/r/wt/me", env: {}, now: Date.now, home: "/h", platform: "linux", inspect: machine({ trees: [["/r/main", "main"], ["/r/wt/me", "mine"]], throwPs: true }) })
   assert.equal(noPs.worktrees, 2)
-  assert.equal(noPs.sessions, 0)
+  assert.equal(noPs.sessions, null)
+  assert.doesNotMatch(noPs.lines[0], /0 other running/u)
   const windows = await otherSessions({ cwd: "/r/wt/me", env: {}, now: Date.now, home: "/h", platform: "win32", inspect: machine({ trees: [["/r/main", "main"], ["/r/wt/me", "mine"]], throwPs: true }) })
   assert.equal(windows.worktrees, 2)
+  assert.equal(windows.sessions, null)
 })
 
 test("a git that cannot answer in time, or a folder that is no repo, leaves boot unhindered", async () => {
@@ -144,7 +227,8 @@ test("a session whose folder is unknown, or outside every worktree, is not count
   const trees = [["/r/main", "main"], ["/r/wt/me", "mine"]]
   const base = { cwd: "/r/wt/me", env: {}, now: Date.now, home: "/h", platform: "linux" }
   const result = await otherSessions({ ...base, inspect: machine({ trees, processes: "  600     1 03:30 /bin/agency copilot --server\n  601     1 03:30 /bin/agency copilot --server\n", cwds: { 601: "/elsewhere" } }) })
-  assert.equal(result.sessions, 0)
+  assert.equal(result.sessions, null)
+  assert.doesNotMatch(result.lines[0], /0 other running/u)
   const calls = []
   const quiet = machine({ trees, processes: "" })
   await otherSessions({ ...base, inspect: async (file, args) => { calls.push(file); return quiet(file, args) } })
