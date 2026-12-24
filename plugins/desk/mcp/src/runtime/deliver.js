@@ -1588,13 +1588,14 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   // Pull requests a rebuild replaced: closed once what replaced them is on main, with the evidence.
   const abandoned = []
   let linearOnly = false
-  const fetch = () => fetchUpstream({ git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock })
+  const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
   for (let attempt = 1; ; attempt += 1) {
-    let fetched = fetch()
-    // A sibling can see and preserve a transient block during the worker's outer backoff. Fetch again here: the object alone
-    // doesn't prove the sibling finished updating the tracking ref (#3312).
-    if (fetched.status === 128 && !fetched.error && !fetched.signal && sharedObjectLanded(git, fetched.stderr, "Permission denied")) fetched = fetch()
-    if (fetched.status !== 0) return failure(fetched, "fetch_failed")
+    let fetched = fetchUpstream(fetchOptions)
+    // Retry before a sibling can preserve the transient block. Neither the object nor an absent ref lock proves the tracking ref advanced.
+    if (fetched.status === 128 && !fetched.error && !fetched.signal && sharedObjectLanded(git, fetched.stderr, "Permission denied")) {
+      fetched = fetchUpstream({ ...fetchOptions, acceptRefRace: false })
+    }
+    if (fetched.status !== 0 || fetched.error || fetched.signal) return failure(fetched, fetched.error?.code === "ETIMEDOUT" ? "deadline" : "fetch_failed")
     const ontoRead = git(["rev-parse", upstream.tracking])
     const onto = ontoRead.stdout.trim()
     if (ontoRead.status !== 0 || !OBJECT_ID.test(onto)) {

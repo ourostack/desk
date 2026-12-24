@@ -1691,6 +1691,34 @@ test("fetch refuses missing, unreadable and unrelated objects and reports the re
   assert.equal(bare(origin, ["rev-parse", "main"]).trim(), before)
 })
 
+test("an incomplete fetch after an object race cannot publish from a stale tracking ref (#3312)", async (t) => {
+  const { origin, desk } = await mkDiverged()
+  const tip = bare(origin, ["rev-parse", "main"]).trim()
+  const object = `.git/objects/${tip.slice(0, 2)}/${tip.slice(2)}`
+  const lock = path.join(desk, ".git", "refs", "remotes", "origin", "main.lock")
+  git(desk, ["-c", "fetch.unpackLimit=100", "fetch", "-q", "--no-tags", "--refmap=", "origin", "refs/heads/main"])
+  assert.ok(existsSync(path.join(desk, object)))
+  assert.ok(!existsSync(lock))
+  assert.notEqual(git(desk, ["rev-parse", "@{u}"]).trim(), tip)
+  for (const [name, retry, reason] of [
+    ["ref permission denied", { status: 1, stderr: `error: cannot lock ref 'refs/remotes/origin/main': Unable to create '${lock}': Permission denied` }, "fetch_failed"],
+    ["zero exit after timeout", { status: 0, error: { code: "ETIMEDOUT" } }, "deadline"],
+    ["zero exit with a signal", { status: 0, signal: "SIGTERM" }, "fetch_failed"],
+  ]) await t.test(name, () => {
+    let fetches = 0
+    const spawnGit = (cmd, args, opts) => {
+      if (args.includes("fetch")) return ++fetches === 1 ? { status: 128, stderr: `error: unable to write file ${object}: Permission denied` } : retry
+      if (args.includes("push")) assert.fail("attempted to publish from the stale tracking ref")
+      return spawnSync(cmd, args, opts)
+    }
+    const outcome = deliver({ root: desk, spawnGit })
+    assert.equal(fetches, 2)
+    assert.equal(outcome.state, "failed")
+    assert.equal(outcome.reason, reason)
+    if (retry.stderr) assert.equal(outcome.error, retry.stderr)
+  })
+})
+
 test("a fetch that loses the tracking branch to another worker's fetch uses what that one fetched, once its lock file is gone", async () => {
   const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "saved\n", "desk: save")

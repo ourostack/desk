@@ -31,10 +31,10 @@ const LOOK_MS = 1000
  * Fetches the upstream branch. Git refuses a fetch while another worker's is moving the same branch; once that one's lock file is gone,
  * what it fetched is here to read, so the fetch counts as done. A lock file that stays was left by a Git that crashed: the refusal stands.
  */
-export function fetchUpstream({ git, upstream, timeout, clock = CLOCK }) {
+export function fetchUpstream({ git, upstream, timeout, clock = CLOCK, acceptRefRace = true }) {
   const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], timeout)
   const said = String(fetched.stderr ?? "")
-  if (fetched.status === 0 || !said.includes("cannot lock ref")) return fetched
+  if (!acceptRefRace || fetched.status === 0 || !said.includes("cannot lock ref")) return fetched
   const lockFile = /Unable to create '(.+?\.lock)'/u.exec(said)?.[1]
   for (let look = 1; lockFile !== undefined && existsSync(lockFile); look += 1) {
     if (look === LOOKS) return fetched
