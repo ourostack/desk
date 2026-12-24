@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1476 — 2026-12-24
+
+You can now update and archive a task in the same session after removing the project worktree you started in. Even after the server goes idle, startup and task checks use the original desk. If Desk cannot verify that destination, it refuses the write instead of switching desks.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1475 — 2026-12-24
 
 If a task folder moved on disk and another session committed only its archived `log.md`, `task_archive` can now finish the move even when nothing is staged. Desk checks that the archived files match the original task in Git and leaves unrelated staged work alone.
