@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1477 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1356, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1476 — 2026-12-24
 
 You can now update and archive a task in the same session after removing the project worktree you started in. Even after the server goes idle, startup and task checks use the original desk. If Desk cannot verify that destination, it refuses the write instead of switching desks.
