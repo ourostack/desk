@@ -1,0 +1,33 @@
+// Who a private link (https://<CREW_HOST>/mcp/<key>, hosted/src/links.js) belongs to. Each Crew has its own container
+// and one repository, so nothing it runs can reach another desk. The CREWS secret holds them, which keeps people's names out of
+// this public repository: {"<crew>": {"repo": "<owner>/<repo>", "members": {"<alias>": "<key>"}}}.
+// A key has at least 32 letters, digits, dashes or underscores, and stops here: the container is told only the alias.
+const PREFIX = "crew:";
+// What every Crew's container shares: the GitHub App, which mints a token for its one repository, the signing key the gateway needs to
+// start, and the version of the code to run.
+const SHARED = ["DESK_SIGNING_KEY", "DESK_APP_ID", "DESK_APP_KEY_PEM", "DESK_APP_CLIENT_ID", "DESK_APP_CLIENT_SECRET", "DESK_VERSION"];
+
+const crewsOf = (env) => JSON.parse(env.CREWS || "{}");
+
+/** Who a private link's path belongs to, `{ object, alias }` with the Durable Object that serves them, or null when its key is no member's. An unknown key wakes nothing, and a new or removed key counts at once. */
+export function memberAt(pathname, env) {
+  const key = /^\/mcp\/([\w-]{32,})$/.exec(pathname)?.[1];
+  if (!key) return null;
+  for (const [crew, { members }] of Object.entries(crewsOf(env))) {
+    const alias = Object.keys(members).find((name) => members[name] === key);
+    if (alias) return { object: PREFIX + crew, alias };
+  }
+  return null;
+}
+
+/** The settings for the Durable Object called `name`: its Crew's own, or `env` for any other. */
+export function settingsFor(name, env) {
+  if (!name?.startsWith(PREFIX)) return env;
+  const { repo } = crewsOf(env)[name.slice(PREFIX.length)];
+  return {
+    ...Object.fromEntries(SHARED.map((key) => [key, env[key]])),
+    DESK_PUBLIC_URL: `https://${env.CREW_HOST}`,
+    DESK_REPO: repo,
+    DESK_CREW: "on",
+  };
+}

@@ -27,6 +27,16 @@ The gateway's [sign-in pages](src/auth/pages.js), [deep health failure and defau
 3. Connect and approve on the Hosted Desk consent page. With Ouro sign-in on, choose **Continue with Apple or email** and sign in through the Ouro tenant. A new person first opens their invite link in the same browser, so the sign-in can redeem it. Ari can also choose **Continue with GitHub** while `DESK_GITHUB_SIGNIN=on`. Without Ouro sign-in, sign in with GitHub as an allowed login (`arimendelow`).
 4. Start a chat. Desk's instructions tell the agent to call `desk_status` first.
 
+## A small shared desk by private link
+
+A few people who trust each other can share a [Crew](../plugins/crew/README.md) without anyone signing in. Each person has their own link, `https://crew.ouro.bot/mcp/<key>`, and the key says who they are. Whoever holds a link is that person, so send it only to them.
+
+1. Start the Crew in a private repository, give each person a desk there, and add the repository to the Ouro Desk GitHub App.
+2. Add the Crew to the Worker's `CREWS` secret, with a random key of 32 characters or more for each person. [`cloudflare/crews.js`](cloudflare/crews.js) shows its shape.
+3. Send each person Claude's prefilled form: `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=<name>&connectorUrl=<their link, percent-encoded>`.
+
+Each Crew runs in a container of its own that knows only its own repository. To end someone's access, remove their key; to replace a lost link, give them a new one. Either counts at once.
+
 ## Branding
 
 The consent, invitation and sign-in refusal pages share the approved transparent Desk render at `/assets/desk-logo.png` and the silhouette favicon at `/favicon.svg`. Both are public, fixed files under `hosted/public`; authentication pages stay uncached and refuse framing. The PNG is a 512px Lanczos export of the approved 1024px master, `brand/desk.png` in ourostack/.github, shown at 80px so it stays sharp on 2x and 3x screens and as the MCP connector icon. The SVG is the approved single-colour silhouette. Replace assets only from an approved logo handoff, not a redraw.
@@ -51,6 +61,7 @@ The gateway derives `DESK_MCP_ICON_URL` for each Desk child from `DESK_PUBLIC_UR
 | `DESK_GITHUB_ACCOUNTS`, `DESK_GITHUB_LOGINS` | `<GitHub user id>=<accountId>` and `<GitHub user id>=<login>`, comma-separated, naming the same ids (from `identity-<env>.json`). The GitHub fallback admits these ids; a legacy token (sealed before Ouro accounts) maps to the account only when both its login (in any case) and its user id match. With the Ouro tenant on, an empty mapping logs `LEGACY ACCOUNT MAPPING EMPTY` at start and fails `/healthz/deep`. At start the gateway reads each account once and logs `LEGACY ACCOUNT MISSING <accountId>` for any that doesn't exist. |
 | `DESK_LEGACY_CUTOFF` | ISO time after which legacy tokens, and every token refreshed from them, are refused. Set once, 14 days after the release is confirmed live; unset, legacy tokens keep working. Tokens from an Ouro or GitHub-fallback sign-in can't be refreshed more than 30 days after that sign-in, whatever the cutoff. |
 | `DESK_REDIRECTS` | Comma-separated exact redirect URLs a client may register or name, each an `https` (or loopback `http`) URL written as a URL parser writes it (lower-case host, no default port), with no fragment or user info; the gateway refuses to start otherwise. Unset, the default is `https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://vscode.dev/redirect,https://insiders.vscode.dev/redirect` (Claude's callbacks and VS Code's, which VS Code registers alongside its loopback ones). Setting it replaces the whole default, so copy every entry you still want; without claude.ai's callback, Ari's claude.ai connector stops working at its next request. The gateway logs the allowlist in force at start and warns when claude.ai's callback is missing. Set it with `DESK_REDIRECTS=<url>,<url> hosted/infra/provision.sh`; a rerun without it keeps the app's current value, and passing it empty returns to the default. Loopback (`http://localhost` and `http://127.0.0.1` on any port) and ChatGPT's per-connector callback (`https://chatgpt.com/connector/oauth/<one segment of letters, digits, - and _>`) are always allowed. Every client's redirects are checked again on each use, so removing one shuts out clients that registered it before. |
+| `DESK_CREW` | `on` serves a Crew at `/mcp/<alias>` with no sign-in at all (`src/links.js`), for a gateway only the Worker's private links can reach. |
 | `DESK_CLONE_DIR` | Where the desk is cloned. The image sets `/data/desk`. |
 | `DESK_PLUGIN_DIR` | Desk's plugin directory. The image sets `/app/plugins/desk`. |
 | `DESK_REAL_GH` | Optional path to the real `gh`. By default the shim uses the next `gh` on `PATH`; the image installs it at `/usr/bin/gh`. |

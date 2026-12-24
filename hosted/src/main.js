@@ -17,6 +17,7 @@ import { createAccountCache } from "./accounts/cache.js";
 import { httpD1Client } from "./d1-client.js";
 import { ensureClone, runGit } from "./clone.js";
 import { installationToken } from "./github-app.js";
+import { createLinksApp, memberAuthor } from "./links.js";
 import { createRelay } from "./relay.js";
 import { createApp, createDeepHealth } from "./server.js";
 import { serveTokens } from "./token-socket.js";
@@ -118,6 +119,7 @@ export function readConfig(env) {
     pluginDir: env.DESK_PLUGIN_DIR,
     multiTenant: env.DESK_MULTI_TENANT === "1" || env.DESK_MULTI_TENANT === "true",
     shadowDeskDir: isSet(env.DESK_SHADOW_DESK_DIR) ? env.DESK_SHADOW_DESK_DIR.trim() : undefined,
+    crew: env.DESK_CREW === "on",
     identity: readIdentity(env, publicUrl),
   };
   if (appReady) {
@@ -298,7 +300,9 @@ const passedThrough = (baseEnv) => Object.fromEntries(PASSED_THROUGH.filter((nam
 //
 // `author` is the Git author: with Ouro accounts, the account's binding's
 // (createAuthorLookup); without, the GitHub user of the token (`user`).
-export function deskChildEnv({ config, user, author = authorOf(user), socketPath, baseEnv }) {
+//
+// `person` is the member of a Crew this session writes as; Desk finds nobody by itself here, because no one is signed in to gh.
+export function deskChildEnv({ config, user, author = authorOf(user), person, socketPath, baseEnv }) {
   const { name, email } = author;
   return {
     ...passedThrough(baseEnv),
@@ -307,6 +311,7 @@ export function deskChildEnv({ config, user, author = authorOf(user), socketPath
     DESK_HOSTED: "1",
     ...(config.issuer ? { DESK_MCP_ICON_URL: new URL("/assets/desk-logo.png", config.issuer).href } : {}),
     DESK: config.cloneDir,
+    ...(person ? { DESK_PERSON: person } : {}),
     GIT_AUTHOR_NAME: name,
     GIT_COMMITTER_NAME: name,
     GIT_AUTHOR_EMAIL: email,
@@ -431,15 +436,16 @@ export async function main(env = process.env, deps = {}) {
     // author. If nobody has signed in since this start, that is the first
     // allowed login's or, with Ouro accounts, the first mapped account's
     // binding's (or a neutral one when it can't be read).
-    let lastAuthor = parts ? null : authorOf({ login: config.allowedLogins[0] });
+    const authorOfLogin = (user) => (config.crew ? memberAuthor(user.login, config.issuer) : authorOf(user));
+    let lastAuthor = parts ? null : authorOfLogin({ login: config.crew ? "crew" : config.allowedLogins[0] });
     relay = createRelay({
       ready: () => openDesk().catch(openDesk),
       spawnDesk: async ({ auth }) => {
-        const author = authorFor ? await authorFor(auth.extra.accountId) : authorOf(auth.extra);
+        const author = authorFor ? await authorFor(auth.extra.accountId) : authorOfLogin(auth.extra);
         lastAuthor = author;
         return spawn(process.execPath, deskChildArgs(config), {
           stdio: "pipe",
-          env: deskChildEnv({ config, author, socketPath, baseEnv: env }),
+          env: deskChildEnv({ config, author, person: config.crew ? auth.extra.login : undefined, socketPath, baseEnv: env }),
         });
       },
     });
@@ -452,7 +458,8 @@ export async function main(env = process.env, deps = {}) {
     log(NOT_SET_UP);
   }
 
-  const { app } = buildGateway({ config, relay, parts });
+  if (config.crew && !relay) throw new Error(NOT_SET_UP);
+  const { app } = config.crew ? { app: createLinksApp({ relay }) } : buildGateway({ config, relay, parts });
   const server = app.listen(config.port);
   await once(server, "listening");
   log(`listening on ${config.port} for ${config.resource}; GitHub callback ${config.githubCallbackUrl}`);
