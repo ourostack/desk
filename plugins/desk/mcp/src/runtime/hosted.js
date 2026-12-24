@@ -165,14 +165,7 @@ function startupPending(result) {
 const OPENING_WAIT_MS = 45_000
 
 // Desk refused the call because the desk is still opening. It dispatched nothing, so the call can be made again.
-const stillOpening = (result) => {
-  if (!result?.isError) return false
-  try {
-    return JSON.parse(result.content[0].text).code === "admitting"
-  } catch {
-    return false
-  }
-}
+const stillOpening = (result) => Boolean(result?.isError) && /"code": *"admitting"/u.test(result.content[0].text)
 
 /** The desk_status input that says this conversation already has Desk's instructions; the schema parity test holds tool-schemas.js to it. */
 export const HAS_INSTRUCTIONS = "has_instructions"
