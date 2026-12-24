@@ -83,30 +83,33 @@ export function parseScheduleConfig(raw, file) {
   })
 }
 
-function readScheduleFile(file, owner = false) {
-  let raw
+function readConfigPath(file, read, optional = false) {
   try {
-    if (owner && !lstatSync(file).isFile()) throw new Error("expected a regular file, not a directory or link")
-    raw = readFileSync(file, owner ? { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK } : "utf8")
+    return read()
   } catch (error) {
     // A listed or explicitly selected owner disappearing is not an empty schedule list.
-    if (owner) throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.message})`, "check the file and its permissions", "restore a readable regular file and run the command again")
-    if (error.code === "ENOENT") return []
-    throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.code}), probably because its owner or permissions changed`, "check the file's permissions", "fix them and run the command again")
+    if (optional && error.code === "ENOENT") return null
+    throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read (${error.code})`, "check that the path exists and is readable", "restore read access and run the command again")
   }
-  return parseScheduleConfig(raw, file)
+}
+
+function readScheduleFile(file, owner = false) {
+  if (owner && !readConfigPath(file, () => lstatSync(file)).isFile()) {
+    throw problem("desk_schedules_config_unreadable", "schedules config", `${file} is not a regular file`, "check the entry in schedules.d", "use a regular file instead of a directory or link and run the command again")
+  }
+  const options = owner ? { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK } : "utf8"
+  const raw = readConfigPath(file, () => readFileSync(file, options), !owner)
+  return raw === null ? [] : parseScheduleConfig(raw, file)
 }
 
 function ownerFiles(folder, selected) {
-  try {
-    const info = lstatSync(folder, { throwIfNoEntry: false })
-    if (info && !info.isDirectory()) throw new Error("expected a directory, not a file or link")
-    if (selected) return [selected]
-    if (!info) return []
-    return readdirSync(folder).filter(name => !name.startsWith(".") && foldPath(name).endsWith(".json")).sort()
-  } catch (error) {
-    throw problem("desk_schedules_config_unreadable", "schedules config", `${folder} cannot be read (${error.message})`, "check the directory and its permissions", "use a readable directory for schedules.d and run the command again")
+  const info = readConfigPath(folder, () => lstatSync(folder, { throwIfNoEntry: false }))
+  if (info && !info.isDirectory()) {
+    throw problem("desk_schedules_config_unreadable", "schedules config", `${folder} is not a directory`, "check the path beside schedules.json", "use a directory instead of a file or link and run the command again")
   }
+  if (selected) return [selected]
+  if (!info) return []
+  return readConfigPath(folder, () => readdirSync(folder)).filter(name => !name.startsWith(".") && foldPath(name).endsWith(".json")).sort()
 }
 
 /** Inspection can isolate a broken owner. Polls share names and must validate the collection before selecting deliveries. */

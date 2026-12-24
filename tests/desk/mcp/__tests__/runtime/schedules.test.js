@@ -246,11 +246,12 @@ test("schedule discovery refuses a redirected folder or non-file owner instead o
   await assert.rejects(w.poll(NOW), /schedules\.d.*directory/u)
   const direct = await cli(["schedule", "status", "--config", path.join(folder, "other.json")], { env: { XDG_STATE_HOME: w.dir } })
   assert.equal(direct.code, 1)
-  assert.match(direct.err, /schedules\.d.*directory/u)
+  assert.match(direct.err, /schedules\.d.*desk_schedules_config_unreadable.*Fix: .*directory.*link/iu)
   renameSync(folder, path.join(w.dir, "unused"))
   mkdirSync(folder)
   symlinkSync(elsewhere, path.join(folder, "linked.json"), "junction")
-  await assert.rejects(w.poll(NOW), /linked\.json.*regular file/u)
+  await assert.rejects(w.poll(NOW), /linked\.json.*desk_schedules_config_unreadable.*Fix: .*regular file.*link/iu)
+  assert.equal(fs.existsSync(w.paths.state), false)
 })
 
 test("moving a pending schedule preserves one gated retry and the cooldown after its one receipt", async () => {
