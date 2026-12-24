@@ -1,5 +1,13 @@
 # desk plugin — changelog
 
+## 3.2.1488 — 2026-12-24
+
+After a squash merge, Crew checkouts can catch up without disturbing unrelated untracked files. Desk still stops for staged changes, edits to tracked files or an untracked file in the way, including one Git ignores.
+
+Each repository can now keep its own `schedules.d/<owner>.json` beside `schedules.json`. The same poll runs them together. To keep a pending run and cooldown, copy the entry with its name unchanged before removing the old copy. `schedule status` shows which file to edit. A broken file or duplicate name stops the poll and identifies the files to fix. See [Schedules](docs/schedules.md#let-each-repository-own-its-schedules).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1487 — 2026-12-24
 
 Desk's MCP server now vendors Ouro UI v1.3.1362, moved by Ouro Current.
