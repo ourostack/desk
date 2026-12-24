@@ -395,7 +395,7 @@ function main() {
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
     // Claude Opus sessions, 2026-12-24: a mused-about newsletter change was started in 0 of 30 against 36 of 60 on main,
-    // and plain asks under a standing go stalled in 23 of 180 against 62 of 360. The halves weren't compared on their own.
+    // and plain asks under a standing go stalled in 23 of 180 against 62 of 360. Trials of the first half alone used a faulty rig, so they can't justify dropping the second.
     /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
