@@ -402,7 +402,7 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false } = {}) {
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false } = {}) {
   const statements = [];
   let current = [];
   let currentHeredocs = [];
@@ -415,15 +415,19 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
   let inToken = false;
   let tokenDynamic = false;
   let tokenQuoted = false;
+  let outputRedirect = false;
   let quote = null;
 
   const pushToken = () => {
     if (!inToken) return;
-    current.push({ value: token, dynamic: tokenDynamic });
+    const word = { value: token, dynamic: tokenDynamic };
+    if (outputRedirect) word.outputRedirect = true;
+    current.push(word);
     token = "";
     inToken = false;
     tokenDynamic = false;
     tokenQuoted = false;
+    outputRedirect = false;
   };
 
   const pushStatement = (separator = null) => {
@@ -548,6 +552,8 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
+    // Mark the operator before stripping quotes: >"file name" redirects, but ">file" is an argument.
+    if (markOutputRedirects && ch === ">" && !tokenQuoted && /^\d*$/u.test(token)) outputRedirect = true;
     if (ch === "&") {
       if (!isPowerShell && inToken && (token.endsWith(">") || token.endsWith("<"))) {
         token += "&";
@@ -555,6 +561,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       }
       if (!isPowerShell && !inToken && next === ">") {
         inToken = true;
+        outputRedirect = markOutputRedirects;
         token = "&>";
         i += 1;
         continue;
@@ -3287,6 +3294,10 @@ function printsCredentialFile(command, isPowerShell) {
 function inlineSource(args, heredocs, python) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i].value;
+    if (args[i].outputRedirect) {
+      if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
+      continue;
+    }
     if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return args[i + 1]?.value;
     if (!python && arg.startsWith("--eval=")) return arg.slice(7);
     if (!python && arg === "--input-type") { i++; continue; }
@@ -3310,17 +3321,31 @@ function callsNativeKeychain(tokens) {
   const bind = (name) => items.forEach((item) => bound.add(`${name}.${item}`));
   for (let i = 0; i < tokens.length; i++) {
     const word = tokens[i];
-    if (word === "import" && tokens[i + 1] === "Security" && tokens[i - 2] !== "from") {
-      bind(tokens[i + 2] === "as" ? tokens[i + 3] : "Security");
-    }
-    if (word === "from" && tokens[i + 1] === "Security" && tokens[i + 2] === "import") {
-      for (let j = tokens[i + 3] === "(" ? i + 4 : i + 3; j < tokens.length; j += 2) {
+    if (word === "from" || word === "import") {
+      // Consume a whole `from package.module import` prefix, even for a non-native Security double.
+      if (word === "from") {
+        let end = i + 1;
+        while (tokens[end] === ".") end++;
+        if (tokens[end] === "import") { i = end; continue; }
+        while (tokens[end + 1] === ".") end += 2;
+        if (tokens[end + 1] !== "import") continue;
+        const native = end === i + 1 && tokens[end] === "Security";
+        i = end + 1;
+        if (!native) continue;
+      }
+      for (let j = tokens[i + 1] === "(" ? i + 2 : i + 1; j < tokens.length; j += 2) {
+        const start = j;
+        while (tokens[j + 1] === ".") j += 2;
         const alias = tokens[j + 1] === "as";
-        if (tokens[j] === "*") items.forEach((item) => bound.add(item));
-        if (items.includes(tokens[j])) bound.add(alias ? tokens[j + 2] : tokens[j]);
+        const local = alias ? tokens[j + 2] : tokens[j];
+        if (word === "import") {
+          if (start === j && tokens[j] === "Security") bind(local);
+        } else if (tokens[j] === "*") items.forEach((item) => bound.add(item));
+        else if (items.includes(tokens[j])) bound.add(local);
         if (alias) j += 2;
         if (tokens[j + 1] !== ",") break;
       }
+      continue;
     }
     const name = tokens[i - 1] === "." ? `${tokens[i - 2]}.${word}` : word;
     if (tokens[i + 1] === "(" && bound.has(name)) return true;
@@ -3373,7 +3398,7 @@ function overridesBrowserHome(tokens, prefixOverride, home) {
 }
 
 function macKeychainDenial(command, home) {
-  for (const { tokens, heredocs } of tokenizeStatements(command).statements) {
+  for (const { tokens, heredocs } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
     const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
     const name = baseCommandName(argv[0]?.value);
     const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);

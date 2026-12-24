@@ -1004,6 +1004,8 @@ PY`
 test("macOS shell guard stops inline Playwright launches with a browser HOME override before execution", () => {
   for (const command of [
     edgeCapture,
+    edgeCapture.replace("<<'NODE'", "<<'NODE' > capture.log"),
+    edgeCapture.replace("<<'NODE'", `2>>"capture log" <<'NODE'`),
     `cd fixture && env FOO=1 HOME=./scratch node -e 'require("playwright").chromium.launch()'`,
     `env HOME=./scratch node --input-type module - <<'JS'\nawait chromium.launch()\nJS`,
     `node -e 'chromium.launch({args: ["--use-mock-keychain"], env: {...process.env, HOME: folder}})'`,
@@ -1024,6 +1026,8 @@ test("macOS shell guard stops inline Playwright launches with a browser HOME ove
 test("macOS shell guard catches direct inline native Keychain probes even without HOME", () => {
   for (const command of [
     keychainProbe,
+    `python3 -c 'import os, Security; Security.SecItemAdd(item, None)'`,
+    `python3 -c 'import os.path as path, Security as sec; sec.SecItemDelete(query)'`,
     `python3 -c 'from Security import SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import kSecClass, SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import SecItemAdd as add; add(item, None)'`,
@@ -1050,12 +1054,18 @@ test("macOS shell guard leaves app isolation, fresh profiles, inert examples and
     `node -e 'spawn("app", [], {env: {HOME: scratch}}); chromium.launch({headless: true})'`,
     `node -e 'chromium.launch(); spawn("app", [], {env: {HOME: scratch}})'`,
     `cat <<'DOC'\n${edgeCapture}\n${keychainProbe}\nDOC`,
+    edgeCapture.replace("<<'NODE'", `> capture.log app.js <<'NODE'`),
+    edgeCapture.replace("<<'NODE'", `'>capture.log' <<'NODE'`),
+    edgeCapture.replace("<<'NODE'", `-e 'console.log("example")' > capture.log <<'NODE'`),
     `HOME=./scratch node -e 'console.log("chromium.launch()") // chromium.launch()'`,
     `HOME=./scratch node --test launch.test.js`,
     `python3 -c 'from Security import SecItemAdd; print("SecItemAdd(item)")'`,
     `python3 -c 'import Security; print(Security.SecItemAdd) # Security.SecItemDelete(query)'`,
     `python3 -c 'import Security; mock.SecItemAdd(item, None)'`,
     `python3 -c 'from doubles import Security; Security.SecItemAdd(item, None)'`,
+    `python3 -c 'from tests.doubles import Security; Security.SecItemAdd(item, None)'`,
+    `python3 -c 'from tests.doubles import helper, Security as sec; sec.SecItemDelete(query)'`,
+    `python3 -c 'from . import Security; Security.SecItemAdd(item, None)'`,
     `python3 -c 'from unittest.mock import Mock; Security = Mock(); Security.SecItemAdd(item, None)'`,
     `python3 -c 'import Security; from unittest.mock import Mock; Security.SecItemAdd = Mock(); Security.SecItemAdd(item, None)'`,
     `python3 -c 'import Security; Security.SecRandomCopyBytes(source, count, buf)'`,
