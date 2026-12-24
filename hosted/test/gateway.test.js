@@ -155,3 +155,13 @@ test("after a deploy or a rollback, the next request stops the old version's con
   assert.deepEqual([calls.starts, calls.signals], [2, [15]], "SIGTERM, so its saves are pushed first");
   assert.equal(calls.options.env.DESK_VERSION, "def456");
 });
+
+test("an object that outlives its own version runs the version that calls it, whose code is the one being served", async (t) => {
+  const { gateway, calls } = setup(t, { startMs: 3_000 });
+  const from = (version) => new Request("https://desk.example/mcp", { headers: { "x-desk-version": version } });
+  for (const version of ["abc123", "def456", "abc123"]) {
+    await elapse(t, gateway.fetch(from(version)));
+    assert.match(calls.options.env.DESK_CODE_URL, new RegExp(`/${version}\\.tgz$`));
+  }
+  assert.deepEqual([calls.starts, calls.signals], [3, [15, 15]]);
+});
