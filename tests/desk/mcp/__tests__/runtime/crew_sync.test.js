@@ -43,7 +43,7 @@ function save(root, file, text) {
   return git(root, "rev-parse", "HEAD")
 }
 
-async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {}) {
+async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed = [], seedLink = false, updateShared = true } = {}) {
   const home = await mkTempRoot("desk-crew-sync-")
   const root = join(home, "team")
   const peer = join(home, "peer")
@@ -54,6 +54,8 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {
   write(root, "_meta/desks.md", "| alias | identity |\n|---|---|\n| red | example-red |\n| blue | example-blue |\n")
   write(root, "desks/blue/work/plan/task.md", "Cobalt: hidden from red")
   write(root, shared, "Cobalt: waiting")
+  for (const file of seed) write(root, file, file === ".gitattributes" ? "# Original\n" : `Original ${file}`)
+  if (seedLink) fs.symlinkSync("../before", join(root, "pointer"))
   git(home, "init", "-q", "--bare", "--initial-branch=main", "origin")
   git(root, "init", "-q", "--initial-branch=main")
   git(root, "add", ".")
@@ -68,7 +70,7 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {
   git(peer, "merge", "-q", "--squash", "FETCH_HEAD")
   git(peer, "commit", "-qm", "Update Desk cards (#1)")
   const merge = git(peer, "rev-parse", "HEAD")
-  save(peer, shared, "Cobalt: ready")
+  if (updateShared) save(peer, shared, "Cobalt: ready")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
   const read = async (name, input, identity = env.DESK_IDENTITY) => {
@@ -167,13 +169,40 @@ test("the worker recognizes the published batch instead of replaying intermediat
   assert.equal(readFileSync(join(root, mine), "utf8"), "Reviewed")
 })
 
-test("an untracked draft after a squash keeps both the worker and CLI from saying up to date (#3229)", async () => {
-  const { root, env } = await crew()
+test("after a squash, search sees the published result and an unrelated draft stays untracked (#3254)", async () => {
+  const { root, peer, env, read } = await crew()
+  const draft = process.platform === "win32" ? "scratch/[draft].bin" : "scratch/[draft]\n.bin"
+  const bytes = Buffer.from([0, 255, 13, 10, 42])
+  write(root, draft, bytes)
+  write(root, ".git/info/exclude", "/scratch/cache\n")
+  write(root, "scratch/cache", bytes)
+  save(peer, "scratch/incoming", "Published")
+  git(peer, "push", "-q")
+  const cli = await pushCli(root, env)
+  assert.equal(cli.code, 0, cli.output)
+  assert.match(cli.output, /up to date/iu)
+  assert.doesNotMatch(cli.output, /scratch|draft/iu)
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  assert.equal(git(root, "ls-files", "--others", "-z"), `${draft}\0scratch/cache\0`)
+  assert.deepEqual(readFileSync(join(root, draft)), bytes)
+  assert.deepEqual(readFileSync(join(root, "scratch/cache")), bytes)
+  assert.equal(readFileSync(join(root, "scratch/incoming"), "utf8"), "Published")
+  for (const [name, input] of [["desk_recall", { topic: "Cobalt" }], ["desk_search", { query: "Cobalt" }]]) {
+    const page = await read(name, input)
+    assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 0)
+    assert.match(page.results[0].snippet, /Cobalt: ready/u)
+  }
+})
+
+test("an untracked draft in the way after a squash keeps both the worker and CLI from saying up to date (#3229)", async () => {
+  const { root, env, peer, read } = await crew()
   const head = git(root, "rev-parse", "HEAD")
+  save(peer, "draft.md", "Published")
+  git(peer, "push", "-q")
   write(root, "draft.md", "Unfinished")
   const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   const cli = await pushCli(root, env)
-  assert.doesNotMatch(cli.output, /up to date|someone changed the same files/iu)
+  assert.doesNotMatch(cli.output, /up to date|someone changed the same files|draft\.md/iu)
   assert.match(cli.output, /behind.*local changes|behind.*uncommitted/isu)
   assert.equal(cli.code, 1)
   assert.equal(worker.result, "behind")
@@ -181,11 +210,479 @@ test("an untracked draft after a squash keeps both the worker and CLI from sayin
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(git(root, "status", "--porcelain"), "?? draft.md")
   assert.equal(readFileSync(join(root, "draft.md"), "utf8"), "Unfinished")
+  const page = await read("desk_search", { query: "Cobalt" })
+  assert.equal(page.desk_freshness.find(item => item.desk === "team").behind, 3)
+  assert.match(page.results[0].snippet, /Cobalt: waiting/u)
   updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: null })
   const held = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   assert.equal(held.result, "blocked")
   assert.equal(held.reason, "auth_failed")
   assert.equal(held.unpushed, null)
+})
+
+for (const [draft, incoming] of [
+  ["draft", "draft"],
+  ["draft", "draft/file"],
+  ["draft/file", "draft"],
+]) test(`following a squash preserves an ignored ${draft} in the way of ${incoming} (#3254)`, async () => {
+  const { root, env, peer } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, ".git/info/exclude", "/draft\n")
+  write(root, draft, "Same bytes")
+  save(peer, incoming, "Same bytes")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: [] })
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(readFileSync(join(root, draft), "utf8"), "Same bytes")
+})
+
+test("a named pipe in the way of a squash stays a pipe and blocks earlier additions (#3254)", async t => {
+  if (process.platform === "win32") return t.skip("mkfifo requires POSIX")
+  const { root, env, peer } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "first", "First")
+  save(peer, "pipe", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  execFileSync("mkfifo", [join(root, "pipe")])
+  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: [] })
+  assert.ok(fs.lstatSync(join(root, "pipe")).isFIFO())
+  assert.equal(fs.existsSync(join(root, "first")), false)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+for (const scenario of ["late", "late parent", "nested Crew", "case alias", "Unicode alias"]) test(`an ignored draft survives checkout: ${scenario} (#3254)`, async () => {
+  const { root, env, peer } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const draft = scenario === "Unicode alias" ? "ß" : "draft"
+  const late = scenario.startsWith("late")
+  const incoming = { "Unicode alias": "ẞ", "case alias": "DRAFT", "late parent": "draft/file" }[scenario] ?? draft
+  const desk = scenario === "nested Crew" ? join(root, "_shared") : root
+  if (desk !== root) write(desk, "_meta/crew.json", "{}")
+  write(root, ".git/info/exclude", `/${draft}\n/${incoming}\n`)
+  if (!late) write(root, draft, "Unfinished")
+  const distinct = !late && incoming !== draft && !fs.existsSync(join(root, incoming))
+  if (scenario === "case alias") git(root, "config", "core.ignoreCase", "false")
+  save(peer, incoming, "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const spawnGit = (cmd, args, opts) => {
+    const read = spawnSync(cmd, args, opts)
+    if (late && args.includes("read-tree") && args.includes("-u")) writeFileSync(join(root, draft), "Unfinished", { flag: "wx" })
+    return read
+  }
+  const result = catchUpBehind({ root: desk, env, spawnGit })
+  assert.equal(readFileSync(join(root, draft), "utf8"), "Unfinished", JSON.stringify(result))
+  if (distinct) {
+    assert.equal(result.state, "caught_up")
+    assert.equal(readFileSync(join(root, incoming), "utf8"), "Published")
+  } else {
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [] })
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "")
+})
+
+test("a squash cannot guess the shared index or assume it is complete (#3254)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  for (const read of [{ status: 0, stdout: "truncated" }, { status: 0, stdout: "/bad\uFFFD\0path\n" }, { status: null, error: { code: "ENOBUFS" } }]) {
+    const spawnGit = (cmd, args, opts) => args.includes("--absolute-git-dir") ? read : spawnSync(cmd, args, opts)
+    assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "publication_unverified")
+  }
+  git(root, "config", "core.sparseCheckout", "true")
+  assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("a lost addition record or another writer's index lock stops the update before any writes (#3254)", async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "first", "New file")
+  save(peer, "second", "Different bytes")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  for (const failure of ["incomplete", "invalid", "overflow", "outside checkout", "malformed entry", "short object id"]) {
+    const spawnGit = (cmd, args, opts) => {
+      const read = spawnSync(cmd, args, opts)
+      if (!args.includes("--raw") || !args.includes("diff-index")) return read
+      if (failure === "overflow") return { ...read, error: { code: "ENOBUFS" } }
+      if (failure === "outside checkout") return { ...read, stdout: read.stdout.replace("first\0", "../outside\0") }
+      if (failure === "malformed entry") return { ...read, stdout: read.stdout.replace(/^:[^\0]+/u, "unknown") }
+      if (failure === "short object id") return { ...read, stdout: read.stdout.replace(/ [0-9a-f]+ A\0first\0/u, " abcd A\0first\0") }
+      return { ...read, stdout: failure === "incomplete" ? read.stdout.split("first\0")[0] + "first\0" : read.stdout.slice(0, -1) }
+    }
+    assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+    assert.equal(fs.existsSync(join(root, "first")), false)
+    assert.equal(fs.existsSync(join(env.HOME, "outside")), false)
+    assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+  }
+  write(root, ".git/index.lock", "Another writer")
+  assert.equal(catchUpBehind({ root, env }).state, "behind")
+  assert.equal(readFileSync(join(root, ".git/index.lock"), "utf8"), "Another writer")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("a failed private index build leaves the original checkout ready to retry (#3254)", async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const index = git(root, "write-tree")
+  save(peer, "incoming", "New file")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  for (const failure of ["drop", "retained tree", "install"]) {
+    const spawnGit = (cmd, args, opts) => {
+      if (failure === "retained tree" && args.includes("write-tree")) return { status: 0, stdout: "truncated\n" }
+      if (args.includes("--index-info") && failure === (opts.input.startsWith("0 ") ? "drop" : "install"))
+        return { status: 128, stderr: "cannot write private index" }
+      return spawnSync(cmd, args, opts)
+    }
+    assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind", failure)
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "write-tree"), index)
+    assert.equal(git(root, "status", "--porcelain"), "")
+    assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  }
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "incoming"), "utf8"), "New file")
+})
+
+for (const late of [false, true]) test(`a branch lock ${late ? "at the branch update" : "before checkout"} allows a clean retry (#3254)`, async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "incoming", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const lock = ".git/refs/heads/main.lock"
+  if (!late) write(root, lock, "Busy")
+  const spawnGit = (cmd, args, opts) => {
+    if (late && args.includes("update-ref")) write(root, lock, "Busy")
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, lock), "utf8"), "Busy")
+  fs.renameSync(join(root, lock), join(env.HOME, "released"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "incoming"), "utf8"), "Published")
+})
+
+for (const missing of ["hard links", "attribute source", "reverse smudge", "filter lost at update-ref"]) test(`a deletion-only squash keeps rollback possible: ${missing} (#3254)`, async t => {
+  const { root, peer, env } = await crew({ seed: ["obsolete"], updateShared: false })
+  const head = git(root, "rev-parse", "HEAD")
+  git(peer, "update-index", "--force-remove", "--", "obsolete")
+  git(peer, "commit", "-qm", "Retire obsolete")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.equal(git(root, "diff", "--name-status", "HEAD", "origin/main"), "D\tobsolete")
+  const late = missing === "filter lost at update-ref"
+  if (missing === "reverse smudge" || late) {
+    write(root, ".git/info/attributes", "obsolete filter=stop\n")
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", "cat")
+    git(root, "config", "filter.stop.smudge", late ? "cat" : "false")
+  }
+  const lock = join(root, ".git/refs/heads/main.lock")
+  let moved = false
+  const spawnGit = (cmd, args, opts) => {
+    if (missing === "attribute source" && args.some(arg => arg.startsWith("--attr-source="))) return { status: 129, stderr: "unsupported" }
+    if (args.includes("read-tree") && args.includes("-u")) moved = true
+    if (args.includes("update-ref")) {
+      if (late) git(root, "config", "filter.stop.smudge", "false")
+      writeFileSync(lock, "Busy", { flag: "wx" })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const refused = missing === "hard links" && t.mock.method(fs, "linkSync", () => { throw new Error("unsupported") })
+  syncBuiltinESMExports()
+  let result
+  try { result = catchUpBehind({ root, env, spawnGit }) } finally {
+    if (refused) refused.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(result.state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(readFileSync(join(root, "obsolete"), "utf8"), "Original obsolete")
+  assert.equal(moved, late)
+  if (late) fs.renameSync(lock, join(env.HOME, "released"))
+  if (missing === "reverse smudge" || late) git(root, "config", "filter.stop.smudge", "cat")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.existsSync(join(root, "obsolete")), false)
+})
+
+for (const tracked of [true, false]) test(`a ${tracked ? "tracked" : "local"} link stays separate from its targets during a squash (#3254)`, async t => {
+  if (process.platform === "win32") return t.skip("creating file symlinks requires Windows privileges")
+  const { root, peer, env } = await crew({ seedLink: tracked, updateShared: false })
+  write(env.HOME, "before", "Original target")
+  write(env.HOME, "after", "New target")
+  if (tracked) fs.renameSync(join(peer, "pointer"), join(env.HOME, "old-peer-link"))
+  else fs.symlinkSync("../before", join(root, "pointer"))
+  fs.symlinkSync("../after", join(peer, "pointer"))
+  git(peer, "add", "--", "pointer")
+  git(peer, "commit", "-qm", "Point to after")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const lock = join(root, ".git/refs/heads/main.lock")
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) writeFileSync(lock, "Busy", { flag: "wx" })
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(fs.readlinkSync(join(root, "pointer")), "../before")
+  assert.equal(fs.existsSync(lock), tracked)
+  if (tracked) fs.renameSync(lock, join(env.HOME, "released"))
+  else fs.renameSync(join(root, "pointer"), join(env.HOME, "saved-link"))
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.readlinkSync(join(root, "pointer")), "../after")
+  assert.equal(readFileSync(join(env.HOME, "before"), "utf8"), "Original target")
+  assert.equal(readFileSync(join(env.HOME, "after"), "utf8"), "New target")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("rollback after a refused branch update leaves a replaced addition alone, even with identical bytes", async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "incoming", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) {
+      fs.renameSync(join(root, "incoming"), join(env.HOME, "first-copy"))
+      write(root, "incoming", "Published")
+      return { status: 1, stderr: "branch busy" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, "incoming"), "utf8"), "Published")
+})
+
+test("rollback cannot discard a staged card and a later edit on the same card (#3254)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) {
+      write(root, mine, "Staged by another writer")
+      git(root, "add", "--", mine)
+      write(root, mine, "Still editing")
+      return { status: 1, stderr: "branch busy" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "show", `:${mine}`), "Staged by another writer")
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Still editing")
+  assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+})
+
+for (const to of [`${shared}/today`, "_shared", "_SHARED", "_shared/RESULTS.md"]) test(`a clean tracked move from ${shared} to ${to} follows a squash (#3254)`, async () => {
+  const { root, peer, env } = await crew()
+  const blob = git(peer, "rev-parse", `HEAD:${shared}`)
+  git(peer, "update-index", "--force-remove", "--", shared)
+  git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, to)
+  git(peer, "commit", "-qm", "Move the result")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, to), "utf8"), "Cobalt: ready")
+  assert.equal(git(root, "write-tree"), git(peer, "rev-parse", "HEAD^{tree}"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+for (const step of ["update-ref", "displacement", "private refusal", "checkout-index", "required smudge"]) test(`mixed tracked moves recover from a lock or refusal at ${step} (#3254)`, async () => {
+  const moves = [["flat", "flat/child"], ["folder/child", "folder"], ["label", "LABEL"]]
+  const { root, peer, env } = await crew({ seed: ["obsolete", ...moves.map(([from]) => from)] })
+  const head = git(root, "rev-parse", "HEAD")
+  git(peer, "update-index", "--force-remove", "--", "obsolete")
+  for (const [from, to] of moves) {
+    const blob = git(peer, "rev-parse", `HEAD:${from}`)
+    git(peer, "update-index", "--force-remove", "--", from)
+    git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, to)
+  }
+  git(peer, "commit", "-qm", "Reshape files")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  if (step === "required smudge") {
+    write(root, ".git/info/attributes", "folder filter=stop\n")
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", "cat")
+    git(root, "config", "filter.stop.smudge", "false")
+  }
+  const lock = step === "update-ref" ? ".git/refs/heads/main.lock" : ".git/index.lock.lock"
+  let injected = false
+  const spawnGit = (cmd, args, opts) => {
+    const atStep = step === "update-ref" ? args.includes(step)
+      : ["checkout-index", "required smudge"].includes(step) ? args.includes("checkout-index")
+      : args.includes("read-tree") && args.includes("-u")
+    if (!injected && atStep) {
+      injected = true
+      if (step === "required smudge") return spawnSync(cmd, args, opts)
+      if (step === "private refusal" || step === "checkout-index") return { status: 1, stderr: "index busy" }
+      writeFileSync(join(root, lock), "Busy", { flag: "wx" })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const first = catchUpBehind({ root, env, spawnGit })
+  assert.ok(injected)
+  if (step === "required smudge") git(root, "config", "filter.stop.smudge", "cat")
+  if (!["private refusal", "checkout-index", "required smudge"].includes(step)) {
+    assert.equal(readFileSync(join(root, lock), "utf8"), "Busy")
+    fs.renameSync(join(root, lock), join(env.HOME, "released"))
+  }
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(first.state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(readFileSync(join(root, "obsolete"), "utf8"), "Original obsolete")
+  for (const [from] of moves) assert.equal(readFileSync(join(root, from), "utf8"), `Original ${from}`)
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  for (const [from, to] of moves) assert.equal(readFileSync(join(root, to), "utf8"), `Original ${from}`)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+for (const conversion of ["required filter", "existing file filter", "clean filter", "CRLF"]) test(`a new file uses the target's changed attributes: ${conversion} (#3254)`, async () => {
+  const { root, peer, env } = await crew({ seed: [".gitattributes", "old.bin"] })
+  const head = git(root, "rev-parse", "HEAD")
+  const filter = conversion !== "CRLF"
+  write(peer, ".gitattributes", filter ? "*.bin filter=stop\n" : "*.bin text eol=crlf\n")
+  write(peer, "fresh.bin", filter ? "Fresh\n" : "Fresh\r\n")
+  write(peer, "old.bin", filter ? "Updated\n" : "Updated\r\n")
+  git(peer, "add", "--", ".gitattributes", "fresh.bin", "old.bin")
+  git(peer, "commit", "-qm", "Update attributes and add file")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  if (filter) {
+    git(root, "config", "filter.stop.required", "true")
+    git(root, "config", "filter.stop.clean", conversion === "clean filter" ? "false" : "cat")
+    git(root, "config", "filter.stop.smudge", conversion === "clean filter" ? "cat" : conversion === "required filter" ? "false" : "test %f != old.bin && cat")
+    assert.equal(catchUpBehind({ root, env }).state, "behind")
+    git(root, "config", "filter.stop.clean", "cat")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "status", "--porcelain"), "")
+    assert.equal(readFileSync(join(root, ".gitattributes"), "utf8"), "# Original\n")
+    assert.equal(readFileSync(join(root, "old.bin"), "utf8"), "Original old.bin")
+    git(root, "config", "filter.stop.smudge", "cat")
+  }
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "fresh.bin"), "utf8"), filter ? "Fresh\n" : "Fresh\r\n")
+  assert.equal(readFileSync(join(root, "old.bin"), "utf8"), filter ? "Updated\n" : "Updated\r\n")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("a link blocking a later addition stops the first write and permits retry (#3254)", async () => {
+  const { root, peer, env } = await crew()
+  save(peer, "aa", "First")
+  save(peer, "zz/late", "Last")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  fs.symlinkSync(peer, join(root, "zz"), process.platform === "win32" ? "junction" : "dir")
+  assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
+  assert.equal(fs.existsSync(join(root, "aa")), false)
+  assert.equal(fs.existsSync(join(peer, "late")), false)
+  fs.renameSync(join(root, "zz"), join(env.HOME, "saved-link"))
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "zz/late"), "utf8"), "Last")
+})
+
+for (const ignored of [false, true]) test(`a tracked folder with an ${ignored ? "ignored" : "untracked"} draft cannot be replaced through a case alias (#3254)`, async () => {
+  const { root, peer, env } = await crew()
+  const to = fs.existsSync(join(root, "_SHARED")) ? "_SHARED" : "_shared"
+  const blob = git(peer, "rev-parse", `HEAD:${shared}`)
+  git(peer, "update-index", "--force-remove", "--", shared)
+  git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, to)
+  git(peer, "commit", "-qm", "Replace folder")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  if (ignored) write(root, ".git/info/exclude", "/_shared/draft\n")
+  write(root, "_shared/draft", "Unfinished")
+  assert.equal(catchUpBehind({ root, env }).state, "behind")
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(readFileSync(join(root, "_shared/draft"), "utf8"), "Unfinished")
+})
+
+test("both unstaged and staged edits outside the incoming change block a squash (#3254)", async () => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, mine, "In progress")
+  assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
+  assert.equal(readFileSync(join(root, mine), "utf8"), "In progress")
+  git(root, "add", "--", mine)
+  assert.equal(catchUpBehind({ root, env }).reason, "local_changes")
+  assert.equal(git(root, "show", `:${mine}`), "In progress")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("a competing commit and an ignored draft survive a refused branch update (#3254)", async () => {
+  const { root, env, peer } = await crew()
+  git(peer, "update-index", "--force-remove", "--", shared)
+  git(peer, "commit", "-qm", "Retire result")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", `/${shared}\n`)
+  let winner
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("update-ref")) {
+      winner = save(root, "other", "Another writer")
+      write(root, shared, "New draft")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
+  assert.equal(git(root, "rev-parse", "HEAD"), winner)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "New draft")
+})
+
+for (const [action, draft, edit] of [
+  ["writes beside the update", "scratch", false],
+  ["takes an incoming path", "z", true],
+  ["edits an installed file", null, true],
+]) test(`a concurrent writer ${action} during checkout (#3254)`, async t => {
+  const { root, peer, env } = await crew({ updateShared: draft !== null })
+  const head = git(root, "rev-parse", "HEAD")
+  const index = git(root, "write-tree")
+  for (const file of ["a", "b", "z"]) write(peer, file, `Incoming ${file}`)
+  git(peer, "add", "--", "a", "b", "z")
+  git(peer, "commit", "-qm", "Publish three files")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/z\n/scratch\n")
+  // Pause the actual install of b until the other process has written its draft.
+  const link = fs.linkSync
+  const barrier = t.mock.method(fs, "linkSync", (src, dest) => {
+    if (dest === join(root, "b")) execFileSync(process.execPath, ["-e", `
+      const fs = require("node:fs")
+      if (!fs.existsSync(".git/index.lock") || fs.readFileSync("a", "utf8") !== "Incoming a") process.exit(1)
+      const draft = ${JSON.stringify(draft)}
+      if (draft) fs.writeFileSync(draft, "Late draft", { flag: "wx" })
+      if (${edit}) fs.writeFileSync("a", "Edited after checkout started")
+    `], { cwd: root })
+    return link(src, dest)
+  })
+  syncBuiltinESMExports()
+  let result
+  try { result = catchUpBehind({ root, env }) } finally { barrier.mock.restore(); syncBuiltinESMExports() }
+  if (draft) assert.equal(readFileSync(join(root, draft), "utf8"), "Late draft", JSON.stringify(result))
+  if (draft !== "z") assert.equal(readFileSync(join(root, "z"), "utf8"), "Incoming z")
+  if (edit) {
+    assert.equal(result.state, "behind")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "write-tree"), index)
+    assert.equal(readFileSync(join(root, "a"), "utf8"), "Edited after checkout started")
+    assert.equal(git(root, "ls-files", "--others", "-z"), "a\0b\0z\0")
+    assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  } else {
+    assert.equal(result.state, "caught_up")
+    assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  }
+  assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
 })
 
 for (const overlap of [false, true]) test(`a late squash ${overlap ? "leaves a later edit alone" : "catches up"} without another push (#3229)`, async () => {
@@ -328,7 +825,7 @@ test("an unreadable range, extra parent or truncated path list never authorizes 
   ]
   for (const [match, stdout] of failures) {
     const spawnGit = (cmd, args, opts) => {
-      assert.ok(!args.includes("read-tree") && !args.includes("update-ref"))
+      assert.ok(!args.includes("checkout-index") && !args.includes("read-tree") && !args.includes("update-ref"))
       return match(args.slice(2)) ? { status: 0, stdout } : spawnSync(cmd, args, opts)
     }
     assert.notEqual(catchUpBehind({ root, env, spawnGit }).state, "caught_up")
@@ -373,13 +870,17 @@ test("ordinary disjoint Crew saves can still publish after another member advanc
   assert.equal(git(root, "show", `origin/main:${shared}`), "Other member's update")
 })
 
-test("a branch switch after read-tree leaves both branches alone and a stale checkout is not CLI success", async () => {
+test("a branch switch after the index update leaves both branches alone and a stale checkout is not CLI success", async () => {
   const { root, env } = await crew()
   const head = git(root, "rev-parse", "HEAD")
   git(root, "branch", "other", "origin/main")
   const spawnGit = (cmd, args, opts) => {
     const answer = spawnSync(cmd, args, opts)
-    if (args.includes("read-tree")) git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    if (args.includes("read-tree")) {
+      assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/main")
+      assert.equal(git(root, "rev-parse", "HEAD"), head)
+      git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    }
     return answer
   }
   const checkout = catchUpBehind({ root, env, spawnGit })
@@ -625,12 +1126,13 @@ test("a third save cannot replay a squash over a teammate's later edit (#3229)",
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
-for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
+for (const [race, step] of [["commit", "update-ref"], ["add", "index lock"], ["add", "update-ref"]]) test(`a concurrent git ${race} before ${step} survives following a squash (#3229)`, async () => {
   const { root, env } = await crew()
   let raced = false
   let expected = git(root, "rev-parse", "HEAD")
   const spawnGit = (cmd, args, opts) => {
-    if (!raced && args.includes(step)) {
+    const status = step === "index lock" && args.includes("status") ? spawnSync(cmd, args, opts) : null
+    if (!raced && (status || args.includes(step))) {
       raced = true
       if (race === "commit") expected = save(root, "late", "Late commit")
       else {
@@ -638,12 +1140,12 @@ for (const [race, step] of [["commit", "update-ref"], ["add", "read-tree"], ["ad
         git(root, "add", shared)
       }
     }
-    return spawnSync(cmd, args, opts)
+    return status ?? spawnSync(cmd, args, opts)
   }
   const result = catchUpBehind({ root, env, spawnGit })
   assert.ok(raced)
   assert.equal(result.state, "behind")
-  if (race === "commit" || step === "read-tree") assert.equal(git(root, "rev-parse", "HEAD"), expected)
+  if (race === "commit" || step === "index lock") assert.equal(git(root, "rev-parse", "HEAD"), expected)
   if (race === "commit") {
     assert.equal(git(root, "show", "HEAD:late"), "Late commit")
     assert.equal(git(root, "status", "--porcelain"), "")

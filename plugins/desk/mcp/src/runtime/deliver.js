@@ -23,7 +23,7 @@
 
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
@@ -32,6 +32,7 @@ import { nextStepText } from "../desk/card-text.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { operationAnswer } from "../util/cas-commit.js"
+import { removeWithRetry } from "../util/remove-retry.js"
 import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
@@ -745,32 +746,201 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   if (published !== "published" && published !== "settled") return { state: "diverged", reason: "publication_unverified" }
   const moved = { state: "behind", reason: "moved" }
   const dirty = { state: "behind", reason: "local_changes", paths: [] }
-  // Let Git refresh file stamps in `status`: an editor can restore the original
-  // bytes but leave a stale stamp that would make read-tree refuse every retry.
   const local = { GIT_NO_REPLACE_OBJECTS: "1" }
   const matches = (args, expected = "") => {
     const read = git(args, undefined, local)
     return read.status === 0 && !read.error && read.stdout.trimEnd() === expected
   }
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
+  // Linking a prepared file changes its timestamp. Compare content without
+  // requiring a second index write after the worktree has changed.
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
-    matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
-  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])) return dirty
+    matches(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])
+  const checkout = crewCheckout(git, local, ref)
+  if (!checkout) return { state: "diverged", reason: "publication_unverified" }
+  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-  const updated = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
-  if (updated.status !== 0 || updated.error) return dirty
-  // Finish at the exact commit read-tree installed, even if another fetch has
-  // since advanced the tracking ref. A later pull can fast-forward from there.
-  if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
-  if (stillAt(target)) {
-    if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-    return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}) }
+  const installed = checkout(head, target)
+  if (!installed) return dirty
+  try {
+    // Finish at the exact commit Git installed, even if another fetch has
+    // since advanced the tracking ref. A later pull can fast-forward from there.
+    if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
+    if (stillAt(target)) {
+      if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
+      return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}) }
+    }
+    // A competing commit won the branch. The same two-tree check leaves edits
+    // in place and refuses to overwrite a changed index or a working file.
+    const winner = git(["rev-parse", "--verify", "HEAD"], undefined, local).stdout.trim()
+    if (OBJECT_ID.test(winner) && stillAt(winner)) checkout(target, winner, installed)
+    return moved
+  } finally {
+    removeWithRetry(installed.scratch, { recursive: true, force: true })
   }
-  // A competing commit won the branch. The same two-tree check leaves edits
-  // in place and refuses to overwrite a changed index or a working file.
-  if (matches(["symbolic-ref", "--quiet", "HEAD"], ref))
-    git(["read-tree", "-m", "-u", target, "HEAD"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" })
-  return moved
+}
+
+// Only tracked paths being replaced may make way, including through a case alias.
+function crewObstacles(top, names, deleted, run) {
+  const blocked = new Set()
+  for (const file of names) {
+    let name = ""
+    for (const part of file.split("/")) {
+      name = name ? `${name}/${part}` : part
+      const absolute = path.join(top, name)
+      const stat = lstatSync(absolute, { throwIfNoEntry: false })
+      if (!stat) break
+      if (stat.isDirectory() && name !== file) continue
+      if (stat.isSymbolicLink()) {
+        if (name !== file || !deleted.has(name)) return null
+        blocked.add(file)
+        break
+      }
+      if (!stat.isFile() && !stat.isDirectory()) return null
+      const old = path.relative(top, realpathSync.native(absolute)).split(path.sep).join("/")
+      if (stat.isDirectory()) {
+        if (![...deleted].some(child => child.startsWith(`${old}/`))) return null
+        const others = run(["--literal-pathspecs", "ls-files", "--others", "--directory", "-z", "--", old])
+        if (others.status !== 0 || others.error || others.signal || others.stderr || others.stdout) return null
+      } else if (!deleted.has(old)) return null
+      blocked.add(file)
+      break
+    }
+  }
+  return blocked
+}
+
+function crewPathChanges(changes) {
+  if (changes.status !== 0 || changes.error || changes.signal || changes.stderr || changes.stdout.includes("\uFFFD")) return null
+  const fields = changes.stdout.split("\0")
+  if (fields.pop() !== "" || fields.length % 2) return null
+  const names = [], entries = [], deleted = new Set()
+  for (let i = 0; i < fields.length; i += 2) {
+    const file = fields[i + 1]
+    if (file.split("/").some(part => !part || part === "." || part === "..")) return null
+    const entry = /^:(000000|100644|100755|120000) (000000|100644|100755|120000) ([0-9a-f]+) ([0-9a-f]+) [ADMT]$/u.exec(fields[i])
+    if (!entry || !OBJECT_ID.test(entry[4])) return null
+    if (entry[1] !== "000000") deleted.add(file)
+    if (entry[2] === "000000") continue
+    entries.push(`${entry[2]} ${entry[4]}\t${file}\0`)
+    names.push(file)
+  }
+  return { names, entries, deleted }
+}
+
+// Linking the converted file is exclusive even if another writer took its
+// path during conversion. Never create through a link.
+function installCrewFile(top, files, name) {
+  let parent = top
+  for (const part of name.split("/").slice(0, -1)) {
+    parent = path.join(parent, part)
+    const stat = lstatSync(parent, { throwIfNoEntry: false })
+    if (!stat) mkdirSync(parent)
+    else if (!stat.isDirectory()) return false
+  }
+  const source = path.join(files, name)
+  // Some platforms follow a symlink passed to link(). Copy only its link text.
+  if (lstatSync(source).isSymbolicLink()) symlinkSync(readlinkSync(source, { encoding: "buffer" }), path.join(top, name))
+  else linkSync(source, path.join(top, name))
+  unlinkSync(source)
+  return true
+}
+
+function crewCheckout(git, local, ref) {
+  const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
+  const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
+  if (layout.status !== 0 || layout.error || layout.signal || layout.stderr || /[\0\uFFFD]/u.test(layout.stdout) ||
+      end !== "" || extra.length || !path.isAbsolute(top) || dir !== `${top}/.git` || dir !== common || index !== `${dir}/index`) return null
+  // Only use a plain, complete index that can be installed by a single rename.
+  const special = git(["config", "--get-regexp", "^core\\.(sparsecheckout|splitindex)$", "!^(false|0|no|off)$"], undefined, local)
+  if (special.status !== 1 || special.error || special.signal || special.stdout || special.stderr) return null
+  const lock = `${index}.lock`
+  const ok = result => result.status === 0 && !result.error && !result.signal
+  const diff = ["diff-index", "--cached", "--no-renames", "--no-relative", "--ignore-submodules=none"]
+  const stamp = file => {
+    const stat = lstatSync(path.join(top, file), { bigint: true })
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
+  }
+  return (from, to, rollback = null) => {
+    let scratch
+    let proposal
+    const run = (args, input, view = proposal) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: view }, input)
+    const prepare = (tree, files, names) => !names.length || (
+      ok(run([`--attr-source=${tree}`, "checkout-index", `--prefix=${files}/`, "-z", "--stdin"], `${names.join("\0")}\0`)) &&
+      ok(run([`--work-tree=${files}`, `--attr-source=${tree}`, "update-index", "--ignore-missing", "--refresh"])))
+    let owned = false
+    let restore = ""
+    let installed
+    try {
+      if (!rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
+      copyFileSync(index, lock, constants.COPYFILE_EXCL)
+      owned = true
+      scratch = mkdtempSync(path.join(dir, "desk-crew-"))
+      proposal = path.join(scratch, "index")
+      copyFileSync(lock, proposal, constants.COPYFILE_EXCL)
+      // A failed ref update can undo our own additions only if the branch
+      // stayed put and no writer replaced or edited a file we created.
+      const undo = rollback?.from === to
+      if (undo && rollback.files.some(([name, before]) => stamp(name) !== before)) return false
+      // The live links have different inode or change times than their private
+      // copies. Refresh only the locked copy before Git checks a reversal.
+      if (rollback && !ok(run(["update-index", "--refresh"], undefined, lock))) return false
+      if (rollback && !undo) {
+        // A competing commit can include new files of its own.
+        if (!ok(run([...diff, "--quiet", "--diff-filter=AD", to, "--"])) ||
+            !ok(run(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])) ||
+            !ok(run(["read-tree", "-m", "-u", from, to]))) return false
+      } else {
+        if (!ok(run([...diff, "--quiet", from, "--"]))) return false
+        const changes = crewPathChanges(run([...diff, "-R", "--raw", "--no-abbrev", "-z", to, "--"]))
+        if (!changes) return false
+        const { names, entries, deleted } = changes
+        const blocked = crewObstacles(top, names, deleted, run)
+        if (!blocked) return false
+        // Prepare both directions while the original files are still in place.
+        // A deletion-only update needs conversion and linking only on rollback.
+        const originals = path.join(scratch, "originals")
+        const files = undo ? rollback.originals : path.join(scratch, "files")
+        if (!undo && (names.length || deleted.size)) {
+          linkSync(proposal, path.join(scratch, "probe"))
+          if (!prepare(from, originals, [...deleted])) return false
+        }
+        const drops = [...deleted].map(file => `0 ${"0".repeat(from.length)}\t${file}\0`).join("")
+        if (drops && !ok(run(["update-index", "-z", "--index-info"], drops))) return false
+        const retained = run(["write-tree"])
+        if (!ok(retained) || !OBJECT_ID.test(retained.stdout.trim())) return false
+        if (names.length && !ok(run(["update-index", "-z", "--index-info"], entries.join("")))) return false
+        if (!ok(run([...diff, "--quiet", to, "--"]))) return false
+        if (!undo && !prepare(to, files, names)) return false
+        // Only Git may remove tracked files, after comparing them with the
+        // original index under its lock. Install unused paths before replacements.
+        restore = [...deleted].map(file => `${file}\0`).join("")
+        if (restore && !ok(run(["read-tree", "-m", "-u", from, retained.stdout.trim()], undefined, lock))) return false
+        const stamps = new Map()
+        for (const file of [...names.filter(name => !blocked.has(name)), ...blocked]) {
+          if (!installCrewFile(top, files, file)) return false
+          stamps.set(file, stamp(file))
+        }
+        for (const [file, before] of stamps) if (stamp(file) !== before) return false
+        if (!rollback) installed = { from, files: [...stamps], originals, scratch }
+      }
+      renameSync(proposal, index)
+      restore = ""
+      if (installed) scratch = null
+      return installed ?? true
+    } catch {
+      return false
+    } finally {
+      if (owned) {
+        // Restore displaced tracked files only where the path is still free.
+        // Never delete a partial write: someone may already have edited it.
+        try {
+          if (scratch) removeWithRetry(scratch, { recursive: true, force: true })
+          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" }, restore)
+        } finally { unlinkSync(lock) }
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

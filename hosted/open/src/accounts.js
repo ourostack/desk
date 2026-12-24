@@ -11,15 +11,16 @@ export async function code(env, value) {
 }
 
 /** Adds one to today's `name`. A count that fails is lost, so it never fails what it counts. */
-export function count(env, ours, name) {
-  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), Number(Boolean(ours)), name).run().catch(console.error);
+export function count(env, ours, name, many = 1) {
+  return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET count = count + excluded.count").bind(day(), Number(Boolean(ours)), name, many).run().catch(console.error);
 }
 
 /** How many sign-ins in a row were started since anyone last came back signed in. It's the one sign of trouble we have when they are left on Microsoft's own page. */
 export const sentToSignIn = (env) => count(env, false, "unfinished");
 export const finishedSignIn = (env) => env.DB.prepare("DELETE FROM counts WHERE name = 'unfinished'").run().catch(console.error);
 
-const isOurs = (env, email) => (env.OUR_PEOPLE ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? email.endsWith(one) : email === one));
+/** Whether a comma-separated list names `who`, by itself or by an entry such as @example.com. */
+export const listed = (list, who) => (list ?? "").toLowerCase().split(",").map((one) => one.trim()).filter(Boolean).some((one) => (one.startsWith("@") ? who.toLowerCase().endsWith(one) : who.toLowerCase() === one));
 
 /** What a checked Ouro sign-in means here: `{ account, ours, closed }` for someone with a desk, `{ taken: true }` when another way in already has this address, or `{ newcomer }` to hand to `makeDesk`. */
 export async function whoIs(env, { tid, oid, email }) {
@@ -27,11 +28,11 @@ export async function whoIs(env, { tid, oid, email }) {
   if (known) return known;
   const hidden = await hide(env, email);
   if (hidden && (await env.DB.prepare("SELECT 1 FROM ways_in WHERE email = ?").bind(hidden).first())) return { taken: true };
-  return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && isOurs(env, email.trim().toLowerCase()) } };
+  return { newcomer: { tid, oid, email: hidden, ours: Boolean(email) && listed(env.OUR_PEOPLE, email.trim()) } };
 }
 
-// A sign-in that opens a desk again is not one to delete.
-const stays = (env, tid, oid) => env.DB.prepare("DELETE FROM leaving WHERE tenant = ?1 AND person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)").bind(tid, oid);
+// A sign-in that opens a desk again is not one to delete, for the job or for whoever looks through what it kept.
+const stays = (env, tid, oid) => ["leaving WHERE tenant = ?1 AND", "kept WHERE"].map((where) => env.DB.prepare(`DELETE FROM ${where} person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)`).bind(tid, oid));
 
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
@@ -46,7 +47,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
     env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),
     // Pressing the button twice makes one desk.
     env.DB.prepare("INSERT INTO accounts (id, ours, created, last) SELECT ?1, ?2, ?3, ?3 WHERE EXISTS (SELECT 1 FROM ways_in WHERE account = ?1)").bind(account, Number(ours), day()),
-    stays(env, tid, oid),
+    ...stays(env, tid, oid),
   ]);
   if (added.meta.changes) await count(env, ours, "desk_made");
   return whoIs(env, { tid, oid });
@@ -67,7 +68,7 @@ export async function whyNot(env, { id }, { tid, oid, email }) {
 export async function addWay(env, { id, ours }, { tid, oid, email }) {
   const [{ meta }] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, id, ?3 FROM accounts WHERE id = ?4 AND closed = 0 AND NOT EXISTS (SELECT 1 FROM ways_in WHERE email = ?3 AND account <> ?4)").bind(tid, oid, await hide(env, email), id),
-    stays(env, tid, oid),
+    ...stays(env, tid, oid),
   ]);
   if (meta.changes) await count(env, ours, "way_added");
   return meta.changes > 0;
