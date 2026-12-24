@@ -7,7 +7,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import fsSync, { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import {
   task_create,
@@ -837,6 +837,10 @@ test("a finished card loses the list under its next step, keeps a fenced example
   assert.equal(finished, `\`\`\`\r\n**Next step:** an example\r\n\`\`\`\r\n\r\n**Next step:** ${FINISHED_NEXT_STEP}\r\n\r\nAfter`)
   assert.equal(replaced, "Waiting for Alex to: - accept the page - say so")
   assert.deepEqual(finishNextStep(finished), { body: finished, replaced: null })
+  // A card that carries two keeps one finished line, and hands both old steps back.
+  const twice = finishNextStep("**Next step:** Ask Alex.\n\nMiddle\n\n**Next step:** Ask Sam.\n")
+  assert.equal(twice.body, `**Next step:** ${FINISHED_NEXT_STEP}\n\nMiddle\n\n`)
+  assert.equal(twice.replaced, "Ask Alex. Ask Sam.")
 
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "older", title: "T", body: "**Next step:** x" } })
@@ -847,6 +851,31 @@ test("a finished card loses the list under its next step, keeps a fenced example
   const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "older" } })
   assert.equal(archived.replaced_next_step, undefined)
   assert.equal(await fs.readFile(path.join(root, "t", "_archive", "older", "task.md"), "utf8"), before)
+})
+
+test("an edit that lands while an archive replaces the next step is kept, and the archive says to call again", async () => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "raced", title: "T", body: "**Next step:** Waiting for Alex." } })
+  const file = path.join(root, "t", "_archive", "raced", "task.md")
+  let edited = false
+  const search = {
+    noteChange(changed) {
+      if (edited || !changed.endsWith("_archive/raced/task.md")) return
+      edited = true
+      fsSync.appendFileSync(file, "\nSam's edit.\n")
+    },
+  }
+  await assert.rejects(
+    task_archive({ deskRoot: root, input: { track: "t", slug: "raced", evidence: DONE_EVIDENCE }, search }),
+    { code: "task_archive_card_changed_during_next_step" },
+  )
+  assert.equal(edited, true)
+  const kept = await fs.readFile(file, "utf8")
+  assert.match(kept, /Sam's edit\./u)
+  assert.match(kept, /Waiting for Alex/u)
+  const again = await task_archive({ deskRoot: root, input: { track: "t", slug: "raced" } })
+  assert.equal(again.status, "already_archived")
+  assert.match(await fs.readFile(file, "utf8"), /Sam's edit\./u)
 })
 
 test("a finished card that is sent back no longer says it is done", async () => {

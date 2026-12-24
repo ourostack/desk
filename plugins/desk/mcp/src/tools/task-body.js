@@ -102,7 +102,7 @@ export function finishNextStep(body) {
     index += 1
     while (index < lines.length && lines[index].trim() !== "" && !HEADING.test(lines[index]) && !LABEL_LINE.test(lines[index]) && !fenced[index]) index += 1
     if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
-    old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length))
+    old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
   }
   const replaced = oneLine(old.join(" "))
   return old.length === 0 || replaced === FINISHED_NEXT_STEP ? { body, replaced: null } : { body: kept.join(eol), replaced }
