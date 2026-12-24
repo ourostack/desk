@@ -28,10 +28,10 @@ function wrong({ title, text, note, version, forget }) {
 async function save(args, { env, account, desk }) {
   const problem = wrong(args);
   if (problem) return refuse(...problem);
-  const { state, name, version, bytes, note, others } = await desk.save(args);
+  const { state, name, version, bytes, commit, note, others } = await desk.save({ ...args, known: account.sent });
   switch (state) {
     case "saved":
-      await savedNote(env, account, bytes).catch(console.error);
+      await savedNote(env, account, { bytes, commit }).catch(console.error);
       return {
         text: args.forget
           ? "Removed, and it won't turn up again. Tell them once: a copy stays in their desk's history until they delete the desk."
@@ -52,7 +52,7 @@ async function save(args, { env, account, desk }) {
 }
 
 async function search(args, { env, account, desk }) {
-  const { state, notes, others, total, unsent } = await desk.search(args);
+  const { state, notes, others, total, unsent } = await desk.search({ ...args, known: account.sent });
   const late = unsent ? "\n\nTheir newest change isn't safely saved yet. Desk is still sending it." : "";
   await count(env, account.ours, "search");
   if (!total) return { text: `Their desk is empty.${late}` };

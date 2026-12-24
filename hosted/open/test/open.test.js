@@ -234,6 +234,8 @@ test("a desk put back to an earlier day takes what its repository has, and keeps
   await service.stop();
   putBack();
   await service.start();
+  // A desk that hasn't been told what its repository has can only find out when it sends.
+  await service.rows("UPDATE accounts SET sent = NULL");
   const old = await sam.search({ words: "axolotl" });
   const both = await sam.save({ note: old.note, version: old.version, text: "Pack the axolotl and a hat." });
   assert.match(both.text, /^Saved\./);
@@ -244,10 +246,40 @@ test("a desk put back to an earlier day takes what its repository has, and keeps
   assert.match((await sam.search()).text, /All 4 of their notes/);
 });
 
+test("a desk put back to an earlier day finds what was saved since, before it answers", async () => {
+  const sam = await connect(service, person());
+  const gone = await sam.save({ title: "Gone", text: "Forget the numbat." });
+  await service.stop();
+  const putBack = service.keepStores();
+  await service.start();
+  await sam.save({ note: gone.note, version: gone.version, forget: true });
+  await sam.save({ title: "Newer", text: "Saved later." });
+  await service.stop();
+  putBack();
+  await service.start();
+  assert.match((await sam.search()).text, /All 1 of their notes:\n- \S+: Newer/);
+});
+
+test("putting a desk right can be interrupted anywhere, and loses nothing", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "One", text: "quoll one" });
+  await sam.save({ title: "Two", text: "quoll two" });
+  await service.stop();
+  // As left by a stop just after the repository's own commits came back.
+  service.damage("quoll", (db) => db.exec("INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  await service.start();
+  const { text } = await sam.search();
+  assert.match(text, /All 4 of their notes/);
+  await sam.save({ title: "Five", text: "quoll five" });
+  assert.doesNotMatch((await sam.search()).text, /isn't safely saved/);
+});
+
 test("notes are found in writing without spaces, and by a name typed either way", async () => {
   const sam = await connect(service, person());
   await sam.save({ title: "备用钥匙", text: "备用钥匙在小王家" });
   assert.match((await sam.search({ words: "钥匙在哪里" })).text, /小王家/);
+  await sam.save({ title: "哪里", text: "哪里 都好" });
+  assert.match((await sam.search({ words: "钥匙 哪里" })).text, /小王家/);
   const { note, version } = await sam.save({ title: "여분 열쇠", text: "열쇠는 민수에게 있다" });
   assert.equal(note, note.normalize("NFC"));
   assert.match((await sam.save({ note: note.normalize("NFD"), version, forget: true })).text, /^Removed/);

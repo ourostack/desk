@@ -28,6 +28,7 @@ export function openRepo(sql) {
   return {
     head,
     clear: () => sql.exec("DELETE FROM files"),
+    has: (commit) => git.readCommit({ ...at, oid: commit }).then(() => true, (error) => { if (error.code === "NotFoundError") return false; throw error; }),
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
@@ -47,7 +48,10 @@ export function openRepo(sql) {
       waiting.reverse();
       for (let next = Math.min(batch, waiting.length); waiting.length; next = Math.min(next + batch, waiting.length)) {
         await git.writeRef({ ...at, ref: "refs/heads/sending", value: waiting[next - 1], force: true });
-        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: `refs/heads/${BRANCH}`, headers: { authorization: `Bearer ${token}` } });
+        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: `refs/heads/${BRANCH}`, headers: { authorization: `Bearer ${token}` } }).catch((error) => {
+          // An earlier try can have landed this batch and later ones. Only the last batch says whether the repository has gone another way.
+          if (error.code !== "PushRejectedError" || next === waiting.length) throw error;
+        });
         if (next === waiting.length) break;
       }
       return to;

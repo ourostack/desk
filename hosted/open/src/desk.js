@@ -47,13 +47,13 @@ export class Desk extends DurableObject {
     if (ctx.id.name && !this.#fact("name")) this.#fact("name", ctx.id.name);
   }
 
-  /** Saves, changes or removes one note. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing or full. */
+  /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, stale, missing or full. */
   save(change) { return this.#next(() => this.#save(change)); }
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet. */
-  async search({ words = "", note }) {
+  async search({ words = "", note, known }) {
     // A save that is being sent doesn't hold this up.
-    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head())) await this.#next(() => this.#ready());
+    if (this.#fact("open") === null || this.#fact("indexed") !== (await this.repo.head()) || (known && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC")), unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
 
@@ -67,8 +67,11 @@ export class Desk extends DurableObject {
     let found = terms.length
       ? this.sql.exec("SELECT notes.name, notes.title, notes.body, notes.version FROM words JOIN notes ON notes.id = words.rowid WHERE words MATCH ? ORDER BY bm25(words, 4, 1) LIMIT 30", terms.map((term) => `"${term}"`).join(" OR ")).toArray()
       : [];
-    const pairs = found.length ? [] : pairsOf(terms);
-    if (pairs.length) found = this.sql.exec(`SELECT name, title, body, version, ${pairs.map(() => "(instr(body, ?) > 0)").join(" + ")} AS hits FROM notes WHERE hits > 0 ORDER BY hits DESC, id DESC LIMIT 30`, ...pairs).toArray();
+    const pairs = pairsOf(terms);
+    if (pairs.length) {
+      const names = new Set(found.map(({ name }) => name));
+      found = [...found, ...this.sql.exec(`SELECT name, title, body, version, ${pairs.map(() => "(instr(body, ?) > 0)").join(" + ")} AS hits FROM notes WHERE hits > 0 ORDER BY hits DESC, id DESC LIMIT 30`, ...pairs).toArray().filter(({ name }) => !names.has(name))];
+    }
     let room = REPLY;
     const notes = found.filter(({ body }, at) => at < WHOLE && ((room -= body.length) > 0 || at === 0));
     if (notes.length) return { state: "found", notes, others: found.filter((one) => !notes.includes(one)).map(({ name, title }) => ({ name, title })), total };
@@ -78,8 +81,10 @@ export class Desk extends DurableObject {
   /** Sends what the repository doesn't have yet, again and again until it does. */
   async alarm() {
     await this.#next(async () => {
+      // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
+      await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
       await this.#ready();
-      if (!(await this.#send())) await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
+      await this.#send();
     });
   }
 
@@ -98,9 +103,9 @@ export class Desk extends DurableObject {
   #note = (name) => this.sql.exec("SELECT name, title, body, version FROM notes WHERE name = ?", name).toArray()[0];
   #names = () => this.sql.exec("SELECT name, title FROM notes ORDER BY id DESC LIMIT ?", LISTED).toArray();
 
-  async #save({ title, text, note, version, forget }) {
+  async #save({ title, text, note, version, forget, known }) {
     note = note?.normalize("NFC");
-    await this.#ready();
+    await this.#ready(known);
     const old = note && this.#note(note);
     if (note && !old) return { state: "missing", others: this.#names() };
     if (old && old.version !== version) return { state: "stale", note: old };
@@ -126,9 +131,11 @@ export class Desk extends DurableObject {
       this.#fact("indexed", head);
     });
     const sent = await this.#send();
+    // The repository had a newer one, which stays until they have seen it.
+    if (forget && this.#note(name)) return { state: "stale", note: this.#note(name) };
     // Joining a repository that had moved on can have given the note another name.
     const kept = saved && this.sql.exec("SELECT name FROM notes WHERE version = ? AND body = ? ORDER BY name = ? DESC", saved.version, content, name).toArray()[0];
-    return { state: sent ? "saved" : "waiting", name: kept?.name ?? name, version: saved?.version, bytes: this.sql.databaseSize };
+    return { state: sent ? "saved" : "waiting", name: kept?.name ?? name, version: saved?.version, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
   }
 
   #free(name, taken = (one) => this.#note(one)) {
@@ -150,9 +157,10 @@ export class Desk extends DurableObject {
     this.sql.exec("INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, note.title, note.body);
   }
 
-  async #ready() {
+  async #ready(known) {
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
+    if (known && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());
     const head = await this.repo.head();
     if (head && this.#fact("indexed") !== head) await this.#reindex(head);
   }
@@ -179,12 +187,14 @@ export class Desk extends DurableObject {
 
   async #restore() {
     const remote = await this.#remote();
+    // Open again only when all of it is done, so an interruption anywhere starts it over.
+    this.#fact("open", null);
     this.repo.clear();
     await this.repo.init();
     const head = await this.repo.restore(remote);
     if (head) this.#fact("sent", head);
-    this.#fact("open", "1");
     await this.#carry();
+    this.#fact("open", "1");
   }
 
   // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the notes only this store has on top.
@@ -203,12 +213,16 @@ export class Desk extends DurableObject {
     if (!carried.length) return;
     const there = await this.repo.files(await this.repo.head());
     const files = [];
+    const keep = async (path, content) => {
+      files.push({ path, content });
+      if (content !== null) there.set(path, await blobOf(content));
+    };
     for (const { path, was, content } of carried) {
       const now = there.get(path) ?? null;
       if (now === (content === null ? null : await blobOf(content))) continue;
-      if (now === was) files.push({ path, content });
+      if (now === was) await keep(path, content);
       // Changed in both: the other one stays, and this one is kept beside it.
-      else if (content !== null) files.push({ path: `${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content });
+      else if (content !== null) await keep(`${this.#free(path.slice(0, -3), (one) => there.has(`${one}.md`))}.md`, content);
     }
     if (files.length) await this.repo.commit(files, "Keep notes the repository didn't have");
     this.sql.exec("DELETE FROM carried");
@@ -217,13 +231,18 @@ export class Desk extends DurableObject {
   // Where this desk's repository is and a key to it, both good for an hour. It is made when the desk is first used.
   async #remote() {
     if (this.#token?.until > Date.now()) return this.#token;
+    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("Artifacts took too long")), 20_000));
+    return (this.#token = await Promise.race([this.#open(), late]));
+  }
+
+  async #open() {
     const { ARTIFACTS } = this.env;
     const name = `desk-${this.#fact("name")}`;
     const open = () => ARTIFACTS.get(name);
     // Creating one that exists is refused, so an outage here can't start a desk's history again.
     const repo = await open().catch(async () => { await ARTIFACTS.create(name); return open(); });
     const [{ remote }, { plaintext }] = await Promise.all([repo.info(), repo.createToken("write", 3600)]);
-    return (this.#token = { url: remote, token: plaintext, until: Date.now() + 3_000_000 });
+    return { url: remote, token: plaintext, until: Date.now() + 3_000_000 };
   }
 
   // True when the repository has every commit.

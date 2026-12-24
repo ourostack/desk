@@ -6,6 +6,8 @@ CREATE TABLE accounts (
   last TEXT NOT NULL,
   saved INTEGER NOT NULL DEFAULT 0,
   bytes INTEGER NOT NULL DEFAULT 0,
+  -- The last commit known to be in the desk's repository. A desk without it was put back to an earlier day.
+  sent TEXT,
   signed_out_at INTEGER NOT NULL DEFAULT 0,
   closed INTEGER NOT NULL DEFAULT 0
 );

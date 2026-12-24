@@ -48,7 +48,7 @@ export async function makeDesk(env, { tid, oid, email, ours }, request) {
 
 /** The desk a token is for, or null once it was closed or signed out everywhere after `since`. */
 export async function openAccount(env, { account, since }) {
-  const row = await env.DB.prepare("SELECT ours, created, last, saved, signed_out_at, closed FROM accounts WHERE id = ?").bind(account).first();
+  const row = await env.DB.prepare("SELECT ours, created, last, saved, sent, signed_out_at, closed FROM accounts WHERE id = ?").bind(account).first();
   return row && !row.closed && since > row.signed_out_at ? { ...row, id: account } : null;
 }
 
@@ -62,9 +62,9 @@ export async function visited(env, { id, ours, created, last }) {
   await Promise.all([1, 7, 30].filter((days) => age(last) < days && age(today) >= days).map((days) => count(env, ours, `back_after_${days}`)));
 }
 
-/** Counts a save the desk's repository took, and how big the desk is now. */
-export async function savedNote(env, { id, ours, saved }, bytes) {
-  const { meta } = await env.DB.prepare("UPDATE accounts SET bytes = ?1, saved = 1 WHERE id = ?2 AND saved = ?3").bind(bytes, id, saved).run();
+/** Counts a save the desk's repository took, and keeps how big the desk is now and the commit it sent. */
+export async function savedNote(env, { id, ours, saved }, { bytes, commit }) {
+  const { meta } = await env.DB.prepare("UPDATE accounts SET bytes = ?1, saved = 1, sent = ?4 WHERE id = ?2 AND saved = ?3").bind(bytes, id, saved, commit).run();
   await Promise.all([count(env, ours, "save"), !saved && meta.changes && count(env, ours, "first_save")]);
 }
 
