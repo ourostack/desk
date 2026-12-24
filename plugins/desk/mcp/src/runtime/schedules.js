@@ -246,7 +246,7 @@ function alertOnlyReason(run) {
 }
 
 const scheduleWakeId = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, schedule.session, schedule.prompt, nextAt])).digest("hex").slice(0, 16)
-// A prompt keeps its due slot across edits. An owner alert follows the original failed wake across retries.
+// A prompt keeps its due slot across edits. Shepherd pins an alert's recipient by occurrence, even after an uncertain send.
 const scheduleOccurrence = (schedule, key) => createHash("sha1").update(JSON.stringify([schedule.name, key])).digest("hex").slice(0, 16)
 
 function span(ms) {
@@ -414,7 +414,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       state.offered = id
       wakes.set(schedule.name, {
         id, name: `Schedule alert: ${schedule.name}`, session: recipient,
-        occurrence: scheduleOccurrence(schedule, `alert:${state.owedKey}`),
+        occurrence: scheduleOccurrence(schedule, ["alert", state.owedKey, recipient]),
         // Pin the recipient even when the runner has a broad fallback. Shepherd refuses a second send to the same id.
         fallback: { session: recipient }, seenAt: state.owedAt, message: gone.message, done: done(id),
       })

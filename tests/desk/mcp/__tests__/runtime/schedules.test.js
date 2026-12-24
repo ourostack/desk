@@ -741,6 +741,30 @@ test("only the send outcome, not a title or fallback description, makes an alert
   }
 })
 
+test("a retained relay pin cannot redirect an alert after confirmed non-delivery to the old owner", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "old-owner" }])
+  const poll = minute => w.poll(NOW + minute * MIN)
+  await poll(0)
+  const [prompt] = (await poll(60)).wakes
+  w.ack(prompt.name, prompt.id, NOW + 60 * MIN, `session ${SESSION} is archived`)
+  const [alert] = (await poll(61)).wakes
+  const pins = new Map([[alert.occurrence, alert.session]])
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "new-owner" }] }))
+  assert.deepEqual((await poll(62)).wakes, [])
+  assert.equal(w.ack(prompt.name, alert.id, NOW + 62 * MIN, "delivery is unknown").changed, false)
+  const held = await poll(63)
+  assert.deepEqual(held.wakes, [])
+  assert.match(held.status[0], /Check session old-owner/u)
+
+  w.ack(prompt.name, alert.id, NOW + 63 * MIN, "not delivered")
+  const [replacement] = (await poll(64)).wakes
+  assert.match(replacement.occurrence, /^[A-Za-z0-9._:-]{1,128}$/u)
+  assert.equal(pins.get(replacement.occurrence) ?? replacement.session, "new-owner")
+  assert.equal(w.ack(prompt.name, alert.id, NOW + 64 * MIN).changed, false)
+  assert.equal(w.ack(prompt.name, replacement.id, NOW + 64 * MIN).changed, true)
+  assert.deepEqual((await poll(65)).wakes, [])
+})
+
 test("a refused alert waits for a replacement owner and never uses a runner's unrelated fallback", async () => {
   const w = await world([{ ...WATCHDOG, alertSession: "44444444-4444-4444-8444-444444444444" }])
   await w.poll(NOW)
@@ -757,7 +781,7 @@ test("a refused alert waits for a replacement owner and never uses a runner's un
   writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...WATCHDOG, alertSession: "new-owner" }] }))
   const [retry] = (await w.poll(due + 3 * MIN)).wakes
   assert.equal(retry.session, "new-owner")
-  assert.equal(retry.occurrence, alert.occurrence)
+  assert.notEqual(retry.occurrence, alert.occurrence)
   assert.equal(w.ack("watchdog", alert.id, due + 3 * MIN).changed, false)
   assert.equal(w.ack("watchdog", retry.id, due + 3 * MIN).changed, true)
 })
