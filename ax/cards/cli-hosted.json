@@ -390,7 +390,7 @@
       "errors": [
         {
           "code": "needs-a-pipe",
-          "means": "Its output, some 60 MB for git fast-import, was about to go to a terminal; exit 1.",
+          "means": "Its output, some 4 GB for git fast-import, was about to go to a terminal; exit 1.",
           "fix": "Pipe it into git fast-import as the comment at the top of the script shows."
         }
       ]
