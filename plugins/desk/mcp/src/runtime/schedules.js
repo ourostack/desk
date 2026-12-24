@@ -220,6 +220,13 @@ function alertStatus(state) {
   return "Owner alert pending."
 }
 
+function alertDeliveryUnknown(error) {
+  // Shepherd reports uncertain sends verbatim. Only refusals, holds and lookup errors carry a session title.
+  const primary = error.split("; fallback ", 1)[0]
+  if (/^(?:session "|role "|held:)/iu.test(primary)) return false
+  return /delivery is unknown|history_preserved|delivery may have started|session_message_delivery_unknown|the app did not answer in time/iu.test(primary)
+}
+
 /** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
@@ -331,7 +338,7 @@ export function ackSchedule({ paths, name, wake, error, now }) {
   if (!state || state.offered !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
   if (state.targetGone) {
     if (error) {
-      if (/delivery is unknown|history_preserved|the app did not answer in time/iu.test(error)) return { ok: true, changed: false, reason: alertStatus(state) }
+      if (alertDeliveryUnknown(error)) return { ok: true, changed: false, reason: alertStatus(state) }
       if (goneReason(error, state.targetGone.recipient)) {
         state.targetGone.deadRecipient = state.targetGone.recipient
         state.targetGone.needsOwner = true

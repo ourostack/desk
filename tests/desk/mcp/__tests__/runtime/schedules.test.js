@@ -244,6 +244,32 @@ test("an archived session alerts the owner once, without spending the prompt, th
   assert.deepEqual((await poll(181)).wakes, [])
 })
 
+test("only the send outcome, not a title or fallback description, makes an alert's delivery uncertain", async () => {
+  const w = await world([{ ...WATCHDOG, alertSession: "22222222" }])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  w.ack("watchdog", prompt.id, due, `session ${SESSION} is archived`)
+  const [alert] = (await w.poll(due + MIN)).wakes
+  for (const refusal of [
+    'session "Investigate history_preserved" (22222222) refused the wake: the app is closed; fallback resolved to the same session (22222222)',
+    'session 22222222 refused the wake: the app is closed; fallback unavailable (session "delivery is unknown" (22222222) is archived)',
+  ]) {
+    w.ack("watchdog", alert.id, due + MIN, refusal)
+    assert.deepEqual((await w.poll(due + 2 * MIN)).wakes, [alert], refusal)
+  }
+  for (const unknown of [
+    "Failed to send message: delivery is unknown: the app would not resume the session (history_preserved)",
+    "the app closed the socket before confirming the request; delivery may have started",
+    "the app answered session_message_delivery_unknown, not that it took the message",
+  ]) {
+    w.ack("watchdog", alert.id, due + 3 * MIN, unknown)
+    const held = await w.poll(due + 60 * MIN)
+    assert.deepEqual(held.wakes, [], unknown)
+    assert.match(held.status[0], /unconfirmed/iu)
+  }
+})
+
 test("a refused alert waits for a replacement owner and never uses a runner's unrelated fallback", async () => {
   const w = await world([{ ...WATCHDOG, alertSession: "44444444-4444-4444-8444-444444444444" }])
   await w.poll(NOW)
@@ -252,7 +278,7 @@ test("a refused alert waits for a replacement owner and never uses a runner's un
   w.ack("watchdog", prompt.id, due, `session ${SESSION} was deleted`)
   const [alert] = (await w.poll(due + MIN)).wakes
   assert.deepEqual(alert.fallback, { session: alert.session })
-  const error = 'session "Former recipient" (44444444) is archived; fallback unavailable (session "Former recipient" (44444444) is archived)'
+  const error = 'session "Investigate history_preserved" (44444444) is archived; fallback unavailable (session "Investigate history_preserved" (44444444) is archived)'
   w.ack("watchdog", alert.id, due + MIN, error)
   const held = await w.poll(due + 2 * MIN)
   assert.deepEqual(held.wakes, [])
