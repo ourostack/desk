@@ -743,7 +743,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   const stillAt = id => matches(["symbolic-ref", "--quiet", "HEAD"], ref) && matches(["rev-parse", "--verify", "HEAD"], id)
   const clean = id => matches(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", id, "--"]) &&
     matches(["diff-files", "--quiet", "--ignore-submodules=none", "--"])
-  const checkout = crewCheckout(git, local)
+  const checkout = crewCheckout(git, local, ref)
   if (!checkout) return { state: "diverged", reason: "publication_unverified" }
   if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
@@ -762,10 +762,62 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   return moved
 }
 
+// Check every ancestor without following links. Only a tracked file the same
+// update deletes may make way, including one reached through a case alias.
+function crewObstacles(top, names, deleted, run) {
+  const remove = new Set()
+  for (const file of names) {
+    let name = ""
+    for (const part of file.split("/")) {
+      name = name ? `${name}/${part}` : part
+      const stat = lstatSync(path.join(top, name), { throwIfNoEntry: false, bigint: true })
+      if (!stat) break
+      if (stat.isDirectory()) {
+        if (name !== file) continue
+        const children = [...deleted].filter(child => child.startsWith(`${name}/`))
+        if (!children.length) return null
+        const others = run(["--literal-pathspecs", "ls-files", "--others", "--directory", "-z", "--", name])
+        if (others.status !== 0 || others.error || others.signal || others.stderr || others.stdout) return null
+        for (const child of children) remove.add(child)
+      } else {
+        if (!stat.isFile()) return null
+        const old = deleted.has(name) ? name : stat.nlink === 1n && stat.ino !== 0n && [...deleted].find(child => {
+          const tracked = lstatSync(path.join(top, child), { bigint: true })
+          return tracked.dev === stat.dev && tracked.ino === stat.ino
+        })
+        if (!old) return null
+        remove.add(old)
+      }
+      break
+    }
+  }
+  return [...remove]
+}
+
+function crewPathChanges(changes) {
+  if (changes.status !== 0 || changes.error || changes.signal || changes.stderr || changes.stdout.includes("\uFFFD")) return null
+  const fields = changes.stdout.split("\0")
+  if (fields.pop() !== "" || fields.length % 2) return null
+  const names = [], entries = [], deleted = new Set()
+  for (let i = 0; i < fields.length; i += 2) {
+    const file = fields[i + 1]
+    if (file.split("/").some(part => !part || part === "." || part === "..")) return null
+    if (/^:(100644|100755|120000) 000000 [0-9a-f]+ 0+ D$/u.test(fields[i])) {
+      deleted.add(file)
+      continue
+    }
+    const entry = /^:000000 (100644|100755|120000) 0+ ([0-9a-f]+) A$/u.exec(fields[i])
+    if (!entry || !OBJECT_ID.test(entry[2])) return null
+    entries.push(`${entry[1]} ${entry[2]}\t${file}\0`)
+    names.push(file)
+  }
+  return { names, entries, deleted }
+}
+
 // checkout --no-overwrite-ignore checks for drafts before writing the first
 // file, then forcibly replaces files that arrive later. checkout-index without
 // --force creates each addition exclusively, including through a smudge filter.
-function crewCheckout(git, local) {
+function crewCheckout(git, local, ref) {
   const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--shared-index-path"], undefined, local)
   const [top, dir, common, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
   if (layout.status !== 0 || layout.error || layout.signal || layout.stderr || /[\0\uFFFD]/u.test(layout.stdout) ||
@@ -777,42 +829,60 @@ function crewCheckout(git, local) {
   const run = (args, input) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: lock }, input)
   const ok = result => result.status === 0 && !result.error && !result.signal
   const diff = ["diff-index", "--cached", "--no-renames", "--no-relative", "--ignore-submodules=none"]
+  const stamp = file => {
+    const stat = lstatSync(path.join(top, file), { bigint: true })
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
+  }
+  let installed
   return (from, to, rollback = false) => {
     let owned = false
+    let restore = ""
     try {
+      if (!rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
       copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
-      const names = []
-      if (!rollback) {
+      // A failed ref update can undo our own additions only if the branch
+      // stayed put and no writer replaced or edited a file we created.
+      const undo = rollback && installed.from === to
+      if (undo && installed.files.some(([name, before]) => stamp(name) !== before)) return false
+      let names = []
+      if (!rollback || undo) {
         if (!ok(run([...diff, "--quiet", from, "--"]))) return false
-        const additions = run([...diff, "-R", "--raw", "--no-abbrev", "--diff-filter=A", "-z", to, "--"])
-        if (!ok(additions) || additions.stderr || additions.stdout.includes("\uFFFD")) return false
-        const fields = additions.stdout.split("\0")
-        if (fields.pop() !== "" || fields.length % 2) return false
-        const entries = []
-        for (let i = 0; i < fields.length; i += 2) {
-          const entry = /^:000000 (100644|100755|120000) 0+ ([0-9a-f]+) A$/u.exec(fields[i])
-          const file = fields[i + 1]
-          if (!entry || !OBJECT_ID.test(entry[2]) || !file || lstatSync(path.join(top, file), { throwIfNoEntry: false })) return false
-          entries.push(`${entry[1]} ${entry[2]}\t${file}\0`)
-          names.push(`${file}\0`)
+        const changes = crewPathChanges(run([...diff, "-R", "--raw", "--no-abbrev", "--diff-filter=AD", "-z", to, "--"]))
+        if (!changes) return false
+        names = changes.names
+        const blockers = crewObstacles(top, names, changes.deleted, run)
+        if (!blockers) return false
+        if (blockers.length) {
+          restore = `${blockers.join("\0")}\0`
+          if (!ok(run(["--literal-pathspecs", "rm", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], restore))) return false
         }
-        if (entries.length && !ok(run(["update-index", "-z", "--index-info"], entries.join("")))) return false
+        if (names.length && !ok(run(["update-index", "-z", "--index-info"], changes.entries.join("")))) return false
       }
       // Never let read-tree create a missing path or roll back another writer's
       // additions. Its two-tree merge keeps entries already equal to the target.
-      if (!ok(run([...diff, "--quiet", rollback ? "--diff-filter=AD" : "--diff-filter=D", to, "--"]))) return false
-      if (names.length && !ok(run(["-c", "checkout.workers=1", "checkout-index", "-u", "-z", "--stdin"], names.join("")))) return false
+      if (!ok(run([...diff, "--quiet", rollback && !undo ? "--diff-filter=AD" : "--diff-filter=D", to, "--"]))) return false
+      // The old spelling of a file may now refer to its replacement. Start
+      // the merge from the reshaped index so Git won't delete that path again.
+      const base = restore ? run(["write-tree"]) : null
+      if (base && (!ok(base) || !OBJECT_ID.test(base.stdout.trim()))) return false
+      if (names.length && !ok(run(["-c", "checkout.workers=1", "checkout-index", "-u", "-z", "--stdin"], `${names.join("\0")}\0`))) return false
+      if (!rollback) installed = { from, files: names.map(name => [name, stamp(name)]) }
       if (!ok(run(["diff-files", "--quiet", "--ignore-submodules=none", "--"])) ||
-          !ok(run(["read-tree", "-m", "-u", from, to]))) return false
+          !ok(run(["read-tree", "-m", "-u", base ? base.stdout.trim() : from, to]))) return false
       renameSync(lock, index)
       owned = false
       return true
     } catch {
       return false
     } finally {
-      // A partial write may already have been edited. Leave its files untracked.
-      if (owned) unlinkSync(lock)
+      if (owned) {
+        // Restore displaced tracked files only where the path is still free.
+        // Never delete a partial write: someone may already have edited it.
+        try {
+          if (restore) git(["-C", top, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" }, restore)
+        } finally { unlinkSync(lock) }
+      }
     }
   }
 }
