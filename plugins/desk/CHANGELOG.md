@@ -1,5 +1,21 @@
 # desk plugin — changelog
 
+## 3.2.1470 — 2026-12-24
+
+Saving works on a hosted Desk, and on any partial clone, however large the desk is. To write a commit, Desk made Git check that every file of the desk was on disk, so Git first downloaded the whole desk: on hosted Desk a save never finished, and its tools stopped answering. Desk now skips that check, and a save on a 60,000-file desk takes seconds.
+
+Desk's MCP server now vendors Ouro UI v1.3.1354, moved by Ouro Current.
+
+**Search finds plain notes.** `desk_search` and its newest-first list now include a note saved outside any track, such as `notes/dentist.md`, and any loose note on a Crew member's own desk. Before, Desk saved it and then said there was nothing there.
+
+When a machine goes offline, an authorized agent on another machine can continue a clearly stalled pull request from its pushed branch in a separate checkout. Holds and pauses still apply. Desk reports any work left only on the lost machine as missing.
+
+[Schedules](docs/schedules.md#when-the-session-is-archived-or-deleted) now alert the designated owner when their session is archived or deleted. Desk keeps the prompt due and tells the owner how to change its destination. Without a keeper, set `alertSession` on the schedule. Copilot warns about affected schedules before archive and offers a verified successor at handoff.
+
+Each wake `schedule poll` prints now carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and that slot only. The wake `id` still changes when a prompt or session is edited inside a slot; `occurrence` does not, so a runner that delivered a wake and lost its ack can recognise the next offer as the same run and not send it twice. See [docs/schedules.md](docs/schedules.md#how-a-schedule-runs).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1469 — 2026-12-24
 
 A Crew's `_shared/` folder is now part of each member's searches. `desk_search` with a `path` returns that whole file, who last changed it and its `hash`, and `desk_save` with `files` can write under `_shared/`. Replacing a shared file needs the hash from reading it, so one person's change never erases another's. On hosted Desk, a chat pulls before it starts, reads a whole file or saves, so it works from what the others last saved.
