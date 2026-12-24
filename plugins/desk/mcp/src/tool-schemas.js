@@ -157,7 +157,7 @@ const CORRECT = {
     required: ["wrong", "right", "checked"],
     additionalProperties: false,
   },
-  description: "Fix facts you found wrong on the card, unasked, the turn you find them. Desk replaces the text in place, adds `(checked <date>: <checked>)` and keeps the old text in the log. Agents write cards, whoever committed them; for words quoted from a person, or their decision, suggest the edit instead.",
+  description: "Fix facts you found wrong on the card, unasked, the turn you find them. Desk replaces the text in place, says beside it what you checked and when, and keeps the old text in the log. For words quoted from a person, or their decision, suggest the edit instead.",
 }
 
 const REPLACE_SECTION = {

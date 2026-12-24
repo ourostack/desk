@@ -101,12 +101,12 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
     next = next.slice(0, edit.start) + edit.text + next.slice(edit.end)
   }
-  // A desk path in backticks (`track/slug/notes.md`, `~/desk/track/slug`) is a pointer too, though Markdown doesn't link it.
+  // A desk path in backticks (`track/slug/notes.md`) is a pointer too, though Markdown doesn't link it.
   let paths = 0
-  next = next.replace(/(?<!`)`((?:~\/desk\/|\$DESK\/)?)([^`\s]+)`(?!`)/gu, (span, root, target) => {
+  next = next.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
     if (!under(target, sourcePrefix)) return span
     paths += 1
-    return `\`${root}${moved(target, sourcePrefix, destinationPrefix)}\``
+    return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
   })
   return { text: next, rewritten: edits.length + paths, unresolved }
 }

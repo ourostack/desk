@@ -149,8 +149,8 @@ test("archive links leaves a link to the moved folder itself from inside it, and
 })
 
 test("archive links follows a desk path in backticks, and nothing that only looks like one", () => {
-  const result = move("notes/x.md", "`track/slug/brief.md` `~/desk/track/slug` `$DESK/track/slug/` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
-  assert.equal(result.text, "`track/_archive/slug/brief.md` `~/desk/track/_archive/slug` `$DESK/track/_archive/slug/` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
+  const result = move("notes/x.md", "`track/slug/brief.md` `track/slug` `track/slug/` `~/desk/track/slug` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
+  assert.equal(result.text, "`track/_archive/slug/brief.md` `track/_archive/slug` `track/_archive/slug/` `~/desk/track/slug` `track/slug-two/a.md` `other/track/slug/a.md` `run track/slug/x.sh` ``track/slug``\n")
   assert.equal(result.rewritten, 3)
   assert.equal(move("notes/x.md", result.text).text, result.text)
 })

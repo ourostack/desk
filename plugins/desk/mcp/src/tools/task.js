@@ -525,7 +525,7 @@ function correctionList(given) {
   if (items.length === 0 || !items.every((item) => ["wrong", "right", "checked"].every((key) => typeof item?.[key] === "string" && item[key].trim() !== ""))) {
     throw Object.assign(new Error("task_update: Pass `correct` as a list of `{ wrong, right, checked }`, all nonempty text; nothing was changed. Example: {\"correct\": [{\"wrong\": \"The API listens on 4410.\", \"right\": \"The API listens on 4700.\", \"checked\": \"config/api.json at 48e83cd\"}]}."), { code: "task_update_correct_must_be_a_list" })
   }
-  return items.map(({ wrong, right, checked }) => ({ wrong: wrong.trim(), right: right.trim(), checked: checked.trim() }))
+  return items
 }
 
 // `resource` and `resources` together are one ordered list of rows, written and committed once.
