@@ -1,6 +1,10 @@
 // The Hosted Desk Durable Object's logic (cloudflare/gateway.js), against a stand-in container that sleeps, starts slowly and fails.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { answerPerson, createGateway } from "../cloudflare/gateway.js";
 
 const MINUTE = 60_000;
@@ -138,9 +142,8 @@ test("the container runs the code its Worker was deployed with", async (t) => {
   const { gateway, calls } = setup(t, { startMs: 1_000 });
   await elapse(t, gateway.fetch(new Request("https://desk.example/mcp")));
   const { env, entrypoint } = calls.options;
-  assert.equal(env.DESK_CODE_URL, "https://desk.example/code/abc123.tgz");
   assert.equal(env.DESK_REPO, "someone/desk");
-  assert.match(entrypoint.at(-1), /DESK_CODE_URL[^]*tar -xzf code\.tgz\nexec node hosted\/src\/main\.js$/);
+  assert.match(entrypoint.at(-1), /tar -xzf code\.tgz\nexec node hosted\/src\/main\.js$/);
 });
 
 test("after a deploy or a rollback, the next request stops the old version's container once and starts the new one's", async (t) => {
@@ -156,12 +159,30 @@ test("after a deploy or a rollback, the next request stops the old version's con
   assert.equal(calls.options.env.DESK_VERSION, "def456");
 });
 
-test("an object that outlives its own version runs the version that calls it, whose code is the one being served", async (t) => {
-  const { gateway, calls } = setup(t, { startMs: 3_000 });
-  const from = (version) => new Request("https://desk.example/mcp", { headers: { "x-desk-version": version } });
-  for (const version of ["abc123", "def456", "abc123"]) {
-    await elapse(t, gateway.fetch(from(version)));
-    assert.match(calls.options.env.DESK_CODE_URL, new RegExp(`/${version}\\.tgz$`));
-  }
-  assert.deepEqual([calls.starts, calls.signals], [3, [15, 15]]);
+test("the object hands a started container this version's code, and its answers name the version", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "desk-code-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "hosted", "src"), { recursive: true });
+  writeFileSync(join(dir, "hosted", "src", "main.js"), 'require("node:http").createServer((q, s) => s.end("from " + process.env.DESK_VERSION)).listen(process.env.PORT);');
+  execFileSync("tar", ["-czf", "sent.tgz", "hosted"], { cwd: dir });
+  const port = 20_000 + (process.pid % 20_000);
+  let child;
+  t.after(() => child?.kill());
+  const container = {
+    running: false,
+    start({ entrypoint, env }) {
+      container.running = true;
+      const script = entrypoint.at(-1).replaceAll("/tmp/app", join(dir, "app"));
+      child = spawn("sh", ["-c", script], { env: { PATH: process.env.PATH, ...env, PORT: String(port) } });
+    },
+    setInactivityTimeout: async () => {},
+    getTcpPort: () => ({ fetch: (input, init) => (typeof input === "string" ? fetch(input.replace("container", `127.0.0.1:${port}`), { ...init, duplex: "half" }) : fetch(`http://127.0.0.1:${port}/`)) }),
+  };
+  const asked = [];
+  const ASSETS = { fetch: async (url) => (asked.push(url), new Response(readFileSync(join(dir, "sent.tgz")))) };
+  const storage = { setAlarm: async () => {}, get: async () => undefined, put: async () => {} };
+  const answer = await createGateway({ container, storage, env: { DESK_VERSION: "abc123", ASSETS }, log: () => {} }).fetch(new Request("https://desk.example/mcp"));
+  assert.equal(await answer.text(), "from abc123");
+  assert.equal(answer.headers.get("x-desk-version"), "abc123");
+  assert.deepEqual(asked, ["https://assets/code/abc123.tgz"]);
 });
