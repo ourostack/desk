@@ -43,7 +43,7 @@ function save(root, file, text) {
   return git(root, "rev-parse", "HEAD")
 }
 
-async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {}) {
+async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false, seed = [] } = {}) {
   const home = await mkTempRoot("desk-crew-sync-")
   const root = join(home, "team")
   const peer = join(home, "peer")
@@ -54,6 +54,7 @@ async function crew({ drafts = ["Draft", "Reviewed"], changeShared = false } = {
   write(root, "_meta/desks.md", "| alias | identity |\n|---|---|\n| red | example-red |\n| blue | example-blue |\n")
   write(root, "desks/blue/work/plan/task.md", "Cobalt: hidden from red")
   write(root, shared, "Cobalt: waiting")
+  for (const file of seed) write(root, file, `Original ${file}`)
   git(home, "init", "-q", "--bare", "--initial-branch=main", "origin")
   git(root, "init", "-q", "--initial-branch=main")
   git(root, "add", ".")
@@ -343,7 +344,7 @@ test("rollback after a refused branch update leaves a replaced addition alone, e
   assert.equal(readFileSync(join(root, "incoming"), "utf8"), "Published")
 })
 
-for (const to of [`${shared}/today`, "_shared", "_shared/RESULTS.md"]) test(`a clean tracked move from ${shared} to ${to} follows a squash (#3254)`, async () => {
+for (const to of [`${shared}/today`, "_shared", "_SHARED", "_shared/RESULTS.md"]) test(`a clean tracked move from ${shared} to ${to} follows a squash (#3254)`, async () => {
   const { root, peer, env } = await crew()
   const blob = git(peer, "rev-parse", `HEAD:${shared}`)
   git(peer, "update-index", "--force-remove", "--", shared)
@@ -354,6 +355,49 @@ for (const to of [`${shared}/today`, "_shared", "_shared/RESULTS.md"]) test(`a c
   assert.equal(catchUpBehind({ root, env }).state, "caught_up")
   assert.equal(readFileSync(join(root, to), "utf8"), "Cobalt: ready")
   assert.equal(git(root, "write-tree"), git(peer, "rev-parse", "HEAD^{tree}"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+for (const step of ["update-ref", "displacement", "final read-tree", "private refusal"]) test(`mixed tracked moves recover from a lock or refusal at ${step} (#3254)`, async () => {
+  const moves = [["flat", "flat/child"], ["folder/child", "folder"], ["label", "LABEL"]]
+  const { root, peer, env } = await crew({ seed: moves.map(([from]) => from) })
+  const head = git(root, "rev-parse", "HEAD")
+  for (const [from, to] of moves) {
+    const blob = git(peer, "rev-parse", `HEAD:${from}`)
+    git(peer, "update-index", "--force-remove", "--", from)
+    git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, to)
+  }
+  git(peer, "commit", "-qm", "Reshape files")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const lock = step === "update-ref" ? ".git/refs/heads/main.lock" : ".git/index.lock.lock"
+  let injected = false
+  const spawnGit = (cmd, args, opts) => {
+    const atStep = step === "update-ref" ? args.includes(step)
+      : args.includes("read-tree") && (step === "displacement" || !fs.existsSync(join(root, "folder/child")))
+    if (!injected && atStep) {
+      injected = true
+      if (step === "private refusal") return { status: 1, stderr: "index busy" }
+      writeFileSync(join(root, lock), "Busy", { flag: "wx" })
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const first = catchUpBehind({ root, env, spawnGit })
+  assert.ok(injected)
+  if (step !== "private refusal") {
+    assert.equal(readFileSync(join(root, lock), "utf8"), "Busy")
+    fs.renameSync(join(root, lock), join(env.HOME, "released"))
+  }
+  assert.equal(git(root, "status", "--porcelain"), "")
+  if (step === "final read-tree") assert.equal(first.state, "caught_up")
+  else {
+    assert.equal(first.state, "behind")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    for (const [from] of moves) assert.equal(readFileSync(join(root, from), "utf8"), `Original ${from}`)
+    assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  }
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  for (const [from, to] of moves) assert.equal(readFileSync(join(root, to), "utf8"), `Original ${from}`)
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
@@ -372,15 +416,16 @@ test("a link blocking a later addition stops the first write and permits retry (
   assert.equal(readFileSync(join(root, "zz/late"), "utf8"), "Last")
 })
 
-test("a tracked folder with an ignored draft cannot be replaced by a file (#3254)", async () => {
+for (const ignored of [false, true]) test(`a tracked folder with an ${ignored ? "ignored" : "untracked"} draft cannot be replaced through a case alias (#3254)`, async () => {
   const { root, peer, env } = await crew()
+  const to = fs.existsSync(join(root, "_SHARED")) ? "_SHARED" : "_shared"
   const blob = git(peer, "rev-parse", `HEAD:${shared}`)
   git(peer, "update-index", "--force-remove", "--", shared)
-  git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, "_shared")
+  git(peer, "update-index", "--add", "--cacheinfo", "100644", blob, to)
   git(peer, "commit", "-qm", "Replace folder")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
-  write(root, ".git/info/exclude", "/_shared/draft\n")
+  if (ignored) write(root, ".git/info/exclude", "/_shared/draft\n")
   write(root, "_shared/draft", "Unfinished")
   assert.equal(catchUpBehind({ root, env }).state, "behind")
   assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
