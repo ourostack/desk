@@ -16,7 +16,7 @@ import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptT
 import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
 import { claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
-import { linuxProgress } from "./lib/progress.mjs"
+import { actionsProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -77,7 +77,7 @@ const results = [] // { repeat, host, id, area, ok, ms, error, known }
 const metrics = [] // { repeat, host, name, value, unit }
 const skillIntakeHooks = []
 const parity = [] // { id, ok, detail }
-const progress = linuxProgress(process.env)
+const progress = actionsProgress(process.env)
 
 function knownReason(host, id) {
   return KNOWN[`${host}:${id}`] ?? KNOWN[`*:${id}`] ?? null

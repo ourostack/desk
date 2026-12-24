@@ -743,6 +743,9 @@ async function listIssues(api, drain, state, now) {
   return { full: false, issues: changed.issues, etag: changed.etag ? { since, tag: changed.etag } : undefined, newEtag: true }
 }
 
+/** The lower of two quota readings while the earlier one's window is open: GitHub keeps two counts for one token, answers carry one or the other, and which one it enforces is not known. */
+const lowerQuota = (had, read, now) => (had && now < had.reset * 1000 && had.remaining < read.remaining ? had : read)
+
 /** What the account's quota says to do about this drain now: null to poll, or why not (until the window resets, or for a while). */
 export function quotaHold(quota, lastPollAt, now) {
   if (!quota || now >= quota.reset * 1000) return null
@@ -791,7 +794,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
     else delete state.lastErrorCode
   }
   const quota = api?.quota?.()
-  if (quota) state.quota = quota
+  if (quota) state.quota = lowerQuota(state.quota, quota, now)
   const graphqlQuota = api?.graphqlQuota?.()
   if (graphqlQuota) state.graphqlQuota = graphqlQuota
   state.calls = api?.calls?.() ?? { total: 0, notModified: 0 }
@@ -885,19 +888,16 @@ function ago(iso, now) {
 /** When the last poll that read GitHub without an error finished. A state from before this was recorded counts its last poll when that had no error. */
 const lastOk = (state) => state.lastOkAt ?? (state.lastError ? null : state.lastPollAt)
 
-/** The newest quota reading among the drains that poll with `account`: the account's quota is shared by all of them. */
-function freshestQuota(drains, states, account) {
-  return drains
-    .filter((drain) => drain.account === account)
-    .map((drain) => states[drain.repo]?.quota)
-    .filter(Boolean)
-    .sort((a, b) => b.at.localeCompare(a.at))[0] ?? null
+/** The lowest quota reading whose window is open among the drains that poll with `account` (its quota is shared by all of them), else the newest. */
+function accountQuota(drains, states, account, now) {
+  const reads = drains.filter((drain) => drain.account === account).map((drain) => states[drain.repo]?.quota).filter(Boolean).sort((a, b) => b.at.localeCompare(a.at))
+  return reads.filter((read) => now < read.reset * 1000).sort((a, b) => a.remaining - b.remaining)[0] ?? reads[0] ?? null
 }
 
 /** One line per account: the calls left in its window, when it resets, and what the last cycle spent. */
 export function quotaLines(drains, states, now) {
   return [...new Set(drains.map((drain) => drain.account))].flatMap((account) => {
-    const quota = freshestQuota(drains, states, account)
+    const quota = accountQuota(drains, states, account, now)
     if (!quota) return []
     const calls = drains.filter((drain) => drain.account === account).map((drain) => states[drain.repo]?.calls ?? { total: 0, notModified: 0 })
     const spent = calls.reduce((sum, entry) => sum + entry.total, 0)
@@ -934,7 +934,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
   const polled = Object.fromEntries(drains.map((drain) => [drain.repo, structuredClone(stored[drain.repo]) ?? blank()]))
   const skipped = new Set()
   for (const drain of drains) {
-    const hold = quotaHold(freshestQuota(drains, polled, drain.account), polled[drain.repo].lastPollAt, now)
+    const hold = quotaHold(accountQuota(drains, polled, drain.account, now), polled[drain.repo].lastPollAt, now)
     const last = polled[drain.repo].lastPollAt
     // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
@@ -1178,7 +1178,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       signal: AbortSignal.timeout(30_000),
     })).catch(heldAsRateLimit)
     const remaining = response.headers.get("x-ratelimit-remaining")
-    if (remaining !== null && response.headers.get("x-ratelimit-resource") !== "graphql") meter.quota = { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }
+    if (remaining !== null && response.headers.get("x-ratelimit-resource") !== "graphql") meter.quota = lowerQuota(meter.quota, { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }, clock())
     if (response.status === 304) {
       meter.notModified += 1
       return { notModified: true }

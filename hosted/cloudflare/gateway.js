@@ -136,8 +136,9 @@ export async function answerPerson(request, forward) {
   return new Response(body, { status: 503, headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "retry-after": "5", "x-desk-error-code": "starting" } });
 }
 
-// A desk people use gets `makeRoom`, which asks the check's desk to stop when there is no room for another container. The check's own desk gets
-// `givesWay` instead: it stops when asked, or once every run using it says it has finished (DELETE), so it takes up room only while it is used.
+// A desk people use gets `makeRoom`, which ends the check's container before this one starts: Cloudflare takes ten seconds to say there is no
+// room. The check's own desk gets `givesWay` instead: it ends when asked, or once every run using it says it has finished (DELETE), so it takes
+// up room only while it is used. It ends at once, because its saves are made up.
 export function createGateway({ container, storage, env, makeRoom, givesWay = false, log = console.log }) {
   // The timeout belongs to this object's lifetime, not the container's: an object that comes back to a running container sets it again.
   const keep = () => container.setInactivityTimeout(KEEP_MS).catch((error) => log(`inactivity timeout not set: ${error?.message ?? error}`));
@@ -165,7 +166,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
         stop("it runs another version");
         return "stopping the version that ran before";
       }
-      if (!container.running && refused) await makeRoom?.();
+      if (!container.running) await makeRoom?.();
       // Asked again, because another look may have started it while this one waited for room.
       if (!container.running) {
         container.start(startOptions(env));
@@ -217,7 +218,7 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
   async function finished(run) {
     const { [run]: _, ...others } = await recent("runs");
     await storage.put("runs", others);
-    if (container.running && Object.keys(others).length === 0) stop("the check has finished");
+    if (container.running && Object.keys(others).length === 0) await container.destroy();
     return new Response(null, { status: 204 });
   }
 
@@ -225,8 +226,8 @@ export function createGateway({ container, storage, env, makeRoom, givesWay = fa
     if (!container.running) return;
     await storage.put("gaveWay", { ...(await recent("gaveWay")), ...(await recent("runs")) });
     await storage.put("runs", {});
-    stop("a desk people use needs the room");
-    while (container.running) await pause(PROBE_EVERY_MS);
+    log("container ended: a desk people use may need the room");
+    await container.destroy();
   }
 
   async function fetch(request) {

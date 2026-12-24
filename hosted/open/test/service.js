@@ -32,7 +32,7 @@ async function outside() {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
-  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false };
+  const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     let body = "";
@@ -52,7 +52,7 @@ async function outside() {
       const asked = codes.get(sent.get("code"));
       codes.delete(sent.get("code"));
       if (!asked || createHash("sha256").update(sent.get("code_verifier")).digest("base64url") !== asked.code_challenge) return json({ error: "invalid_grant" }, 400);
-      const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, ...state.wrong };
+      const claims = { tid: TENANT, nonce: asked.nonce, oid: asked.person.oid, email: asked.person.email, auth_time: Math.floor(Date.now() / 1000) - (state.remembers && asked.prompt !== "login" ? 60 : 0), ...state.wrong };
       const token = await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(CLIENT).setIssuedAt().setExpirationTime("5m").sign(state.forged ? stranger : privateKey);
       return json({ id_token: token });
     }
@@ -161,7 +161,7 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
     const html = page.html.split("<form ").slice(1).find((one) => one.split("</form>")[0].includes(`>${label}</button>`))?.split("</form>")[0];
     if (!html) throw new Error(`There is no "${label}" button on: ${page.html}`);
     const [, action] = /action="([^"]+)"/.exec(html);
-    const fields = [...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value]);
+    const fields = [...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replaceAll("&quot;", '"')]);
     const [, attributes] = [...html.matchAll(/<button([^>]*)>([^<]*)</g)].find((one) => one[2] === label);
     const name = / name="(\w+)"/.exec(attributes)?.[1];
     return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, "1"]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
@@ -196,6 +196,7 @@ export async function connect(service, who, network) {
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
   if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");
+  if (page.html?.includes("Connect this desk to Claude?")) page = await web.press(page, "Connect");
   if (!page.left) throw new Error(`Not connected: ${page.html}`);
   const tokens = await app.exchange(page.left.searchParams.get("code"));
   const call = async (name, args) => {
