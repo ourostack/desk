@@ -1,0 +1,1 @@
+Desk's MCP server moves to current packages, including the MCP SDK 1.32, `cross-spawn`, `js-yaml` and `zod`. This clears every open security alert on its lockfile. The two critical ones, in `cross-spawn` and `proxy-addr`, sat in code Desk doesn't call.
