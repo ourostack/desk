@@ -48,8 +48,8 @@
         },
         {
           "code": "no-check-sign-in",
-          "means": "This machine has no sign-in for the check that decides whether the new version stays (~/.ouro/probe-hosted-check.json), so nothing was deployed; exit 1.",
-          "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, then deploy again."
+          "means": "This machine lacks a private file the check needs (~/.ouro/probe-hosted-check.json or ~/.ouro/hosted-check-crew.json), so nothing was deployed; exit 1.",
+          "fix": "Run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check, approve in the signed-in browser, copy the Crew's link from the vault, then deploy again."
         },
         {
           "code": "nothing-went-live",
@@ -386,7 +386,7 @@
     {
       "id": "cli:node hosted/infra/save-check.mjs",
       "group": "hosted-cli-provision",
-      "when": "Finding out whether hosted Desk works end to end: it signs in, saves to a made-up desk and finds the save on GitHub",
+      "when": "Finding out whether hosted Desk works end to end: it signs in, saves to a made-up desk and finds the save on GitHub, then does the same in a made-up Crew by private link",
       "effect": "consequential",
       "errors": [
         {
@@ -398,9 +398,14 @@
           "code": "no-room",
           "means": "The line starts BUSY: the desks people use needed all the containers wrangler.jsonc allows, so the check could not run or was stopped halfway; it says nothing about whether hosted Desk works; exit 75.",
           "fix": "Run it again in a few minutes. If every run for hours is BUSY, raise max_instances in hosted/cloudflare/wrangler.jsonc."
+        },
+        {
+          "code": "no-private-file",
+          "means": "The line starts UNREAD: this machine lacks ~/.ouro/probe-hosted-check.json or ~/.ouro/hosted-check-crew.json, or can't read it, so nothing was checked; exit 78.",
+          "fix": "For the first, run node hosted/infra/mcp-probe.mjs connect --url https://desk.ouro.bot/mcp --name hosted-check; for the second, save {\"url\": the Crew's link from the vault} with mode 600."
         }
       ],
-      "confirm": "This saves a line to the made-up desk arimendelow/hosted-desk-check, and with --real it also opens the real desk without writing; go ahead?"
+      "confirm": "This saves a line to the made-up desks arimendelow/hosted-desk-check and arimendelow/desk-rehearsal, and with --real it also opens the real desk without writing; go ahead?"
     },
     {
       "id": "cli:node hosted/infra/make-check-desk.mjs",

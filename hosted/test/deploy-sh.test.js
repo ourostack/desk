@@ -40,7 +40,7 @@ function deploy(t, fail = "") {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["bin", "state", ".ouro"]) mkdirSync(join(dir, name));
   for (const [name, body] of Object.entries(FAKES)) writeFileSync(join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  writeFileSync(join(dir, ".ouro", "probe-hosted-check.json"), "{}");
+  for (const name of ["probe-hosted-check.json", "hosted-check-crew.json"]) writeFileSync(join(dir, ".ouro", name), "{}");
   for (const [name, text] of [["hooks", "old\n"], ["desk", "old\n"], ["log", ""]]) writeFileSync(join(dir, "state", name), text);
   const result = spawnSync("bash", [script], { env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: dir, STATE: join(dir, "state"), FAIL: fail }, encoding: "utf8" });
   const read = (name) => readFileSync(join(dir, "state", name), "utf8").trim();
