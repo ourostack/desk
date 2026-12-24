@@ -1,0 +1,1 @@
+Desk now removes the unpacked copies of old releases that nothing uses. Every release had left one of about 7.5 MB, for good. Each running server records which copy it runs, and a copy goes only when no running process uses it and none has loaded it for a day. The first cleanup waits until every running Desk server has this release. On Windows the copies stay for now.

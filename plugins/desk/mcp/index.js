@@ -54,6 +54,7 @@ import {
 } from "./src/runtime/node-selection.js"
 import { claudeBindingPath, expandHome } from "./src/util/paths.js"
 import { applyPublicationMode, publicationArgs } from "./src/runtime/publication-mode.js"
+import { markRuntimeInUse } from "./src/runtime/old-runtimes.js"
 import { createRuntimeRefresher } from "./src/runtime/runtime-swap.js"
 
 export {
@@ -542,6 +543,7 @@ async function importMirrorInChunks(url) {
 export async function importPreparedRuntime({ mcpRoot, prepared, load = importMirrorInChunks }) {
   const pluginRoot = path.resolve(mcpRoot, "..")
   const pluginVersion = deskVersion({ DESK_PLUGIN_ROOT: pluginRoot })
+  markRuntimeInUse(prepared.sourceMirrorPath)
   const runtimeServer = await load(pathToFileURL(path.join(prepared.sourceMirrorPath, "src", "server.js")).href)
   return {
     ...runtimeServer,

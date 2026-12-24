@@ -244,6 +244,7 @@ Search runs inside each Desk server; there is no separate controller process. Th
 - Until the vectors are ready, `desk_recall` answers with exact-word matches and says so; `desk_status` reports `Search is preparing N of M sections…` and then `Search is ready.`
 - Older builds kept a search index in `$DESK/.state/desk-index.sqlite`. The server removes it at start when no process has it open, and `desk_status` says how much space that freed.
 - Older builds also ran a readiness controller that kept a folder per desk under `~/.cache/ouroboros-skills/desk/readiness`. Each session removes, 30 seconds after it starts, the ones no running process owns that have not changed for an hour.
+- Each release runs from its own unpacked copy under `~/.cache/ouroboros-skills/desk/<version>/<target>/<pack>/source-mirror`, about 7.5 MB. A session also removes, at that same moment, the copies no running server uses and none has loaded for a day, and a pack's folder once its last copy is gone. While a server from a release that doesn't record which copy it runs is up, nothing is removed. On Windows nothing is removed.
 
 ### The state branch
 

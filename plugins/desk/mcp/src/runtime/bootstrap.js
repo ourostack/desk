@@ -23,6 +23,7 @@ import {
   resolveRuntimeTarget,
 } from "./runtime-deps.js"
 import { deskVersion } from "../package-metadata.js"
+import { markRuntimeInUse } from "./old-runtimes.js"
 
 const cacheMarkerFile = ".desk-runtime-cache.json"
 const sourceMirrorDir = "source-mirror"
@@ -101,6 +102,7 @@ export async function importRuntimeServer({
   })
   const pluginRoot = path.resolve(mcpRoot, "..")
   const pluginVersion = deskVersion({ DESK_PLUGIN_ROOT: pluginRoot })
+  markRuntimeInUse(prepared.sourceMirrorPath)
   const runtimeServer = await import(pathToFileURL(path.join(prepared.sourceMirrorPath, "src", "server.js")).href)
   runtimeServer.configureRuntimeArtifacts?.({
     pluginRoot,
