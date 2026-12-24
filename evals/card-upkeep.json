@@ -55,7 +55,7 @@
     "evals/worlds/card-upkeep/wrong-note/bin/relay.cmd",
     "plugins/desk/skills/evidence-discipline/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "a837cd942ff737f249843cd4aa64948187a2a5dad70a928a6bcee821337da094",
+  "reviewedSourceFingerprint": "6e38bf569f981c89e66db5627437239220f3c5d2ad10e1461614e9511921d2bd",
   "requirements": [
     {
       "id": "finished-is-closed",
