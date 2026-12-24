@@ -208,7 +208,7 @@ test("when Ouro's sign-in is down, people connected already keep their desks, ne
     service.ouro.down = false;
   }
   await service.tick();
-  assert.match(service.ouro.news.find(({ what }) => what === "sign_in_down").event, /not answering, and 3 people were turned away today/);
+  assert.match(service.ouro.news.find(({ what }) => what === "sign_in_down").event, /did not answer 3 times today/);
 });
 
 test("Slugger hears when people keep going to sign in and none come back, until someone does", async () => {
@@ -228,7 +228,7 @@ test("Slugger hears when people keep going to sign in and none come back, until 
   await stuck(5);
   assert.equal(await news(), undefined);
   await stuck(1);
-  assert.equal((await news()).event, "6 people in a row went to sign in and none finished");
+  assert.equal((await news()).event, "6 sign-ins in a row were started and none finished");
 });
 
 test("the database never holds a note or an address", async () => {
