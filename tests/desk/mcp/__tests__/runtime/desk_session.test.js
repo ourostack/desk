@@ -2447,6 +2447,32 @@ test("desk_status serves a fresh detail once no older computation is running, an
   assert.match(cached.status_detail, /^cached: .*this detail is from \d{4}-/u)
 })
 
+test("a hosted desk_status waits for a detail that started after the call, so one right after a save has the save", async (t) => {
+  const runtime = fakeRuntime()
+  const { session } = await makeSession(t, { runtime, env: { DESK_HOSTED: "1" } })
+  await session.admission.refresh()
+  let saved = "before"
+  let computations = 0
+  runtime.callTool = async () => {
+    computations += 1
+    const text = JSON.stringify({ status: "ok", local_db: { state: saved } })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    return { content: [{ type: "text", text }] }
+  }
+  const status = async () => payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
+  assert.equal((await status()).local_db.state, "before")
+  const running = status()
+  await waitUntil(() => computations === 2)
+  saved = "after"
+  // Several at once share one new computation, whatever was running when they arrived.
+  for (const reply of await Promise.all([status(), status(), status()])) {
+    assert.equal(reply.local_db.state, "after")
+    assert.equal(reply.status_detail, undefined)
+  }
+  assert.equal((await running).local_db.state, "before")
+  assert.equal(computations, 3)
+})
+
 test("desk_status: a call that arrives while a computation runs waits its own budget for that computation's answer", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })

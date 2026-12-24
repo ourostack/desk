@@ -1,0 +1,1 @@
+A search sent right after a save on a large desk no longer waits for the archive. To read the one saved file again, Desk first opened every folder of the desk looking for `.gitignore` files; now it opens only the folders above that file. Opening a file by its path is quicker for the same reason.

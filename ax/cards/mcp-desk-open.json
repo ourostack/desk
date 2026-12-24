@@ -30,6 +30,26 @@
           "fix": "Call desk_save again with a few plain words in title."
         },
         {
+          "code": "needs-note",
+          "means": "A small change came without the note it is for, so nothing changed.",
+          "fix": "Call desk_search for the note, then desk_save again with its note and what changes."
+        },
+        {
+          "code": "mixed-change",
+          "means": "The whole text or a new title came together with a small change, so nothing changed.",
+          "fix": "Send either the whole new note with its version, or only add, find with text, or status."
+        },
+        {
+          "code": "piece-unclear",
+          "means": "The piece to replace isn't in the note exactly once, so nothing changed; the reply has the note as it is now.",
+          "fix": "Copy a piece from the reply that is there only once and call desk_save again."
+        },
+        {
+          "code": "wrong-folder",
+          "means": "The folder for a new note isn't plain names with / between them, so nothing was saved.",
+          "fix": "Give a folder such as trips/japan, or leave folder out."
+        },
+        {
           "code": "wrong-input",
           "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
           "fix": "Correct the input the reply names, then call again."

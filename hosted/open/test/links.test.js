@@ -16,6 +16,7 @@ const FILES = {
   "desks/sam/plans.md": "# Sam's plans\n\nPaint the shed.\n",
   "desks/jo/jomarker-gift.md": "# Jomarker gift\n\nA kayak for Sam. 皮划艇的礼物\n",
   "desks/jo/notes/2026-12/passport.md": "# Passport\n\nJo's is in the jomarker drawer.\n",
+  "desks/jo/todo.md": "---\nstatus: open\n---\n\n# Jomarker task\n",
   "desks/sam-old/left.md": "# Left\n\nsamoldmarker\n",
 };
 const keys = Object.fromEntries(["sam", "jo", "gone"].map((name) => [name, randomBytes(24).toString("base64url")]));
@@ -84,7 +85,7 @@ test("a new note is private unless it is for everyone, and each lands in its own
 
 test("nobody finds, counts, names, reads, changes or is told of what is in another person's folder", async () => {
   const before = git(repository.at, "ls-tree", "-r", "main", "desks/jo", "desks/sam-old", "AGENTS.md", "_meta");
-  const names = ["jomarker-gift.md", "../jo/jomarker-gift.md", "desks/jo/jomarker-gift.md", "_shared/../desks/jo/jomarker-gift.md", "_shared/desks/jo/jomarker-gift.md", "2026-12/passport", "/desks/jo/jomarker-gift.md", "../../AGENTS.md", "AGENTS.md", "_shared/../AGENTS.md", "../sam-old/left.md", "-old/left.md"];
+  const names = ["jomarker-gift.md", "../jo/jomarker-gift.md", "desks/jo/jomarker-gift.md", "_shared/../desks/jo/jomarker-gift.md", "_shared/desks/jo/jomarker-gift.md", "2026-12/passport", "/desks/jo/jomarker-gift.md", "../../AGENTS.md", "AGENTS.md", "_shared/../AGENTS.md", "todo.md", "../jo/todo.md", "../sam-old/left.md", "-old/left.md"];
   const replies = [
     await search(keys.sam),
     await search(keys.sam, { space: "Home" }),
@@ -93,6 +94,9 @@ test("nobody finds, counts, names, reads, changes or is told of what is in anoth
     ...(await Promise.all(names.map((note) => search(keys.sam, { note })))),
     ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", text: "Taken." })))),
     ...(await Promise.all(names.map((note) => save(keys.sam, { note, version: "0", forget: true })))),
+    ...(await Promise.all(names.flatMap((note) => [{ note, add: "Taken." }, { note, status: "done" }, { note, find: "#", text: "Taken" }]).map((change) => save(keys.sam, change)))),
+    await search(keys.sam, { status: "open" }),
+    await search(keys.sam, { status: "open", words: "jomarker 皮划艇" }),
     await call(keys.sam, "space_share", { title: "Mine", notes: ["desks/jo/jomarker-gift.md"] }),
   ];
   for (const { text } of replies) assert.doesNotMatch(text, /went wrong/);
@@ -109,6 +113,50 @@ test("saving the very text someone else has privately saves it, and says nothing
   const shared = await save(keys.sam, { title: "Jomarker gift", text: "A kayak for Sam. 皮划艇的礼物", space: "Home" });
   assert.match(shared.text, /^Saved\./, "sharing a private note copies it");
   assert.match(shared.note, /^_shared\//);
+});
+
+test("a shared note says who saved it last and when, from here or from a checkout", async () => {
+  const { note, version } = await save(keys.sam, { title: "Rota", text: "- sam: bins", space: "Home" });
+  await save(keys.jo, { note, add: "- jo: dishes" });
+  const today = new Date().toISOString().slice(0, 10);
+  assert.match((await search(keys.sam, { note })).text, new RegExp(`^last saved: ${today} \\d\\d:\\d\\d UTC by jo$`, "m"));
+  assert.match((await search(keys.sam, { space: "Home" })).text, new RegExp(`Rota \\(jo, ${today}\\)`));
+  assert.equal(git(repository.at, "log", "-2", "--format=%an", "main", "--", `_shared/notes/${note.slice("_shared/".length)}.md`), "jo\nsam");
+  // Written before Desk opened it, by someone with a checkout.
+  assert.match((await search(keys.sam, { note: "_shared/trips/packing.md" })).text, /^last saved: .* by Sam$/m);
+  assert.ok((await save(keys.jo, { note, version, text: "Mine." })).isError, "a rewrite still needs the newest version");
+});
+
+test("a name in a shared note that this link can't open gets the same answer whether or not it is there", async () => {
+  const [hidden, nowhere] = await Promise.all(["desks/jo/jomarker-gift.md", "desks/jo/nothing-here.md"].map(async (note) => (await search(keys.sam, { note })).text.replaceAll(note, "it")));
+  assert.equal(hidden, nowhere);
+  assert.match(hidden, /^There is no note called it here\. This link opens only their own notes and the shared ones\..* don't call it lost\./);
+});
+
+test("an ordinary note can be removed, and a new one is read once and not again as a change", async () => {
+  const { note, version } = await save(keys.sam, { title: "Connector test", text: "A passing cormorant." });
+  assert.equal((await search(keys.sam, { note })).text.match(/cormorant/g).length, 1);
+  assert.match((await save(keys.sam, { note, version, forget: true })).text, /^Removed/);
+  assert.ok((await search(keys.sam, { note })).isError);
+  const month = new Date().toISOString().slice(0, 7);
+  assert.throws(() => inMain(`desks/sam/notes/${month}/connector-test.md`));
+});
+
+test("nothing tells the assistant to hide a note's name or a link from the person", async () => {
+  const { result } = await (await ask(keys.sam, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Test", version: "1" } })).json();
+  assert.match(result.instructions, /give a note's name or folder/);
+  assert.doesNotMatch(result.instructions, /GitHub|leave out|don't need/i);
+});
+
+test("a new note goes in the folder they name, and never outside their places", async () => {
+  const there = await save(keys.sam, { title: "Ferry times", text: "Nine.", folder: "_shared/trips/japan" });
+  assert.equal(there.note, "_shared/trips/japan/ferry-times.md");
+  assert.match(there.text, /Everyone in Home can see it/);
+  assert.equal(inMain("_shared/trips/japan/ferry-times.md"), "# Ferry times\n\nNine.");
+  assert.equal((await save(keys.sam, { title: "Ferry times", text: "Ten.", folder: "trips", space: "Home" })).note, "_shared/trips/ferry-times.md");
+  assert.equal((await save(keys.sam, { title: "Shed", text: "Green.", folder: "desks/jo" })).note, "desks/jo/shed.md");
+  assert.equal(inMain("desks/sam/desks/jo/shed.md"), "# Shed\n\nGreen.");
+  for (const folder of ["../jo", "_shared/../desks/jo", ".git", "a/./b", "/", "packing.md", "a\\b"]) assert.match((await save(keys.sam, { title: "Out", text: "Outside.", folder })).text, /^Nothing was saved\. Give a folder/, folder);
 });
 
 test("a change whose answer was lost isn't refused when it is sent again", async () => {

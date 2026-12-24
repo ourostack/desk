@@ -196,6 +196,29 @@ test("what was saved during a failed download goes to GitHub with what changed t
   assert.equal(git(repository.at, "fsck", "--full"), "");
 });
 
+test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
+  const { desk, repository } = await moved("sam/list", [{ title: "List", text: "- [ ] milk\n- [ ] eggs" }, { title: "Bins", text: "Tuesday." }, { title: "Plan", text: "Leave at 9am." }]);
+  const month = new Date().toISOString().slice(0, 7);
+  const { installation } = repository;
+  const away = async (is) => { repository.installation = is ? 0 : installation; await service.stop(); await service.start(); };
+  await away(true);
+  const { note } = await desk.search({ note: `${month}/list` });
+  for (const change of [{ note, add: "- [ ] bread" }, { note, find: "[ ] milk", text: "[x] milk" }, { note: `${month}/bins`, status: "done" }, { note: `${month}/plan`, find: "9am", text: "10am" }]) assert.ok((await desk.save(change)).isError, "it waits");
+  edit(t, repository, (copy) => {
+    for (const [path, text] of [["list", "# List\n\n- [ ] milk\n- [ ] eggs\n- [ ] tea\n"], ["bins", "# Bins\n\nWednesday.\n"], ["plan", "# Plan\n\nLeave at 11am.\n"]]) writeFileSync(join(copy, `notes/${month}/${path}.md`), text);
+    git(copy, "commit", "-qam", "From my computer");
+  });
+  await away(false);
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  const show = (path) => git(repository.at, "show", `main:notes/${month}/${path}.md`);
+  assert.equal(show("list"), "# List\n\n- [x] milk\n- [ ] eggs\n- [ ] tea\n- [ ] bread");
+  assert.equal(show("bins"), "---\nstatus: done\n---\n\n# Bins\n\nWednesday.");
+  assert.match((await desk.search({ note })).text, /^last saved: /m);
+  // The piece it was to replace is gone, so both are kept.
+  assert.match(show("plan"), /11am/);
+  assert.match(show("plan-2"), /10am/);
+});
+
 test("what Desk can't take in from GitHub stays there, and nothing else stops", async (t) => {
   const { desk, repository } = await moved("sam/odd");
   // A file where the notes folder goes, while a note is waiting; then a note far too long for a chat.

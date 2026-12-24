@@ -144,12 +144,15 @@ test("task_update correct fixes wrong text in place, says what it was checked ag
 test("a correction marks its check in prose only, so code, links and tables still work", () => {
   const fix = (body, wrong, right, checked = "z") => correctBody(body, [{ wrong, right, checked }], "2026-01-02").body
   const mark = " (checked 2026-01-02: z)"
-  assert.equal(fix("Port 1, open.", "Port 1", "Port $&"), `Port $&,${mark} open.`)
+  assert.equal(fix("Port 1, open.", "Port 1", "Port $&"), `Port $&${mark}, open.`)
   assert.equal(fix("```\ncurl a:1\n```\n", "a:1", "a:2"), "```\ncurl a:2\n```\n")
   assert.equal(fix("Run `curl a:1 now`.", "a:1", "a:2"), "Run `curl a:2 now`.")
   assert.equal(fix("Run `curl a:1`.", "a:1", "a:2"), `Run \`curl a:2\`.${mark}`)
   assert.equal(fix("[x](http://a:1/y)", "a:1", "a:2"), "[x](http://a:2/y)")
   assert.equal(fix("| Port |\n|---|\n| 1 |\n", "1", "2"), "| Port |\n|---|\n| 2 |\n")
+  assert.equal(fix("The gate is open; the relay runs.", "open", "shut"), `The gate is shut${mark}; the relay runs.`, "the check stays with its half of the sentence")
+  assert.equal(fix("The gate is open; the relay runs.", "is open;", "is shut;"), `The gate is shut${mark}; the relay runs.`)
+  assert.equal(fix(`The gate is shut${mark}; the relay runs.`, "shut", "ajar", "y"), "The gate is ajar (checked 2026-01-02: y); the relay runs.")
   assert.equal(fix("- one\r\n- two\r\n", "- one\n- two", "- 1\n- 2", "a\nb"), "- 1\r\n- 2 (checked 2026-01-02: a b)\r\n")
   assert.equal(fix("#3 is open", "#3 is open", "#3 is merged"), `#3 is merged${mark}`)
   // task_create writes the Steps table first, so the prose under it is still the card's own.

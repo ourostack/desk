@@ -8,7 +8,7 @@ import * as os from "node:os"
 import { promises as fs } from "node:fs"
 import matter from "gray-matter"
 
-import { discover, classify, isIndexable, normalizeDate } from "../../../../../plugins/desk/mcp/src/indexer/discover.js"
+import { discover, classify, isIndexable, listFiles, normalizeDate, readablePath } from "../../../../../plugins/desk/mcp/src/indexer/discover.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 async function buildFixture() {
@@ -351,4 +351,27 @@ test("a merged duplicate's card is indexed as merged-task, never as a task", asy
   const docs = await discover(root)
   assert.deepEqual(docs.map((d) => [d.path, d.kind]), [[rel, "merged-task"]])
   assert.ok(!docs.some((d) => d.kind === "task"))
+})
+
+test("looking at one file opens only the folders above it, and still obeys their .gitignore files", async (t) => {
+  const root = await mkTempRoot("desk-one-file-")
+  for (const [rel, body] of [
+    ["work/plan/task.md", "# Plan"], ["work/plan/private.md", "# Private"], ["work/plan/.gitignore", "private.md\n"],
+    ["work/other/deep/task.md", "# Other"], ["_archive/old/task.md", "# Old"],
+  ]) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+    await fs.writeFile(path.join(root, rel), body)
+  }
+  const opened = []
+  const readdir = fs.readdir
+  t.mock.method(fs, "readdir", (dir, options) => {
+    opened.push(path.relative(root, dir).split(path.sep).join("/"))
+    return readdir(dir, options)
+  })
+  const files = await listFiles(root, { changed: ["work/plan/task.md", "work/plan/private.md"] })
+  assert.deepEqual(files.map((file) => file.path), ["work/plan/task.md"])
+  assert.deepEqual(opened.splice(0), ["", "work", "work/plan"])
+  assert.equal(await readablePath(root, "work/plan/task.md", {}), true)
+  assert.equal(await readablePath(root, "work/plan/private.md", {}), false)
+  assert.ok(!opened.some((dir) => dir.startsWith("_archive") || dir === "work/other"), String(opened))
 })

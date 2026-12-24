@@ -52,6 +52,8 @@ The link is an ordinary remote MCP server over streamable HTTP with no sign-in, 
 
 Only Claude's steps start from a link that fills in the form; for the other apps the person pastes the address.
 
+In `_meta/desks.md`, a member's `identity` is their GitHub login, or `<alias>-by-link` when they have no GitHub account. With the second, Desk tells their assistant to use everyday words and leave out paths and GitHub links.
+
 Each Crew runs in a container of its own that knows only its own repository. To end someone's access, remove their key; to replace a lost link, give them a new one. Either counts at once.
 
 ## Branding

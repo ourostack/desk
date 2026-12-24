@@ -195,7 +195,7 @@ export async function syncWorkspace(options) {
   return withDelivery(options, result)
 }
 
-function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, result) {
+function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }) {
   if (result.nothingToSync !== undefined) return result
   // Nothing the remote lacks: the checkout is exactly at its upstream, which two file reads can say without starting Git.
   const refs = spawnGit === spawnSync ? readUpstreamRefs(root) : null
@@ -207,7 +207,7 @@ function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, schedul
     return result
   }
   const recorded = readSyncStatus({ root, env })
-  const left = undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
+  const left = pending ?? undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
   if (left === null || left.length === 0) {
     if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
     return result
@@ -313,6 +313,7 @@ async function runSync({
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
+  if (moved.pending) return { state: "synced", pending: moved.recovery.commits }
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
