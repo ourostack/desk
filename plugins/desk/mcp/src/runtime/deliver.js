@@ -694,7 +694,14 @@ function failure(result, reason) {
 export function crewHistoryHeld(root, git) {
   if (!isCrewWorkspace(root)) return false
   const replacements = git(["replace", "--list"])
-  return replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== ""
+  if (replacements.status !== 0 || replacements.error || replacements.stdout !== "" || replacements.stderr !== "") return true
+  // Git applies legacy grafts even with GIT_NO_REPLACE_OBJECTS, and their
+  // deprecation warning can be disabled.
+  const grafts = git(["rev-parse", "--path-format=absolute", "--git-path", "info/grafts"])
+  const file = grafts.stdout.trimEnd()
+  if (process.env.GIT_GRAFT_FILE || grafts.status !== 0 || grafts.error || grafts.signal || !path.isAbsolute(file) ||
+      !/[\\/]info[\\/]grafts$/u.test(file) || /[\0\r\n\uFFFD]/u.test(file)) return true
+  try { return lstatSync(file, { throwIfNoEntry: false }) !== undefined } catch { return true }
 }
 
 /**
@@ -708,13 +715,19 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   const git = runner(spawnGit, root)
   const upstream = known ?? upstreamOf(git)
   if (upstream === null) return { state: "no_upstream" }
-  const head = known?.head ?? git(["rev-parse", "HEAD"]).stdout.trim()
-  const target = known?.target ?? git(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`]).stdout.trim()
-  if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return { state: "diverged" }
+  const tip = args => {
+    const read = git(args)
+    return read.status === 0 && !read.error && !read.signal ? read.stdout.trim() : ""
+  }
+  const head = known?.head ?? tip(["rev-parse", "HEAD"])
+  const target = known?.target ?? tip(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`])
+  if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return isCrewWorkspace(root)
+    ? { state: "diverged", reason: "publication_unverified", detail: `Git could not read the ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip` }
+    : { state: "diverged" }
   if (recovery && (recovery.token !== `${head}:${target}` || !isCrewWorkspace(root))) return { state: "behind", reason: "moved" }
   if (head === target) return { state: "current" }
-  if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacement objects could change the Crew history" }
-  if (!known?.originalAncestor && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
+  if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
+  if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery })
     const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
@@ -761,7 +774,12 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     matches(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"])
   const checkout = crewCheckout(git, local, ref)
   if (!checkout) return { state: "diverged", reason: "publication_unverified", detail: "Desk could not verify a complete, ordinary Git index in this checkout" }
-  if (operationAnswer(spawnGit, root) || !matches(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"])) return dirty
+  const operation = operationAnswer(spawnGit, root)
+  if (operation) return { ...dirty, detail: operation.reason.split(";")[0],
+    fix: operation.state === "held" ? "finish the Git operation before retrying recovery" : "run git status and check that Git can read this checkout before retrying" }
+  const status = git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], undefined, local)
+  if (status.status !== 0 || status.error || status.signal) return { ...dirty, detail: "Git could not check the tracked files" }
+  if (status.stdout) return { ...dirty, detail: "Tracked files have staged or unstaged edits", fix: "preserve the edits and retry recovery with a clean index and tracked files" }
   if (backup) {
     // A retry may use the exact direct ref left by an interrupted checkout.
     // Never replace someone else's ref or follow a symbolic one.
@@ -786,7 +804,7 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
     }
     if (stillAt(target)) {
       if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-      return { state: "caught_up", ...(published === "settled" ? { settled: head } : {}), ...(backup ? { backup, ...published.recovery } : {}) }
+      return { state: "caught_up", ...(published === "settled" ? { settled: head } : { followed: head }), ...(backup ? { backup, ...published.recovery } : {}) }
     }
     // A competing commit won the branch. The same two-tree check leaves edits
     // in place and refuses to overwrite a changed index or a working file.

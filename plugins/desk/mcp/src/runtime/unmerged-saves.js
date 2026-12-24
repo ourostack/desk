@@ -59,6 +59,20 @@ function crewChanges(git, base, tip) {
   return changes
 }
 
+// A log cut off at a complete NUL record can turn a repeated patch into a
+// unique match. Check the commit order and every path independently.
+function upstreamChanges(git, base, tip) {
+  const changes = crewChanges(git, base, tip)
+  const range = `${base}..${tip}`
+  const scope = ["--first-parent", "--no-merges"]
+  const commits = git(["rev-list", ...scope, range], undefined, local)
+  if (!changes || failed(commits) || commits.stdout !== [...changes.keys()].map(id => `${id}\n`).join("")) return null
+  const paths = git(["log", ...scope, "--format=", "--no-show-signature", "--name-only", "--no-renames",
+    "--no-relative", "--ignore-submodules=none", "-z", range], undefined, local)
+  const expected = [...changes.values()].flatMap(change => change.files.map(item => `${item.file}\0`)).join("")
+  return !failed(paths) && paths.stdout === expected ? changes : null
+}
+
 function uncertainChanges(ours, theirs, known, differences) {
   const positions = new Map()
   let position = 0
@@ -139,7 +153,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const missing = [...commits].some(id => !known.has(id))
   const tip = covered && !legacy ? receipt.merge : target
   const ours = crewChanges(git, base, head)
-  const theirs = missing && !legacy ? crewChanges(git, base, tip) : new Map()
+  const theirs = missing ? upstreamChanges(git, base, tip) : new Map()
   const paths = batchPaths(git, base, head)
   if (!ours || !theirs || ours.size !== commits.size || [...commits].some(id => !ours.get(id)?.files.length) ||
       !paths || paths.join("\0") !== [...ours.values()].flatMap(change => change.files.map(item => item.file)).join("\0"))
@@ -150,10 +164,12 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   // source. It cannot prove the ordering of later edits on its own.
   const later = !exact && tip !== target ? publicationDifferences(git, head, target, touched) : []
   if (!differences || !later) return hold("Git could not compare the saved files with the published Crew files")
-  const { missingProof, ...uncertain } = uncertainChanges(ours, theirs, legacy ? commits : known, [...differences, ...later])
+  const { missingProof, ...uncertain } = uncertainChanges(ours, theirs, known, [...differences, ...later])
+  const missingDetail = "Some saves lack a tool record and a unique identical change upstream"
   if (legacy) {
     // Older workers forgot the merged PR but left this flag. Require its
     // entire tree in fetched history, plus its files at today's tip.
+    if (missingProof) return hold(missingDetail)
     const pending = hold("The pending publication does not match a verified Crew tree and its current files")
     if (uncertain.files.length || !publishedChangesMatch(git, base, head, target)) return pending
     const tree = git(["rev-parse", "--verify", `${head}^{tree}`], undefined, local)
@@ -168,7 +184,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   }
   const detail = differences.length ? `Local files differ from the ${covered ? "recorded merge" : "fetched Crew files"}`
     : later.length ? "The receipt does not tie the newer upstream edits to this exact Crew tip and branch"
-    : missingProof ? "Some saves lack a tool record and a unique identical change upstream" : "A local save restores earlier file contents"
+    : missingProof ? missingDetail : "A local save restores earlier file contents"
   const result = hold(detail)
   if (recorded) result.recovery = { ...uncertain, token: `${head}:${target}` }
   return result

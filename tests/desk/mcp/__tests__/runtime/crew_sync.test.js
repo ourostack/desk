@@ -8,7 +8,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { catchUpBehind, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { fetchAhead, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { fetchAhead, runSessionSyncCli, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { publishedChangesMatch, publishPullRequest } from "../../../../../plugins/desk/mcp/src/runtime/pr-publication.js"
 import { settleSaves } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -730,6 +730,98 @@ test("a byte-identical published change stands in for a lost tool record (#3274)
   assert.equal(readFileSync(join(root, mine), "utf8"), "Next revision")
 })
 
+for (const pending_checks of [false, true]) test(`legacy receipt cannot hide an unrecorded intermediate save (pending: ${pending_checks}) (#3274 review)`, async () => {
+  const { root, env } = await crew({ drafts: ["Unpublished", "Final"], record: false })
+  const head = git(root, "rev-parse", "HEAD")
+  recordToolCommit(root, env, head)
+  const publication = { source_head: head, head, base: "main", pending_checks }
+  updateSyncStatus(root, env, { publication })
+  const result = await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("do not replay") })
+  assert.equal(result.state, "unresolved")
+  assert.match(result.diagnostic, /tool record.*identical/u)
+  assert.doesNotMatch(result.diagnostic, /--recover-crew/u)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.deepEqual(readSyncStatus({ root, env }).publication, publication)
+})
+
+test("a truncated list of upstream changes cannot make a repeated change unique (#3274 review)", async () => {
+  const { root, peer, env } = await crew({ drafts: ["Published"], record: false, updateShared: false })
+  const head = git(root, "rev-parse", "HEAD")
+  git(peer, "rm", "-q", "--", mine)
+  git(peer, "commit", "-qm", "Remove")
+  const merge = save(peer, mine, "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  updateSyncStatus(root, env, { publication: { source_head: head, head, base: "main", merge } })
+  assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified")
+  // Stop once after the newest complete commit, then after all ids but
+  // before the oldest commit's change.
+  for (const fields of [3, 7]) {
+    const spawnGit = (cmd, args, opts) => {
+      const read = spawnSync(cmd, args, opts)
+      if (args.includes("--raw") && args.includes("log") && args.at(-1).endsWith(`..${merge}`)) {
+        read.stdout = read.stdout.split("\0").slice(0, fields).join("\0") + "\0"
+      }
+      return read
+    }
+    const held = catchUpBehind({ root, env, spawnGit })
+    assert.equal(held.reason, "publication_unverified")
+    assert.match(held.detail, /list|range/u)
+    assert.equal(held.recovery, undefined)
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+})
+
+test("a legacy graft cannot turn a local save into an ancestor of the fetched branch (#3274 review)", async () => {
+  const { root, env } = await crew()
+  const head = save(root, mine, "Only here")
+  const target = git(root, "rev-parse", "origin/main")
+  git(root, "config", "advice.graftFileDeprecated", "false")
+  write(root, ".git/info/grafts", `${target} ${head}\n`)
+  const sync = await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("do not publish") })
+  assert.equal(sync.state, "unresolved")
+  assert.match(sync.diagnostic, /graft/iu)
+  fs.renameSync(join(root, ".git/info/grafts"), join(env.HOME, "saved-grafts"))
+  updateSyncStatus(root, env, { ffReady: { head, target, original: true } })
+  assert.equal((await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("stale ancestry") })).state, "unresolved")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Only here")
+})
+
+test("an unreadable graft path cannot authorize a checkout (#3274 review)", async t => {
+  const { root, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  const spawnGit = (cmd, args, opts) => args.includes("info/grafts") ? { status: 0, stdout: "unfinished" } : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "publication_unverified")
+  const lstat = fs.lstatSync
+  const failure = t.mock.method(fs, "lstatSync", (file, options) => {
+    if (file === join(root, ".git/info/grafts")) throw new Error("Unreadable history")
+    return lstat(file, options)
+  })
+  syncBuiltinESMExports()
+  try { assert.equal(catchUpBehind({ root, env }).reason, "publication_unverified") }
+  finally { failure.mock.restore(); syncBuiltinESMExports() }
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("session sync reports incomplete Git tip reads even when Git exits successfully (#3274 review)", async () => {
+  const { root, env } = await crew({ drafts: ["Published"] })
+  const head = git(root, "rev-parse", "HEAD")
+  for (const [ref, reason, status] of [["refs/remotes/origin/main^{commit}", /fetched.*tip/iu, 0], ["HEAD", /local.*tip/iu, 0], ["HEAD", /local.*tip/iu, 128]]) {
+    const spawnGit = (cmd, args, opts) => args.includes("rev-parse") && args.at(-1) === ref && !args.includes("--symbolic-full-name")
+      ? { status, stdout: status ? `${head}\n` : "truncated", stderr: "" } : spawnSync(cmd, args, opts)
+    let output = ""
+    const stream = { write(text) { output += text } }
+    const syncFn = options => syncWorkspace({ ...options, spawnGit, scheduleDelivery: () => assert.fail("do not publish") })
+    const code = await runSessionSyncCli({ argv: ["--root", root], env, io: { stdout: stream, stderr: stream }, syncFn })
+    assert.equal(code, 0, "a session hook must not block startup")
+    assert.match(output, reason)
+    assert.match(output, /Fix:.*git/iu)
+    assert.equal(readSyncStatus({ root, env }).last_pull.state, "unresolved")
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
+})
+
 test("a lost record needs exact bytes even if a later squash matches the tip (#3274)", async () => {
   const { root, env, peer } = await crew({ drafts: ["One space"], record: false })
   const first = git(root, "rev-parse", "HEAD")
@@ -786,6 +878,56 @@ async function mixedSquash() {
   updateSyncStatus(root, env, { publication })
   return { ...fixture, head, target, publication, recover: `${head}:${target}`, ref: `refs/desk/crew-recovery/${head}` }
 }
+
+for (const mode of ["automatic", "explicit"]) test(`${mode} catch-up resolves its merged publication block for the next worker (#3274 review)`, async () => {
+  const { root, env, recover, merge, publication: mixed } = mode === "automatic" ? await crew() : await mixedSquash()
+  const head = git(root, "rev-parse", "HEAD")
+  const publication = mixed ?? { head, source_head: head, base: "main", merge }
+  updateSyncStatus(root, env, { blocked: true, reason: "publication_blocked", unpushed: 1, error: "Pending PR", publication })
+  if (mode === "explicit") assert.equal((await pushCli(root, env, { recover })).code, 0)
+  else assert.equal((await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("do not publish") })).state, "synced")
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  const status = readSyncStatus({ root, env })
+  assert.equal(status.blocked, false)
+  assert.equal(status.unpushed, 0)
+  assert.equal(status.error, null)
+  assert.equal((await pushCli(root, env)).code, 0)
+})
+
+test("recovery explains whether Git is merging or a tracked file has local edits (#3274 review)", async () => {
+  const { root, env, recover, head, target } = await mixedSquash()
+  for (const [arg, detail] of [["MERGE_HEAD", /could not say.*in progress/iu], ["status", /could not check.*tracked/iu]]) {
+    const spawnGit = (cmd, args, opts) => args.includes(arg) ? { status: 1 } : spawnSync(cmd, args, opts)
+    const failed = await pushCli(root, env, { recover, spawnGit })
+    assert.equal(failed.code, 1)
+    assert.match(failed.output, detail)
+  }
+  write(root, shared, "Keep my draft")
+  const edits = await pushCli(root, env, { recover })
+  assert.equal(edits.code, 1)
+  assert.match(edits.output, /tracked.*edit|edit.*tracked/iu)
+  assert.match(edits.output, /Fix:.*save|Fix:.*preserve/iu)
+  write(root, ".git/MERGE_HEAD", `${target}\n`)
+  const active = await pushCli(root, env, { recover })
+  assert.equal(active.code, 1)
+  assert.match(active.output, /merge is in progress.*Fix:.*finish/iu)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Keep my draft")
+})
+
+test("the worker can catch up without clearing an unrelated blocked push (#3274 review)", async () => {
+  const { root, env, merge } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  updateSyncStatus(root, env, {
+    blocked: true, reason: "auth_failed", unpushed: 1, error: "Other push",
+    publication: { source_head: head, head, merge, base: "main" },
+  })
+  const result = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  assert.equal(result.reason, "auth_failed")
+  assert.equal(readSyncStatus({ root, env }).unpushed, 1)
+  assert.equal(readSyncStatus({ root, env }).error, "Other push")
+})
 
 test("sync explains the ambiguous merge and the local recovery keeps the old tip and names the uncertain work (#3274)", async () => {
   const { root, env, read, head, target, recover, ref } = await mixedSquash()

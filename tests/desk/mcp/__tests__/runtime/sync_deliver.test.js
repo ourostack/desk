@@ -2151,6 +2151,9 @@ test("#2682: catchUpBehind, runPushWorker, and syncWorkspace advance a clean div
   git(elsewhere, ["push", "-q", "origin", "main"])
   await commit(desk, "tasks/rebased.md", "rebased copy\n", "desk: local copy")
   git(desk, ["fetch", "-q", "origin", "main"])
+  const failedTip = intercept(args => args.at(-1) === "refs/remotes/origin/main^{commit}",
+    () => ({ status: 128, stdout: git(desk, ["rev-parse", "origin/main"]) }))
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit: failedTip }), { state: "diverged" })
   // Fail closed when rev-list cannot verify undelivered commits.
   const revListFails = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 128, stdout: "", stderr: "fatal: bad rev-list\n" }))
   assert.deepEqual(catchUpBehind({ root: desk, spawnGit: revListFails }), { state: "diverged" })
