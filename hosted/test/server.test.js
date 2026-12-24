@@ -5,6 +5,7 @@ import { seal } from "../src/auth/seal.js";
 import { createHash } from "node:crypto";
 import { createProvider } from "../src/auth/provider.js";
 import { createApp, createDeepHealth } from "../src/server.js";
+import { signInFirst } from "../cloudflare/gateway.js";
 import { sendTrailingBytes } from "./fixtures/trailing-bytes.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -128,6 +129,16 @@ test("POST /mcp without a token is 401 and names the protected-resource metadata
   assert.equal(response.status, 401);
   assert.match(response.headers.get("www-authenticate"), new RegExp(`resource_metadata="${METADATA_URL}"`));
   assert.equal(reached.length, 0);
+});
+
+test("the Worker answers an MCP call without a sign-in exactly as the gateway does, and passes on every other", async (t) => {
+  const { base } = await start(t);
+  const theirs = await mcpPost(base, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  const ours = signInFirst(new Request(RESOURCE, { method: "POST" }), RESOURCE);
+  assert.equal(ours.status, theirs.status);
+  assert.equal(ours.headers.get("www-authenticate"), theirs.headers.get("www-authenticate"));
+  assert.deepEqual(await ours.json(), await theirs.json());
+  assert.equal(signInFirst(new Request(RESOURCE, { method: "POST", headers: { authorization: "Bearer old" } }), RESOURCE), undefined);
 });
 
 test("the protected-resource metadata names the resource exactly and the issuer first", async (t) => {

@@ -4,7 +4,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
 import { memberAt, settingsFor } from "./crews.js";
-import { answerPerson, createGateway, isPerson, notReady } from "./gateway.js";
+import { answerPerson, createGateway, isPerson, notReady, signInFirst } from "./gateway.js";
 
 export class DeskGatewayContainer extends DurableObject {
   constructor(ctx, env) {
@@ -27,8 +27,10 @@ export class DeskGatewayContainer extends DurableObject {
   }
 }
 
+const issuerOf = (env) => (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
+
 export function frontDoorResponse(env) {
-  const issuer = (env.DESK_PUBLIC_URL || "https://desk.ouro.bot").replace(/\/+$/, "");
+  const issuer = issuerOf(env);
   const resource = `${issuer}/mcp`;
   const appReady = Boolean(env.DESK_APP_ID && (env.DESK_APP_KEY_PEM || env.DESK_APP_KEY_FILE) && env.DESK_APP_CLIENT_ID && env.DESK_APP_CLIENT_SECRET);
   const { status, html } = landingPage({
@@ -59,6 +61,8 @@ export default {
     if (request.method === "GET" && pathname === "/") {
       return frontDoorResponse(env);
     }
+    const unsigned = pathname === "/mcp" && signInFirst(request, `${issuerOf(env)}/mcp`);
+    if (unsigned) return unsigned;
     // Hosted Desk's own check takes the same path as a person's agent, sign-in included, to a made-up desk in a container of its own.
     const forward = gateway(request.headers.has("x-desk-check") ? "check" : "primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);
