@@ -57,22 +57,23 @@ function directoryId(folder) {
 }
 
 // The proxy remembers only destination evidence. A new child must still read the current policy, verify the checkout and admit its own write authority.
-export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd(), launchBinding }) {
+export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd(), launchBinding, readActivationConfig, retain }) {
   const host = hostProjectFolder(env)
   const project = path.resolve(cwd, expandHome(host ?? cwd, homeDir))
   const projectId = directoryId(project)
   const previous = launchBinding && JSON.parse(launchBinding)
   const config = resolveStartupActivationConfigPath({ args, env })
-  const options = { args, env, homeDir, cwd, activationConfigPath: config }
-  if (previous && previous.project === project && previous.projectId && previous.projectId !== projectId) {
+  const options = { args, env, homeDir, cwd, activationConfigPath: config, readActivationConfig }
+  const replaced = previous && previous.project === project && previous.projectId && previous.projectId !== projectId
+  if (previous && (replaced || retain)) {
     // A folder recreated under the old name is not the project the host opened. Leave it out of selection, even if it looks like a desk.
     const prior = previous.root
-    const pinned = prior.source === REPO_OWNER_DESK || prior.source === "host-project"
-    const unavailable = () => Object.assign(new Error("Reopen the original desk and call desk_status. The project folder changed and Desk cannot verify the same destination."), {
+    const pinned = replaced && (prior.source === REPO_OWNER_DESK || prior.source === "host-project")
+    const unavailable = () => Object.assign(new Error("Reopen the original desk and call desk_status. Desk cannot verify this session's original destination."), {
       code: "root_unavailable", path: prior.root, source: prior.source, activation_config: previous.config,
     })
     if (config !== previous.config || directoryId(prior.root) !== previous.rootId || (pinned && !isDeskWorkspace(prior.root))) throw unavailable()
-    const root = resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: null })
+    const root = resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: replaced ? null : host })
     if (root.root !== prior.root || root.worktree?.gitDir !== prior.worktree?.gitDir) throw unavailable()
     return { root: { ...root, source: prior.source, hint: prior.hint }, launchBinding }
   }

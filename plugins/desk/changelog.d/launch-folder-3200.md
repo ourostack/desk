@@ -1,1 +1,1 @@
-You can now update and archive a task in the same session after removing the project worktree you started in. Desk remembers the launch path for desk selection and relative paths, even after the server goes idle.
+You can now update and archive a task in the same session after removing the project worktree you started in. Even after the server goes idle, startup and task checks use the original desk. If Desk cannot verify that destination, it refuses the write instead of switching desks.

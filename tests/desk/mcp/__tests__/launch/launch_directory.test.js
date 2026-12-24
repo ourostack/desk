@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, 
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
+import { awaitBoot, bootKey, bootPaths, defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
+import { bootOnce, resolveBootRoot, runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
@@ -28,11 +29,12 @@ async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args
     }),
   })
   t.after(async () => assert.equal((await session.close()).code, 0, session.stderr()))
+  const processes = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
   const idle = async () => {
-    const server = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)).findLast(row => row.argv1 === indexPath)
+    const server = processes().findLast(row => row.argv1 === indexPath)
     await waitForProcessesGone([server.pid])
   }
-  return { session, idle }
+  return { session, idle, processes }
 }
 
 const bound = (status) => settled(status) && status.root?.path
@@ -101,17 +103,89 @@ async function ownerDesk() {
   return { fixture, work, personal, project }
 }
 
+function removeProject(fixture, project) {
+  renameSync(join(project, ".git"), join(fixture.root, "old-project.git"))
+  rmdirSync(project)
+}
+
 test("the same session keeps the repository owner's desk across repeated rechecks until it is unavailable", async () => {
   const { fixture, work, project } = await ownerDesk()
   const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
   const { launchBinding } = resolveAdmissionInputs(input)
   const resume = () => resolveAdmissionInputs({ ...input, launchBinding })
-  renameSync(project, join(fixture.root, "old"))
+  removeProject(fixture, project)
   assert.equal(resume().root.root, work)
   mkdirSync(project)
   assert.equal(resume().root.source, "repo_owner_desk")
   renameSync(join(work, "_meta"), join(work, "old-meta"))
   assert.equal(resume().rootError.code, "root_unavailable")
+  const refused = resolveBootRoot({ ...input, launch: { cwd: project, launchBinding } })
+  assert.equal(refused.status, "degraded")
+  assert.equal(refused.path, work)
+})
+
+for (const replacement of [false, true]) {
+  test(`the first reply and named-task boot agree with the idle server after project ${replacement ? "replacement" : "deletion"}`, async (t) => {
+    const { fixture, work, project } = await ownerDesk()
+    const options = { DESK_READ_ONLY_CHILD: "1", DESK_BOOT_VERSION_CHECK: "0", CLAUDE_PROJECT_DIR: project, USER: "desk-test" }
+    const env = isolatedEnv(fixture, { ...options, DESK: undefined, DESK_NEWEST_RELEASE: "0" })
+    const { session, idle, processes } = await openDesk(t, fixture, project, { env: options })
+    // Leave the first tool reply for the next child, so that child delivers the real session boot.
+    const deadline = Date.now() + 30000
+    while (!session.stderr().includes("state: ready")) {
+      assert.ok(Date.now() < deadline, session.stderr())
+      await session.request("ping")
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    await idle()
+    removeProject(fixture, project)
+    if (replacement) git(fixture.root, "clone", fixture.origin, project)
+    const ask = () => session.request("tools/call", { name: "desk_status", arguments: { detail: true } })
+    const first = await ask()
+    const paths = bootPaths({ key: bootKey({ folder: project }), stateDir: fixture.stateDir })
+    const { boot, reason } = await awaitBoot({ paths, waitMs: 30000 })
+    assert.ok(boot, reason)
+    const replies = [...first.result.content, ...(await ask()).result.content]
+    assert.ok(replies.some(item => item.text.includes(boot.text.trimEnd())), "the host received the boot")
+    const status = await session.statusUntil(bound)
+    assert.equal(status.root.path, work)
+    const child = processes().find(row => row.bootContext)
+    await waitForProcessesGone([child.pid])
+    const launch = JSON.parse(child.bootContext)
+    const named = await defaultTaskBoot({ env, cwd: project, launch, ...task })
+    const expected = `desk ${status.root.path} (bound by ${status.root.source})`
+    const observed = [boot.text, named].map(text => text.split(" | ").find(part => part.startsWith("desk ")))
+    assert.deepEqual(observed, [expected, expected])
+    const result = await bootOnce({ env, launch, taskOnly: true, taskQuery: "ops/harbor-lights" })
+    assert.equal(result.host.cwd, project)
+    assert.equal(result.root.path, work)
+  })
+}
+
+test("a newer runtime's named boot rechecks the saved binding without passing its context to other processes", async () => {
+  const fixture = await makeGitDesk("desk-boot-binding-")
+  const cwd = fixture.root
+  const env = isolatedEnv(fixture, { DESK: fixture.home, USER: "desk-test" })
+  const args = { activationConfig: relative(cwd, writeActivation(fixture)) }
+  const { launchBinding } = resolveAdmissionInputs({ args, env, cwd })
+  const launch = { cwd, args, launchBinding }
+  let child
+  await defaultTaskBoot({
+    env, cwd, launch, ...task, script: "served.js",
+    exec: (_file, [, ...argv], options, done) => {
+      child = { argv, env: options.env }
+      done(null, "started")
+    },
+  })
+  const output = []
+  const code = await runBootCli({ ...child, argv: [...child.argv, "--json"], io: { stdout: { write: text => output.push(text) } } })
+  assert.equal(code, 0)
+  const result = JSON.parse(output.join(""))
+  assert.equal(result.root.path, fixture.desk)
+  assert.equal(result.host.cwd, cwd)
+  assert.equal(child.env.DESK_MCP_BOOT_CONTEXT, undefined)
+  writeActivation(fixture, { semantic: "unsupported" }, { root: fixture.home })
+  assert.equal(resolveBootRoot({ env, launch }).status, "degraded")
 })
 
 for (const mode of ["removed", "empty", "other desk", "bound desk unavailable", "detached HEAD"]) {
@@ -123,8 +197,7 @@ for (const mode of ["removed", "empty", "other desk", "bound desk unavailable", 
     assert.equal(status.root.path, work)
     assert.equal(status.root.source, "repo_owner_desk")
     await idle()
-    renameSync(join(project, ".git"), join(fixture.root, "old-project.git"))
-    rmdirSync(project)
+    removeProject(fixture, project)
     if (mode === "empty") mkdirSync(project)
     if (mode === "other desk") git(fixture.root, "clone", fixture.origin, project)
     if (mode === "bound desk unavailable") renameSync(work, join(fixture.root, "previous-desk"))

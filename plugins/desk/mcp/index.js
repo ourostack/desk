@@ -179,7 +179,7 @@ export async function main({
   const handoffToken = env.DESK_FOCUS_HANDOFF_TOKEN
   const proxied = handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD
   if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
-  let launchBinding = proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined
+  const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
   delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
   delete env.DESK_FOCUS_HANDOFF_TOKEN
@@ -208,6 +208,7 @@ export async function main({
     })
   }
   const args = parseArgs(argv)
+  launch.args = { root: args.root, hostSessionRoot: args.hostSessionRoot, activationConfig: args.activationConfig, stateBranch: args.stateBranch }
   applyPublicationMode(args, env)
   // An overlay that owns root resolution (for example a crew launcher that
   // maps identity to a shared workspace) passes --onboarding when it could not
@@ -277,17 +278,17 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
-    resumedBinding: launchBinding ? JSON.parse(launchBinding) : null,
+    resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
-      if (binding === launchBinding) return
-      launchBinding = binding
+      if (binding === launch.launchBinding) return
+      launch.launchBinding = binding
       if (proxied) handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "binding", binding }, () => {})
     },
     // Root and activation resolution read files: they run on the admission worker, never on the thread that answers the host.
     resolveInputs: () => {
       const inputs = resolveRunner.run({
         kind: "resolve",
-        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy, launchBinding },
+        input: { args, env: plainEnv, cwd, homeDir, injectedReadinessPolicy, launchBinding: launch.launchBinding },
       })
       if (runtimeImporter !== importRuntimeServer || newestRelease !== undefined || releaseImport !== undefined) return inputs
       // The host can prune this plugin as soon as a missing root is reported. Finish both reads first, but only an unpinned load needs the import result.
@@ -361,7 +362,7 @@ export async function main({
     serverVersion,
     instructions: hostedInstructionsText,
     serverIcons: hosted && hasText(env.DESK_MCP_ICON_URL) ? [{ src: env.DESK_MCP_ICON_URL }] : undefined,
-    callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, cwd, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
+    callTool: hosted ? withHostedStartup({ callTool: session.callTool, pull: startHostedSync, instructions: hostedInstructionsText }) : withStartupBoot({ callTool: (call) => session.callTool(call), env, cwd, launch, stateDir: stateHome ?? resolveDeskStateDir({ env, homeDir }), servingRoot: session.servingPluginRoot }),
     onHandshake: () => {
       handshakeMs = Math.round(performance.now())
       kick()

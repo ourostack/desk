@@ -102,13 +102,18 @@ function writeText(file, text) {
   renameWithRetry(temp, file)
 }
 
+// An MCP boot inherits the server's stable working directory. The project path and current binding travel together, even when the project path now belongs to another checkout.
+function bootProcess(env, cwd, launch) {
+  return launch ? { env: { ...env, DESK_MCP_BOOT_CONTEXT: JSON.stringify(launch) } } : { env, cwd }
+}
+
 /**
  * Starts the session's boot unless one is already started: returns `{ state: "started" | "already" | "failed", paths }`.
  * `fresh` first forgets an earlier boot under the same key (a resumed session, or a new Claude session in the same folder).
- * The boot is the plugin's own `session-boot.js`, detached, in the session's folder, with the session id in its environment so it
- * binds the desk the server will. A boot that cannot be spawned leaves a one-sentence result in its place.
+ * Hooks start the detached `session-boot.js` in the session folder. The server passes its launch context instead.
+ * A boot that cannot be spawned leaves a one-sentence result in its place.
  */
-export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskStateDir({ env }), script = BOOT_SCRIPT, spawn = nodeSpawn, now = Date.now, fresh = false, hostOptions }) {
+export function startBoot({ key, folder, sessionId, env, launch, stateDir = resolveDeskStateDir({ env }), script = BOOT_SCRIPT, spawn = nodeSpawn, now = Date.now, fresh = false, hostOptions }) {
   if (key === null || key === undefined) return { state: "failed", paths: null }
   try {
     assertNotRealStateUnderTest(stateDir)
@@ -135,11 +140,10 @@ export function startBoot({ key, folder, sessionId, env, stateDir = resolveDeskS
     }
     try {
       const child = spawn(process.execPath, [script, "--deliver", paths.text], {
-        cwd: hasText(folder) && existsSync(folder) ? folder : undefined,
+        ...bootProcess(childEnv, hasText(folder) && existsSync(folder) ? folder : undefined, launch),
         detached: true,
         stdio: "ignore",
         windowsHide: true,
-        env: childEnv,
       })
       child.on?.("error", () => {})
       child.unref?.()
@@ -263,6 +267,7 @@ export function withStartupBoot({
   callTool,
   env,
   cwd,
+  launch,
   stateDir,
   waitMs = SERVER_WAIT_MS,
   allowInTest = false,
@@ -287,7 +292,7 @@ export function withStartupBoot({
       const pluginRoot = hasText(env.DESK_PLUGIN_ROOT) ? env.DESK_PLUGIN_ROOT : null
       const paths = bootPaths({ stateDir, key })
       if (first && !existsSync(paths.start)) {
-        start({ key, folder: env.CLAUDE_PROJECT_DIR || cwd, sessionId: env.COPILOT_AGENT_SESSION_ID, env, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
+        start({ key, folder: env.CLAUDE_PROJECT_DIR || cwd, sessionId: env.COPILOT_AGENT_SESSION_ID, env, launch, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
       }
       if (!wasDelivered(paths)) {
         const { boot } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
@@ -303,7 +308,7 @@ export function withStartupBoot({
         const id = `${track}/${slug}`
         if (hasText(track) && hasText(slug) && call.input.clear !== true && !routed.has(id)) {
           routed.add(id)
-          const text = await taskBoot({ env, cwd, track, slug, script: served })
+          const text = await taskBoot({ env, cwd, launch, track, slug, script: served })
           if (hasText(text)) result = append(result, text)
         }
       }
@@ -323,11 +328,11 @@ function bootScriptOf(root) {
 
 // The boot for one named task, as text: what `session-boot.js --task <track/slug> --task-only` printed. Loaded when needed, so the
 // server's start never loads the boot's modules. With `script`, a newer release's own boot script prints it, as its own process.
-export async function defaultTaskBoot({ env, cwd, track, slug, waitMs = 10_000, bootFn, script = null, exec = execFile }) {
+export async function defaultTaskBoot({ env, cwd, launch, track, slug, waitMs = 10_000, bootFn, script = null, exec = execFile }) {
   if (script !== null && script !== BOOT_SCRIPT) {
     const printed = await new Promise((resolve) => {
       try {
-        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { env, cwd, timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
+        exec(process.execPath, [script, "--task", `${track}/${slug}`, "--task-only"], { ...bootProcess(env, cwd, launch), timeout: waitMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => resolve(error ? null : String(stdout)))
       } catch {
         resolve(null)
       }
@@ -338,7 +343,7 @@ export async function defaultTaskBoot({ env, cwd, track, slug, waitMs = 10_000, 
     const run = bootFn ?? (await import("./boot.js")).bootOnce
     const { formatBootText } = await import("./boot-text.js")
     const result = await Promise.race([
-      run({ env, cwd, taskQuery: `${track}/${slug}`, taskOnly: true }),
+      run({ env, cwd, launch, taskQuery: `${track}/${slug}`, taskOnly: true }),
       new Promise((resolve) => setTimeout(resolve, waitMs, null)),
     ])
     return result === null ? `Push route and repos for ${track}/${slug} were not checked in time; run gh auth status before you push.` : formatBootText(result)
