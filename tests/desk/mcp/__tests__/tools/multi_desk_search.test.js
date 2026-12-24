@@ -426,6 +426,7 @@ test("desk_search reads one whole file by path, within the same member and exclu
   await writeFile(team, "_shared/data.txt", "not markdown")
   await writeFile(team, ".gitignore", "ignored.md\n")
   await fs.symlink(path.join(team, "desks/blue"), path.join(team, "_shared/link"), "junction")
+  await fs.link(path.join(team, "desks/blue/loose.md"), path.join(team, "_shared/hardlink.md"))
   const read = file => desk_search({ ...fixture, input: { path: file, desks: ["team"] } })
   const list = await read("_shared/home/list.md")
   assert.equal(list.content, "# List\n\n- slate\n")
@@ -433,7 +434,7 @@ test("desk_search reads one whole file by path, within the same member and exclu
   assert.match(list.hash, /^[0-9a-f]{64}$/u)
   assert.equal((await read("desks/red/loose.md")).content, "mine")
   assert.equal((await desk_search({ ...fixture, input: { path: "road/plan/task.md" } })).desk, "studio")
-  for (const bad of ["desks/blue/loose.md", "_shared/link/loose.md", "_shared/ignored.md", "_shared/data.txt", "_shared", "_shared/none.md", "_shared/../desks/blue/loose.md", "/etc/hosts", ".git/config", ""]) {
+  for (const bad of ["desks/blue/loose.md", "_shared/link/loose.md", "_shared/hardlink.md", "_shared/ignored.md", "_shared/data.txt", "_shared", "_shared/none.md", "_shared/../desks/blue/loose.md", "/etc/hosts", ".git/config", ""]) {
     await assert.rejects(read(bad), { code: "desk_search_path_not_found" })
   }
 })
