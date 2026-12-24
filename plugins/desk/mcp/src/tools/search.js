@@ -531,8 +531,9 @@ function lastChange(root, file) {
 
 const desksToRead = ({ deskRoot, env, person, statusContext }, desks) => readDesks({ deskRoot, env, person, primary: statusContext?.root?.worktree?.primary, desks })
 
-// Compare the same local refs on both sides of the file read. Neither a missing
-// comparison nor a checkout changing under the reader is evidence of zero lag.
+// The refs are looked at on both sides of the file read, and the count runs from the commit checked out before it to the
+// upstream seen after it: the commits the answer may lack. Counting between those two commits, not the names, keeps a
+// push or a save that lands meanwhile from making it unknown. A missing comparison is never evidence of zero lag.
 function crewRefs(target) {
   if (!target.person) return null
   try {
@@ -552,15 +553,14 @@ async function crewFreshness(targets, before, signal, note) {
   const freshness = await Promise.all(crew.map(async target => {
     const refs = before.get(target.path)
     let behind = null
-    if (refs) {
+    const after = refs && crewRefs(target)
+    if (after) {
       const result = await runGitRead({
-        root: target.path, args: ["rev-list", "--count", "HEAD..refs/remotes/origin/main"], timeoutMs: 1000,
+        root: target.path, args: ["rev-list", "--count", `${refs.head}..${after.target}`], timeoutMs: 5000,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
       }, { signal })
       signal?.throwIfAborted()
-      const after = crewRefs(target)
-      if (after?.head === refs.head && after.target === refs.target && result.status === 0 &&
-          /^\d+\r?\n$/u.test(result.stdout) && Number.isSafeInteger(Number(result.stdout))) behind = Number(result.stdout)
+      if (result.status === 0 && /^\d+\r?\n$/u.test(result.stdout) && Number.isSafeInteger(Number(result.stdout))) behind = Number(result.stdout)
     }
     return { desk: target.name, behind }
   }))
