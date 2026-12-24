@@ -54,7 +54,7 @@ export function stagedArchiveLinks({ physicalRoot, head, scope, spawnGit }, slug
   const name = slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const changed = git(spawnGit, physicalRoot, [
     "diff", "--cached", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--diff-filter=M", "--name-only", "-z",
-    `-G(^|[/("<])${name}(/|[?#)">[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
+    `-G(^|[/("<])${name}(/|[?#)">\`[:space:]]|$)`, head, "--", "*.md", "_shared/*.json", "pages/*.json",
     ...scope.map(key => `:(exclude,top,literal)${key}`),
     ...[...SKIP_DIRS].map(dir => `:(exclude,glob)**/${dir}/**`),
   ])

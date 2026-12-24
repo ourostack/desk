@@ -15,6 +15,7 @@ import { readMarkdown, pathExists } from "../util/fm.js"
 import { EFFECTIVE_ROOT_MISSING, deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
 import { recentProgress } from "./task-body.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { settledLinks } from "./settled-links.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer } from "./task-archive-due.js"
@@ -150,7 +151,7 @@ const BEFORE_HANDOVER =
  * of the card's `## Progress log`, each cut to PROGRESS_ENTRY_CHARS characters, and is empty when the card has none.
  * Throws `card not found: <track>/<slug>` for a missing card, leaving the focus as it was.
  */
-export async function taskFocus({ deskRoot, input, person = null, statusContext = {} }) {
+export async function taskFocus({ deskRoot, input, person = null, statusContext = {}, env, gh }) {
   const values = input ?? {}
   const { track, slug, clear, display_label: displayLabel, turn_end: rawTurnEnd } = values
   const named = track !== undefined || slug !== undefined
@@ -206,6 +207,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
     title: typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null,
     recent_progress: recentProgress(card.content, PROGRESS_ENTRIES, PROGRESS_ENTRY_CHARS).map(redactCredentialLikeText),
     next_step: nextStepOf(card.content),
+    ...(turnEnd === undefined ? await settledLinks({ card, env, gh }) : {}),
   }
   const handoverAhead = !found.archived && card.data.status !== "cancelled" && (turnEnd === undefined || turnEnd.kind === "done")
   if (result.next_step !== null && handoverAhead) result.before_handover = BEFORE_HANDOVER

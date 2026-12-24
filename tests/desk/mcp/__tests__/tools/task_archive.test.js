@@ -7,13 +7,15 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
+import fsSync, { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import {
   task_create,
   task_archive,
   task_update,
 } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { FINISHED_NEXT_STEP, REOPENED_NEXT_STEP, finishNextStep } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
+import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, readFront, exists } from "./_helpers.js"
@@ -793,4 +795,100 @@ test("task_archive compares against committed HEAD status so uncommitted working
   spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed legacy done"], { encoding: "utf8" })
   const legacyRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "legacy-done" }, schedulePush: () => {} })
   assert.equal(legacyRes.status, "archived")
+})
+
+test("finishing a card replaces a next step that waited on someone, and the answer hands the old one back", async () => {
+  const wait = "Waiting for Alex to accept or send back."
+  const card = (root, ...rest) => fs.readFile(path.join(root, "t", ...rest, "task.md"), "utf8")
+
+  // task_update moves it to done.
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "parked", title: "T", body: `Intro\n\n**Next step:** ${wait}` } })
+  const updated = await task_update({ deskRoot: root, input: { track: "t", slug: "parked", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.equal(updated.replaced_next_step, wait)
+  assert.match(updated.replaced_next_step_note, /create a task for it/u)
+  assert.match(await card(root, "parked"), /\*\*Next step:\*\* None\. This task is done and waits on nobody\./u)
+  assert.doesNotMatch(await card(root, "parked"), /Waiting for Alex/u)
+
+  // task_archive finishes it.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "straight", title: "T", body: `**Next step:** ${wait}` } })
+  const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "straight", evidence: DONE_EVIDENCE } })
+  assert.equal(archived.replaced_next_step, wait)
+  assert.match(await card(root, "_archive", "straight"), /\*\*Next step:\*\* None\. This task is done and waits on nobody\./u)
+
+  // A next step given in the same call stands, and a card without one gets none.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "given", title: "T", body: `**Next step:** ${wait}` } })
+  const given = await task_update({ deskRoot: root, input: { track: "t", slug: "given", next_step: "Nothing.", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.equal(given.replaced_next_step, undefined)
+  assert.match(await card(root, "given"), /\*\*Next step:\*\* Nothing\./u)
+  await task_create({ deskRoot: root, input: { track: "t", slug: "bare", title: "T", body: "Intro" } })
+  await task_update({ deskRoot: root, input: { track: "t", slug: "bare", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  assert.doesNotMatch(await card(root, "bare"), /Next step/u)
+
+  // A cancelled card keeps its own.
+  await task_create({ deskRoot: root, input: { track: "t", slug: "dropped", title: "T", body: `**Next step:** ${wait}` } })
+  await task_archive({ deskRoot: root, input: { track: "t", slug: "dropped", outcome: "cancelled" } })
+  assert.match(await card(root, "_archive", "dropped"), /Waiting for Alex/u)
+})
+
+test("a finished card loses the list under its next step, keeps a fenced example and CRLF, and a card that was already done is archived unchanged", async () => {
+  const body = "```\r\n**Next step:** an example\r\n```\r\n\r\n**Next step:** Waiting for Alex to:\r\n- accept the page\r\n- say so\r\n\r\nAfter"
+  const { body: finished, replaced } = finishNextStep(body)
+  assert.equal(finished, `\`\`\`\r\n**Next step:** an example\r\n\`\`\`\r\n\r\n**Next step:** ${FINISHED_NEXT_STEP}\r\n\r\nAfter`)
+  assert.equal(replaced, "Waiting for Alex to: - accept the page - say so")
+  assert.deepEqual(finishNextStep(finished), { body: finished, replaced: null })
+  // A card that carries two keeps one finished line, and hands both old steps back.
+  const twice = finishNextStep("**Next step:** Ask Alex.\n\nMiddle\n\n**Next step:** Ask Sam.\n")
+  assert.equal(twice.body, `**Next step:** ${FINISHED_NEXT_STEP}\n\nMiddle\n\n`)
+  assert.equal(twice.replaced, "Ask Alex. Ask Sam.")
+
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "older", title: "T", body: "**Next step:** x" } })
+  await task_update({ deskRoot: root, input: { track: "t", slug: "older", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  const file = path.join(root, "t", "older", "task.md")
+  const before = (await fs.readFile(file, "utf8")).replace(FINISHED_NEXT_STEP, "Waiting for Alex.")
+  await fs.writeFile(file, before)
+  const archived = await task_archive({ deskRoot: root, input: { track: "t", slug: "older" } })
+  assert.equal(archived.replaced_next_step, undefined)
+  assert.equal(await fs.readFile(path.join(root, "t", "_archive", "older", "task.md"), "utf8"), before)
+})
+
+test("an edit that lands while an archive replaces the next step is kept, and the archive says to call again", async () => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "raced", title: "T", body: "**Next step:** Waiting for Alex." } })
+  const file = path.join(root, "t", "_archive", "raced", "task.md")
+  let edited = false
+  const search = {
+    noteChange(changed) {
+      if (edited || !changed.endsWith("_archive/raced/task.md")) return
+      edited = true
+      fsSync.appendFileSync(file, "\nSam's edit.\n")
+    },
+  }
+  await assert.rejects(
+    task_archive({ deskRoot: root, input: { track: "t", slug: "raced", evidence: DONE_EVIDENCE }, search }),
+    { code: "task_archive_card_changed_during_next_step" },
+  )
+  assert.equal(edited, true)
+  const kept = await fs.readFile(file, "utf8")
+  assert.match(kept, /Sam's edit\./u)
+  assert.match(kept, /Waiting for Alex/u)
+  const again = await task_archive({ deskRoot: root, input: { track: "t", slug: "raced" } })
+  assert.equal(again.status, "already_archived")
+  assert.match(await fs.readFile(file, "utf8"), /Sam's edit\./u)
+})
+
+test("a finished card that is sent back no longer says it is done", async () => {
+  const root = await mkTempDeskRoot()
+  for (const slug of ["moved", "refused"]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: "T", body: "**Next step:** x" } })
+    await task_update({ deskRoot: root, input: { track: "t", slug, frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
+  }
+  const moved = await task_update({ deskRoot: root, input: { track: "t", slug: "moved", frontmatter: { status: "processing" }, return_reason: "agent_error" } })
+  assert.doesNotMatch(moved.report_as, /waits on nobody/u)
+  await taskSignoff({ deskRoot: root, input: { track: "t", slug: "refused", outcome: "refused", reason: "defect", return_reason: "agent_error" } })
+  for (const slug of ["moved", "refused"]) {
+    const text = await fs.readFile(path.join(root, "t", slug, "task.md"), "utf8")
+    assert.ok(text.includes(`**Next step:** ${REOPENED_NEXT_STEP}`), slug)
+  }
 })

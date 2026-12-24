@@ -20,7 +20,7 @@ import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
-import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainStatusLines, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf } from "./drains.js"
+import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
 const deskLabel = ({ version, release }) => (release ? `${version} ${release.slice(0, 8)}` : version)
@@ -47,10 +47,11 @@ function refreshLauncher(env) {
 
 const CONFIG = { type: "string", description: "The config file to read instead of the default." }
 const STATE = { type: "string", description: "The state file to keep instead of the default." }
+const KEEPER_STATE = { type: "string", description: "The state file for single-session wakes only. Shared delivery uses delivery.queue." }
 const WAKE = { type: "string", required: true, description: "The id of the wake that was delivered, as poll printed it." }
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
 const READ = { effect: "private", readOnly: true }
-const ACK = (kind, flags) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state: STATE } })
+const ACK = (kind, flags, state = STATE) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state } })
 const identityDir = (home) => path.join(home, "keeper-identity")
 const identityError = (error) => {
   /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
@@ -94,12 +95,12 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     const paths = pathsOf(keeperPaths({ env }), input)
     let config
     try { config = readKeeperConfig(paths.config) } catch (error) {
-      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json as { \"host\": \"<name>\", \"repo\": \"<clone path>\", \"peers\": [{ \"host\": \"<name>\", \"publicKey\": \"<its keepers identity>\" }] } with each host and key named once and run drains keepers check again." })
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
     }
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -133,8 +134,9 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const status = [...drainStatusLines(readDrainConfig(paths.config), readDrainStates(paths.state), now()), ...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env })]
-        return withDesk({ status }, { script, env })
+        const report = drainReport(paths, readDrainConfig(paths.config), readDrainStates(paths.state), now())
+        report.status.push(...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env }))
+        return withDesk(report, { script, env })
       }),
       command("why", { ...READ, summary: "Print the recorded reason for each wake made for one issue, newest first, and what a merge relay decided about it; with --relay, that relay's recent fires, merges and what it waits on instead.", args: [{ name: "target", description: "The issue, as owner/name#123.", unless: "relay", missing: "needs an issue such as owner/name#123 or --relay <relay name>" }], flags: { state: STATE, relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." } }, examples: ["why owner/name#123", "why --relay <relay name>"] }, (input) => {
         const files = relayPaths({ env })
@@ -194,10 +196,10 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Reconcile configured cards with observed lanes, publish heartbeat and print the remaining keeper wake. Reconciliation and lane launches are off by default.", flags: { config: CONFIG, state: STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner. Card reconciliation and launches default to off.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
-      command("keepers ack", ACK("keeper", {}), (input) => {
+      command("keepers ack", ACK("keeper", {}, KEEPER_STATE), (input) => {
         const paths = pathsOf(keeperPaths({ env }), input)
         return ackKeepers({ paths, wake: input.wake, error: input.error, now: now() })
       }),

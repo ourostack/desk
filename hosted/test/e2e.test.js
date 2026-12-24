@@ -329,27 +329,10 @@ describe("hosted Desk end to end", { skip: !ENABLED && "set DESK_E2E=1 to run (n
     assert.equal(git(["-C", cloneDir, "rev-parse", "HEAD"]), git(["--git-dir", origin, "rev-parse", "main"]));
   });
 
-  it("still pushes a task_update when the session closes right after it", async () => {
-    const session = await connect();
-    const before = originLog(origin).length;
-    const { result, body } = await call("task_update", { track: TRACK, slug: SLUG, note: "Written just before the session closed." }, session.client);
-    assert.notEqual(result.isError, true, JSON.stringify(body));
-    const head = git(["-C", cloneDir, "rev-parse", "HEAD"]);
-    // Desk's push waits out a 2 s debounce, so the commit is not on origin yet when the session closes.
-    assert.notEqual(git(["--git-dir", origin, "rev-parse", "main"]), head, "the push landed before the session closed; the test proves nothing");
-    const { sessionId } = session.transport;
-    await session.transport.terminateSession();
-    await session.client.close();
-    openClients.delete(session.client);
-    // The gateway removed the session (and stopped its Desk child) before Desk's push ran.
-    const gone = await fetch(new URL("/mcp", baseUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": sessionId },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    });
-    assert.equal(gone.status, 404);
-    await until("the last task_update on origin after its session closed", () => git(["--git-dir", origin, "rev-parse", "main"]) === head);
-    assert.equal(originLog(origin).length, before + 1);
+  it("answers every one of a burst of connections, from one Desk process", async () => {
+    const sessions = await Promise.all(Array.from({ length: 13 }, () => connect()));
+    for (const { body } of await Promise.all(sessions.map((session) => call("desk_context", { track: TRACK, slug: SLUG }, session.client)))) assert.match(JSON.stringify(body), /First hosted update/);
+    assert.equal(logOf().match(/Desk started for/g).length, 1);
   });
 
   it("refuses improvement_next with the hosted refusal", async () => {
@@ -472,8 +455,8 @@ describe("hosted Desk end to end with Ouro sign-in", { skip: !ENABLED && "set DE
     const transport = new StreamableHTTPClientTransport(new URL("/mcp", baseUrl), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } });
     client = new Client({ name: "desk-e2e-ouro", version: "0.0.0" });
     await client.connect(transport);
-    assert.ok(launched.log().includes(`started for account ${ACCOUNT}`), launched.log());
     await until("desk_status to report ready", async () => parse(await client.callTool({ name: "desk_status", arguments: {} })).state === "ready");
+    assert.ok(launched.log().includes(`started for account ${ACCOUNT}`), launched.log());
     const result = await client.callTool({ name: "task_update", arguments: { track: TRACK, slug: SLUG, note: "Written after an Ouro sign-in." } });
     assert.notEqual(result.isError, true, JSON.stringify(parse(result)));
     const head = git(["-C", cloneDir, "rev-parse", "HEAD"]);

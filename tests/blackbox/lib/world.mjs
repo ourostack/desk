@@ -156,6 +156,24 @@ export function deskStateDir(home) {
   return path.join(home, ".local", "state", "ouroboros-skills", "desk")
 }
 
+// Only the browser launcher needs the Mac runner's HOME. Keep npm, Desk state and the test app in the fixture.
+export function browserEnv(home, env, { mine = false, host = process.env } = {}) {
+  if (process.platform !== "darwin") return env ?? process.env
+  if (mine || host.DESK_BROWSER_SOURCE_ONLY === "1" || host.GITHUB_ACTIONS !== "true" || host.RUNNER_ENVIRONMENT !== "github-hosted") {
+    throw new Error("Run fresh browser tests on a disposable GitHub-hosted Mac without --mine. For local black-box checks use --no-browser.")
+  }
+  const account = os.userInfo()
+  if (account.username !== "runner" || !path.isAbsolute(account.homedir) || account.homedir === home ||
+      !fs.statSync(path.join(account.homedir, "Library", "Keychains"), { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("Use a disposable Mac runner with its normal home and keychain folder.")
+  }
+  return {
+    ...(env ?? personEnv(home)), HOME: account.homedir, TMPDIR: home,
+    DESK_BROWSER_STATE_DIR: path.join(deskStateDir(home), "browser"), DESK_RUNTIME_REFRESH: "0",
+    npm_config_userconfig: path.join(home, ".npmrc"), npm_config_cache: path.join(home, ".npm"),
+  }
+}
+
 export function copyTree(from, to) {
   if (!fs.existsSync(from)) return false
   fs.cpSync(from, to, { recursive: true, force: true })

@@ -1,5 +1,49 @@
 # desk plugin — changelog
 
+## 3.2.1500 — 2026-12-24
+
+On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
+
+Opening a task with `task_focus` or `desk_context` now says which pull requests and issues the card names have merged or closed on GitHub, and when. A card that still says "waiting for the merge" no longer misleads the next agent. Desk changes nothing on the card.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1499 — 2026-12-24
+
+A save on a desk with tens of thousands of files is faster: its commit reads and writes only the folders it changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1498 — 2026-12-24
+
+`keepers poll` can now [share a private queue across hosts](docs/keep-the-work-moving.md#handle-each-finding-once-across-hosts) and try another receiver when the first is gone. Receivers that commit each action with its receipt can retry a lost reply without acting twice. Clean Git snapshots keep a delayed clone from reopening work. Existing single-session wakes still work. A disconnected keeper reports uncertainty about shared peer readings without paging those peers and still checks direct SSH evidence.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1497 — 2026-12-24
+
+The first search on a desk Desk has not indexed yet no longer waits for the archive, unless it asks for it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1496 — 2026-12-24
+
+**Exact-word search ranks the right file first in a Crew desk and in other registered desks.** That search reads only the files holding one of the words, and it judged how rare each word was among those files alone. The word most of them shared then counted for nothing, so "my bio" put a travel note saying "My read" above the bio. Every file now counts, matched or not.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1495 — 2026-12-24
+
+Hosted Desk now connects the first time you press Connect, even when it was asleep, and chats that open at the same time all get answers. Its first search after a wake is faster too. Every Desk also builds its word index with about half the work, and answers other calls while it builds.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1494 — 2026-12-24
+
+Finished tasks no longer sit open waiting for you to accept them: agents close them, and an unanswered delivery is never counted as accepted. When a task says it's waiting on you, agents first check whether you've already answered or the block has cleared, and ask only for what's still missing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1493 — 2026-12-24
 
 Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.

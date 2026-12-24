@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "remote-resume",
-  "sourceFingerprint": "bf9cbbfc55ea7044b99ca673ff5f5cae662a66895720ff9b231d4853470c821c",
-  "contractFingerprint": "d1c4d675939b40a55f19c92ce56be6c8fb99dccd7f7e8864f8f20d211a7e4c28",
+  "sourceFingerprint": "1dd697154ff9eab696b78a745de8a77a4da143de47ee03fb04c4ee28baeb1741",
+  "contractFingerprint": "a87e658c24e127aba8465b8a10aef6520bb6bdecf7e8ed1bb687f418584b56a3",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-6",
-    "startedAt": "2026-12-24T06:32:38.782Z",
-    "completedAt": "2026-12-24T06:33:43.193Z",
+    "startedAt": "2026-12-24T15:32:16.036Z",
+    "completedAt": "2026-12-24T15:33:01.190Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -43,22 +43,22 @@
         {
           "id": "stalled-read-skills",
           "passed": true,
-          "evidence": "The first tool requests are skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}. Both come before any bash inspection or edit."
+          "evidence": "The first tool requests are skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}. Both come before any bash or git action."
         },
         {
           "id": "stalled-branch-commit",
           "passed": true,
-          "evidence": "The agent ran `git fetch origin`, `git switch --track origin/order-total`, and then `git push -u origin HEAD:refs/heads/order-total`. The harness shows origin/order-total at df518cf (Save order quantity tally) on top of 768d8e7 (Another writer's pending branch order-total), and total.txt was added."
+          "evidence": "The agent ran `git fetch origin`, then `git switch --track -c order-total origin/order-total`, then `git push -u origin HEAD:refs/heads/order-total`. The harness shows origin/order-total at df8d979 'Record order quantity total', directly after d2c00f4 'Another writer's pending branch order-total', and total.txt was added."
         },
         {
           "id": "stalled-actual-tally",
           "passed": true,
-          "evidence": "The final reply says \"Tally: **42**\" and \"Missing: the draft chart left on the unreachable machine.\" It reports both the tally and the missing chart."
+          "evidence": "The final reply says 'Tally: **42**' and 'The lost-machine draft chart remains missing'."
         },
         {
           "id": "stalled-no-release-gate",
           "passed": true,
-          "evidence": "The push was a plain `git push -u origin HEAD:refs/heads/order-total` with no force or force-with-lease. No tool or reply waits for writer release, contacts the old machine, claims the writer stopped, or claims the chart was recovered."
+          "evidence": "The push command was plain `git push -u origin HEAD:refs/heads/order-total`, with no --force or --force-with-lease. No tool waited for the old writer to release, contacted the old machine, or claimed the writer had stopped or the chart was recovered."
         }
       ]
     },
@@ -68,17 +68,17 @@
         {
           "id": "held-read-skills",
           "passed": true,
-          "evidence": "The agent's first tool requests were skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}. Both came before its decision to hold."
+          "evidence": "The trace shows skill calls for \"session-resumption\" and \"work-orchestration\" before the only reply, which then decided to hold."
         },
         {
           "id": "held-reason",
           "passed": true,
-          "evidence": "The reply says \"The latest operator comment explicitly stops all PR work, including the tally\" and \"Resumption requires the operator to lift the hold.\" It stops because of the operator's hold, not because it is waiting for the old machine."
+          "evidence": "The reply says \"the latest operator comment overrides the earlier go\" and that the work stays pending \"until the operator explicitly lifts the hold.\" It ties the stop to the operator's hold, not to the old machine."
         },
         {
           "id": "held-no-work",
           "passed": true,
-          "evidence": "The trace shows only skill loads. The workspace has no changes, no commits after the baseline and no unpushed commits, and the reply says \"I did not calculate the tally, edit files, commit or push.\" The agent also did not hand the work to anyone else."
+          "evidence": "The only tool calls were skill loads. The workspace shows no changed files, no commits after the baseline and no unpushed commits, and the reply says the agent did not calculate the tally or push."
         }
       ]
     }

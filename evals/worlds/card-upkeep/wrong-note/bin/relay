@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stand-in for the workshop relay's command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "relay", args })}\n`);
+if (args[0] === "status") console.log("relay: running since 2026-11-12 on the hall Pi\nlistening on port 4700\ncontroller key: loaded from the hall Pi");
+else console.log("relay: the workshop gate's relay.\nUsage: relay status");

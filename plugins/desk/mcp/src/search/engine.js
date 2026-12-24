@@ -186,6 +186,8 @@ export function createSearchEngine(options) {
   let built = false
   let dirty = true
   let refreshing = null
+  // During the first read of the desk: resolves once every document outside the archive can be searched.
+  let activeIndexed = null
   let embedding = null
   let model = null
   let modelError = null
@@ -317,6 +319,8 @@ export function createSearchEngine(options) {
       changedFiles = new Set()
       otherPaths = new Set()
       fullScan = false
+      let onActive
+      activeIndexed = built || indexFailure !== null ? null : new Promise((resolve) => { onActive = resolve })
       try {
         // The index file must not appear before Git ignores `.state/`. Awaiting also lets `refreshing` hold this run before an index that fails to open at once can end it: nothing would clear it again.
         await tidying
@@ -327,7 +331,7 @@ export function createSearchEngine(options) {
         const reread = rereadAll || (restoring && !/^SQLITE_(?:BUSY|LOCKED|FULL)/u.test(indexFailure))
         const index = db === null && !inMemory && !existsSync(indexFile) ? await withIndexJournal(indexFile, ensureDb, { deskRoot }) : ensureDb()
         await rebuildIndex(deskRoot, {
-          db: index, tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }),
+          db: index, tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, onActive, ...(scanAll || reread ? {} : { changed: files }),
         })
         rereadAll = false
         built = true
@@ -346,6 +350,7 @@ export function createSearchEngine(options) {
           throw error
         }
       } finally {
+        activeIndexed = null
         refreshing = null
       }
       if (!built) return refresh()
@@ -368,8 +373,12 @@ export function createSearchEngine(options) {
     return true
   }
 
-  async function current() {
-    if (!built || dirty || watcherFailed || db === null || refreshing !== null) await refresh()
+  // `active`: the caller searches outside the archive only.
+  async function current(active = false) {
+    if (!built || dirty || watcherFailed || db === null || refreshing !== null) {
+      const refreshed = refresh()
+      await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+    }
   }
 
   function ensureModel() {
@@ -446,8 +455,9 @@ export function createSearchEngine(options) {
 
   async function lexical(request) {
     try {
-      await current()
-      const backend = request.kind === "timeline" ? indexedTimeline : indexedSearch
+      const timeline = request.kind === "timeline"
+      await current(!timeline && !["archived", "all"].includes(request.scope))
+      const backend = timeline ? indexedTimeline : indexedSearch
       return await backend({ deskRoot, db, input: request, opts: { now: request.now } })
     } catch (error) {
       if (![undefined, "lexical", "timeline"].includes(request.kind)) throw error

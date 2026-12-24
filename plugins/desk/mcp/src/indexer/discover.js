@@ -204,6 +204,9 @@ async function walk(deskRoot, dir, out, signal, exclusionRules, strict, allowed)
   }
 }
 
+/** Whether `rel` lies under a folder whose name starts with `_archive`. */
+export const isArchived = (rel) => rel.split("/").slice(0, -1).some((s) => s.startsWith("_archive"))
+
 /** Sets `updated_at` on each of `docs` whose frontmatter gives none: its last commit's time, or its modification time while it has changes Git does not hold. */
 export async function populateFileUpdatedAt(deskRoot, docs, signal, { person, gitContext } = {}) {
   const needingFallback = docs.filter((doc) => doc.frontmatter_updated === null)
@@ -289,10 +292,7 @@ export function isIndexable(relPath) {
 
   // 1.1: any .md file under an _archive/ ancestor counts. Archived = preserved
   // for future recall, the whole point is searchability.
-  const underArchive = segments
-    .slice(0, -1)
-    .some((s) => s === "_archive" || s.startsWith("_archive"))
-  if (underArchive && base.endsWith(".md")) return true
+  if (isArchived(segments.join("/")) && base.endsWith(".md")) return true
 
   // Lessons: _meta/tips/<topic>.md (any depth under _meta/tips ok)
   const tipsIdx = segments.indexOf("tips")
@@ -423,13 +423,7 @@ async function describeDoc({ path: rel, absPath, mtimeMs, size }, signal, strict
   const body = parsed.content
   const hash = createHash("sha256").update(raw).digest("hex")
   const { kind, track, task_slug } = classify(rel)
-  // is_archived: any ancestor directory in the path is named `_archive`
-  // (or starts with `_archive`). Matches the v1.0 skip predicate but
-  // now stored as a flag instead of an exclusion.
-  const segments = rel.split("/")
-  const is_archived = segments
-    .slice(0, -1) // exclude the filename itself
-    .some((s) => s === "_archive" || s.startsWith("_archive"))
+  const is_archived = isArchived(rel)
 
   const frontmatterUpdated = normalizeDate(fm.updated ?? fm.updated_at ?? null)
   const snapshot_date = kind === "shared" && !is_archived && isSnapshotEligibleSharedPath(rel)
