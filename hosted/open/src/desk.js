@@ -88,7 +88,8 @@ export class Desk extends DurableObject {
       const name = this.#fact("name");
       // First, so nothing still on its way here can make the repository again.
       this.#fact("erased", "1");
-      await this.env.ARTIFACTS.delete(`desk-${name}`);
+      // It answers false when there was nothing to delete, as for a space nobody wrote in. Anything still there is tried again.
+      if (!(await this.env.ARTIFACTS.delete(`desk-${name}`)) && (await this.env.ARTIFACTS.get(`desk-${name}`).then(() => true, () => false))) throw new Error("The repository is still there");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
       this.#start();

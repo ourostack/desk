@@ -150,6 +150,7 @@ export function browser(service) {
     if (to) return visit(to);
     return { status: response.status, headers: response.headers, html: await response.text(), address };
   };
+  // A browser says where a button was pressed, unless the page asks for no referrer.
   const press = (page, label, typed = {}) => {
     // The form that holds the button.
     const html = page.html.split("<form ").slice(1).find((one) => one.split("</form>")[0].includes(`>${label}</button>`))?.split("</form>")[0];
@@ -158,7 +159,7 @@ export function browser(service) {
     const fields = [...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value]);
     const [, attributes] = [...html.matchAll(/<button([^>]*)>([^<]*)</g)].find((one) => one[2] === label);
     const name = / name="(\w+)"/.exec(attributes)?.[1];
-    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, "1"]] : [])]), headers: { origin: service.url } });
+    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, "1"]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
   };
   return { visit, press, cookies };
 }

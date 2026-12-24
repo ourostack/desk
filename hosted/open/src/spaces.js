@@ -33,7 +33,7 @@ export async function makeSpace(env, account, title) {
   const handle = `${slugOf(title)}-${crypto.randomUUID().slice(0, 8)}`;
   // Counted inside the insert, so two at once can't both be the last. One that is closed counts until it is erased.
   const [made] = await env.DB.batch([
-    env.DB.prepare("INSERT INTO spaces (id, handle, title, maker, keeper) SELECT ?1, ?2, ?3, ?4, ?4 WHERE (SELECT count(*) FROM spaces WHERE maker = ?4) < ?5").bind(id, handle, plain(title), account.id, MOST),
+    env.DB.prepare("INSERT INTO spaces (id, handle, title, maker, keeper) SELECT ?1, ?2, ?3, ?4, ?4 WHERE (SELECT count(*) FROM spaces WHERE maker = ?4) < ?5").bind(id, handle, plain(title) || "Shared notes", account.id, MOST),
     env.DB.prepare("INSERT INTO members SELECT id, maker, ? FROM spaces WHERE id = ?").bind(Date.now(), id),
   ]);
   if (!made.meta.changes) return { refused: "ever" };
@@ -92,9 +92,10 @@ export async function takeOut(env, { id }, account) {
 
 /** Erases every space that nobody is in any more. */
 export async function eraseEmpty(env) {
-  const { results } = await env.DB.prepare("SELECT id FROM spaces WHERE closed = 1 LIMIT 50").all();
-  for (const { id } of results) {
+  const { results } = await env.DB.prepare("SELECT id FROM spaces WHERE closed = 1 ORDER BY random() LIMIT 50").all();
+  // One that fails is tried again next time, and doesn't hold up the others.
+  await Promise.all(results.map(async ({ id }) => {
     await env.DESK.getByName(id).erase();
     await env.DB.prepare("DELETE FROM spaces WHERE id = ?").bind(id).run();
-  }
+  }).map((erasing) => erasing.catch(console.error)));
 }

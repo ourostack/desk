@@ -29,7 +29,7 @@ async function answer(request, env) {
       return start(request, env);
     default:
       if (/^\/(spaces|join)\//.test(pathname)) return people(request, env);
-      return show("Nothing here", `<p><a href="/">Go to the front page</a></p>`, { status: 404 });
+      return show("Nothing here", `<p><a class="ouro-button" href="/">Go to the front page</a></p>`, { status: 404 });
   }
 }
 

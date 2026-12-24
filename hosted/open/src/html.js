@@ -3,8 +3,10 @@ import { document, escapeHtml, PAGE_HEADERS } from "../../src/auth/pages.js";
 
 export { escapeHtml };
 
+// An invitation's address never goes to another site as a referrer. "no-referrer" does that too, but then browsers don't say which site a button
+// was pressed on either, and people.js needs that.
 export const show = (title, body, { status = 200, headers = new Headers() } = {}) => {
-  for (const [name, value] of Object.entries({ ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer" })) headers.set(name, value);
+  for (const [name, value] of Object.entries({ ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8", "referrer-policy": "same-origin" })) headers.set(name, value);
   return new Response(document(title, body), { status, headers });
 };
 export const go = (to, headers = new Headers()) => {
