@@ -11,7 +11,6 @@ import { createProvider } from "./auth/provider.js";
 import { fingerprint } from "./auth/seal.js";
 import { createRedirectPolicy } from "./auth/redirects.js";
 import { createDiscovery, createEntraSignIn, createInvites, DISCOVERY_TIMEOUT_MS } from "./auth/entra.js";
-import { createTableStore } from "./accounts/store.js";
 import { createD1Store } from "./accounts/d1-store.js";
 import { createAccountCache } from "./accounts/cache.js";
 import { httpD1Client } from "./d1-client.js";
@@ -240,7 +239,8 @@ export async function startIdentity(config, deps = {}) {
     deps.store ??
     (identity.d1
       ? createD1Store({ client: httpD1Client({ ...identity.d1, fetch }) })
-      : createTableStore({ endpoint: identity.accountsEndpoint, clientId: identity.azureClientId }));
+      : // Loaded only when used: Azure's libraries are half of what the gateway loads, and a person is waiting for it to start.
+        (await import("./accounts/store.js")).createTableStore({ endpoint: identity.accountsEndpoint, clientId: identity.azureClientId }));
   const accounts = createAccountCache({ store });
   const discovery = createDiscovery({ subdomain: identity.subdomain, tenantId: identity.tenantId, fetch });
   await startDiscovery(discovery, deps.discoveryBoundMs ? { boundMs: deps.discoveryBoundMs } : {});

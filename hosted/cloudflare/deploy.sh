@@ -87,7 +87,8 @@ tar -xf "$build/source.tar" -C "$build"
 config="$build/hosted/cloudflare"
 npm ci --omit=dev --silent --prefix "$build/hosted"
 npm ci --omit=dev --silent --prefix "$build/plugins/desk/mcp"
-COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test -czf "$build/code.tgz" -C "$build" hosted plugins
+# A person waits while a waking container unpacks this, so it leaves out what only people and editors read: nearly half the files.
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude hosted/test --exclude '*.map' --exclude '*.d.ts' --exclude '*.d.mts' --exclude '*.d.cts' -czf "$build/code.tgz" -C "$build" hosted plugins
 # The code has to start before anything goes live: the addresses below answer without it.
 mkdir "$build/try"
 tar -xzf "$build/code.tgz" -C "$build/try"
