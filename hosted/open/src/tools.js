@@ -115,13 +115,14 @@ function wrong({ title, text, note, version, forget, find, add, status, folder, 
 // A name made up for a new note is no reason to lose it. One that is there needs its version, and AGENTS.md means that note.
 async function withoutMadeUp({ note, ...args }, context) {
   const { title, text, version, find: piece, add, forget } = args;
-  const [there, name] = note && title?.trim() && text?.trim() && !(version || piece || add || forget) && !/(^|\/)AGENTS\.md$/i.test(note) ? find(context, note) : [];
-  const fresh = there && !there.handle && (await deskOf(context.env, there).search({ note: name, known: there.sent, root: there.root })).state !== "found";
-  return fresh ? args : { note, ...args };
+  const [near, name] = note && title?.trim() && text?.trim() && !(version || piece || add || forget) && !/(^|\/)AGENTS\.md$/i.test(note) ? find(context, note) : [];
+  const there = near && !near.handle ? (args.space ? oneCalled(context, args.space) : near) : null;
+  const fresh = there && (await deskOf(context.env, there).search({ note: name, known: there.sent, root: there.root })).state !== "found";
+  return fresh ? [args, note] : [{ note, ...args }];
 }
 
 async function save(given, context) {
-  const args = await withoutMadeUp(given, context);
+  const [args, madeUp] = await withoutMadeUp(given, context);
   const problem = wrong(args);
   if (problem) return refuse(...problem);
   const { env, account, spaces } = context;
@@ -149,7 +150,7 @@ async function save(given, context) {
       return {
         text: args.forget
           ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.link ? "the desk's history" : place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
-          : `Saved. A later chat can find it.${args.status && was && was !== args.status ? ` It was ${was}, and is ${args.status} now.` : ""}${shared}${args.for && told ? ` ${told} hears about it the next time their assistant looks in Desk. It isn't sent to them, so nothing pops up on their phone.` : ""}\nnote: ${from(place, name)}\nversion: ${version}`,
+          : `Saved${madeUp ? ` as a new note, because none is called ${madeUp}. If they meant to change one, nothing there changed: find it with desk_search, and forget the one that is out of date.` : ". A later chat can find it."}${args.status && was && was !== args.status ? ` It was ${was}, and is ${args.status} now.` : ""}${shared}${args.for && told ? ` ${told} hears about it the next time their assistant looks in Desk. It isn't sent to them, so nothing pops up on their phone.` : ""}\nnote: ${from(place, name)}\nversion: ${version}`,
       };
     case "same":
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
