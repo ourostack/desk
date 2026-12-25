@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { EventEmitter } from "node:events"
+import { EventEmitter, once } from "node:events"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
@@ -1657,26 +1657,53 @@ test("browser_command runs only page commands, refuses options that switch sessi
 async function openWithStallClock(t, mode, { retry = true } = {}) {
   const fixture = await setup({ mode })
   const budgets = retry ? { openMs: 1000, firstOpenMs: 600, retryMinMs: 500 } : { openMs: 1000 }
-  const controller = web.createController({ ...fixture.options, ...budgets })
-  t.after(() => controller.closeAll())
+  const controller = web.createController({ ...fixture.options, ...budgets, idleMs: 0 })
+  const childProcess = require("node:child_process")
+  const { execFile } = childProcess
+  let active, disposed = false
+  const observe = t.mock.method(childProcess, "execFile", (node, args, options, done) => {
+    if (args[0] !== path.join(fixture.cliDir, "cli.js")) return execFile(node, args, options, done)
+    active = execFile(node, args, options, (...reply) => {
+      // A late callback must not launch a retry after the guard has ended the test.
+      if (!disposed) done(...reply)
+    })
+    return active
+  })
+  const stopped = []
+  const failure = Promise.withResolvers()
+  // Arm the real deadline before freezing time so even a lost execFile callback fails the test.
+  const deadline = setTimeout(() => failure.reject(new Error(`${mode} exceeded the real-time guard`)), 20000)
   const clock = t.mock.timers
   clock.enable({ apis: ["Date", "setTimeout"], now: Date.now() })
-  const deadline = performance.now() + 20000
-  let attempt = 1
-  // The poll and safety deadline use real time. On expiry let Desk stop the child, then fail the test.
   const watch = setInterval(() => {
-    if (performance.now() >= deadline) return clock.runAll()
-    if (!fs.existsSync(path.join(fixture.cliDir, `stalled-${attempt}`))) return
-    clock.tick(attempt === 1 ? budgets.firstOpenMs ?? budgets.openMs : budgets.retryMinMs)
-    attempt++
+    try {
+      const attempt = stopped.length + 1
+      if (!fs.existsSync(path.join(fixture.cliDir, `stalled-${attempt}`))) return
+      const ms = attempt === 1 ? budgets.firstOpenMs ?? budgets.openMs : budgets.retryMinMs
+      clock.tick(ms - 1)
+      assert.ok(!active.killed && running(active.pid), `attempt ${attempt} must still be running at ${ms - 1} ms`)
+      clock.tick(1)
+      assert.ok(active.killed, `attempt ${attempt} must be stopped at ${ms} ms`)
+      stopped.push(active)
+    } catch (error) { failure.reject(error) }
   }, 10)
   try {
-    const result = await controller.call("browser_context", { action: "open", browser: "fresh" })
-    assert.ok(performance.now() < deadline, `${mode} exceeded the real-time guard on attempt ${attempt}`)
-    return { ...fixture, controller, result }
+    const opening = controller.call("browser_context", { action: "open", browser: "fresh" })
+    const result = await Promise.race([opening, failure.promise])
+    assert.ok(stopped.every((child) => child.signalCode !== null || child.exitCode !== null), "each stopped CLI exited")
+    t.after(() => controller.closeAll())
+    return { ...fixture, controller, result, stopped }
   } finally {
+    disposed = true
     clearInterval(watch)
     clock.reset()
+    clearTimeout(deadline)
+    observe.mock.restore()
+    if (active?.pid && active.exitCode === null && active.signalCode === null) {
+      const closed = once(active, "close", { signal: AbortSignal.timeout(2000) })
+      active.kill("SIGKILL")
+      await closed
+    }
   }
 }
 const openCount = (calls) => calls().filter((call) => call.args[1] === "open").length
@@ -1688,14 +1715,12 @@ test("a start that hangs past its budget says it timed out", async (t) => {
 })
 
 test("a fresh start that stalls is stopped, and tried once more in a new context", async (t) => {
-  const exec = t.mock.method(require("node:child_process"), "execFile")
-  const { controller, result, tmp, root, calls } = await openWithStallClock(t, "open-stall-once")
+  const { controller, result, tmp, root, calls, stopped } = await openWithStallClock(t, "open-stall-once")
   const opened = json(result)
   assert.equal(opened.retried, true)
+  assert.equal(stopped.length, 1)
   assert.deepEqual(calls().map((call) => call.args[1]), ["open", "close", "open"])
   const [first, closed, second] = calls()
-  const child = exec.mock.calls[0].result
-  assert.ok(child.killed && (child.signalCode !== null || child.exitCode !== null), "the stalled CLI was stopped and exited")
   assert.notEqual(path.basename(first.cwd), path.basename(second.cwd), "the second try has its own context folder")
   assert.equal(path.basename(second.cwd), `desk-browser-${opened.contextId}`)
   assert.equal(closed.cwd, first.cwd, "the stalled try was closed")
@@ -1707,8 +1732,9 @@ test("a fresh start that stalls is stopped, and tried once more in a new context
 })
 
 test("a fresh start stopped for stalling is not taken for opened when the CLI exits 0 on the stop", async (t) => {
-  const { controller, result, tmp, calls } = await openWithStallClock(t, "open-stall-exit-zero")
+  const { controller, result, tmp, calls, stopped } = await openWithStallClock(t, "open-stall-exit-zero")
   const opened = json(result)
+  if (!isWindows) assert.equal(stopped[0].exitCode, 0)
   assert.equal(opened.retried, true, "the stopped try is tried again, not reported as the open browser")
   assert.equal(openCount(calls), 2)
   await controller.closeAll()
@@ -1716,8 +1742,9 @@ test("a fresh start stopped for stalling is not taken for opened when the CLI ex
 })
 
 test("a fresh start that stalls on both tries says so, and leaves nothing behind", async (t) => {
-  const { result: stalled, tmp, root, calls } = await openWithStallClock(t, "open-hang")
+  const { result: stalled, tmp, root, calls, stopped } = await openWithStallClock(t, "open-hang")
   assert.equal(stalled.isError, true)
+  assert.equal(stopped.length, 2)
   assert.equal(text(stalled), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser.")
   assert.equal(openCount(calls), 2)
   assert.deepEqual(fs.readdirSync(tmp), [])
