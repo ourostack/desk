@@ -50,6 +50,31 @@ test("each cancelled black-box leg can upload its own progress separately from o
   assert.equal(uploads.find(step => step.id === "keep-results").if, "${{ !cancelled() }}")
 })
 
+test("coverage shards bound checkout and retry it once on failure, never on cancellation or a failed test", () => {
+  const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
+  const checkouts = job.steps.filter(step => step.uses?.startsWith("actions/checkout@"))
+  assert.equal(checkouts.length, 2)
+  assert.deepEqual(checkouts, job.steps.slice(0, 2), "finish checkout before setup or tests")
+  const [first, retry] = checkouts
+  assert.equal(job["timeout-minutes"], 10)
+  for (const step of checkouts) {
+    assert.equal(step["timeout-minutes"], 1, "leave seven minutes for the watchdog and one for setup and reporting")
+    assert.deepEqual(step.with, { "fetch-depth": 0, filter: "blob:limit=2m" }, "keep the event revision, all refs and the historical reader fixture")
+  }
+  assert.equal(first.if, undefined)
+  assert.ok(first.id)
+  assert.equal(first["continue-on-error"], true)
+  assert.equal(retry.uses, first.uses)
+  assert.equal(retry.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
+  assert.equal(retry["continue-on-error"], undefined)
+
+  const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
+  assert.equal(runs.length, 1)
+  assert.match(runs[0].run, /sleep 420\b/u)
+  assert.equal(runs[0].if, undefined, "a failed retry must stop the shard")
+  assert.equal(runs[0]["continue-on-error"], undefined)
+})
+
 test("the Crew member-binding tests run on Linux and Windows here (macOS in the macOS checks job), Windows with CRLF checkouts, and gate main", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
   const job = jobs["crew-member-binding"]
