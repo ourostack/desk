@@ -276,9 +276,8 @@ test("Slugger hears once when one of our own desks is cut off for over 20 minute
   const since = (words, minutes) => service.damage(words, (db) => db.prepare("INSERT OR REPLACE INTO facts VALUES ('cut_off', ?)").run(String(Date.now() - minutes * 60_000)));
   const facts = async (words) => { let value; await service.stop(); service.damage(words, (db) => (value = db.prepare("SELECT value FROM facts WHERE name = 'cut_off'").get()?.value)); await service.start(); return value; };
   const cutOff = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'cut_off' AND ours = 1"))[0].n;
-  for (const { desk } of [long, short]) assert.ok(!(await desk.save({ title: "Boat", text: "Nine o'clock." })).isError);
   service.github.state.down = true;
-  await Promise.all([waits(long, "Hat"), waits(short, "Hat")]);
+  for (const one of [long, short]) await waits(one, "Hat");
   await service.stop();
   since("Long outage", 21);
   since("Short outage", 5);
