@@ -999,6 +999,25 @@ test("finalUnpushedCheck preserves a more specific reason and paths the worker a
   assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }), seeded, "an already-blocked status is left exactly as the worker recorded it")
 })
 
+test("a fetch stamp cannot keep a stale pending count when session end cannot read it (#3498)", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const env = process.env
+  await writeAndCommit(root, "local.md", "local\n", "local save")
+  const block = { blocked: true, reason: "conflict", paths: ["local.md"], unpushed: 1 }
+  for (const patch of [{ fetchedAt: 1 }, { fetchedAt: 2, ffReady: null }, { fetchedAt: 3, reason: "admission_blocked", unpushed: 2 }]) {
+    updateSyncStatus(root, env, block)
+    let concurrent
+    const spawnGit = (cmd, args, opts) => {
+      if (!args.includes("--cherry-pick")) return spawnSync(cmd, args, opts)
+      concurrent = updateSyncStatus(root, env, patch)
+      return { status: 128, stdout: "", stderr: "fatal: unable to read object" }
+    }
+    const result = finalUnpushedCheck({ root, env, spawnGit })
+    assert.equal(result.state, "unpushed")
+    assert.deepEqual(readSyncStatus({ root, env }), { ...concurrent, unpushed: patch.unpushed ?? null })
+  }
+})
+
 test("a delayed unreadable session-end count cannot restore a block cleared by delivery (#3498)", async () => {
   const { cloneA: root } = await mkOriginWithClone()
   const env = process.env

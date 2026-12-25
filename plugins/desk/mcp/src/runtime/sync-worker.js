@@ -1511,10 +1511,12 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 
   const reason = unverified ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason
     : unknown ? "pending_unreadable" : "unpushed_at_session_end"
+  // A fetch can invalidate a definite count, but its freshness markers alone cannot make an unreadable count known.
+  const snapshot = status => unknown ? { ...status, fetchedAt: undefined, ffReady: undefined } : status
   // A delivery may have cleared the block while Git was counting. Never put the earlier snapshot back.
   const counted = blockedCount(count, queue)
   const after = updateSyncStatus(root, env, current => {
-    if (!isDeepStrictEqual(current, existing ?? {})) return {}
+    if (!isDeepStrictEqual(snapshot(current), snapshot(existing ?? {}))) return {}
     if (current.blocked) return queue || unknown ? counted : {}
     return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
   })
