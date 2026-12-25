@@ -1583,6 +1583,9 @@ test("evidence for work that was sent back is not used again when the task is fi
   const { data } = await readFront(path.join(root, "t", "sent-back", "task.md"))
   assert.deepEqual([data.status, data.evidence, data.evidence_gaps], ["processing", undefined, undefined])
   gapped(await update({ status: "done" }), /no evidence was given/u)
+  // A card an older Desk sent back still holds the proof it was sent back with.
+  await update({ status: "validating", frontmatter: { evidence: { ...PR_EVIDENCE, recorded_at: "2026-01-01T00:00:00.000Z" } }, return_reason: "agent_error" })
+  gapped(await update({ status: "done" }), /no evidence was given/u)
   // Evidence recorded since the return is new proof, so it counts.
   await update({ status: "validating", frontmatter: { evidence: PR_EVIDENCE }, return_reason: "agent_error" })
   clean(await update({ status: "done" }))
