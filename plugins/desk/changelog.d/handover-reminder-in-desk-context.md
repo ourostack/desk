@@ -1,0 +1,1 @@
+An agent that reads a card with `desk_context` now gets the same reminder beside the next step as one that calls `task_focus`: before sending word that it's ready, log each thing the person asked for, in their own words, beside what they will really get. The reminder is returned whole even when the rest is cut to the token budget.
