@@ -653,7 +653,7 @@ async function findComment(ctx, repo, number, marker, writer) {
     if (own) return own.id
     if (!next) return null
   }
-  if (ctx.admit) throw Object.assign(new Error(`Check the relay status on #${number}: the reader could not search every comment`), { code: "relays_status_missing" })
+  if (ctx.admit) throw Object.assign(new Error(`Check the relay writer's status comment. The relay searched ${COMMENT_PAGES} pages without a match and GitHub listed more.`), { code: "relays_status_missing" })
   return null
 }
 
@@ -707,7 +707,7 @@ function skipRead(relay, state, ctx, number) {
 
 const digest = (text) => createHash("sha256").update(text).digest("hex")
 const lostAdmission = Symbol("another observer changed this pull")
-const unresolved = (number, final = false) => Object.assign(new Error(`Inspect the pull request, workflow runs and shared journal before resuming: ${final ? "final delivery after the merge" : "a merge relay write"} is unconfirmed for #${number}`), { code: "relays_merge_unconfirmed" })
+const unresolved = (number, final = false) => Object.assign(new Error(`Leave the journal entry in place and check the pull request and workflow runs before resuming. ${final ? "The final delivery after the merge" : "A merge relay write"} is unconfirmed for #${number}.`), { code: "relays_merge_unconfirmed" })
 const finalPending = (number) => Object.assign(new Error(`Check the final relay comment on #${number}: delivery remains pending after the merge`), { code: "relays_final_pending" })
 const throttled = (retryAt) => Object.assign(new Error(`Wait until ${new Date(retryAt).toISOString()}: GitHub throttled the merge relay`), { code: "relays_merge_throttled" })
 
@@ -1050,7 +1050,7 @@ async function runMerge(relay, state, ctx) {
       if (error === lostAdmission) continue
       if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch"].includes(error.code)) throw error
       if (ctx.mergeJournalOf) errorCode ??= error.code
-      errors.push(`#${number}: ${error.message}`)
+      errors.push(error.code === "relays_merge_unconfirmed" ? error.message : `#${number}: ${error.message}`)
     }
   }
   if (errors.length > 0) throw Object.assign(new Error(errors.join("; ")), errorCode ? { code: errorCode } : {})

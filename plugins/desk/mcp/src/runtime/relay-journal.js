@@ -63,8 +63,10 @@ export async function openRelayJournal(relay, env, requireContinuation) {
       return { ...journal, observe: () => {
         try {
           return JSON.parse(readFileSync(evidence, "utf8"))
-        } catch {
-          throw Object.assign(new Error("Check the publication and receipt file named by dispatchJournal.evidence, then run relays poll again: the relay could not read it as JSON"), { code: "relays_evidence_invalid" })
+        } catch (error) {
+          // A parser diagnostic may quote private data from the evidence file.
+          if (error instanceof SyntaxError) throw Object.assign(new Error("Fix the file named by dispatchJournal.evidence, then run relays poll again. The file contains invalid JSON."), { code: "relays_evidence_invalid" })
+          throw Object.assign(new Error(`Check the path and read permissions for dispatchJournal.evidence, then run relays poll again. The file read returned ${error.code}.`), { code: "relays_evidence_invalid" })
         }
       } }
     }

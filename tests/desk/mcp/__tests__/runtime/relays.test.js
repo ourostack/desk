@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { assertActionable } from "./_guard_text.js"
 import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { dispatchCard } from "../../../../../plugins/desk/mcp/src/runtime/dispatch-journal.js"
 import { connectGithub } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
@@ -1291,7 +1292,10 @@ test("an incomplete comment search cannot establish that a coordinated status is
   const { world, poll } = await mergeQueueFixture()
   mergeWorld(world, { checks: [] })
   world.more = () => true
-  assert.equal((await poll()).errors[0]?.code, "relays_status_missing")
+  const { errors } = await poll()
+  assert.equal(errors[0]?.code, "relays_status_missing")
+  assert.match(errors[0].error, /#7.*5 pages.*more/iu)
+  assert.equal(world.reads.filter(({ route }) => route.includes("/issues/7/comments")).length, 5)
   assert.deepEqual(world.writes, [])
 })
 
@@ -1306,7 +1310,11 @@ test("incomplete success or a timeout leaves a merge or status pending, even aft
     const { world, poll } = await mergeQueueFixture()
     if (kind === "comments") mergeWorld(world, { checks: [] })
     world.on(kind === "merge" ? "PUT" : "POST", new RegExp(`/${kind}$`, "u"), () => answer)
-    for (const at of [NOW, NOW + 30 * MIN]) assert.equal((await poll(at)).errors[0]?.code, "relays_merge_unconfirmed", JSON.stringify(answer))
+    for (const at of [NOW, NOW + 30 * MIN]) {
+      const { errors } = await poll(at)
+      assert.equal(errors[0]?.code, "relays_merge_unconfirmed", JSON.stringify(answer))
+      assertActionable(assert, errors[0].error)
+    }
     assert.equal(world.writes.length, 1)
   }
 })
@@ -2050,9 +2058,15 @@ test("relays poll: alternating observers can retry the same generation after two
 test("relays poll: configured dispatch observers keep an uncertain send until the receiver confirms it", async () => {
   const { world, cli, routes, poll, journal, evidence, first, published, git, originDir } = await cliDispatchFixture(IMMEDIATE)
   world.on("POST", /\/dispatches$/u, () => { throw new Error("connection lost") })
+  const absent = { ...routes[0], dispatchJournal: { ...routes[0].dispatchJournal, evidence: `${evidence}.missing` } }
+  const missing = await cli(0, NOW - MIN, [absent])
+  assert.equal(missing.result.errors[0].code, "relays_evidence_invalid")
+  assert.match(missing.result.errors[0].error, /dispatchJournal\.evidence.*ENOENT/u)
+  assert.doesNotMatch(missing.result.errors[0].error, /publications\.json/u)
   writeFileSync(evidence, "private-invalid-data")
   const malformed = await poll(0, 0)
   assert.equal(malformed.result.errors[0].code, "relays_evidence_invalid")
+  assert.match(malformed.result.errors[0].error, /dispatchJournal\.evidence.*invalid JSON/u)
   assert.doesNotMatch(JSON.stringify(malformed), /private-invalid-data/u)
   assert.deepEqual(world.writes, [])
   writeFileSync(evidence, JSON.stringify({ published, confirmed: first }))
