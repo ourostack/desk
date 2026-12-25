@@ -29,7 +29,7 @@ A desk or space holds 50 MB, history included, because a bigger one can't be reb
 
 | Name | Meaning |
 | --- | --- |
-| `SIGN_UPS`, `PUBLIC_URL` | Who can make a desk, and this service's address. |
+| `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses a sign-in may be sent to (comma-separated), and this service's address. ChatGPT and the person's own computer are always allowed, whatever `CALLBACKS` says. |
 | `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
 | `GITHUB_URL`, `GITHUB_API`, `GITHUB_APP`, `GITHUB_CLIENT` | GitHub, and the App's address name and client ID. |
 | `NEWS_URL` | Where news is posted. |
