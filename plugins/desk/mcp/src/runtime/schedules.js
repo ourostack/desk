@@ -123,7 +123,7 @@ function selectOwner(file, schedules) {
   return schedules.filter(entry => samePath(entry.source, `${OWNER_DIR}/${path.basename(file)}`))
 }
 
-function readCollection(file, forPoll) {
+function readCollection(file, forPoll, { allowMoved = false } = {}) {
   const selected = isOwnerFile(file) ? path.basename(file) : null
   const folder = selected ? path.dirname(file) : path.join(path.dirname(file), OWNER_DIR)
   const primary = selected ? path.join(path.dirname(folder), DEFAULT_SOURCE) : file
@@ -134,7 +134,7 @@ function readCollection(file, forPoll) {
   let source = OWNER_DIR
   try {
     const files = ownerFiles(folder, inspectOnly)
-    if (selected && !files.some(name => samePath(name, selected))) {
+    if (selected && !allowMoved && !files.some(name => samePath(name, selected))) {
       throw problem("desk_schedules_config_unreadable", "schedules config", `${file} cannot be read as a schedule owner`, "check the filename in schedules.d", "select an existing, visible .json file and run the command again")
     }
     if (!files.length) return schedules
@@ -331,7 +331,6 @@ function unverifiable(name, states) {
 // even if the files have changed back by the time our write wins.
 function withSchedules(paths, name, apply) {
   const polling = name === undefined
-  const config = collection(paths.config)
   const partial = isOwnerFile(paths.config)
   const currentScope = scope(paths)
   const withdrawn = new Set()
@@ -342,7 +341,8 @@ function withSchedules(paths, name, apply) {
     }
     Object.setPrototypeOf(states, null)
     const read = () => {
-      const all = readCollection(polling ? paths.config : config, true)
+      // Keep the directory spelling the poll used. The schedule can move to another owner before its receipt.
+      const all = readCollection(paths.config, true, { allowMoved: !polling })
       for (const schedule of all) {
         const state = states[schedule.name]
         if (state?.offer && state.offer.authority !== authority(schedule)) withdrawn.add(state.owedKey)
