@@ -430,14 +430,14 @@ test("a save the repository didn't take is not called saved, and is sent later",
 
 test("a repository that lost everything gets all of it again with the next save", async () => {
   const sam = await connect(service, person());
-  await sam.save({ title: "Kept", text: "a numbat" });
+  await sam.save({ title: "Kept", text: "an okapi" });
   const at = join(service.store, "v3/artifacts");
   const git = (repo, ...command) => { try { return execFileSync("git", ["-C", repo, ...command], { stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
-  const repo = readdirSync(at, { recursive: true }).filter((name) => /(^|\/)HEAD$/.test(name)).map((name) => join(at, name, "..")).find((one) => /numbat/.test(git(one, "grep", "numbat", "main")));
+  const repo = readdirSync(at, { recursive: true }).filter((name) => /(^|\/)HEAD$/.test(name)).map((name) => join(at, name, "..")).find((one) => /okapi/.test(git(one, "grep", "okapi", "main")));
   git(repo, "update-ref", "-d", "refs/heads/main");
-  const next = await sam.save({ title: "Next", text: "a quoll" });
+  const next = await sam.save({ title: "Next", text: "a tapir" });
   assert.match(next.text, /^Saved\./);
-  assert.match(git(repo, "grep", "-h", "-E", "numbat|quoll", "main"), /numbat[\s\S]*quoll|quoll[\s\S]*numbat/);
+  assert.match(git(repo, "grep", "-h", "-E", "okapi|tapir", "main"), /okapi[\s\S]*tapir|tapir[\s\S]*okapi/);
   assert.equal(git(repo, "rev-list", "--count", "main").trim(), "2");
 });
 
