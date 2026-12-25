@@ -24,17 +24,24 @@ function pickupPin(drain) {
   return hash(JSON.stringify([cardOf(drain.repo), origin, initialCommit, drain.account.toLowerCase()]))
 }
 
+export const seedField = value => hash(value.toLowerCase())
 export const seedRevision = (issue, content) => ({
   id: issue.id, updatedAt: issue.updated_at, comments: issue.comments, titleHash: hash(issue.title), digest: content,
+  labels: issue.labels.map(label => seedField(label.name ?? label)).sort(),
+  assignees: issue.assignees.map(user => seedField(user.login)).sort(),
 })
 
 const validSeedRevision = value => Number.isSafeInteger(value?.id) && value.id > 0 && timestamp(value.updatedAt) &&
-  Number.isSafeInteger(value.comments) && value.comments >= 0 && digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest)
+  Number.isSafeInteger(value.comments) && value.comments >= 0 && digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) &&
+  Array.isArray(value.labels) && value.labels.every(digest) && Array.isArray(value.assignees) && value.assignees.every(digest) &&
+  (value.heldProof === undefined || digest(value.heldProof))
+
+export const validSeedWindow = window => timestamp(window?.from) && timestamp(window.through) && Date.parse(window.from) <= Date.parse(window.through)
 
 function validRecord(record, card, policy) {
   if (record?.schema !== SCHEMA || record.card !== card || !isMap(record.seen) || !isMap(record.issues)) return false
   if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
-  if (record.policy !== policy) return false
+  if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
   if (record.seeded === false) {
     if (Object.keys(record.issues).length || !isMap(record.seedRemaining) || !Object.keys(record.seedRemaining).length ||
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
@@ -149,7 +156,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     const { current, journal, policy } = await openPickup(drain, env, Boolean(previous?.pickupPin), paths.state)
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
-    Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, pending: [] })
+    Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, seedWindow: current.seedWindow, pending: [] })
     if (current.seedRemaining) state.seedRemaining = { ...current.seedRemaining }
     else delete state.seedRemaining
     for (const [key, attempt] of Object.entries(previous?.pickupAttempts ?? {})) {
@@ -178,7 +185,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed" }
     }
-    const next = { ...current, seeded: state.seeded, seedRemaining: state.seedRemaining, policy, seen, issues }
+    const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues }
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
       if (!validRecord(next, current.card, policy)) throw invalid()
@@ -195,7 +202,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
       if (!await journal.swap(current, next)) {
         const latest = await journal.read()
         if (!validRecord(latest, current.card, policy) || (!latest.seeded && !latest.seedRemaining)) throw invalid()
-        Object.assign(state, { pickupAttempts: attempts, pending: [], seen: latest.seen, seeded: latest.seeded, seedRemaining: latest.seedRemaining, pickupState: publicState(latest.issues) })
+        Object.assign(state, { pickupAttempts: attempts, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest.issues) })
         if (!latest.seeded) {
           delete state.lastOkAt
           state.lastError = "Wait for the next poll to continue the initial issue inventory."

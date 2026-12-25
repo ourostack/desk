@@ -39,7 +39,8 @@ function snapshotApi(w) {
     seedListing: async (_, from) => {
       const issues = listing(!from && w.firstListing ? w.firstListing : w.issues)
       const observed = issues.length ? new Date(Math.max(...issues.map(issue => Date.parse(issue.updated_at))) + 1000).toISOString() : at(-1)
-      return { issues, from: from ?? w.window?.from ?? observed, through: w.window?.through ?? observed }
+      const through = from ? new Date(Math.max(Date.parse(from), Date.parse(observed))).toISOString() : w.window?.through ?? observed
+      return { issues, from: from ?? w.window?.from ?? observed, through }
     },
     get: async route => ({ body: current(Number(route.split("/").at(-1))) }),
     comments: async (_, number) => comments(number).map(c => ({ created_at: c.updated_at, ...c })),
