@@ -4,7 +4,8 @@
 // structured `turn_end` closure through `task_focus` (keeping machine lines out of operator replies; see
 // docs/keep-the-work-moving.md). Legacy `Ending:` lines are still accepted when no structured closure was recorded,
 // and headless lanes (which have no MCP tools) still use `Ending:` lines in their output file.
-// It blocks at most once per turn, so it can neither loop nor push an agent to invent work: "no_ready_work" is a valid ending.
+// It never holds a turn. An open card with no ending goes in the ledger, and the agent gets a note with its next prompt (turn-end-note.cjs).
+// "no_ready_work" is a valid ending, so no agent has to invent work.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -61,10 +62,6 @@ const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session p
 Ending: waiting; on: <named event>; condition: <optional verified GitHub PR, Actions run/job, or issue URL>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
 Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work>
 Ending: no ready work; checked: <where you looked for ready work>`;
-const TURN_END_FORM = `task_focus({ turn_end: { kind: "done", shipped: "<PR or run URL or commit sha this session produced>" } })
-task_focus({ turn_end: { kind: "waiting", on: "<named event>", condition: "<optional verified GitHub PR, Actions run/job, or issue URL>", wake: "<automation id from save_session_automation or get_session_automation>", expires: "<ISO time within 7 days>", blocks: "<what cannot move>" } })
-task_focus({ turn_end: { kind: "blocked", on: "<verified person from this desk or host>", resume: "<exact step that restarts the work>" } })
-task_focus({ turn_end: { kind: "no_ready_work", checked: "<where you looked for ready work>" } })`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const failure = diagnostic => ({ status: "unavailable", diagnostic });
@@ -191,7 +188,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, interrupted: false, corrected: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 function clearPause(s) {
@@ -210,7 +207,6 @@ function onHumanTurn(s, content, human) {
   captureBlockedPause(s);
   s.human = human;
   s.interrupted = false;
-  s.corrected = false;
   s.final = null;
   s.turnEnd = null;
   s.turnEndAttempted = false;
@@ -230,7 +226,6 @@ function onAutomatedTurn(s, human) {
   if (text(human)) {
     s.human = human;
     s.interrupted = false;
-    s.corrected = false;
     s.final = null;
   }
 }
@@ -389,7 +384,7 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "user.message") {
     const handoff = (text(d.source) && /^agent-/iu.test(d.source)) || isScheduledWake(d);
     if (!handoff && text(d.content) && d.content.includes(TAG)) {
-      s.corrected = true;
+      // A correction an older release sent as a prompt is not a person's turn.
       if (text(d.interactionId)) s.human = d.interactionId;
     } else if (d.isAutopilotContinuation === true) {
       onAutomatedTurn(s, d.interactionId);
@@ -410,7 +405,6 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "session.task_complete" && d.success === true && s.human && (d.interactionId === undefined || d.interactionId === s.human)) {
     s.final = text(d.summary) ? d.summary : "";
   }
-  if (e.type === "hook.end" && d.hookType === "agentStop" && d.output?.decision === "block" && text(d.output.reason) && d.output.reason.includes(TAG)) s.corrected = true;
 }
 
 function claude(s, e, payload, eventTime) {
@@ -420,8 +414,7 @@ function claude(s, e, payload, eventTime) {
   const blocks = e.message?.content;
   const content = text(blocks) ? blocks : Array.isArray(blocks) ? blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n") : "";
   if (e.type === "user") {
-    if (content.includes(TAG) && (e.isMeta || e.promptSource === "system" || e.origin?.kind === "system")) s.corrected = true;
-    else if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
+    if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
       && (text(blocks) || Array.isArray(blocks) && blocks.some(x => ["text", "image"].includes(x?.type)))) {
       onHumanTurn(s, content, "human");
     }
@@ -436,7 +429,6 @@ function claude(s, e, payload, eventTime) {
     }
   }
   if (e.type === "user" && Array.isArray(blocks)) for (const b of blocks) {
-    if (b.type === "text" && text(b.text) && b.text.includes(TAG)) s.corrected = true;
     if (b.type !== "tool_result") continue;
     const call = s.calls.get(b.tool_use_id); s.calls.delete(b.tool_use_id);
     toolDone(s, call, b.is_error === true, b.content, eventTime);
@@ -530,7 +522,7 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
   }
 }
 
-async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }) {
+async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, giveUpAt = Infinity }) {
   if (!plain(payload) || !["copilot", "claude"].includes(host)) return { status: "excluded" };
   if (env.DESK_FACTORY_HEADLESS && env.DESK_FACTORY_HEADLESS !== "0") return { status: "excluded" };
   if (payload.agentId || payload.agent_id || payload.agent_transcript_path || payload.parent_thread_id || payload.error) return { status: "excluded" };
@@ -538,37 +530,45 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const id = host === "copilot" ? payload.sessionId : payload.session_id;
   const log = host === "copilot" ? payload.transcriptPath : payload.transcript_path;
   if (!UUID.test(id ?? "") || !text(log) || !path.isAbsolute(log) || !text(payload.cwd) || !path.isAbsolute(payload.cwd)) return failure("invalid_identity");
+  const s = state(id);
+  // The ledger says when an ending could not be judged, so a gate that stopped working doesn't look like one with nothing to say. It names the card
+  // only when the transcript showed an open one.
+  const cannotJudge = code => {
+    const card = s.target && !CLOSED.has(s.status) ? s.target : null;
+    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
+    return { ...failure(code), ...(card === null ? {} : { card }) };
+  };
   const home = host === "copilot" ? env.COPILOT_HOME || path.join(env.HOME || "", ".copilot") : path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude"), "projects");
   const expected = host === "copilot" ? path.join(home, "session-state", id, "events.jsonl") : null;
-  if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return failure("foreign_transcript");
+  if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return cannotJudge("foreign_transcript");
   const until = host === "copilot" ? payload.timestamp : Date.now();
-  if (!Number.isSafeInteger(until) || until < 0) return failure("invalid_timestamp");
-  const s = state(id);
+  if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   let bytes = 0;
   try {
     const stat = await fs.promises.lstat(log);
-    if (!stat.isFile() || stat.size > MAX_BYTES) return failure("transcript_limit");
+    if (!stat.isFile() || stat.size > MAX_BYTES) return cannotJudge("transcript_limit");
     const actual = await fs.promises.realpath(log);
-    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return failure("foreign_transcript");
+    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");
     const stream = fs.createReadStream(log);
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     try {
       for await (const line of lines) {
         bytes += Buffer.byteLength(line) + 1;
-        if (bytes > MAX_BYTES || Buffer.byteLength(line) > MAX_LINE) return failure("transcript_limit");
+        if (bytes > MAX_BYTES || Buffer.byteLength(line) > MAX_LINE) return cannotJudge("transcript_limit");
+        if (Date.now() >= giveUpAt) return cannotJudge("deadline");
         if (!line.trim()) continue;
-        let e; try { e = JSON.parse(line); } catch { return failure("transcript_unreadable"); }
+        let e; try { e = JSON.parse(line); } catch { return cannotJudge("transcript_unreadable"); }
         const time = Date.parse(e.timestamp);
-        if (!Number.isFinite(time)) return failure("transcript_timestamp");
-        if (time > until) continue;
+        // Claude Code writes some lines (mode, last-prompt, permission-mode) with no timestamp; none of them is part of a turn.
+        if (!Number.isFinite(time) || time > until) continue;
         if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
       }
     } finally { lines.close(); stream.destroy(); }
-  } catch { return failure("transcript_unreadable"); }
-  if (!s.envelope) return failure("foreign_session");
+  } catch { return cannotJudge("transcript_unreadable"); }
+  if (!s.envelope) return cannotJudge("foreign_session");
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
-  if (!text(final)) return failure("final_reply_unavailable");
+  if (!text(final)) return cannotJudge("final_reply_unavailable");
   const at = now();
   const ending = s.turnEndAttempted ? s.turnEnd : endingOf(final);
   let resolvedPeople = null;
@@ -587,7 +587,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {
     const res = record(env, { ...entry, ending: verdict.record });
-    return res.ok ? { status: "complete" } : failure(res.code);
+    return res.ok ? { status: "complete" } : { ...failure(res.code), card: s.target };
   }
   const paused = s.pausedCard === s.target
     || (s.priorBlockedClosure !== null
@@ -595,18 +595,9 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
       && PAUSABLE_STATUSES.has(s.status)
       && judge(s.priorBlockedClosure.ending, { ...evidence, people: people() }, at, true).ok);
   if (paused) return { status: "paused" };
-  if (payload.stop_hook_active === true || s.corrected) {
-    const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
-    return res.ok ? { status: "unverified", diagnostic: "turn_end_gate_exhausted" } : failure(res.code);
-  }
-  const next = host === "copilot"
-    ? "A milestone, a peer reply or a scheduled wake does not finish the assignment. Check the whole outcome and continue any ready work now."
-    : "If ready work remains, do it.";
-  const finish = host === "copilot"
-    ? "The person may see only your final reply or the summary you give task_complete in autopilot. Make it stand alone: briefly answer their original request, including what you found and what it means. Never report or cite Desk bookkeeping (task_focus, the closure, the card's name, path or status). End with any question or decision request that still needs their answer. Don't invent one."
-    : "Send a normal reply.";
-  return { status: "correction", output: { decision: "block", reason:
-    `Keep working the card, or record a structured turn_end closure with task_focus before replying. ${TAG} The focused card is open: ${verdict.why}. ${next} If none remains, never add an Ending: line to your reply. Call task_focus with one of these turn_end objects filled in with facts you can show:\n${TURN_END_FORM}\n"no_ready_work" is a valid ending: record it, never invent work to avoid it. This is the only correction; do not repeat finished steps. ${finish}` } };
+  const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
+  return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
+    `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
 }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.

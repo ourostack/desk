@@ -2,6 +2,7 @@
 // counts as saved once the desk's own repository has it too: in Cloudflare Artifacts, or on GitHub if they moved it there.
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
+import { count } from "./accounts.js";
 import { githubRemote } from "./github.js";
 import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
 import { BATCH, FULL, MAIN, openRepo } from "./repo.js";
@@ -287,15 +288,21 @@ export class Desk extends DurableObject {
       if (this.#fact("erased")) return;
       // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
       await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
-      // What is due can be gone from the repository by now.
-      if (this.#due()) await this.#look();
-      await this.#ready();
-      if (this.#fact("left")) {
-        await this.#remote();
-        if (this.#fact("github")) await this.#drop();
-        this.#fact("left", null);
+      const began = Date.now();
+      let sent = false;
+      try {
+        // What is due can be gone from the repository by now.
+        if (this.#due()) await this.#look();
+        await this.#ready();
+        if (this.#fact("left")) {
+          await this.#remote();
+          if (this.#fact("github")) await this.#drop();
+          this.#fact("left", null);
+        }
+        sent = await this.#send();
+      } finally {
+        if (!sent) await this.#cutOff(began);
       }
-      await this.#send();
     });
   }
 
@@ -424,6 +431,25 @@ export class Desk extends DurableObject {
     });
   }
 
+  // Counts this desk once when its tries have failed for 20 minutes, until it has sent everything again. `cut_off` is when the first of them began, or 0 once it is counted.
+  async #cutOff(began) {
+    const since = Number(this.#fact("cut_off") ?? began);
+    this.#fact("cut_off", String(since));
+    if (!since || began - since < 20 * RETRY) return;
+    const known = await this.env.DB.prepare("SELECT ours FROM accounts WHERE id = ?").bind(this.#fact("name")).first();
+    // A count that fails is made again after the next try.
+    if (await count(this.env, known?.ours, "cut_off")) this.#fact("cut_off", "0");
+  }
+
+  // Why the repository didn't answer or take something is only counted, such as push_403, or key_403 when it gave no key to it: an error's own words can hold a name, and this Worker keeps no log.
+  #failed(what, error) {
+    console.error(error);
+    this.#token = null;
+    const [, status] = /(?:answered|HTTP Error:) (\d{3})\b/.exec(error.message) ?? [];
+    count(this.env, false, `${error.step ?? what}_${status ?? (error.name === "TimeoutError" ? "timeout" : error.code === "GitPushError" ? "refused" : "other")}`);
+    return false;
+  }
+
   // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
   async #look() {
     this.#looked = Date.now();
@@ -439,9 +465,7 @@ export class Desk extends DurableObject {
       else if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
       return true;
     } catch (error) {
-      console.error(error);
-      this.#token = null;
-      return false;
+      return this.#failed("look", error);
     }
   }
 
@@ -620,8 +644,8 @@ export class Desk extends DurableObject {
   // Where this desk's repository is and a key to it, both good for an hour.
   async #remote() {
     if (this.#token?.until > Date.now()) return this.#token;
-    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("The repository took too long")), 20_000));
-    return (this.#token = await Promise.race([this.#open(), late]));
+    const late = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("The repository took too long"), { name: "TimeoutError" })), 20_000));
+    return (this.#token = await Promise.race([this.#open(), late]).catch((error) => { throw Object.assign(error, { step: "key" }); }));
   }
 
   async #open() {
@@ -664,12 +688,12 @@ export class Desk extends DurableObject {
           const was = this.#fact("sent");
           if (tries === TRIES || error.code !== "GitPushError" || !(await this.#look()) || this.#fact("sent") === was) throw error;
         }
-      } catch {
-        this.#token = null;
-        return false;
+      } catch (error) {
+        return this.#failed("push", error);
       }
     }
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0");
+    this.#fact("cut_off", null);
     if (!this.#fact("left") && !this.#due()) await this.ctx.storage.deleteAlarm();
     return true;
   }

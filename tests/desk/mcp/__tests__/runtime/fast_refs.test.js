@@ -1097,7 +1097,7 @@ test("fastGitAnswer serves loose cat-file blobs and enforces the pre-commit done
     assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv)?.skipped, true)
     rmSync(path.join(gitDir, "MERGE_HEAD"))
 
-    // Card staged with status: done and NO evidence -> MUST NOT skip (returns null so real pre-commit refuses it).
+    // Card staged with status: done and NO evidence -> MUST NOT skip (returns null so the real pre-commit shows its note).
     put(path.join(root, "t/s/task.md"), "---\ntitle: S\nstatus: done\n---\n\nbody\n")
     run(root, ["add", "t/s/task.md"])
     assert.equal(fastGitAnswer(root, hookArgs, undefined, toolEnv), null)

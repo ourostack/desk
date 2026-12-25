@@ -8,11 +8,18 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // context lightly (boot acceptance rounds F and G), and it runs this hook before sessionStart on a new session, so this hook starts
 // the boot itself (mcp/src/runtime/startup-boot.js), waits for it within its budget and delivers it once; the sessionStart hook and
 // the first Desk tool reply deliver it when it was not ready here. A folder that resolves to no usable desk, a boot already delivered
-// and any failure answer `{}`; it always exits 0.
+// and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
 
 // The hook's limit is 11 s (copilot-hooks.json); the boot takes 3 to 10 s on a busy machine and has a 15 s budget of its own, so a slow one finishes later and is delivered then.
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
 const WAIT_UNTIL_MS = 8000;
+
+function answer(sessionId, context = null) {
+  let note = null;
+  try { note = require("./lib/turn-end-note.cjs").takeNote(process.env, sessionId); } catch { /* A note is never worth a failed prompt. */ }
+  const parts = [context, note].filter(Boolean);
+  process.stdout.write(parts.length === 0 ? "{}\n" : `${JSON.stringify({ additionalContext: parts.join("\n\n") })}\n`);
+}
 
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -41,12 +48,12 @@ process.stdin.on("end", async () => {
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      process.stdout.write("{}\n");
+      answer(sessionId);
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      process.stdout.write(markBootDirected({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` })}\n` : "{}\n");
+      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` : null);
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -65,7 +72,7 @@ process.stdin.on("end", async () => {
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
     if (first) parts.push(PLAIN_LANGUAGE_POINTER);
-    process.stdout.write(parts.length === 0 ? "{}\n" : `${JSON.stringify({ additionalContext: parts.join("\n\n") })}\n`);
+    answer(sessionId, parts.join("\n\n"));
   } catch {
     process.stdout.write("{}\n");
   }

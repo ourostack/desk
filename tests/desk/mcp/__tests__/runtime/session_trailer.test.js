@@ -229,11 +229,11 @@ test("where a repository's attribution checker exists, a commit loses the lines 
   assert.equal(message(dir), "Subject\n\nCo-authored-by: Claude Codey <claude@example.org>\nCo-authored-by: Dana Lee <dana@example.com>")
 })
 
-test("a commit is refused, with a reason, when the checker cannot run", async () => {
+test("a commit goes ahead, with a note, when the checker cannot run", async () => {
   const dir = await repo()
   withChecker(dir, "throw new Error('broken')\n")
   const result = commit(dir, "Subject")
-  assert.notEqual(result.status, 0)
+  assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /could not check this commit message/u)
 })
 
@@ -251,22 +251,22 @@ test("a chained commit-msg hook runs first, keeps its failure, and its additions
   assert.match(refused.stderr, /nope/u)
 })
 
-test("a commit is refused, with a reason, when the chained hook cannot be read", async () => {
+test("a commit goes ahead, with a note, when the chained hook cannot be read", async () => {
   const dir = await repo()
   const chained = path.join(dir, ".git", "hooks", "commit-msg.desk-chained")
   mkdirSync(chained)
-  const dirRefused = commit(dir, "Subject")
-  assert.notEqual(dirRefused.status, 0)
-  assert.match(dirRefused.stderr, /could not read .*Desk's own hook/u)
+  const besideFolder = commit(dir, "Subject")
+  assert.equal(besideFolder.status, 0, besideFolder.stderr)
+  assert.match(besideFolder.stderr, /could not read .*did not run on this commit/u)
   if (process.platform !== "win32") {
     const modeDir = await repo()
     const unreadable = path.join(modeDir, ".git", "hooks", "commit-msg.desk-chained")
     writeFileSync(unreadable, "#!/bin/sh\nexit 0\n")
     chmodSync(unreadable, 0o111)
     try {
-      const modeRefused = commit(modeDir, "Again")
-      assert.notEqual(modeRefused.status, 0)
-      assert.match(modeRefused.stderr, /could not read .*Desk's own hook/u)
+      const besideUnreadable = commit(modeDir, "Again")
+      assert.equal(besideUnreadable.status, 0, besideUnreadable.stderr)
+      assert.match(besideUnreadable.stderr, /could not read .*did not run on this commit/u)
     } finally {
       chmodSync(unreadable, 0o755)
     }
@@ -354,7 +354,18 @@ async function nonFastForwardFixture() {
   return { dir, firstSha, secondSha }
 }
 
-test("pre-push refuses non-fast-forward agent force pushes on open PRs and unknown PR status, while allowing confirmed no-PR, exact allowance, and human pushes", async () => {
+/** The push goes ahead, and the note opens with what to check. */
+function noted(result) {
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /^Make sure this force push dropped nobody's commits\./u)
+}
+
+function quiet(result) {
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stderr, /force push/u)
+}
+
+test("pre-push shows a note for non-fast-forward agent force pushes on open PRs and unknown PR status, and stays quiet for confirmed no-PR, exact allowance, and human pushes", async () => {
   const { dir, firstSha, secondSha } = await nonFastForwardFixture()
   const prePush = path.join(dir, ".git", "hooks", "pre-push")
   const stdinLine = `refs/heads/feature ${firstSha} refs/heads/feature ${secondSha}\n`
@@ -362,51 +373,52 @@ test("pre-push refuses non-fast-forward agent force pushes on open PRs and unkno
     cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...env }, timeout: 60000,
   })
 
-  // Open PR -> refused with git rm --cached guidance.
+  // Open PR -> note with git rm --cached guidance.
   const openBin = path.join(dir, "..", "gh-open")
   makeFakeGh(openBin, { stdout: JSON.stringify([{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "feature" }]) })
   const openRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(openRes.status, 0)
+  noted(openRes)
   assert.match(openRes.stderr, /git rm --cached/u)
   assert.match(openRes.stderr, /#5810/u)
+  assert.match(openRes.stderr, new RegExp(`gh api --method PATCH 'repos/ourostack/ouro-ui/git/refs/heads/feature' -f sha=${secondSha} -F force=true`, "u"), "how to put the branch back")
 
-  // Unavailable gh lookup -> unknown -> refused.
+  // Unavailable gh lookup -> unknown -> note.
   const failBin = path.join(dir, "..", "gh-fail")
   makeFakeGh(failBin, { exitCode: 1, stdout: "", stderr: "auth required" })
   const failRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(failBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(failRes.status, 0)
-  assert.match(failRes.stderr, /open-PR status is unknown/u)
+  noted(failRes)
+  assert.match(failRes.stderr, /couldn't tell whether an open PR uses it/u)
   assert.match(failRes.stderr, /git rm --cached/u)
 
-  // Unresolvable / non-GitHub remote -> unknown -> refused for agent.
+  // Unresolvable / non-GitHub remote -> unknown -> note for agent.
   const localRes = runHook(path.join(path.dirname(dir), "remote.git"), { COPILOT_AGENT_SESSION_ID: "agent-1" })
-  assert.notEqual(localRes.status, 0)
-  assert.match(localRes.stderr, /destination repository could not be resolved/u)
+  noted(localRes)
+  assert.match(localRes.stderr, /couldn't tell which repository it goes to/u)
 
   // Confirmed no open PR -> allowed.
   const noneBin = path.join(dir, "..", "gh-none")
   makeFakeGh(noneBin, { stdout: "[]" })
   const noneRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(noneBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.equal(noneRes.status, 0, noneRes.stderr)
+  quiet(noneRes)
 
-  // Exact operator-scoped allowance -> allowed; wrong branch or wildcard -> still refused.
+  // Exact operator-scoped allowance -> allowed; wrong branch or wildcard -> still noted.
   const exactRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
     COPILOT_AGENT_SESSION_ID: "agent-1",
     DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:feature",
   }))
-  assert.equal(exactRes.status, 0, exactRes.stderr)
+  quiet(exactRes)
 
   const prExactRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
     COPILOT_AGENT_SESSION_ID: "agent-1",
     DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:feature#5810",
   }))
-  assert.equal(prExactRes.status, 0, prExactRes.stderr)
+  quiet(prExactRes)
 
   const wildcardRes = runHook("https://github.com/ourostack/ouro-ui.git", envWithPathPrefix(openBin, {
     COPILOT_AGENT_SESSION_ID: "agent-1",
     DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:*",
   }))
-  assert.notEqual(wildcardRes.status, 0)
+  noted(wildcardRes)
 
   // Human push (no session ID) -> untouched by pre-push guard.
   const humanPush = git(dir, ["push", "--force", "origin", "feature"])
@@ -454,11 +466,11 @@ test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.loc
     COPILOT_GH_ACCOUNT_microsoft_2E_ghe_2E_com_arimendelow: "ghu_prepush_ghe_secret",
   })
 
-  // Upstream PR found via ~/.local/bin/gh (even though bundledBin precedes it on PATH) -> REFUSED naming upstream PR URL, zero token leak!
+  // Upstream PR found via ~/.local/bin/gh (even though bundledBin precedes it on PATH) -> note naming upstream PR URL, zero token leak!
   const upDeny = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
     cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
   })
-  assert.notEqual(upDeny.status, 0)
+  noted(upDeny)
   assert.match(upDeny.stderr, /microsoft\.ghe\.com\/bic\/lobster#35309/u)
   assert.match(upDeny.stderr, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
   assert.ok(!upDeny.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
@@ -473,7 +485,7 @@ test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.loc
   const upAllow = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
     cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
   })
-  assert.equal(upAllow.status, 0, upAllow.stderr)
+  quiet(upAllow)
 
   // Upstream probe error fails closed without leaking tokens.
   makeFakeGh(localBin, {
@@ -486,12 +498,12 @@ test("pre-push routes microsoft.ghe.com auth via COPILOT_GH_ACCOUNT_* and ~/.loc
   const upFail = spawnSync("sh", [prePush, "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"], {
     cwd: dir, input: stdinLine, encoding: "utf8", env: { ...baseEnv, ...gheEnv }, timeout: 60000,
   })
-  assert.notEqual(upFail.status, 0)
-  assert.match(upFail.stderr, /open-PR status is unknown.*bic\/lobster/u)
+  noted(upFail)
+  assert.match(upFail.stderr, /couldn't tell whether an open PR uses it.*bic\/lobster/u)
   assert.ok(!upFail.stderr.includes("ghu_prepush_ghe_secret"), "must never leak token")
 })
 
-test("pre-push allows single-writer open PRs on REBASE merge queues when remote HEAD matches, and refuses shared, non-rebase, mismatched, protected, or errored pushes", async () => {
+test("pre-push stays quiet for single-writer open PRs on REBASE merge queues when remote HEAD matches, and shows a note for shared, non-rebase, mismatched, protected, or errored pushes", async () => {
   const { dir, firstSha, secondSha } = await nonFastForwardFixture()
   const prePush = path.join(dir, ".git", "hooks", "pre-push")
   const stdinLine = `refs/heads/feature ${firstSha} refs/heads/feature ${secondSha}\n`
@@ -536,51 +548,51 @@ test("pre-push allows single-writer open PRs on REBASE merge queues when remote 
   const allowBin = path.join(dir, "..", "gh-rebase-allow")
   makeFakeGh(allowBin, { stdout: openPrList, graphqlStdout: makeGql() })
   const allowRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(allowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.equal(allowRes.status, 0, allowRes.stderr)
+  quiet(allowRes)
 
   // 2. Rebase merge queue + single-writer with GitHub web-flow merge commit -> ALLOWED!
   const webFlowBin = path.join(dir, "..", "gh-rebase-webflow")
   makeFakeGh(webFlowBin, { stdout: openPrList, graphqlStdout: makeGql({ committedViaWeb: true, committer: { user: null, email: "noreply@github.com" } }) })
   const webFlowRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(webFlowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.equal(webFlowRes.status, 0, webFlowRes.stderr)
+  quiet(webFlowRes)
 
-  // 3. Non-rebase SQUASH queue -> REFUSED with replacement-PR route!
+  // 3. Non-rebase SQUASH queue -> note with replacement-PR route!
   const squashBin = path.join(dir, "..", "gh-rebase-squash")
   makeFakeGh(squashBin, { stdout: openPrList, graphqlStdout: makeGql({ mergeMethod: "SQUASH" }) })
   const squashRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(squashBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(squashRes.status, 0)
+  noted(squashRes)
   assert.match(squashRes.stderr, /squash merge queue/u)
   assert.match(squashRes.stderr, /replacement PR/u)
 
-  // 4. Shared PR (another contributor's commit) -> REFUSED!
+  // 4. Shared PR (another contributor's commit) -> note!
   const sharedBin = path.join(dir, "..", "gh-rebase-shared")
   makeFakeGh(sharedBin, { stdout: openPrList, graphqlStdout: makeGql({ commitAuthor: "other-dev" }) })
   const sharedRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(sharedBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(sharedRes.status, 0)
+  noted(sharedRes)
   assert.match(sharedRes.stderr, /not authored by arimendelow/u)
 
-  // 5. Remote SHA mismatch (PR moved on server) -> REFUSED!
+  // 5. Remote SHA mismatch (PR moved on server) -> note!
   const mismatchBin = path.join(dir, "..", "gh-rebase-mismatch")
   makeFakeGh(mismatchBin, { stdout: openPrList, graphqlStdout: makeGql({ headRefOid: "9".repeat(40) }) })
   const mismatchRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(mismatchBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(mismatchRes.status, 0)
+  noted(mismatchRes)
   assert.match(mismatchRes.stderr, /does not match PR #42 head/u)
 
-  // 6. GraphQL error -> FAIL CLOSED!
+  // 6. GraphQL error -> note!
   const errBin = path.join(dir, "..", "gh-rebase-err")
   makeFakeGh(errBin, { stdout: openPrList, graphqlExitCode: 1, graphqlStderr: "HTTP 502" })
   const errRes = runHook("https://github.com/ourostack/linear-repo.git", envWithPathPrefix(errBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }))
-  assert.notEqual(errRes.status, 0)
+  noted(errRes)
   assert.match(errRes.stderr, /rebase-merge-queue check failed/u)
 
-  // 7. Protected default branch (`main`) -> REFUSED immediately!
+  // 7. Protected default branch (`main`) -> note immediately!
   const mainRes = runHook(
     "https://github.com/ourostack/linear-repo.git",
     envWithPathPrefix(allowBin, { COPILOT_AGENT_SESSION_ID: "agent-1" }),
     `refs/heads/main ${firstSha} refs/heads/main ${secondSha}\n`,
   )
-  assert.notEqual(mainRes.status, 0)
-  assert.match(mainRes.stderr, /protected default branch/u)
+  noted(mainRes)
+  assert.match(mainRes.stderr, /everyone who works on the repository builds on it/u)
 })
 
 test("installSessionTrailerHooks updates its chained hook in place when another hook sits in front of it", async () => {

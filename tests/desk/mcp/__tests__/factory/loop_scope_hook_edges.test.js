@@ -158,34 +158,6 @@ test("end-hook entry refuses recursive sessions and handles worker input failure
   })
 })
 
-test("end-hook bounded worker closes after pipe failure and stops only its owned child", async () => {
-  for (const event of ["error", "close", "deadline"]) {
-    const signals = []
-    await withHook(endFile, (request) => {
-      if (request === "node:child_process") return { spawn: (_node, _args, options) => {
-        assert.deepEqual(options.stdio, ["pipe", "pipe", "pipe"])
-        const child = new EventEmitter()
-        child.kill = (signal) => { signals.push(signal); child.emit("close", 0) }
-        child.stdout = new EventEmitter()
-        child.stderr = new EventEmitter()
-        child.stdin = new EventEmitter()
-        child.stdin.end = () => queueMicrotask(() => {
-          if (event === "deadline") return
-          child.stdin.emit("error", new Error("pipe closed"))
-          child.emit(event, event === "error" ? new Error("spawn failed") : 0)
-        })
-        return child
-      } }
-    }, async ({ main }) => {
-      await withExit(async () => {
-        process.env.DESK_FACTORY_HEADLESS = "0"
-        main("/entry", [process.execPath, "/entry", "claude"], Readable.from(["{}"]))
-      })
-    })
-    assert.deepEqual(signals, event === "deadline" ? ["SIGKILL"] : [])
-  }
-})
-
 test("launcher command entry exits quietly on headless and policy-refusal paths", async () => {
   for (const failed of [false, true]) {
     const load = Module._load

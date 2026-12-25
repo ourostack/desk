@@ -10,6 +10,8 @@
   "routes": [{ "pattern": "my.ouro.bot", "custom_domain": true }],
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
+  // One lock for every desk in a process fails saves made at the same moment.
+  "alias": { "async-lock": "./src/no-lock.js" },
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,

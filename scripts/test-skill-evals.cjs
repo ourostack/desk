@@ -1009,6 +1009,7 @@ try {
       'const path = require("node:path");',
       "const args = process.argv.slice(2);",
       'const mode = process.env.FAKE_MODE || "";',
+      'if (mode === "tripwire") { fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\\n"); process.exit(1); }',
       'if (args.includes("--version")) { if (mode !== "no-version") console.log(process.env.FAKE_VERSION || "Fake Harness 9.9.9."); process.exit(0); }',
       'const value = (flag) => args[args.indexOf(flag) + 1];',
       'const judging = args.includes("-s");',
@@ -1248,7 +1249,7 @@ if (!judging) {
           }
           suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, folder);
         });
-        const run = fixture.run(["fixture", ...fake, "--dry-run"]);
+        const run = fixture.run(["fixture", ...fake, "--no-receipt"]);
         assert.equal(run.status, 0, run.stderr);
         assert.doesNotMatch(fixture.calls()[1].prompt, /Task facts|quotedLinesUnchanged/u, "no task evidence for unrelated or ambiguous cards");
       }
@@ -1343,16 +1344,21 @@ if (!judging) {
       assert.match(calls()[1].args[1], /- view \{"path":"SKILL\.md"\}/u, "the judge sees the subject's tool requests");
       assert.equal(fs.existsSync(receiptFile), false, "a failing run writes no receipt");
 
-      const dry = run(["fixture", ...fake, "--dry-run"]);
-      assert.equal(dry.status, 0, dry.stderr);
-      assert.match(dry.stdout, /Dry run/u);
-      assert.equal(fs.existsSync(receiptFile), false, "a dry run writes no receipt");
+      for (const flags of [["--no-receipt"], ["--judge-reasoning-effort", "high"]]) {
+        const before = calls().length;
+        const result = run(["fixture", ...fake, ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /No receipt written/u);
+        assert.deepEqual(calls().slice(before).map(({ role }) => role), ["subject", "judge"]);
+        assert.equal(fs.existsSync(receiptFile), false, flags.join(" "));
+      }
       assert.match(calls().at(-1).args[1], /## The agent's tool requests, in order\n\(none\)/u);
 
       const keepDir = path.join(path.dirname(receiptFile), "kept");
       const kept = run(["fixture", ...fake, "--case", "case-1", "--keep", keepDir]);
       assert.equal(kept.status, 0, kept.stderr);
-      assert.match(kept.stdout, /Dry run/u, "--case never writes a receipt");
+      assert.match(kept.stdout, /No receipt written/u);
+      assert.equal(fs.existsSync(receiptFile), false, "--case never writes a receipt");
       const keptCase = JSON.parse(fs.readFileSync(path.join(keepDir, fs.readdirSync(keepDir)[0]), "utf8"));
       assert.equal(keptCase.case, "case-1");
       assert.deepEqual(keptCase.messages, ["Earlier checks no longer cover the changed requirement.", "Subject answer."], "retained evidence preserves the same replies the judge received");
@@ -1396,6 +1402,12 @@ if (!judging) {
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
         const keep = path.join(dir, "kept-raw");
+        const preview = run(["fixture", ...fake, "--case", "case-2", "--dry-run", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "tripwire" });
+        assert.equal(preview.status, 0, preview.stderr);
+        assert.match(preview.stdout, /fixture: 1 case/u);
+        assert.match(preview.stdout, /subject sub, judge jud/u);
+        assert.deepEqual(calls(), []);
+        assert.equal(fs.existsSync(keep), false, "a preview must not create --keep");
         const result = run(["fixture", ...fake, "--case", "case-1", "--subject-model", "sub", "--judge-model", "jud", "--reasoning-effort", "low", "--keep", keep], { FAKE_MODE: "rich", FAKE_VERSION: "Fake Harness 1.2.3." });
         assert.equal(result.status, 0, result.stderr);
         const names = entries(keep);
@@ -1705,6 +1717,7 @@ if (!judging) {
       for (const [args, message] of [
         [["fixture", "fixture"], /unexpected argument fixture/u],
         [["fixture", "--dry-run", "--dry-run"], /--dry-run was given twice/u],
+        [["fixture", "--dry-run", "--no-receipt"], /either --dry-run or --no-receipt/u],
         [["fixture", "--changed"], /either one suite or --changed/u],
         [[], /either one suite or --changed/u],
         [["fixture", "--bogus"], /unknown option --bogus/u],
@@ -2102,7 +2115,7 @@ if (!judging) {
 
     {
       // --changed compares each suite with where the branch left main.
-      const { dir, suite, run, calls } = runFixture();
+      const { dir, suite, run, calls, harness, receiptFile } = runFixture();
       const gitRun = (...args) => {
         const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
         assert.equal(result.status, 0, result.stderr);
@@ -2115,11 +2128,71 @@ if (!judging) {
       assert.match(unchanged.stdout, /nothing to run/u);
       assert.equal(calls().length, 0);
 
+      const tripwire = { DESK_EVAL_HARNESS: harness, FAKE_MODE: "tripwire", DESK_EVAL_SUBJECT_MODEL: "writer", DESK_EVAL_JUDGE_MODEL: "reader" };
+      const preview = (...args) => {
+        const result = run([...args, "--dry-run"], tripwire);
+        assert.deepEqual(calls(), [], "a preview must not invoke the harness, even for --version");
+        assert.equal(fs.existsSync(receiptFile), false);
+        return result;
+      };
+      const empty = preview("--changed");
+      assert.equal(empty.status, 0, empty.stderr);
+      assert.match(empty.stdout, /nothing to run/u);
+      const added = { ...JSON.parse(JSON.stringify(suite).replace(/"(r\d|case-1|check-must(?:-not)?)"/gu, '"added-$1"')), id: "added" };
+      fs.writeFileSync(path.join(dir, "evals", "added.json"), JSON.stringify(added));
+      const plan = preview("--changed");
+      assert.equal(plan.status, 0, plan.stderr);
+      assert.match(plan.stdout, /Dry run: no models started/u);
+      assert.match(plan.stdout, /subject writer, judge reader/u);
+      assert.match(plan.stdout, /added: 1 case/u);
+      assert.doesNotMatch(plan.stdout, /fixture/u);
+
       fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
+      const stale = preview("--changed");
+      assert.equal(stale.status, 0, stale.stderr);
+      assert.match(stale.stdout, /fixture: 1 case.*review/u, "a source-only edit selects the suite before review");
+      assert.match(stale.stdout, /added: 1 case/u);
+      assert.match(preview("evals/fixture.json").stdout, /fixture: 1 case.*review/u);
+      for (const [args, message] of [
+        [["fixture", "--case", "missing"], /fixture has no case missing/u],
+        [["unknown"], /not an eval suite: unknown/u],
+        [["--changed", "--base", "absent"], /cannot find absent/u],
+      ]) {
+        const invalid = preview(...args);
+        assert.equal(invalid.status, 1);
+        assert.match(invalid.stderr, message);
+      }
+      for (const args of [["--changed"], ["fixture", "--no-receipt"]]) {
+        const blocked = run(args, tripwire);
+        assert.equal(blocked.status, 1);
+        assert.match(blocked.stderr, /reviewedSourceFingerprint does not match/u);
+      }
+      assert.deepEqual(calls(), []);
+
       const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
-      const added = { ...JSON.parse(JSON.stringify(moved).replace(/"(r\d|case-1|check-must(?:-not)?)"/gu, '"added-$1"')), id: "added" };
+      added.reviewedSourceFingerprint = moved.reviewedSourceFingerprint;
       fs.writeFileSync(path.join(dir, "evals", "added.json"), `${JSON.stringify(added, null, 2)}\n`);
+      const selected = preview("--changed", "--case", "case-1");
+      assert.equal(selected.status, 0, selected.stderr);
+      assert.match(selected.stdout, /fixture: 1 case/u);
+      assert.doesNotMatch(selected.stdout, /added:/u);
+      const both = preview("--changed", "--case", "case-1,added-case-1");
+      assert.equal(both.status, 0, both.stderr);
+      assert.match(both.stdout, /added: 1 case/u);
+      assert.match(both.stdout, /fixture: 1 case/u);
+      for (const flags of [["--dry-run"], []]) {
+        const missing = run(["--changed", "--case", "case-1,missing", ...flags], tripwire);
+        assert.equal(missing.status, 1);
+        assert.match(missing.stderr, /no case missing/u);
+        assert.deepEqual(calls(), [], "reject missing cases before starting any selected case");
+      }
+      const filtered = run(["--changed", "--case", "case-1", ...fake]);
+      assert.equal(filtered.status, 0, filtered.stderr);
+      assert.match(filtered.stdout, /Running fixture: 1 case/u);
+      assert.doesNotMatch(filtered.stdout, /Running added:/u);
+      assert.deepEqual(calls().map(({ role }) => role), ["subject", "judge"]);
+      assert.equal(fs.existsSync(path.dirname(receiptFile)), false);
       const changed = run(["--changed", ...fake, "--base", "main", "--concurrency", "1"]);
       assert.equal(changed.status, 0, changed.stderr);
       assert.match(changed.stdout, /Running added:[\s\S]*Running fixture:|Running fixture:[\s\S]*Running added:/u, "a moved suite and a new suite both run");
@@ -2138,7 +2211,7 @@ if (!judging) {
       // and case cleanup settles and stops detached background servers referencing the case's scratch folder.
       const { dir, run, calls } = runFixture();
       const pidFile = path.join(dir, "detached.pid");
-      const result = run(["fixture", ...fake, "--dry-run"], {
+      const result = run(["fixture", ...fake, "--no-receipt"], {
         FAKE_MODE: process.platform === "win32" ? "" : "detached-server",
         FAKE_DETACHED_PID_FILE: pidFile,
         COPILOT_GITHUB_TOKEN: "gho_fake_copilot_token",
@@ -2196,7 +2269,10 @@ isolation.confined = (command, { env }) => {
 };
 `);
       const walled = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${walls}`, COPILOT_GITHUB_TOKEN: "gho_planted_not_a_login" };
-      const args = ["fixture", ...fake, "--isolated", "--dry-run"];
+      const preview = run(["fixture", ...fake, "--isolated", "--dry-run"], { ...walled, WALLS_REASON: "no walls here", FAKE_MODE: "tripwire", COPILOT_GITHUB_TOKEN: "" });
+      assert.equal(preview.status, 0, preview.stderr);
+      assert.deepEqual(calls(), []);
+      const args = ["fixture", ...fake, "--isolated", "--no-receipt"];
 
       const passed = run(args, walled);
       assert.equal(passed.status, 0, passed.stderr);

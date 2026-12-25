@@ -1,8 +1,5 @@
 "use strict";
 
-// The stable code printed when the background worker cannot run.
-const WORKER_UNAVAILABLE = "hook_worker_unavailable";
-
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -14,6 +11,8 @@ const headless = (env) => { try { return require("../../mcp/src/factory/headless
 const proofRun = (env) => { try { return require("../../mcp/src/factory/headless-flag.cjs").isProofFactorySession(env); } catch { const v = String(env?.DESK_FACTORY_PROOF ?? ""); return v !== "" && v !== "0"; } };
 const { limitWorker, startDetached } = require("./detach-worker.cjs");
 const MAX_INPUT = 1024 * 1024;
+// The stable code printed when a session's facts could not be handed to the worker.
+const FACTS_NOT_RECORDED = "facts_not_recorded";
 
 async function readInput(stream, timeoutMs = 150) {
   return new Promise((resolve) => {
@@ -180,86 +179,23 @@ async function kickAtTurnEnd(env, start, resolveOnce, scope) {
   } });
 }
 
-// Session end needs no reply from the hook (the delivery check only answers a turn's stop), so its work runs detached and
-// the hook exits at once: on a loaded machine it can take longer than the host's hook timeout (see detach-worker.cjs).
-function sessionEnded(host, payload) {
-  return host === "copilot" ? !Object.hasOwn(payload, "stopReason") && Object.hasOwn(payload, "reason") : payload.hook_event_name === "SessionEnd";
-}
-
-// How long a turn's end may wait for the delivery check, counted from the hook's own start.
-const DEADLINE_MS = 1500;
-
-// The capture (marker, finalize jobs, loop kick) never changes the hook's answer, and loading Desk's MCP modules for it was almost
-// all of the bounded child's time (about 200 ms of 206 on macOS; Windows is several times slower and ran past the deadline on most
-// turns). So it always runs detached, and at a turn's end the bounded child runs only the delivery check, whose answer the host uses.
-async function runBoundedHook(host, input, entry, { deadlineMs = DEADLINE_MS, stdout = process.stdout, stderr = process.stderr, env = process.env } = {}) {
+// The capture (marker, finalize jobs, loop kick) never changes the host's answer and can take longer than the host's hook timeout on a
+// loaded machine, so it runs detached and the hook exits at once (see detach-worker.cjs).
+async function startCapture(host, input, entry, env = process.env) {
   if (headless(env)) return;
-  const deadline = Date.now() + deadlineMs;
   const payload = await readInput(input);
-  if (payload === null || Date.now() >= deadline) return;
-  const capture = startDetached(entry, [host, "--factory-worker", "--detached"], payload, { env });
-  if (sessionEnded(host, payload)) {
-    await capture;
-    return;
-  }
-  // A separate process makes the deadline effective even during synchronous OS calls.
-  const check = new Promise((resolve) => {
-    const child = spawn(process.execPath, [entry, host, "--factory-worker"], {
-      stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env,
-    });
-    let output = "", diagnostic = "", timedOut = false, spawnError = null;
-    child.stdout.on("data", chunk => { if (output.length < 16384) output += chunk; });
-    child.stderr.on("data", chunk => { if (diagnostic.length < 2048) diagnostic += chunk; });
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, Math.max(0, deadline - Date.now()));
-    let finished = false;
-    const finish = (code, signal) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      if (code === 0 && !timedOut) {
-        if (diagnostic) stderr.write(diagnostic.slice(0, 2048));
-        try {
-          const value = JSON.parse(output);
-          if (value?.decision === "block" && typeof value.reason === "string" && (value.reason.includes("[DESK_DELIVERY_CORRECTION]") || value.reason.includes("[DESK_TURN_END_GATE]"))) stdout.write(JSON.stringify(value));
-        } catch { /* Accounting produces no stdout when no correction is due. */ }
-      } else {
-        const why = timedOut ? "deadline" : spawnError ? `spawn ${spawnError.code ?? "error"}` : signal ? `signal ${signal}` : `exit ${code}`;
-        stderr.write(`[desk-delivery] unverified: ${WORKER_UNAVAILABLE} (${why})\n`);
-      }
-      resolve();
-    };
-    child.once("error", (error) => { spawnError = error; finish(null, null); });
-    child.once("close", finish);
-    child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify(payload));
-  });
-  await Promise.all([capture, check]);
+  const started = payload !== null && await startDetached(entry, [host, "--factory-worker", "--detached"], payload, { env });
+  if (!started) process.stderr.write(`[desk-factory] ${FACTS_NOT_RECORDED}\n`);
 }
 
-// The command line of the entry file `hooks/factory-end.cjs`, which is the file hosts register and the worker process runs again.
-// `--factory-worker --detached` is the capture, `--factory-worker` alone the bounded delivery check.
+// The command line of the entry file `hooks/factory-end.cjs`, which a host registers and the detached worker process runs again.
 function main(entry, argv = process.argv, stdin = process.stdin) {
-  const detached = argv[4] === "--detached";
-  if (detached) limitWorker();
-  const work = argv[3] === "--factory-worker"
-    ? readInput(stdin, detached ? 5000 : undefined).then(async (payload) => {
-      if (detached) {
-        await runHook({ host: argv[2], payload });
-        return;
-      }
-      const delivery = await checkDelivery({ host: argv[2], payload }).catch(() => ({ diagnostic: "guard_unavailable" }));
-      if (delivery.diagnostic) process.stderr.write(`[desk-delivery] unverified: ${delivery.diagnostic}\n`);
-      if (delivery.output) { process.stdout.write(JSON.stringify(delivery.output)); return; }
-      if (delivery.diagnostic) return;
-      // The delivery reply check owns a turn's correction budget; the turn-end gate speaks only when it has none to spend.
-      const gate = await checkTurnEnd({ host: argv[2], payload }).catch(() => ({ diagnostic: "guard_unavailable" }));
-      if (gate.diagnostic) process.stderr.write(`[desk-turn-end] unverified: ${gate.diagnostic}\n`);
-      if (gate.output) process.stdout.write(JSON.stringify(gate.output));
-    })
-    : runBoundedHook(argv[2], stdin, entry);
+  const worker = argv[3] === "--factory-worker";
+  if (worker) limitWorker();
+  const work = worker
+    ? readInput(stdin, 5000).then((payload) => runHook({ host: argv[2], payload }))
+    : startCapture(argv[2], stdin, entry);
   work.then(() => process.exit(0), () => process.exit(0));
 }
 
-const checkDelivery = options => require("./delivery-stop.cjs").checkDelivery(options);
-const checkTurnEnd = options => require("./turn-end-gate.cjs").checkTurnEnd(options);
-module.exports = { readInput, runHook, runBoundedHook, launch, main };
+module.exports = { readInput, runHook, launch, main };
