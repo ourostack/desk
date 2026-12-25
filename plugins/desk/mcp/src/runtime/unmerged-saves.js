@@ -1226,13 +1226,14 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const unread = []
   const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
   removeWorktree(git, paths)
+  const notApplied = "cherry-pick could not apply cleanly"
   if (built.error !== undefined) {
-    mark([], "could not build rebase worktree")
+    mark([], built.code === "pick_not_applied" ? notApplied : "could not build rebase worktree")
     return "waiting"
   }
   if (built.skipped.length > 0) {
     const files = [...new Set(built.skipped.flatMap((skip) => skip.paths))]
-    mark(files, files.length === 0 ? "cherry-pick could not apply cleanly" : undefined)
+    mark(files, files.length === 0 ? notApplied : undefined)
     return "waiting"
   }
   if (!OBJECT_ID.test(built.head)) {

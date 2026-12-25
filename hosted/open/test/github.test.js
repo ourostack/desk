@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import isomorphic from "isomorphic-git";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
@@ -218,6 +219,64 @@ test("a change made elsewhere is all that is downloaded, and a save gets through
   assert.ok(!(await desk.save({ note, add: "- [ ] rice" })).isError);
   assert.match((await desk.search({ words: "whole" })).text, /# Whole/);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("each note says who changed it last, after hundreds of changes by several people", async (t) => {
+  const { desk, repository } = await moved("sam/night");
+  const paths = new Set();
+  edit(t, repository, (copy) => {
+    const commits = Array.from({ length: 300 }, (_, n) => {
+      const [who, path] = [["Ann", "Ben", "Cat"][n % 3], `area-${n % 4}/task-${n % 7}/deep/note-${n % 5}.md`];
+      paths.add(path);
+      // The same few words come round again, so folders go back to what they were.
+      const text = `# Note ${n % 5}\n\nturn ${n % 2}\n`;
+      return `commit refs/heads/night\nauthor ${who} <a@example.com> ${1798000000 + n} +0000\ncommitter ${who} <a@example.com> ${1798000000 + n} +0000\ndata 4\nSave\n${n ? "" : "from refs/heads/main^0\n"}M 100644 inline ${path}\ndata ${text.length}\n${text}\n`;
+    });
+    execFileSync("git", ["-C", copy, "fast-import", "--quiet"], { input: commits.join("") });
+    git(copy, "checkout", "-q", "-B", "main", "night");
+  });
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  for (const path of [...paths].slice(0, 25)) {
+    // What a commit left as it was isn't a change.
+    const by = git(repository.at, "log", "-1", "--format=%an", "main", "--", path);
+    assert.match((await desk.search({ note: path })).text, new RegExp(`^last changed: .* by ${by}$`, "m"), path);
+  }
+});
+
+test("a note that changed again, by nobody knows who, doesn't keep the name from before", async (t) => {
+  const { desk, repository } = await big(t, "sam/renamed", 60);
+  assert.ok(!(await desk.save({ title: "Mark", text: "pangolin" })).isError);
+  const path = "track-7/task-7/task.md";
+  await service.stop();
+  // It isn't in search yet, and Ben is known to have changed it.
+  service.damage("pangolin", (db) => {
+    db.prepare("DELETE FROM notes WHERE name = ?").run(path);
+    db.prepare("INSERT OR REPLACE INTO due VALUES (?, ?)").run(path, "0".repeat(40));
+    db.prepare("INSERT OR REPLACE INTO saved VALUES (?, 'Ben', 1798000000000)").run(path);
+  });
+  await service.start();
+  edit(t, repository, (copy) => {
+    // The history from before is gone, and only the last commit comes, which isn't the one that changed it.
+    git(copy, "checkout", "-q", "--orphan", "again");
+    add(path, "# Task 7\n\nCat's words\n")(copy);
+    add("other.md", "# Other\n")(copy);
+    git(copy, "branch", "-M", "main");
+  }, "--force");
+  const { text } = await desk.search({ note: path });
+  assert.match(text, /Cat's words/);
+  assert.doesNotMatch(text, /Ben/);
+});
+
+test("isomorphic-git still doesn't count how deep it reads, which is why Desk keeps what a pack is built on", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "desk-hub-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, "init", "-q");
+  add("a.md", "# A\n")(dir);
+  git(dir, "repack", "-qad");
+  const cache = {};
+  await isomorphic.readCommit({ fs, gitdir: join(dir, ".git"), oid: git(dir, "rev-parse", "HEAD"), cache });
+  const [index] = await Promise.all(cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")].values());
+  assert.ok(Number.isNaN(index.readDepth), "it counts now, so `keepBases` in repo.js can go");
 });
 
 test("what they take out of the history on GitHub isn't kept here", async (t) => {
@@ -601,6 +660,19 @@ test("a repository too big to hold takes saves while others change it, and keeps
   assert.deepEqual(left.slice(0, 2), [0, 0]);
   assert.ok(left[2] < 100, `${left[2]} objects are left: the folders as they are, and no older ones`);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("a folder put back as it was before a desk held in part began comes too", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/undone", 20);
+  const plan = (text) => add("track-1/task-1/task.md", `# Plan\n\n${text}\n`);
+  edit(t, repository, plan("walnut"));
+  edit(t, repository, plan("cherry"));
+  assert.match((await desk.search({ words: "cherry" })).text, /# Plan/);
+  edit(t, repository, plan("walnut"));
+  // As GitHub keeps it: it then knows everything that the desk's last commit leads back to, and takes the desk to have it.
+  git(repository.at, "repack", "-qadb");
+  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Saved\./);
+  assert.match((await desk.search({ words: "walnut" })).text, /# Plan/);
 });
 
 for (const lost of [false, true]) test(`too much came since for a desk held in part to take every commit, and a save that ${lost ? "got there, though the answer didn't come back," : "never got there"} is there once, by who made it`, { timeout: 200_000 }, async (t) => {

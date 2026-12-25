@@ -396,7 +396,7 @@ test("Claude plugins take their source only from a GitHub marketplace whose cach
     weird: { source: { source: "github", repo: `${SENTINEL} not/a repo` }, installLocation: at("weird") },
   })
   await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { name: "ourostack", plugins: [
-    { name: "desk", source: "./plugins/desk" },
+    { name: "desk", source: { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" } },
     { name: "twice", source: "./plugins/twice" },
     { name: "ext", source: { source: "github", repo: "pub/ext" } },
     { name: "urlsrc", source: { source: "url", url: "https://example.invalid/private.git" } },
@@ -409,7 +409,7 @@ test("Claude plugins take their source only from a GitHub marketplace whose cach
   await json(path.join(at("local-dir"), ".claude-plugin/marketplace.json"), { name: "local-dir", plugins: [{ name: "folder", source: "./folder" }] })
   const { plugins } = await scanFor(ctx, "claude", dir("desk"))
   assert.deepEqual(Object.fromEntries(plugins.map((plugin) => [plugin.name, plugin.source])), {
-    desk: "ourostack/desk", // a relative path inside a public GitHub marketplace
+    desk: "ourostack/desk", // the GitHub shorthand of the release subdirectory
     ext: "pub/ext", // the listing's own GitHub repository
     urlsrc: null, // listed, but hosted somewhere that is not a GitHub repository
     dup: null, // listed twice with different sources
@@ -432,6 +432,10 @@ test("Claude plugins take their source only from a GitHub marketplace whose cach
   assert.equal(late.plugins.length, 14, "and every plugin is still recorded")
   assert.equal(late.incomplete, false)
 
+  await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { plugins: [
+    { name: "desk", source: { source: "git-subdir", url: "https://example.invalid/private.git", path: "plugins/desk" } },
+  ] })
+  assert.equal((await scanFor(ctx, "claude", dir("desk"))).plugins[0].source, null)
   await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { plugins: Array.from({ length: 257 }, (_, index) => ({ name: index === 0 ? "desk" : `p${index}`, source: "./x" })) })
   assert.equal((await scanFor(ctx, "claude", dir("desk"))).plugins[0].source, null, "an oversized manifest lists nothing for certain")
   for (const manifest of [{ plugins: "desk" }, [], "not json"]) {
