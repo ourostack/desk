@@ -756,8 +756,13 @@ function firstCheckFrom(schedule, old, since) {
   return [old.owedAt, old.lastGate?.at, old.nextAt].find(at => exactTime(at) && at <= since) ?? since
 }
 
-async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime, done }) {
-  const { name, session } = schedule
+function syncCooldown(schedule, hold, retired) {
+  if (retired?.lastSentAt && (!hold.lastSentAt || retired.lastSentAt > hold.lastSentAt)) hold.lastSentAt = retired.lastSentAt
+  return hold.lastSentAt ? Date.parse(hold.lastSentAt) + schedule.everyMinutes * MINUTE_MS : 0
+}
+
+async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime }) {
+  const { name } = schedule
   const old = stored[name] ?? {}
   const saved = readHold(stored, name)
   if (saved === null) return
@@ -767,24 +772,30 @@ async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observatio
     notice: { unverified: Boolean(old.targetGone?.recipient) }, seen: {}, pending: {},
   }
   hold.authority = authority(schedule)
-  const wakes = []
-  const prior = readHold(stored, name, true)
-  if (prior?.lastSentAt && (!hold.lastSentAt || prior.lastSentAt > hold.lastSentAt)) hold.lastSentAt = prior.lastSentAt
-  const result = { hold, wakes }
-  if (!schedule.when) return result
+  if (!schedule.when) return { hold }
   const due = Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
-  const cooldown = hold.lastSentAt ? Date.parse(hold.lastSentAt) + schedule.everyMinutes * MINUTE_MS : 0
-  if (now < Math.max(due, cooldown) || nowIso === old.nextAt) return result
+  const cooldown = syncCooldown(schedule, hold, readHold(stored, name, true))
+  if (now < Math.max(due, cooldown) || nowIso === old.nextAt) return { hold }
   const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
   const judged = judgeGate(run, observationTime())
   hold.checkedAt = nowIso
-  if (!judged.send) return result
-  const seen = { ...prior?.seen, ...hold.seen }
-  const { keys, addition } = newFindings(schedule, run, judged, seen, old.offeredMessage)
-  if (!keys.length) return result
+  return { hold, run, judged, original: old.offeredMessage, baseline: !isText(old.offeredMessage) && !saved?.checkedAt }
+}
+
+// A retired receipt can move the clock while the gate runs without changing the held row.
+// Reserve findings only against the commit snapshot; an owner notice is independent of cooldown.
+function reserveFinding({ schedule, hold, retired, result, now, done }) {
+  const cooldown = syncCooldown(schedule, hold, retired)
+  const { run, judged, original, baseline } = result
+  if (!judged?.send || now < cooldown) return []
+  const { name, session } = schedule
+  const nowIso = hold.checkedAt
+  const seen = { ...retired?.seen, ...hold.seen }
+  const { keys, addition } = newFindings(schedule, run, judged, seen, original)
+  if (!keys.length) return []
   for (const key of keys) hold.seen[key] = Number(hold.seen[key] ?? 0) + 1
   // Without a surviving report the first observation is a baseline, not proof of new work.
-  if (!isText(old.offeredMessage) && !saved?.checkedAt) return result
+  if (baseline) return []
   const id = randomUUID()
   hold.pending[id] = keys
   const occurrence = scheduleOccurrence(schedule, nowIso)
@@ -792,11 +803,10 @@ async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observatio
   const replaces = schedule.alertOnly ? alertOnlyHead(schedule, nowIso) : `Schedule ${JSON.stringify(name)} (occurrence ${occurrence}, due ${nowIso}). `
   const message = schedule.alertOnly ? alertOnlyMessage(schedule, nowIso, alertOnlyReason(run, judged.record.at))
     : `${replaces}${schedule.prompt}${addition ? `\n\n${addition}` : ""}`
-  wakes.push({
+  return [{
     id, receipt: RECEIPT, name, session, nextAt: nowIso, occurrence, seenAt: nowIso,
     message, replaces, ...(schedule.alertOnly ? { alertOnly: true } : {}), done: done(id),
-  })
-  return result
+  }]
 }
 
 // Merge only an independent owner receipt. Other changes may withdraw the finding or move the clock.
@@ -875,7 +885,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     const done = id => callback(schedule.name, id)
     const previous = currentState(schedule, stored)
     if (previous.lastError === HELD) {
-      const result = await pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime, done })
+      const result = await pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime })
       if (result) holds.set(schedule.name, result)
       continue
     }
@@ -974,8 +984,9 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const { name } = schedule
       // Compare the names we polled, including any a concurrent writer has since deleted.
       if (JSON.stringify(states[name]) !== JSON.stringify(stored[name]) || JSON.stringify(byName.get(name)) !== JSON.stringify(schedule)) continue
+      const done = callback.bind(null, name)
       const publish = (hold, wakes) => {
-        accepted.push(...publishFollowUps({ hold, wakes, done: callback.bind(null, name), recovered, paths, schedule, original: states[name] }))
+        accepted.push(...publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original: states[name] }))
         saveHold(states, name, hold)
       }
       const retired = readHold(states, name, true)
@@ -986,7 +997,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
         const hold = structuredClone(result.hold)
         if (JSON.stringify(states[holdKey(name)]) !== JSON.stringify(stored[holdKey(name)]) &&
             !mergeOwnerReceipt(hold, stored, states, name)) continue
-        publish(hold, result.wakes)
+        publish(hold, reserveFinding({ schedule, hold, retired, result, now, done }))
         continue
       }
       if (!polled[name]) continue

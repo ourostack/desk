@@ -490,7 +490,7 @@ test("retiring a hold with no confirmed send does not bind a late callback to a 
   assert.equal(ack(schedule.name, b.id, NOW + 7 * MIN).changed, false)
 })
 
-test("a later held offer gets its own notice and never accepts writes through an earlier retirement", async () => {
+async function successiveHolds() {
   const { paths, schedule, run, ack } = await legacyDebt()
   writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner" }] }))
   const [ownerA, b] = (await checkHeld(paths, 5, "B")).wakes
@@ -500,6 +500,11 @@ test("a later held offer gets its own notice and never accepts writes through an
   const states = readScheduleStates(paths.state)
   delete states.watchdog.offer
   writeFileSync(paths.state, JSON.stringify(states))
+  return { paths, schedule, ack, ownerA, b, c, states }
+}
+
+test("a later held offer gets its own notice and never accepts writes through an earlier retirement", async () => {
+  const { paths, schedule, ack, ownerA, b, c, states } = await successiveHolds()
   const { wakes } = await checkHeld(paths, 17, "D")
   const ownerC = wakes.find(wake => wake.session === "owner")
   const d = wakes.find(wake => wake.session === SESSION)
@@ -515,6 +520,39 @@ test("a later held offer gets its own notice and never accepts writes through an
   assert.deepEqual((await checkHeld(paths, 80, "early", () => assert.fail("lost the latest send"))).wakes, [])
   assert.deepEqual((await checkHeld(paths, 81, "B")).wakes, [])
   assert.deepEqual((await checkHeld(paths, 86, "D")).wakes, [])
+})
+
+test("a retired receipt during the next hold's gate cools only the finding, not the owner notice", async t => {
+  const { paths, schedule, ack, b, states } = await successiveHolds()
+  const during = await checkHeld(paths, 17, "D", () => {
+    assert.equal(ack(schedule.name, b.id, NOW + 17 * MIN).id, b.id)
+  })
+  t.diagnostic(during.status[0])
+  assert.deepEqual(during.wakes.map(w => w.session), ["owner"])
+  const [notice] = during.wakes
+  t.diagnostic(notice.message)
+  assert.match(notice.message, /Last confirmed send: 2026-11-14T12:17:00\.000Z/u)
+  assert.match(during.status[0], /Last confirmed send: 2026-11-14T12:17:00\.000Z/u)
+  assert.doesNotMatch(during.status[0], /Follow-up deliveries unconfirmed/u)
+  assert.equal(ack(schedule.name, notice.id, NOW + 18 * MIN).changed, true)
+  const early = await checkHeld(paths, 76, "D", () => assert.fail("checked before the new cooldown expired"))
+  assert.deepEqual(early.wakes, [])
+  const due = await checkHeld(paths, 77, "D")
+  assert.deepEqual(due.wakes.map(w => w.session), [SESSION])
+  t.diagnostic(due.wakes[0].message)
+  assert.match(due.wakes[0].message, /Condition: D\./u)
+  assert.equal(ack(schedule.name, due.wakes[0].id, NOW + 77 * MIN).id, due.wakes[0].id)
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, states.watchdog)
+})
+
+test("a retired refusal during the next hold's gate does not impose a cooldown", async () => {
+  const { paths, schedule, ack, b, states } = await successiveHolds()
+  const during = await checkHeld(paths, 17, "D", () => {
+    assert.equal(ack(schedule.name, b.id, NOW + 17 * MIN, "not delivered").changed, true)
+  })
+  assert.deepEqual(during.wakes.map(w => w.session), ["owner", SESSION])
+  assert.match(during.wakes[1].message, /Condition: D\./u)
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, states.watchdog)
 })
 
 test("an earlier single-slot retirement authorizes only its own late receipt", async () => {
