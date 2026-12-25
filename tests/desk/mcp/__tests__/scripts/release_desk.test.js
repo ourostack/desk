@@ -537,6 +537,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.equal(verify.env.CHECKED, "${{ needs.main-ci.outputs.head }}")
   assert.equal(verify.env.TIP, "${{ needs.main-ci.outputs.tip }}")
   assert.equal(verify.env.FULL, "${{ needs.confirm.outputs.full }}")
+  assert.equal(verify.env.CONFIRMED, "${{ needs.confirm.outputs.current }}")
   assert.equal(verify.env.LAST, "${{ needs.main-ci.outputs.last }}")
   assert.match(verify.run, /if \[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]; then refspecs\+=\("\$SHA:refs\/heads\/release"\); fi/u, "only a stable release moves the release channel")
   assert.doesNotMatch(verify.run, /HEAD:main/u)
@@ -684,8 +685,12 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       fi
       command git "$@"
     }`
-    const args = ["-c", `gh() { exit 91; }\n${name === "first" ? race : ""}\n${verify}`]
-    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: root, ORIGIN: origin }
+    const reads = `gh() {
+      [ "$1" = api ] || exit 91
+      if [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]]; then echo failure; else echo pending; fi
+    }`
+    const args = ["-c", `${reads}\n${name === "first" ? race : ""}\n${verify}`]
+    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: root, ORIGIN: origin, CONFIRMED: tip }
     assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
     if (name === "first") {
       assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.stdout.includes("stable channel advanced"))
@@ -697,6 +702,9 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       fragment(changed, "ready.md", "Changed on main.")
       git(changed, "commit", "-qam", "Edit an old fragment")
       assert.throws(() => run(changed, "bash", args, inputs), (error) => error.stdout.includes("fragment changed on main"))
+      const failed = git(push, "rev-parse", "HEAD")
+      assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: failed, CONFIRMED: failed }), (error) => error.stdout.includes(`main failed on ${failed}`))
+      assert.equal(git(origin, "rev-parse", "release"), extra.LAST, "a failure visible on the second attempt holds both refs")
     }
     run(push, "bash", args, inputs)
     assert.equal(git(origin, "rev-parse", "release"), output.sha)
@@ -994,6 +1002,7 @@ ${stepRun}
         CHECKED: base,
         LAST: base,
         FULL: "true",
+        CONFIRMED: base,
         GIT_ALLOW_PROTOCOL: "file",
         SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
         RELEASE_STAGE: "auto",

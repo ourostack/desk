@@ -70,8 +70,16 @@ export function mainVerified(sha, runsFor) {
   return { ok: missing.length === 0, waiting: pending > 0 && failed === 0, reason: missing.join("; ") }
 }
 
+function firstParentRange(head, current) {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
+  git("merge-base", "--is-ancestor", head, current)
+  const commits = git("rev-list", "--first-parent", `${head}..${current}`).split("\n")
+  if (git("rev-parse", `${current}~${commits.length}`) !== head) throw new Error("The release input is not on main's first-parent history")
+  return commits
+}
+
 // `api(path)` returns the parsed JSON of a GitHub API read; `redMain()` lists the open "main is red" issues as `{ label, shas }`, the commits whose failure each records.
-export function gate({ repo, head, event, trigger = {}, api, redMain, candidates = () => [], hasFragments = () => true, current }) {
+export function gate({ repo, head, event, trigger = {}, api, redMain, candidates = () => [], hasFragments = () => true, current, sinceProof = firstParentRange }) {
   const runs = (workflow, query) => {
     const result = api(`repos/${repo}/actions/workflows/${workflow}/runs?branch=main&per_page=100${query}`)
     if (!Array.isArray(result.workflow_runs)) throw new Error(`Missing workflow_runs for ${workflow}`)
@@ -87,8 +95,12 @@ export function gate({ repo, head, event, trigger = {}, api, redMain, candidates
   }
   const verified = mainVerified(head, runsFor)
   if (current && current !== head) {
-    const tip = mainVerified(current, runsFor)
-    if (!tip.ok && !tip.waiting) return { red: [], stale: [], release: false, reason: `main failed on ${current}: ${tip.reason}` }
+    // A pending tip does not clear a failure underneath it. A newer full pass does, without replacing the built input.
+    for (const sha of sinceProof(head, current)) {
+      const status = mainVerified(sha, runsFor)
+      if (status.ok) break
+      if (!status.waiting) return { red: [], stale: [], release: false, reason: `main failed on ${sha}: ${status.reason}` }
+    }
   }
   const carries = (failed) => {
     try { return ["ahead", "identical"].includes(api(`repos/${repo}/compare/${failed}...${head}`).status) } catch { return false }

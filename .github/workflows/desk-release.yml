@@ -234,6 +234,7 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.check.outputs.full }}
+      current: ${{ steps.check.outputs.current }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -250,6 +251,7 @@ jobs:
           set -euo pipefail
           [[ "$PROOF" =~ ^[0-9a-f]{40}$ ]] || exit 1
           current="$(git rev-parse --verify refs/remotes/origin/main)"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
           result="$(node .github/scripts/release-gate.mjs --repo "$GITHUB_REPOSITORY" --head "$PROOF" --event "$EVENT" --current "$current")"
           if ! grep -qx 'release=true' <<< "$result" || ! grep -qxF "head=$PROOF" <<< "$result"; then
             echo "::error::The release input is no longer verified. Nothing was pushed."
@@ -324,6 +326,7 @@ jobs:
           TIP: ${{ needs.main-ci.outputs.tip }}
           LAST: ${{ needs.main-ci.outputs.last }}
           FULL: ${{ needs.confirm.outputs.full }}
+          CONFIRMED: ${{ needs.confirm.outputs.current }}
           SUMMARY: ${{ needs.build.outputs.summary }}
           RELEASE_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
         run: |
@@ -361,6 +364,33 @@ jobs:
             exit 0
           fi
           git diff --no-renames --name-status "$BASE" "$SHA" > "$RUNNER_TEMP/release-changes"
+          # A merge after confirmation can hide a failure before the red-main issue opens. The writer may use
+          # its Actions access to read run status, but must never execute a gate from the checkout or bundle.
+          check_new_tip() {
+            git merge-base --is-ancestor "$CONFIRMED" "$current"
+            git rev-list --first-parent "$BASE..$current" > "$RUNNER_TEMP/newer-commits"
+            while read -r commit; do
+              passed=true
+              for workflow in desk-mcp-tests.yml desk-windows-suite.yml; do
+                for page in {1..10}; do
+                  verdict="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&head_sha=$commit&per_page=100&page=$page" --jq '
+                    .workflow_runs | {count: length, latest: (map(select(.head_branch == "main" and .head_sha == "'"$commit"'" and
+                      (.event == "push" or (.event == "workflow_dispatch" and (.display_title | startswith("Partial:") | not))))) |
+                      sort_by(.created_at, .id) | last)} |
+                    if .latest == null then (if .count == 100 then "next" else "pending" end)
+                    elif .latest.status != "completed" or .latest.conclusion == "cancelled" or .latest.conclusion == "skipped" then "pending"
+                    else .latest.conclusion end')"
+                  [ "$verdict" = next ] || break
+                done
+                case "$verdict" in
+                  success) ;;
+                  pending) passed=false ;;
+                  *) echo "::error::main failed on $commit or $workflow could not be verified."; exit 1 ;;
+                esac
+              done
+              if [ "$passed" = true ]; then break; fi
+            done < "$RUNNER_TEMP/newer-commits"
+          }
           # Rebuild only the bookkeeping parent when main races the atomic push. Never change the checked release.
           prepare_refs() {
             git merge-base --is-ancestor "$TIP" "$current"
@@ -383,6 +413,7 @@ jobs:
             if [ "$BASE" != "$current" ]; then
               # Never stamp unverified marketplace code. The second parent preserves release ancestry and PR attribution.
               [ "$carry" = true ] || { echo "::error::Only an automatic stable release with full main CI can ship an ancestor."; exit 1; }
+              if [ "$current" != "$CONFIRMED" ]; then check_new_tip; fi
               tree="$(git write-tree)"
               main="$(git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email="$bot" commit-tree "$tree" -p "$current" -p "$SHA" -m "Record Desk $version on main")"
             fi

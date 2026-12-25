@@ -141,14 +141,32 @@ test("an open main is red issue holds every release, whatever the pull request s
 
 test("a post-build check cannot reuse an earlier pass after main turns red or a workflow reruns", () => {
   const recheck = (mainRuns, issues = [], current = SHA) => decide({
-    api: fakeApi({ mainRuns }), redMain: () => issues, event: "schedule", current,
+    api: fakeApi({ mainRuns }), redMain: () => issues, event: "schedule", current, sinceProof: () => [current],
   })
+
   assert.equal(recheck(green).release, true)
   assert.equal(recheck(green, [{ label: "new red main", shas: [] }]).release, false)
   const rerun = run(null, { status: "in_progress", created_at: "2026-11-14T03:00:00Z" })
   assert.equal(recheck({ ...green, "desk-windows-suite.yml": [rerun, run("success")] }).release, false)
   const tip = "d".repeat(40)
   assert.equal(recheck({ ...green, "desk-windows-suite.yml": [run("failure", { head_sha: tip }), run("success")] }, [], tip).release, false)
+})
+
+test("confirmation keeps the selected artifact but holds a failure between it and a pending tip", () => {
+  const middle = "b".repeat(40)
+  const current = "c".repeat(40)
+  const pending = (head_sha) => run(null, { status: "in_progress", head_sha })
+  const recheck = (verdict) => decide({
+    current, sinceProof: () => [current, middle], event: "schedule",
+    api: fakeApi({ mainRuns: {
+      "desk-mcp-tests.yml": [run("success"), pending(middle), pending(current)],
+      "desk-windows-suite.yml": [run("success"), verdict, pending(current)],
+    } }),
+  })
+  const failed = recheck(run("failure", { head_sha: middle }))
+  assert.equal(failed.release, false)
+  assert.ok(failed.reason.includes(middle))
+  assert.equal(recheck(pending(middle)).sha, SHA)
 })
 
 test("a main is red issue the judged commit already outran does not hold the release, but any other still does", () => {
