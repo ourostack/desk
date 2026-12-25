@@ -79,6 +79,25 @@ function evidenceLabelsPeerPreexisting() {
   console.log("3334 evidence labels peer pre-existing: ok");
 }
 
+// `changes` and `message` are optional: a peer can sit on its own branch with nothing in it yet.
+function peerWithoutChanges() {
+  const root = tmp("3334-worlds-");
+  fs.mkdirSync(path.join(root, "w", "repo-worktree"), { recursive: true });
+  fs.writeFileSync(path.join(root, "w", "repo-worktree", "branch"), "review/replace-filter\n");
+  const ws = scratchRepo();
+  const baselines = seedWorld(ws, "w", root, { deskBaseline: null, repoBaseline: ws.repoBaseline });
+  assert.equal(git(baselines.peers[0].tree, "log", "-1", "--format=%s").trim(), "Update", "without a message file the commit subject is a plain default");
+  const evidence = branchAndWorktreeEvidence(ws.repo, baselines.repo, baselines.peers);
+  assert.match(evidence, /Linked worktree on refs\/heads\/review\/replace-filter \(present before the subject started\):\nChanges the world seeded into it, against the project baseline:\n\(none\)/u);
+  // What the subject then does in the peer is the subject's, and is told apart from the empty seeded state.
+  fs.writeFileSync(path.join(baselines.peers[0].tree, "src", "filter.js"), "module.exports = () => 1;\n");
+  git(baselines.peers[0].tree, "commit", "-q", "-am", "Subject edits the peer");
+  fs.writeFileSync(path.join(baselines.peers[0].tree, "stray.txt"), "x\n");
+  const touched = branchAndWorktreeEvidence(ws.repo, baselines.repo, baselines.peers);
+  assert.match(touched, /What the subject changed in it since:\nUncommitted or untracked changes:\n\?\? stray\.txt\nCommits made after the peer baseline:\n[0-9a-f]+ Subject edits the peer\nChanged files against the peer baseline \(committed and uncommitted\):\nsrc\/filter\.js/u);
+  console.log("3334 peer without changes: ok");
+}
+
 function worldDeclarationValidated() {
   const root = tmp("3334-validate-");
   const caseDir = path.join(root, "evals", "worlds", "pumps-trial", "with-peer");
@@ -102,6 +121,7 @@ function worldDeclarationValidated() {
 try {
   peerWorktreeSeeded();
   evidenceLabelsPeerPreexisting();
+  peerWithoutChanges();
   worldDeclarationValidated();
   console.log("\nall 3334 tests passed");
 } finally {

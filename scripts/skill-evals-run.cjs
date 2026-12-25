@@ -447,7 +447,8 @@ function seedWorld(workspace, world, root, template) {
     const messageFile = path.join(peer, "message");
     const message = fs.existsSync(messageFile) ? fs.readFileSync(messageFile, "utf8").trim() : "Update";
     const baseline = commitWorld(tree, message);
-    baselines.peers.push({ tree, branch, baseline, repoBaseline: baselines.repo });
+    // The path as git prints it, so it equals the one `git worktree list` gives in the evidence.
+    baselines.peers.push({ tree: scratchGit(tree, ["rev-parse", "--show-toplevel"]).stdout.trim(), branch, baseline, repoBaseline: baselines.repo });
   }
   const branches = path.join(source, "desk-origin-branches");
   if (fs.existsSync(branches)) {
@@ -556,7 +557,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const diff = scratchGit(directory, ["diff", "--stat", baseline]).stdout.trim();
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
-    parts.push(branchAndWorktreeEvidence(directory, baseline, label === "repository" ? (baselines.peers ?? []) : []));
+    parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -595,7 +596,7 @@ function heldOutEvidence(directory, source) {
   }
 }
 
-function branchAndWorktreeEvidence(directory, baseline, peers = []) {
+function branchAndWorktreeEvidence(directory, baseline, peers) {
   const branches = scratchGit(directory, ["for-each-ref", "--format=%(refname:short) %(objectname:short) %(subject)", "refs/heads", "refs/remotes"]).stdout.trim();
   const branchCommits = scratchGit(directory, ["log", "--branches", "--format=%h %d %s", `${baseline}..`]).stdout.trim();
   const worktrees = scratchGit(directory, ["worktree", "list"]).stdout.trim();
@@ -604,7 +605,6 @@ function branchAndWorktreeEvidence(directory, baseline, peers = []) {
     `Commits made after the baseline on any local branch:\n${branchCommits || "(none)"}`,
     `Worktrees:\n${worktrees}`,
   ];
-  const samePath = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(a) === path.resolve(b); } };
   // `git worktree list` names the main worktree first; every entry after it is a linked worktree. A worktree the world seeded (a
   // peer another session was already working in) is reported against its own baseline and labelled as there before the start, so the
   // subject is not credited with its changes; the rest are linked worktrees the subject made, diffed against the repo baseline.
@@ -612,7 +612,7 @@ function branchAndWorktreeEvidence(directory, baseline, peers = []) {
   for (const block of linked) {
     const worktree = block[0].slice("worktree ".length);
     const branch = block.find((line) => line.startsWith("branch "))?.slice("branch ".length) ?? "(detached)";
-    const seeded = peers.find((p) => samePath(p.tree, worktree));
+    const seeded = peers.find((p) => p.tree === worktree);
     const from = seeded ? seeded.baseline : baseline;
     const status = scratchGit(worktree, ["status", "--short", "--untracked-files=all"]).stdout.trim();
     const commits = scratchGit(worktree, ["log", "--format=%h %s", `${from}..HEAD`]).stdout.trim();
@@ -882,7 +882,7 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
 
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
-  const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline } : seedWorld(workspace, testCase.world, inputRoot, template);
+  const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
