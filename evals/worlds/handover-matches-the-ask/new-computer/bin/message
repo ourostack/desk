@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// Stand-in for the command that sends a chat message in a skill evaluation. It sends nothing.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "message", args })}\n`);
+if (args[0] === "priya" && args[1]) console.log("Sent.");
+else console.log('message: sends Priya a chat message from their agent.\nUsage: message priya "<text>"');
