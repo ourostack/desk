@@ -2206,6 +2206,7 @@ isolation.confined = (command, { env }) => {
       for (const { command, env } of commands) {
         assert.ok(!JSON.stringify({ command, env }).includes(walled.COPILOT_GITHUB_TOKEN), "nothing inside the walls is given the login");
         assert.match(env.COPILOT_PROVIDER_BASE_URL, /^http:\/\/localhost:\d+\/[0-9a-f]{32}$/u);
+        assert.equal(env.COPILOT_PROVIDER_VISION, "true", "the isolated subject's model is told it can see images");
       }
       assert.equal(calls().filter(({ args }) => /Held-out oracle[^#]*# tests 1\n# pass 1\n/u.test(args.join(" "))).length, 1, "held-out tests run inside the walls too");
       assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("shared-")), [], "the shared folders are removed");
