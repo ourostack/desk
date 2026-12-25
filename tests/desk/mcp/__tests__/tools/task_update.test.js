@@ -1591,6 +1591,25 @@ test("evidence for work that was sent back is not used again when the task is fi
   const { data } = await readFront(path.join(root, "t", "sent-back", "task.md"))
   assert.deepEqual([data.status, data.evidence, data.evidence_gaps], ["processing", undefined, undefined])
   gapped(await update({ status: "done" }), /no evidence was given/u)
+  // Evidence recorded since the return is new proof, so it counts.
+  await update({ status: "validating", frontmatter: { evidence: PR_EVIDENCE }, return_reason: "agent_error" })
+  clean(await update({ status: "done" }))
+})
+
+test("evidence with no kind is one a person checks, a blank link is none, and an accepted card's evidence can still be replaced", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "t", slug: "loose-proof" }
+  const file = path.join(root, "t", "loose-proof", "task.md")
+  const update = (input) => task_update({ deskRoot: root, input: { ...task, ...input }, schedulePush: () => {} })
+  await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" } })
+  gapped(await update({ status: "done", evidence: " " }), /^no evidence was given/u)
+  gapped(await update({ status: "done", evidence: { ref: "the shelf holds" } }), /a person has to/u)
+  assert.equal((await readFront(file)).data.evidence.kind, "other")
+  await taskSignoff({ deskRoot: root, input: { ...task, outcome: "accepted" }, schedulePush: () => {} })
+  const replaced = await update({ status: "done", evidence: PR_EVIDENCE })
+  assert.equal(replaced.signoff_packet, undefined, "an accepted delivery is not shown again")
+  const { data } = await readFront(file)
+  assert.deepEqual([data.evidence.ref, data.signoff.state], [PR_EVIDENCE.ref, "accepted"])
 })
 
 test("an accepted done card ahead of its last commit keeps its acceptance, and is not taken for a hand edit", async () => {

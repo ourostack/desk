@@ -245,6 +245,12 @@ test("dropping the card's repos goes ahead and stays on the card, and a reason t
   await update({}, { repos_removed_reason: "docs only" })
   const filled = (await readFront(path.join(root, "t", "ship-it", "task.md"))).data
   assert.deepEqual([filled.repos_removed.map((entry) => entry.reason), filled.evidence_gaps], [["docs only"], undefined])
+  // Another gap stays when the reason is filled in.
+  const other = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
+  const second = { deskRoot: other, input: { track: "t", slug: "ship-it" } }
+  gapped(await task_update({ ...second, input: { ...second.input, status: "done", frontmatter: { repos: [] } } }), /no reason given.*no evidence was given/su)
+  await task_update({ ...second, input: { ...second.input, repos_removed_reason: "docs only" } })
+  assert.deepEqual((await readFront(path.join(other, "t", "ship-it", "task.md"))).data.evidence_gaps, ["no evidence was given"])
   // Replacing the repos, adding to them and leaving them alone record nothing.
   const kept = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
   const change = (frontmatter) => task_update({ deskRoot: kept, input: { track: "t", slug: "ship-it", frontmatter } })

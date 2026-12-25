@@ -19,10 +19,10 @@ function blockerEvidence(kind, text) {
     case "url": return /^https?:\/\/[^\s/]+/iu.test(text) && URL.canParse(text) && !/\s/u.test(text)
     case "step": return /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(text)
     case "id": return /^[a-z0-9#][a-z0-9._:/#-]*$/iu.test(text) && /[0-9]/u.test(text)
-    case "error":
+    // An error, the only other kind `pauseReason` passes on.
+    default:
       return /^(?:E[A-Z0-9_]{3,}|[A-Z][A-Z0-9]*_[A-Z0-9_]+|(?:HTTP\s+)?[45]\d\d)\b/u.test(text)
         || /^(?:(?:\w*Error|Exception):\s+\S|(?:permission|access) denied\b|connection (?:refused|reset|timed out)\b|failed to \S|\S.* (?:failed|timed out):\s+\S)/iu.test(text)
-    default: return false
   }
 }
 
