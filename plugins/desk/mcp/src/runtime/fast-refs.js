@@ -72,7 +72,7 @@ function refValue(commonDir, ref) {
  * `{ branch, remote, merge, tracking, head, target }` for the checked-out branch and the remote-tracking ref it follows, or
  * null when this is not a plain branch with a plain upstream Git can be left out of.
  */
-export function readUpstreamRefs(root) {
+export function readUpstreamRefs(root, { forDelivery = false } = {}) {
   const dirs = gitDirs(root)
   if (dirs === null) return null
   const branch = /^ref: refs\/heads\/(.+?)\s*$/u.exec(readText(path.join(dirs.gitDir, "HEAD")))?.[1]
@@ -80,6 +80,8 @@ export function readUpstreamRefs(root) {
   if (branch === undefined || config === "") return null
   const { remote, merge } = branchSettings(config, branch)
   if (remote === undefined || remote === "." || merge === undefined || !merge.startsWith("refs/heads/")) return null
+  // A conventional tracking ref can outlive a change to the fetch rule. Let Git resolve custom mappings before delivery.
+  if (forDelivery && sectionValue(config, `[remote "${remote}"]`, "fetch") !== `+refs/heads/*:refs/remotes/${remote}/*`) return null
   const tracking = `refs/remotes/${remote}/${merge.slice("refs/heads/".length)}`
   const head = refValue(dirs.commonDir, `refs/heads/${branch}`)
   const target = refValue(dirs.commonDir, tracking)

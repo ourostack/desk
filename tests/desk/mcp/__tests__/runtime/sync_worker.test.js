@@ -20,6 +20,7 @@ import { mkFakeRealRoot } from "../_fake_real_root.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
+import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import {
   DEFAULT_DEBOUNCE_MS,
   aheadBehindCounts,
@@ -1055,7 +1056,7 @@ test("a failed post-fetch read cannot publish a partial list or roll back a newe
 })
 
 // Let another writer queue a commit and change the checkout just as the worker looks for more work.
-function duringPostPushRead(root, changeCheckout, readNumber = 1) {
+function duringPostPushRead(root, changeCheckout, readNumber = 1, spawnGit = spawnSync) {
   let pushed = false
   let reads = 0
   return (cmd, args, opts) => {
@@ -1064,11 +1065,11 @@ function duringPostPushRead(root, changeCheckout, readNumber = 1) {
       git(root, ["add", "queued.md"])
       git(root, ["commit", "-qm", "queued"])
       const restore = changeCheckout()
-      const read = spawnSync(cmd, args, opts)
+      const read = spawnGit(cmd, args, opts)
       restore?.()
       return read
     }
-    const result = spawnSync(cmd, args, opts)
+    const result = spawnGit(cmd, args, opts)
     if (args.includes("push") && result.status === 0) pushed = true
     return result
   }
@@ -1093,29 +1094,41 @@ test("a brief detach while checking for more work delivers the queued commit wit
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).last_delivered_count, 2)
 })
 
+async function addOtherBranch(root, privateCommit) {
+  git(root, ["checkout", "-qb", "other"])
+  git(root, ["push", "-qu", "origin", "other"])
+  if (privateCommit) await writeAndCommit(root, "private.md", "private\n", "private")
+  git(root, ["checkout", "-q", "main"])
+}
+
 for (const change of ["detach", "switch branches", "unset upstream", "switch at final check"]) test(`post-push ${change}: resume on the original branch (#3419)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   const switched = change.startsWith("switch")
   const final = change === "switch at final check"
-  if (switched) {
-    git(cloneA, ["checkout", "-qb", "other"])
-    git(cloneA, ["push", "-qu", "origin", "other"])
-    await writeAndCommit(cloneA, "private.md", "private\n", "private")
-    git(cloneA, ["checkout", "-q", "main"])
-  }
+  if (switched) await addOtherBranch(cloneA, !final)
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const spawnGit = duringPostPushRead(cloneA, () => {
     updateSyncStatus(cloneA, process.env, { blocked: true, reason: "auth_failed", unpushed: 1 })
     if (change === "detach") git(cloneA, ["checkout", "-q", "--detach", "HEAD^"])
     if (switched) git(cloneA, ["checkout", "-q", "other"])
+    if (final) {
+      mkdirSync(path.join(cloneA, "demo"))
+      writeFileSync(path.join(cloneA, "demo/task.md"), "task\n")
+      writeFileSync(path.join(cloneA, "demo/log.md"), "waiting\n")
+    }
     if (change === "unset upstream") git(cloneA, ["branch", "--unset-upstream"])
   }, final ? 2 : 1)
-  const options = { root: cloneA, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") }
+  const options = { root: cloneA, clock: instantClock, quietMs: 0, fileProblem: () => assert.fail("not a Desk defect") }
   assert.deepEqual(await runPushWorker({ ...options, spawnGit }), { result: "skipped", reason: "upstream_gone" })
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).reason, "auth_failed")
   assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]), "first\n")
   assert.equal(git(cloneA, ["log", "-1", "--format=%s", "main"]), "queued\n")
   if (switched) assert.equal(git(origin, ["log", "-1", "--format=%s", "other"]), "seed\n")
+  if (final) {
+    assert.equal(git(cloneA, ["log", "-1", "--format=%s", "other"]), "seed\n")
+    assert.equal(git(cloneA, ["status", "--porcelain", "--", "demo/log.md"]), "?? demo/log.md\n")
+    await fs.rm(path.join(cloneA, "demo"), { recursive: true })
+  }
   if (change === "detach") assert.equal(git(cloneA, ["branch", "--show-current"]), "")
   if (change === "unset upstream") git(cloneA, ["branch", "--set-upstream-to=origin/main"])
   else git(cloneA, ["checkout", "-q", "main"])
@@ -1124,12 +1137,122 @@ for (const change of ["detach", "switch branches", "unset upstream", "switch at 
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).blocked, false)
 })
 
-test("a tracking ref lost during the last check leaves the count unknown and the queued commit local (#3419)", async () => {
+for (const privateCommit of [false, true]) test(`a retry after a second fetch fails cannot switch to another ${privateCommit ? "ahead" : "clean"} branch (#3419)`, async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await addOtherBranch(cloneA, privateCommit)
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  let fetches = 0
+  const spawnGit = duringPostPushRead(cloneA, () => {}, 1, (cmd, args, opts) =>
+    args.includes("fetch") && ++fetches === 2 ? { status: 128, stderr: "fatal: could not fetch" } : spawnSync(cmd, args, opts))
+  const clock = { sleep: async ms => { if (ms === 5) git(cloneA, ["checkout", "-q", "other"]) } }
+  const result = await runPushWorker({
+    root: cloneA, spawnGit, clock, debounceMs: 0, retryDelaysMs: [5], findNewerScript: () => null, fileProblem: () => assert.fail("not a Desk defect"),
+  })
+  assert.equal(git(origin, ["log", "-1", "--format=%s", "other"]), "seed\n")
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).reason, "fetch_failed")
+  assert.equal(result.result, "skipped")
+  assert.equal(git(cloneA, ["log", "-1", "--format=%s", "main"]), "queued\n")
+})
+
+test("a switch after the worker accepts the branch cannot supply another branch's tip to the push (#3419)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  await addOtherBranch(cloneA, true)
+  git(cloneA, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mapped/*"])
+  git(cloneA, ["fetch", "-q", "origin"])
+  git(cloneA, ["update-ref", "-d", "refs/remotes/origin/main"])
+  let queued = false
+  const spawnGit = duringPostPushRead(cloneA, () => { queued = true }, 1, (cmd, args, opts) => {
+    if (queued && args.includes("--absolute-git-dir")) {
+      queued = false
+      git(cloneA, ["checkout", "-q", "other"])
+    }
+    return spawnSync(cmd, args, opts)
+  })
+  await runPushWorker({ root: cloneA, spawnGit, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") })
+  assert.equal(git(cloneA, ["branch", "--show-current"]), "other\n")
+  assert.equal(git(cloneA, ["log", "-1", "--format=%s"]), "private\n")
+  assert.doesNotMatch(git(origin, ["log", "--format=%s", "main"]), /private/u)
+})
+
+test("a receipt merged only on another branch survives a switch during ancestry checks (#3419)", async () => {
+  const { cloneA } = await mkOriginWithClone()
+  const base = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  git(cloneA, ["checkout", "-qb", "other"])
+  await writeAndCommit(cloneA, "other.md", "other\n", "other")
+  git(cloneA, ["push", "-qu", "origin", "other"])
+  const candidate = git(cloneA, ["rev-parse", "HEAD"]).trim()
+  git(cloneA, ["checkout", "-q", "main"])
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  const entry = { candidate, base_head: base, quarantine_paths: [{ path: "held.md", onto_entry: null }], withheld_commits: [base], delivered: [], skipped_commits: [] }
+  let switched = false
+  const spawnGit = (cmd, args, opts) => {
+    // The inner delivery already checked a captured commit. Switch during the worker's later check of the live ref.
+    if (args.includes("--is-ancestor") && args.at(-2) === candidate && !/^[a-f0-9]{40,64}$/u.test(args.at(-1))) {
+      git(cloneA, ["checkout", "-q", "other"])
+      switched = true
+      const result = spawnSync(cmd, args, opts)
+      git(cloneA, ["checkout", "-q", "main"])
+      return result
+    }
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && result.status === 0) assert.ok(recordPendingIsolation({ root: cloneA, env: process.env, entry }).ok)
+    return result
+  }
+  await runPushWorker({ root: cloneA, spawnGit, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") })
+  assert.ok(switched)
+  assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }).pending_isolations, [entry])
+})
+
+test("a custom tracking mapping wins over a stale conventional tracking ref (#3419)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  git(cloneA, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mapped/*"])
+  git(cloneA, ["fetch", "-q", "origin"])
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  const result = await runPushWorker({ root: cloneA, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(git(origin, ["rev-parse", "main"]), git(cloneA, ["rev-parse", "@{u}"]))
+  assert.equal(originCommitCount(origin), 2)
+})
+
+for (const [read, held] of [[1, false], [2, false], [1, true]]) test(`a newer warning survives failure of post-push read ${read} with ${held ? "a prior block" : "no block"} (#3419)`, async () => {
+  const { cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  if (held) updateSyncStatus(cloneA, process.env, { blocked: true, reason: "fetch_failed", unpushed: 2 })
+  const spawnGit = duringPostPushRead(cloneA, () => {
+    updateSyncStatus(cloneA, process.env, { blocked: true, reason: "auth_failed", error: "newer warning", unpushed: 1 })
+    git(cloneA, ["update-ref", "-d", "refs/remotes/origin/main"])
+  }, read)
+  const reports = []
+  const result = await runPushWorker({ root: cloneA, spawnGit, clock: instantClock, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.equal(result.reason, "auth_failed")
+  assert.deepEqual(reports, [])
+  const status = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(status.error, "newer warning")
+  assert.equal(status.unpushed, 1)
+})
+
+test("sync-push does not deny an earlier delivery when the checkout detaches (#3419)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "first.md", "first\n", "first")
+  const spawnGit = duringPostPushRead(cloneA, () => { git(cloneA, ["checkout", "-q", "--detach"]) })
+  const { out, io } = cliIo()
+  assert.equal(await runSyncPushCli({
+    argv: ["--root", cloneA], io, env: process.env,
+    runWorker: options => runPushWorker({ ...options, spawnGit, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") }),
+  }), 0)
+  assert.equal(originCommitCount(origin), 2)
+  assert.match(out.stdout, /skipped:.*upstream/u)
+  assert.doesNotMatch(out.stdout, /nothing was pushed|up to date/iu)
+})
+
+for (const read of [1, 2]) test(`a tracking ref lost during post-push read ${read} leaves the count unknown and the queued commit local (#3419)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const spawnGit = duringPostPushRead(cloneA, () => {
+    if (read === 2) updateSyncStatus(cloneA, process.env, { fetchedAt: 123 })
     git(cloneA, ["update-ref", "-d", "refs/remotes/origin/main"])
-  }, 2)
+  }, read)
   const reports = []
   const result = await runPushWorker({ root: cloneA, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
   assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
@@ -1208,7 +1331,7 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   const timeoutReports = []
   const timeoutPostFetch = (cmd, args, opts) => {
     if (args.includes("fetch")) fetches += 1
-    if (fetches && args.includes("--cherry-pick") && !args.at(-1).includes("@{u}")) {
+    if (fetches && args.includes("--cherry-pick") && /^[0-9a-f]{40,64}\.\.\./u.test(args.at(-1))) {
       return { status: null, signal: "SIGTERM", stdout: "partial\n", stderr: "", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) }
     }
     if (args.includes("push") || args.includes("cherry-pick")) assert.fail("the pending list is still unknown")
@@ -1240,14 +1363,9 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   ]) {
     const { cloneA: headClone } = await mkOriginWithClone()
     await writeAndCommit(headClone, "head.md", `${label}\n`, label)
-    let headRevParseCalls = 0
     let headFiled = null
     const failDeliverHead = (cmd, args, opts) => {
-      if (args[2] === "rev-parse" && args[3] === "HEAD") {
-        headRevParseCalls += 1
-        // Call 1 is sync-worker's headBeforeDeliver; call 2+ is deliver()'s own HEAD read.
-        if (headRevParseCalls >= 2) return headFailure
-      }
+      if (args[2] === "rev-parse" && args[3] === "refs/heads/main") return headFailure
       return spawnSync(cmd, args, opts)
     }
     const res = await runPushWorker({

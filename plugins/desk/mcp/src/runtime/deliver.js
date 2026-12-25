@@ -743,7 +743,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
     const read = git(args)
     return read.status === 0 && !read.error && !read.signal ? read.stdout.trim() : ""
   }
-  const head = known?.head ?? tip(["rev-parse", "HEAD"])
+  const head = known?.head ?? tip(acceptsUpstream ? ["rev-parse", "--verify", "-q", `refs/heads/${upstream.branch}`] : ["rev-parse", "HEAD"])
   const target = known?.target ?? tip(["rev-parse", "--verify", "--quiet", `${upstream.tracking}^{commit}`])
   if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return isCrewWorkspace(root)
     ? { state: "diverged", reason: "publication_unverified", detail: `The ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip check returned no usable commit ID` }
@@ -1598,7 +1598,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   const git = runner(spawnGit, root)
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
-  const known = spawnGit === spawnSync ? readUpstreamRefs(root) : null
+  const known = spawnGit === spawnSync ? readUpstreamRefs(root, { forDelivery: true }) : null
   const upstream = known ?? upstreamOf(git)
   if (upstream === null || (acceptsUpstream && !acceptsUpstream(upstream))) return { state: "failed", reason: "no_upstream", error: "", delivered: [], skipped: [] }
   removeEndedWorktrees({ root, env })
@@ -1607,7 +1607,9 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
   const topGit = top === root ? git : runner(spawnGit, top)
   const gitDir = git(["rev-parse", "--absolute-git-dir"]).stdout.trim()
-  const headRead = known === null ? git(["rev-parse", "HEAD"]) : { status: 0, stdout: known.head, stderr: "", signal: null, error: null, retried: false }
+  // A checkout switch after acceptance must not supply another branch's tip to this push.
+  const source = acceptsUpstream ? `refs/heads/${upstream.branch}` : "HEAD"
+  const headRead = known === null ? git(["rev-parse", source]) : { status: 0, stdout: known.head, stderr: "", signal: null, error: null, retried: false }
   const head = headRead.stdout.trim()
   if (headRead.status !== 0 || !OBJECT_ID.test(head)) {
     return failedState("pending_unreadable", scrubGitFailureDetail({ command: "git rev-parse", ...readFailureOf(headRead) }), { fetched: false, retried: headRead.retried })

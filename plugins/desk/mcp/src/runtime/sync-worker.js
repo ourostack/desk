@@ -652,14 +652,18 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     target ??= current
     return isDeepStrictEqual(current, target)
   }
+  const onOriginalBranch = () => {
+    if (!target) return true
+    const branch = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
+    return branch.status === 0 && !branch.error && branch.stdout.trim() === `refs/heads/${target.branch}`
+  }
   const pending = (pushedAt = null) => {
     const statusBefore = readSyncStatus({ root, env })
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
-    const read = readUndeliveredCommits({
-      root, spawnGit, delivered,
-      ...(target && { upstream: target.tracking, head: `refs/heads/${target.branch}` }),
-    })
-    if (read.ok) return { ...read, statusBefore, delivered }
+    const head = target ? `refs/heads/${target.branch}` : "HEAD"
+    const upstream = target?.tracking ?? null
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream })
+    if (read.ok) return { ...read, statusBefore, delivered, head, upstream }
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
     const detail = scrubGitFailureDetail({ command: "git rev-list", ...read.failure })
     // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
@@ -667,23 +671,28 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     if (statusBefore?.blocked === true && !deferred) {
       // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
       try {
-        updateSyncStatus(root, env, {
-          unpushed: null,
-          ...(statusBefore.reason === "pending_unreadable" && text(statusBefore.error) === null ? { error: detail } : {}),
+        let changed
+        const after = updateSyncStatus(root, env, current => {
+          changed = changedBlock(current, statusBefore)
+          return changed ? {} : {
+            unpushed: null,
+            ...(statusBefore.reason === "pending_unreadable" && text(statusBefore.error) === null ? { error: detail } : {}),
+          }
         })
+        if (changed) return { result: "blocked", reason: after.reason, unpushed: after.unpushed ?? null, preserved: true }
       } catch { /* the cause is kept either way */ }
       return { result: "blocked", reason: statusBefore.reason ?? "pending_unreadable", unpushed: null }
     }
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt,
       reason: "pending_unreadable",
-      checkpoint: { before: statusBefore ?? {} },
+      checkpoint: { before: statusBefore ?? {}, preserveBlock: true },
       error: detail,
       unpushed: null,
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
     })
   }
-  return { acceptsUpstream, pending, get started() { return Boolean(target) } }
+  return { acceptsUpstream, onOriginalBranch, pending, get started() { return Boolean(target) } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
@@ -744,13 +753,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const { statusBefore, delivered } = pending
     const quarantine = statusBefore?.quarantine ?? null
     if (pending.commits.length === 0) {
-      // Never blanket-wipe `pending_isolations`: retire ONLY receipts whose candidate is confirmed merged onto `@{u}` and whose `base_head` is an ancestor of `HEAD`.
+      // Both proofs must use the same branch pair as the pending read, even during a checkout switch.
       const confirmedMerged = new Set(
         (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
           .filter((item) =>
             item !== null && typeof item === "object" &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, "@{u}"]).status === 0 &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, "HEAD"]).status === 0,
+            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, pending.upstream ?? "@{u}"]).status === 0 &&
+            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, pending.head]).status === 0,
           )
           .map((item) => item.candidate),
       )
@@ -764,7 +773,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       if (checkout.reason === "publication_unverified") return unverified(checkout, statusBefore)
       if (!checkout.pending) return finishCheckout(checkout, statusBefore, { confirmedMerged })
     }
-    const headBeforeDeliver = run(spawnGit, root, ["rev-parse", "HEAD"]).stdout.trim()
+    const headBeforeDeliver = run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()
     onHeadObserved?.(headBeforeDeliver)
     // When settlement already polled this checkout's open non-conflicting PR (or its rebased replacement) and its required
     // checks are still pending, keep qualifying that PR instead of spawning a competing duplicate PR while it finishes;
@@ -960,7 +969,8 @@ function recordBlocked({
     undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env) })?.length ?? null)
   let changed
   const after = updateSyncStatus(root, env, (current) => {
-    changed = observedDelivery && !isDeepStrictEqual(current, observedDelivery)
+    changed = (observedDelivery && !isDeepStrictEqual(current, observedDelivery)) ||
+      (checkpoint?.preserveBlock && current.blocked && changedBlock(current, checkpoint.before))
     if (changed) return {}
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
@@ -1045,8 +1055,9 @@ export async function runPushWorker(options) {
   const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
+  const delivery = workerDelivery(options)
   for (let attempt = 0; ; attempt += 1) {
-    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length })
+    const result = await pushRounds({ ...options, retryPendingRead: attempt < delays.length }, delivery)
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     if (result?.result !== "blocked" || result.preserved) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
@@ -1064,9 +1075,8 @@ export async function runPushWorker(options) {
   }
 }
 
-async function pushRounds(options) {
+async function pushRounds(options, delivery) {
   const spawnGit = options.spawnGit ?? spawnSync
-  const delivery = workerDelivery(options)
   for (let round = 0; ; round += 1) {
     // Only the first round waits out the debounce.
     const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 }, delivery)
@@ -1110,6 +1120,7 @@ async function pushRound({
   await clock.sleep(debounceMs)
   // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
+  if (!delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   const logs = commitWaitingLogs(root, spawnGit)
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
@@ -1200,8 +1211,7 @@ function recordPushNotStarted({ root, env, error }) {
 
 export const WORKTREE_SYNC = "linked worktree; Desk publishes card changes through a pull request from this branch"
 
-function describeSkipped(root, outcome) {
-  if (outcome?.reason === "upstream_gone") return "upstream branch disappeared before delivery"
+function describeSkipped(root) {
   if (existsSync(root)) {
     if (isLinkedCheckout(root)) return WORKTREE_SYNC
     if (deliveryIsPublication(root, spawnSync)) return "this checkout is on a feature branch that publishes directly to the default branch on write"
@@ -1398,7 +1408,12 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           // These two verified Git IDs would otherwise be redacted as long tokens.
           throw new Error(message + (outcome.recover ? ` To keep unpublished saves separately and switch to the fetched files without pushing, add --recover-crew ${outcome.recover}.` : ""))
         }
-        if (outcome?.result === "skipped") return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${describeSkipped(root, outcome)}; nothing was pushed.`) }
+        if (outcome?.result === "skipped") {
+          const why = outcome.reason === "upstream_gone"
+            ? "upstream branch disappeared or the checkout changed. Return to the original branch and upstream, then retry sync for any remaining commits."
+            : `${describeSkipped(root)}; nothing was pushed.`
+          return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${why}`) }
+        }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
         if (outcome?.result === "handed_off") {
           const to = text(outcome.to)
