@@ -20,6 +20,8 @@ var SNAPSHOT_SETTLE_MS = 250;
 // acts. Every action re-resolves its ref against the page as it is now, so an older ref acts only on its own node.
 var REF_READS = 3;
 var NAVIGATIONS = ["goto", "go-back", "go-forward", "reload"];
+// Commands that only look at the page: a GitHub request that runs meanwhile is the page's own, not something the agent asked for.
+var LOOKS = ["snapshot", "find", "wait", "screenshot", "tab-list", "console"];
 // wait: a bare wait pauses this long; no wait outlasts half the command time or a minute; text is looked for this often.
 var WAIT_DEFAULT_MS = 2000;
 var WAIT_MAX_MS = 60000;
@@ -150,13 +152,11 @@ var CHANGING = "the page was changing while it was read";
 // and any page script: these are only things that went wrong.
 var FAILURES = {
   AUTH_COMMAND_UNKNOWN: { thing: "browser command", probably: "mine has no command by that name", look: "the commands mine runs are " + COMMANDS, keepWorking: "run one of them, or use eval or run-code for anything they do not cover" },
-  AUTH_GITHUB_SESSION_PROTECTED: { thing: "GitHub session", probably: "this disposable mine copy shares the person's live GitHub session cookies, so switching accounts, signing in or out, or running GitHub SAML SSO here would rotate or invalidate those cookies and sign out their live browser; the request was blocked before reaching GitHub", look: SNAPSHOT_LOOK + " to see which GitHub account is already active here", keepWorking: "use gh or the GitHub API for GitHub actions, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another GitHub account or SAML SSO so rotated cookies stay in the live browser, or open browser: \"fresh\" for an independent sign-in" },
   AUTH_SCRIPT_FAILED: { thing: "browser script", probably: "the script you ran threw an error or did not finish", look: "the error the script gave follows, and " + SNAPSHOT_LOOK, keepWorking: "fix the script and run it again; this context is still open" },
   AUTH_ARGUMENTS_REFUSED: { thing: "browser command", probably: "the arguments do not fit that command", look: "check them against the commands mine runs: " + COMMANDS + ". A wait is 1 to 60 seconds (or 100 to 60000 ms), or up to 200 characters of text", keepWorking: "run the command again with corrected arguments" },
   AUTH_TARGET_REFUSED: { thing: "browser element", probably: "that ref is not from one of the last " + REF_READS + " reads of this tab, or its element has gone", look: SNAPSHOT_LOOK, keepWorking: SNAPSHOT_AGAIN },
   AUTH_SNAPSHOT_INVALIDATED: { thing: "browser element", probably: "the page replaced that element, or navigated, since it was read", look: SNAPSHOT_LOOK, keepWorking: SNAPSHOT_AGAIN + "; while a page loads, use [\"wait\",\"<text you expect>\"]" },
   AUTH_FRAME_COVERAGE_REFUSED: { thing: "browser page", probably: CHANGING + ", so one of its frames was left out of the read", look: "run [\"wait\",\"2\"] (or wait for text you expect) so the page settles", keepWorking: "then try again; if it repeats, open the frame's own page with goto" },
-  AUTH_SHADOW_COVERAGE_REFUSED: { thing: "browser page", probably: "part of this page, or of one of its frames, is in a closed shadow root, which mine can neither read nor picture, so neither snapshot nor screenshot can show it", look: "if the page was still loading, run [\"wait\",\"2\"] and try again", keepWorking: "otherwise open the frame's own page with goto, or use another way to reach what you need" },
   AUTH_FOCUS_MOVED: { thing: "browser element", probably: "something else on the page took the keyboard focus, so typing stopped before the next key, and the field may hold part of the text", look: SNAPSHOT_LOOK + ", and check the field", keepWorking: "then type into the field's ref again" },
   AUTH_ACTION_FAILED: { thing: "browser element", probably: "the action on that ref did not complete", look: SNAPSHOT_LOOK + ", and check the ref is the control you mean and is enabled", keepWorking: SNAPSHOT_AGAIN + "; for a key, use a name such as Enter, Tab or Control+a" },
   AUTH_ACTION_COVERED: { thing: "browser element", probably: "something else on the page is probably covering that control, such as a tooltip, menu or hover card", look: "run [\"find\",\"<text>\"] to see what covers it", keepWorking: "this context is still open; press [\"press\",\"Escape\"] or click what covers it, then act on a fresh ref from [\"snapshot\"]" },
@@ -174,8 +174,6 @@ var FAILURES = {
   AUTH_READER_REFUSED: { thing: "browser tab", probably: "the tab was replaced or closed", look: "run [\"tab-list\"] to see the open tabs", keepWorking: "select a tab, then run [\"snapshot\"]" },
   AUTH_READER_SETUP_FAILED: { thing: "browser tab", probably: "the tab was not ready to be read yet", look: "run [\"wait\",\"2\"]", keepWorking: "then run [\"snapshot\"]; if it repeats, open a new context with browser_context" },
   AUTH_READER_CLEANUP_FAILED: { thing: "browser tab", probably: "the tab's reader was not released cleanly, so its cleanup is not confirmed", look: "call desk_doctor to see Desk's runtime state", keepWorking: "open a new context with browser_context" },
-  AUTH_RUNTIME_POLICY_MISSING: { thing: "browser context", probably: "this Desk process has no output protection to check the browser against, so mine refused to open it", look: "call desk_doctor to see Desk's runtime state", keepWorking: "close the context and open a new one with browser_context; if it repeats, report it with desk_doctor" },
-  AUTH_RUNTIME_POLICY_REFUSED: { thing: "browser command", probably: "this Desk process cannot protect authenticated output now", look: "call desk_doctor to see Desk's runtime state", keepWorking: "close the context and open a new one with browser_context; if it repeats, report it with desk_doctor" },
   AUTH_NATIVE_DATA_INVALID: { thing: "browser page", probably: "the browser returned page data that fails mine's checks", look: SNAPSHOT_LOOK, keepWorking: REPEATS },
   AUTH_HANDLE_CLEANUP_FAILED: { thing: "browser element", probably: "an element handle was not released, so its cleanup is not confirmed", look: "call desk_doctor to see Desk's runtime state", keepWorking: "close the context with browser_context, then open a new one" },
   AUTH_STAGE_IDENTITY_REFUSED: { thing: "browser output", probably: "the staged output file changed before mine read it, so mine refused it", look: "call desk_doctor to see Desk's runtime state", keepWorking: "run the command again" },
@@ -204,12 +202,43 @@ function fail(code, applied, detail) {
     (codes.length > 1 ? " (retained cleanup uncertainty: " + codes.slice(1).join(", ") + ")" : "");
   var problem = probably + "; to look further, " + entry.look + "; to file a bug with its evidence, call friction_add with {\"error_code\":\"" +
     primary.toLowerCase() + "\"}; " + entry.keepWorking;
-  var detailNote = detail ? (primary === "AUTH_SCRIPT_FAILED" ? " The script said: " : " Blocked target: ") + String(detail).slice(0, 1000) : "";
+  var detailNote = detail ? " The script said: " + String(detail).slice(0, 1000) : "";
   var message = (primary + ": desk-web: " + entry.thing + ": " + sentence(problem) + "." + detailNote).replace(/\s*[\r\n]+\s*/g, " ");
   var error = new Error(message);
   error.plain = true;
   error.authCode = code;
   failures.set(error, Object.freeze({ code: code, primaryCode: primary, message: message }));
+  return error;
+}
+
+// A note counts as read by a call that arrived after the reply carrying it went out. Calls sent together all arrive first,
+// so none of them is "the same call again". Every server call is one turn; `notes` are the ones its reply carries.
+var moment = 0;
+function startTurn() {
+  return { at: ++moment, notes: [] };
+}
+function endTurn(turn) {
+  moment++;
+  turn.notes.forEach(function (note) { note.sent = note.sent || moment; });
+}
+function hasRead(turn, note) {
+  return Boolean(note && note.sent < turn.at);
+}
+
+// What an agent is told when GitHub requests that touch the shared session were held back. `held` lists each { kind, address }.
+function githubNote(held) {
+  function every(key) { return Array.from(new Set(held.map(function (request) { return request[key]; }))); }
+  var kinds = every("kind").join(" or ");
+  return "Run that step again only if it was meant to " + kinds + ": Desk held back its GitHub request. Everything else the step did has already happened, " +
+    "so running it again does that a second time. This browser is a copy of the person's and shares their live GitHub session, so a request to " + kinds +
+    " here can sign them out in their own browser. Held back: " + every("address").join(", ") +
+    ". From your next action in this browser on, requests to " + kinds + " go through, including ones a page makes by itself. To leave their session alone, use gh or the GitHub API, " +
+    "the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or browser: \"fresh\" for a sign-in of its own.";
+}
+
+function heldGitHub(note) {
+  var error = Object.assign(new Error(note), { plain: true, authCode: "AUTH_GITHUB_SESSION_PROTECTED" });
+  failures.set(error, Object.freeze({ code: "AUTH_GITHUB_SESSION_PROTECTED", message: note }));
   return error;
 }
 
@@ -272,7 +301,7 @@ function integer(value, min, max) {
 }
 
 // What an element is, for re-resolving a ref on a page that kept changing elsewhere: its name, its attributes other
-// than presentation (class, style), and its subtree's element names and text, open shadow roots included. Child
+// than presentation (class, style), and its subtree's element names and text, the page's shadow roots included. Child
 // frames and template content are never read, and the hash never leaves the process.
 var PRESENTATION = ["class", "style"];
 function fingerprint(raw) {
@@ -284,7 +313,7 @@ function fingerprint(raw) {
     hash.update(JSON.stringify([node.nodeType, node.nodeName, node.nodeType === 3 ? node.nodeValue : "", kept]));
     if (EMBEDDED.has(node.nodeName)) return;
     (node.children || []).forEach(walk);
-    (node.shadowRoots || []).forEach(function (root) { if (root.shadowRootType === "open") walk(root); });
+    (node.shadowRoots || []).forEach(function (root) { if (root.shadowRootType !== "user-agent") walk(root); });
     hash.update(")");
   })(raw);
   return hash.digest("hex");
@@ -297,6 +326,7 @@ function inspect(root) {
   dataOnly(root);
   var nodes = new Map();
   var controls = new Set();
+  var closedIn = [];
   function walk(node, parent, cssPath, shadow, doc, chain, reach) {
     requireTrue(node && integer(node.backendNodeId, 1, Number.MAX_SAFE_INTEGER) && !nodes.has(node.backendNodeId));
     requireTrue(integer(node.nodeType, 1, 12) && typeof node.nodeName === "string");
@@ -334,7 +364,8 @@ function inspect(root) {
       // Browser-internal trees (form controls, media controls, details, SVG use) are absent from
       // DOMSnapshot, so they are never rendered; control values come from the native value fields.
       if (shadowRoot.shadowRootType === "user-agent") return;
-      requireTrue(shadowRoot.shadowRootType === "open", "AUTH_SHADOW_COVERAGE_REFUSED");
+      // A closed root reads like an open one (its text redacted, no refs), but a picture's blur cannot reach into it.
+      if (shadowRoot.shadowRootType !== "open") closedIn.push(entry.name.toLowerCase());
       entry.host = true;
       walk(shadowRoot, entry.id, undefined, true, doc, chain, reach);
     });
@@ -348,7 +379,7 @@ function inspect(root) {
   }
   requireTrue(root && root.nodeType === 9, "AUTH_DOCUMENT_REFUSED");
   walk(root, 0, "", false, root.backendNodeId, [], true);
-  return { root: root.backendNodeId, nodes: nodes, controls: controls };
+  return { root: root.backendNodeId, nodes: nodes, controls: controls, closedIn: closedIn };
 }
 
 // Unrendered (display: none) nodes have no layout row, so no computed style. -webkit-user-modify is inherited
@@ -597,7 +628,6 @@ function rowsOf(packet, scope, frameId, key, secret, budget) {
       var name = text(table.nodeName[i], false);
       var parent = i === 0 ? null : rows[table.parentIndex[i]];
       var framed = Boolean(parent && (parent.frame || parent.framed));
-      requireTrue(framed || !shadows.has(i) || shadows.get(i) === "open", "AUTH_SHADOW_COVERAGE_REFUSED");
       var attrs = attributesOf(table.attributes[i]);
       var control = !framed && (name === "INPUT" || name === "TEXTAREA");
       if (control) requireTrue((name === "INPUT" ? input : textarea).has(i));
@@ -1104,7 +1134,7 @@ function notReadyHint(d, text, gone, seconds, still, cookiesLocked) {
 function evidenceLine(d) {
   var listed = function (items) { return items.length ? items.join(", ") : "none"; };
   return [
-    d.screenshot ? "screenshot " + d.screenshot : "no screenshot was kept",
+    d.screenshot ? "screenshot " + d.screenshot + (d.blurNote ? " (" + d.blurNote + ")" : "") : "no screenshot was kept",
     "main document status " + (d.status === null ? "none" : d.status),
     "failed requests " + listed(d.network.failed.map(function (entry) { return entry.host + " " + entry.code; })),
     "pending requests " + listed(d.network.pending.map(function (entry) { return entry.host; })),
@@ -1113,25 +1143,27 @@ function evidenceLine(d) {
   ].join("; ");
 }
 
-// The same failure, with the evidence kept before its context closed added to its line.
-function withEvidence(error, evidence) {
-  if (!evidence) return error;
+// The same failure, with the evidence kept before its context closed and any note about held GitHub requests added.
+function withEvidence(error, evidence, note) {
+  if (!evidence && !note) return error;
   var safe = safeFailure(error);
-  var message = safe.message.replace(/\.$/u, "") + "; evidence kept before the close: " + evidence + ".";
+  var message = (evidence ? safe.message.replace(/\.$/u, "") + "; evidence kept before the close: " + evidence + "." : safe.message) + (note ? " " + note : "");
   var next = Object.assign(new Error(message), { plain: true, authCode: safe.code });
   failures.set(next, Object.freeze({ code: safe.code, message: message }));
   return next;
 }
 
-function create(context, outputDir, timeoutMs, runtimePolicy, options) {
-  requireTrue(typeof runtimePolicy === "function", "AUTH_RUNTIME_POLICY_MISSING");
+function create(context, outputDir, timeoutMs, options) {
   var attempts = options && integer(options.snapshotAttempts, 1, SNAPSHOT_ATTEMPTS) ? options.snapshotAttempts : SNAPSHOT_ATTEMPTS;
   // Where screenshots are kept: a folder the context's close does not delete. Without one they go in the context's files folder.
   var evidenceDir = options && typeof options.evidenceDir === "string" && options.evidenceDir ? options.evidenceDir : undefined;
   var cookiesLocked = Boolean(options && options.cookiesLocked);
   var protectGitHubSession = !cookiesLocked;
   var githubHosts = options && Array.isArray(options.githubSessionHosts) ? options.githubSessionHosts : undefined;
-  var guard = { ready: null, cdp: null, listener: null, blocked: 0, lastTarget: null };
+  // held: GitHub requests held back that no reply has told yet, each with the turn it came up in (none between commands).
+  var guard = { ready: null, cdp: null, listener: null, held: [], turn: null };
+  // The note given for each kind of request, and whether that kind is open. The caller keeps it when it reopens a context.
+  var github = (options && options.notes) || {};
   var closed = false;
   // Set once a command timed out: its context is closed, but its evidence is still read before the close.
   var evidencing = false;
@@ -1151,19 +1183,20 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   var stagings = new Set();
   var stageHandles = new Set();
   var contextClosing;
-  function checkRuntime() {
-    try { runtimePolicy(); } catch (error) { throw fail("AUTH_RUNTIME_POLICY_REFUSED"); }
+  function tellGitHub(turn) {
+    var held = guard.held;
+    guard.held = [];
+    held.forEach(function (request) {
+      var note = github[request.kind] = github[request.kind] || {};
+      turn.notes.push(note);
+    });
+    return githubNote(held);
   }
-  function checkGitHubTarget(rawUrl) {
-    if (protectGitHubSession && githubSession.isProtectedTarget(addressOf(rawUrl), githubHosts)) {
-      throw fail("AUTH_GITHUB_SESSION_PROTECTED", false, pageAddress(rawUrl));
-    }
+  function throwIfGitHubHeld() {
+    if (guard.turn && guard.held.some(function (request) { return request.turn === guard.turn; })) throw heldGitHub(tellGitHub(guard.turn));
   }
-  function throwIfGitHubBlocked(mark) {
-    if (guard.blocked > mark) throw fail("AUTH_GITHUB_SESSION_PROTECTED", false, guard.lastTarget);
-  }
-  // Browser-level CDP Fetch interception blocks GitHub session-mutating requests (including form POSTs, scripts,
-  // popups, child frames and HTTP 3xx redirects) before a byte reaches GitHub, keeping the live browser's session intact.
+  // Browser-level CDP Fetch interception holds back GitHub requests that change the shared session (form POSTs, scripts,
+  // popups, child frames and HTTP 3xx redirects included) before a byte reaches GitHub, until the agent has been told.
   function ensureGuard() {
     if (!protectGitHubSession) return Promise.resolve();
     if (!guard.ready) {
@@ -1173,9 +1206,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         var session = await browser.newBrowserCDPSession();
         var listener = function (event) {
           var rawUrl = event && event.request && event.request.url;
-          if (githubSession.isProtectedTarget(addressOf(rawUrl), githubHosts)) {
-            guard.blocked++;
-            guard.lastTarget = pageAddress(rawUrl);
+          var kind = githubSession.guardedKind(addressOf(rawUrl), githubHosts);
+          if (kind && !(github[kind] && github[kind].open)) {
+            guard.held.push({ kind: kind, address: pageAddress(rawUrl), turn: guard.turn });
             session.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" }).catch(function () {});
             return;
           }
@@ -1199,10 +1232,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     return guard.ready;
   }
   async function send(reader, method, params) {
-    checkRuntime();
-    var response = await reader.cdp.send(method, params);
-    checkRuntime();
-    return response;
+    return reader.cdp.send(method, params);
   }
   function closeContext() {
     if (!contextClosing) {
@@ -1234,7 +1264,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     refs.forEach(function (record, ref) { if (!page || record.reader.page === page) refs.delete(ref); });
   }
   async function readerFor(page) {
-    checkRuntime();
     requireTrue(page && page.context() === context && context.pages().indexOf(page) !== -1 && !page.isClosed(), "AUTH_CONTEXT_REFUSED");
     recorderFor(page);
     if (readers.has(page)) {
@@ -1258,7 +1287,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     watch(reader, page, "framedetached", forget);
     readers.set(page, reader);
     try {
-      checkRuntime();
       await send(reader, "Page.enable");
       await send(reader, "DOM.enable");
       await send(reader, "Runtime.enable");
@@ -1284,7 +1312,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     }
   }
   function live(reader) {
-    checkRuntime();
     requireTrue((evidencing || !closed) && reader.alive && !reader.page.isClosed() && reader.page.context() === context &&
       context.pages().indexOf(reader.page) !== -1, "AUTH_CONTEXT_REFUSED");
   }
@@ -1310,8 +1337,8 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   }
   // Out-of-process child frames (another site's player, chat or sign-in) have their own sessions. Each is read the
   // way the tab is; one that cannot be read now (it navigated or went) shows as an empty frame and the rest still reads.
-  // A screenshot reads `strict`: it shows the frame, so a frame read that fails (a closed shadow) refuses the picture.
-  async function readOutside(reader, strict) {
+  // Each one left out is named in `unread`, when the caller wants to say so.
+  async function readOutside(reader, unread) {
     var main = reader.page.mainFrame();
     var found = [];
     var frames = reader.page.frames();
@@ -1321,19 +1348,21 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       var session = reader.outside.get(frame);
       if (session === undefined) {
         session = null;
+        var own = true;
         var cdp;
         try {
-          checkRuntime();
           // Only an out-of-process frame has a session of its own; for any other frame the browser says no.
           cdp = await context.newCDPSession(frame);
           session = { cdp: cdp, frame: frame, alive: true };
           await send(session, "DOM.enable");
         } catch (error) {
-          if (knownFailure(error) && safeFailure(error).code === "AUTH_RUNTIME_POLICY_REFUSED") throw error;
+          own = cdp || !/separate CDP session/.test(String(error && error.message));
+          if (own && unread) unread.push(framePart(frame));
           if (cdp) { try { await cdp.detach(); } catch (detachError) { /* the frame went with it */ } }
           session = null;
         }
-        reader.outside.set(frame, session);
+        // One that has a session Desk could not start is tried again at the next read, so every picture says it is unread.
+        if (session || !own) reader.outside.set(frame, session);
       }
       if (!session) continue;
       try {
@@ -1341,9 +1370,8 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         var packet = await send(session, "DOMSnapshot.captureSnapshot", { computedStyles: STYLES.slice() });
         found.push({ session: session, read: read, packet: packet });
       } catch (error) {
-        if (knownFailure(error) && safeFailure(error).code === "AUTH_RUNTIME_POLICY_REFUSED") throw error;
         forgetFrame(reader, frame);
-        if (strict) throw knownFailure(error) ? error : fail("AUTH_FRAME_COVERAGE_REFUSED");
+        if (unread) unread.push(framePart(frame));
       }
     }
     return found;
@@ -1399,7 +1427,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         while (up && up.id !== actorId) up = now.scope.nodes.get(up.parent);
         requireTrue(up && actor.path && actor.reach && actor.doc === node.doc, "AUTH_SNAPSHOT_INVALIDATED");
       }
-      checkRuntime();
       var wait = { state: "attached", strict: true, timeout: Math.min(timeoutMs, TARGET_WAIT_MS) };
       var frame = target === reader ? reader.page.mainFrame() : target.frame;
       // Into each same-process frame between the read's top document and the node, through its owner element.
@@ -1463,7 +1490,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         provisional.push({ ref: target.ref, path: target.path, id: target.id, host: target.host, reader: reader, target: from.session, stamp: from.read });
       });
       outside.forEach(function (frame) { frame.packet = null; });
-      checkRuntime();
       var rendered = renderText(prepared.tree);
       var result = { page: prepared.page, snapshot: prepared.tree, text: rendered.text };
       var look = lookOf(prepared, before.loaderId);
@@ -1479,7 +1505,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       var final;
       if (save) {
         stillOpen(reader);
-        checkRuntime();
         final = path.join(outputDir, "snapshot-" + crypto.randomUUID() + ".json");
         var candidate = final + ".tmp";
         staging = new Promise(function (resolve) { finishStage = resolve; });
@@ -1492,9 +1517,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
           stageIdentity = await stageFile.stat({ bigint: true });
           requireTrue(sameStage(stageIdentity, stageIdentity), "AUTH_STAGE_IDENTITY_REFUSED");
           stillOpen(reader);
-          checkRuntime();
           await stageFile.writeFile(JSON.stringify(result));
-          checkRuntime();
         } catch (error) {
           stageFailure = error;
           throw error;
@@ -1510,7 +1533,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       // No await between this admission check, the owned rename and ref activation.
       if (staged) {
         requireTrue(sameStage(stageIdentity, fs.lstatSync(staged, { bigint: true })), "AUTH_STAGE_IDENTITY_REFUSED");
-        checkRuntime();
         fs.renameSync(staged, final); staged = undefined; result.artifact = final;
       }
       provisional.forEach(function (record) { refs.set(record.ref, record); });
@@ -1540,11 +1562,17 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       }
     }
   }
-  // Where the tab is, as a snapshot's read of it gives (scrubbed as a snapshot's is). A closed shadow anywhere fails the read.
-  async function pageOf(reader) {
+  function framePart(frame) {
+    return "the frame at " + pageAddress(frame.url());
+  }
+  // Where the tab is, as a snapshot's read of it gives (scrubbed as a snapshot's is). Parts it could not read go in `unread`.
+  async function pageOf(reader, unread) {
     var before = await qualify(reader);
     var packet = await send(reader, "DOMSnapshot.captureSnapshot", { computedStyles: STYLES.slice() });
-    var outside = await readOutside(reader, true);
+    var outside = await readOutside(reader, unread);
+    [before].concat(outside.map(function (frame) { return frame.read; })).forEach(function (read) {
+      read.scope.closedIn.forEach(function (tag) { unread.push("what is inside <" + tag + "> (a closed shadow root)"); });
+    });
     try {
       return prepare(packet, before.scope, before.frameId, Number, outside.map(function (frame) {
         return { packet: frame.packet, scope: frame.read.scope, frameId: frame.read.frameId, key: frame };
@@ -1573,9 +1601,10 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       if (record) bound = await bind(reader, record, "screenshot");
       var frames = reader.page.frames();
       var marked = [];
+      var unmarked = [];
       try {
         for (var f = 0; f < frames.length; f++) {
-          try { await frames[f].evaluate(markTokens, true); marked.push(frames[f]); } catch (markError) { /* a frame that went away has nothing left to blur */ }
+          try { await frames[f].evaluate(markTokens, true); marked.push(frames[f]); } catch (markError) { unmarked.push(frames[f]); }
         }
         var options = { path: file, style: BLUR_SECRETS, timeout: limitMs || timeoutMs };
         written = true;
@@ -1584,10 +1613,17 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       } finally {
         for (var m = 0; m < marked.length; m++) { try { await marked[m].evaluate(markTokens, false); } catch (markError) { /* gone with its frame */ } }
       }
-      checkRuntime();
-      page = await pageOf(reader);
+      // A frame that has gone since has nothing left to blur.
+      var unread = unmarked.filter(function (frame) { return reader.page.frames().indexOf(frame) !== -1; }).map(framePart);
+      try { page = await pageOf(reader, unread); }
+      catch (readError) {
+        page = { url: pageAddress(reader.page.url()) };
+        unread = ["this page"];
+      }
       requireTrue(evidencing || !closed, "AUTH_CONTEXT_REFUSED");
       var picture = { screenshot: file, page: page };
+      if (unread.length) picture.blurNote = "Keep this picture private until you have looked at it. A password, code or token may show unblurred in a part Desk did not read: " +
+        Array.from(new Set(unread)).join(", ") + ".";
       if (evidenceDir) {
         picture.survivesClose = true;
         picture.note = "The screenshot is saved in this session's evidence folder, outside the browser context's files, so it is still there after browser_context close.";
@@ -1609,7 +1645,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var failed = distinctRecent(rec.done.filter(function (entry) { return entry.code; }),
       function (entry) { return [entry.host, entry.type, entry.code].join(" "); }, 10);
     var waiting = distinctRecent(pending, function (entry) { return [entry.host, entry.type].join(" "); }, 10);
+    var blurNote;
     var picture = reader && reader.ready && reader.alive ? await within(screenshot(reader, ["screenshot"], ms).then(function (result) {
+      blurNote = result.blurNote;
       return result.screenshot;
     }), ms, discardPicture) : undefined;
     var blank = isAboutUrl(page.url()) && Boolean(rec.lastGoto);
@@ -1627,6 +1665,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       console: { errors: rec.errors, warnings: rec.warnings, pageErrors: rec.pageErrors },
       signIn: identityProvider(addressOf(page.url())) || rec.mainIdentity,
       screenshot: picture || null,
+      blurNote: picture ? blurNote : undefined,
       screenshotSkipped: !picture
     };
   }
@@ -1654,7 +1693,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         // snapshot() only throws branded failures.
         if (closed || attempt >= attempts || RETRIED.indexOf(safeFailure(error).code) === -1) throw error;
         await new Promise(function (resolve) { setTimeout(resolve, SNAPSHOT_SETTLE_MS * attempt); });
-        checkRuntime();
       }
     }
   }
@@ -1665,7 +1703,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     if (plan.ms !== undefined) {
       var ms = Math.min(plan.ms, limit);
       await sleep(ms);
-      checkRuntime();
       var paused = await settled(reader, false, false);
       paused.waited = { seconds: ms / 1000 };
       return paused;
@@ -1710,7 +1747,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS, cookiesLocked);
         return last;
       }
-      // The next poll rechecks the runtime policy first thing, after this poll's refs are dropped.
       // Cap each sleep to the remaining wait or stuck budget so a poll ending near the limit
       // (or a timer waking slightly early) never sleeps another full second into AUTH_TIMEOUT.
       var remaining = deadline - now;
@@ -1740,7 +1776,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var load = page.waitForLoadState("load", { timeout: Math.max(1, Math.min(LOAD_GRACE_MS, Math.floor(timeoutMs / 4))) }).then(function () { finished = true; }, function () { finished = true; });
     await Promise.race([load, until(function () { return finished || rec.launchCount > mark; }, LOAD_GRACE_MS)]);
     if (!finished) await Promise.race([load, sleep(LAUNCH_SETTLE_MS)]);
-    checkRuntime();
   }
   async function until(test, ms) {
     var end = Date.now() + Math.min(ms, Math.floor(timeoutMs / 4));
@@ -1785,7 +1820,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       if (Date.now() >= end) break;
       // The page may show its web option a moment after the launch (Zoom does, about two seconds later), or move on by itself.
       await sleep(WEB_PATH_POLL_MS);
-      checkRuntime();
       outcome = await settled(reader, false, true);
       option = launch.webOptionIn(outcome.snapshot);
     }
@@ -1802,7 +1836,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var end = Date.now() + Math.min(WEB_PATH_WAIT_MS, Math.floor(timeoutMs / 4));
     var url = addressOf(reader.page.url());
     while ((sso.isSsoPage(url) || sso.onEntra(url)) && Date.now() < end) {
-      await sleep(WEB_PATH_POLL_MS); checkRuntime(); url = addressOf(reader.page.url());
+      await sleep(WEB_PATH_POLL_MS); url = addressOf(reader.page.url());
     }
     outcome = await settled(reader, false, true);
     url = addressOf(reader.page.url());
@@ -1838,7 +1872,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     requireTrue(page && !page.isClosed(), "AUTH_CONTEXT_REFUSED");
     var reply = {};
     var scripted = command === "eval" || command === "run-code";
-    var guardMark = guard.blocked;
     var onRef = async function (ref, run) {
       requireTrue(/^e[1-9]\d*$/.test(ref), "AUTH_TARGET_REFUSED");
       var reader = await readerFor(page);
@@ -1848,7 +1881,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       try { return await run(bound.handle); } finally { await disposeRecords([bound]); }
     };
     try {
-      checkRuntime();
       var value;
       if (command === "eval") {
         // Playwright runs a string as an expression and hands back a function uncalled, so a function is called here (with the
@@ -1882,21 +1914,34 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         var parts = command.split("-");
         value = await page.evaluate(STORE, [parts[0] === "localstorage" ? "local" : "session", parts[1], args[1], args[2]]);
       }
-      checkRuntime();
-      throwIfGitHubBlocked(guardMark);
+      throwIfGitHubHeld();
       dataOnly(value);
       if (value !== undefined) reply.result = value;
       reply.page = { url: pageAddress(page.url()) };
       return reply;
     } catch (error) {
       if (knownFailure(error)) throw error;
-      throwIfGitHubBlocked(guardMark);
+      throwIfGitHubHeld();
       throw fail(scripted ? "AUTH_SCRIPT_FAILED" : "AUTH_ACTION_FAILED", !scripted, scripted && error ? error.message : undefined);
     }
   }
+  // Runs one command. Once a kind's note has been read, the agent's next action opens that kind for good, whenever the
+  // request comes: a page may ask for it well after the command returned, and one sign-in passes through several addresses.
+  // A request held back while no command ran, or during a look, is told in this reply instead of failing it.
+  async function told(args, turn) {
+    var looking = LOOKS.indexOf(args && args[0]) !== -1;
+    if (!looking) Object.keys(github).forEach(function (kind) { if (hasRead(turn, github[kind])) github[kind].open = true; });
+    guard.turn = turn;
+    try {
+      var result = await execute(args);
+      // A look does not repeat a kind's note.
+      if (looking) guard.held = guard.held.filter(function (request) { return !hasRead(turn, github[request.kind]); });
+      if (guard.held.length) result.githubSession = tellGitHub(turn);
+      return result;
+    } finally { guard.turn = null; }
+  }
   async function execute(args, inner) {
     var commandStarted = Date.now();
-    checkRuntime();
     checkArgs(args);
     requireTrue(!closed, "AUTH_CONTEXT_REFUSED");
     await ensureGuard();
@@ -1907,13 +1952,11 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       requireTrue(Number(args[1]) < pages.length, "AUTH_TAB_REFUSED");
       page = pages[Number(args[1])];
       // A tab in the background has no focus and paints lazily, so clicks and keys land on the one in front.
-      try { checkRuntime(); await page.bringToFront(); checkRuntime(); }
-      catch (error) { throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_TAB_ACTION_FAILED"); }
+      try { await page.bringToFront(); } catch (error) { throw fail("AUTH_TAB_ACTION_FAILED"); }
       selected = page;
     }
     if (command === "tab-new") {
-      try { checkRuntime(); page = await context.newPage(); checkRuntime(); selected = page; }
-      catch (error) { throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_TAB_ACTION_FAILED", true); }
+      try { page = await context.newPage(); selected = page; } catch (error) { throw fail("AUTH_TAB_ACTION_FAILED", true); }
     }
     if (command === "tab-list") return { tabs: context.pages().map(function (tab, index) { return { index: index, selected: tab === selected, url: pageAddress(tab.url()) }; }) };
     if (command === "tab-close") {
@@ -1923,9 +1966,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
           page = pages[Number(args[1])];
         }
         requireTrue(page && context.pages().indexOf(page) !== -1 && !page.isClosed(), "AUTH_TAB_REFUSED");
-        checkRuntime(); await page.close(); checkRuntime();
+        await page.close();
         if (page === selected || context.pages().indexOf(selected) === -1) selected = context.pages()[0];
-        dropRefs(page); checkRuntime();
+        dropRefs(page);
         return selected ? { closed: true, page: { url: pageAddress(selected.url()) } } : { closed: true };
       }
       catch (error) { throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_TAB_ACTION_FAILED", true); }
@@ -1942,9 +1985,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     if (command === "wait") {
       // The polls move reader.last, so the read to compare with is taken first.
       var before = reader.last;
-      var waitGuardMark = guard.blocked;
       var waited = await wait(reader, waitPlan(args), commandStarted);
-      throwIfGitHubBlocked(waitGuardMark);
       return reportChange(command, before, reportSignIn(reader, reportLaunch(reader, waited)));
     }
     if (command === "screenshot") return screenshot(reader, args);
@@ -1953,12 +1994,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     var seen = reader.last;
     var rec = recorderFor(reader.page);
     var mark = rec.launchCount;
-    var guardMark = guard.blocked;
     try {
       var arrival = { timeout: timeoutMs, waitUntil: "commit" };
       if (NAVIGATIONS.concat(["resize", "mousewheel"]).indexOf(command) !== -1) {
-        checkRuntime();
-        if (command === "goto") checkGitHubTarget(args[1]);
         applied = true;
         if (command === "goto") {
           rec.lastGoto = isAboutUrl(args[1]) ? null : { url: pageAddress(args[1]), origin: originOf(addressOf(args[1])), crossOriginRedirect: false };
@@ -1973,12 +2011,9 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         }
         if (command === "resize") await page.setViewportSize({ width: Number(args[1]), height: Number(args[2]) });
         if (command === "mousewheel") await page.mouse.wheel(Number(args[1]), Number(args[2]));
-        checkRuntime();
       } else if (command === "press" && args.length === 2) {
-        checkRuntime();
         applied = true;
         await page.keyboard.press(args[1]);
-        checkRuntime();
       } else {
         requireTrue(/^e[1-9]\d*$/.test(args[1]), "AUTH_TARGET_REFUSED");
         var record = refs.get(args[1]);
@@ -1992,12 +2027,10 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
         var actionError;
         var typed;
         try {
-          checkRuntime();
           applied = true;
           // Playwright waits for an element to be enabled before scrolling it into view, but some pages enable a control
           // only once it has been seen (GitHub's OAuth "Authorize" button), so it would wait forever. Scroll first.
           await bound.handle.scrollIntoViewIfNeeded(actionOptions());
-          checkRuntime();
           var method = command === "select" ? "selectOption" : command;
           if (command === "type") {
             // Keys go wherever focus is, and a page can move it (an autofocus box, a timer after focus): the target must
@@ -2005,24 +2038,19 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
             // typing, stops the typing with nothing more sent.
             for (var tries = 0; ; tries++) {
               await bound.handle.focus();
-              checkRuntime();
               if ((await bound.handle.evaluate(FOCUSED)) === true) break;
-              checkRuntime();
               requireTrue(tries < 1, "AUTH_FOCUS_MOVED");
             }
             var keys = Array.from(args[2]);
             for (var at = 0; at < keys.length; at++) {
               if (at) requireTrue((await bound.handle.evaluate(FOCUSED)) === true, "AUTH_FOCUS_MOVED");
-              checkRuntime();
               await page.keyboard.type(keys[at]);
             }
           } else if (args.length === 3) await bound.handle[method](args[2], actionOptions());
           else await bound.handle[method](actionOptions());
-          checkRuntime();
           // Typed text is redacted from every snapshot, so the field itself says whether it now holds it; only the
           // verdict comes back, never the field's text.
           if (command === "fill" || command === "type") typed = { verified: (await bound.handle.evaluate(HOLDS, [args[2], command])) === true };
-          checkRuntime();
         } catch (error) {
           actionError = error;
           if (error && error.name === "TimeoutError") throw actionTimeoutFailure(error);
@@ -2042,8 +2070,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
           var loading = pageAddress(page.url());
           reply = { navigated: true, page: { url: loading }, change: "navigated", changeNote: "The " + command + " navigated: the page is now " + loading + ", still loading.", hint: "The page is still loading, so it was not read yet. Run [\"wait\",\"<text you expect>\"] (or [\"wait\",\"3\"]) to read it once it settles." };
         }
-        throwIfGitHubBlocked(guardMark);
-        checkGitHubTarget(page.url());
+        throwIfGitHubHeld();
         return reply;
       }
       function landedBlank(reply) {
@@ -2052,7 +2079,6 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       var outcome = await readOutcome();
       // A first navigation that redirects across origins can leave a fresh context on about:blank; retry the navigation once.
       if (command === "goto" && rec.lastGoto && rec.launchCount === mark && landedBlank(outcome)) {
-        checkRuntime();
         await page.goto(args[1], arrival);
         await loaded(page, mark);
         rec.noteOrigin(page.url());
@@ -2070,7 +2096,7 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
       return outcome;
     } catch (error) {
       if (knownFailure(error) && safeFailure(error).code === "AUTH_GITHUB_SESSION_PROTECTED") throw error;
-      throwIfGitHubBlocked(guardMark);
+      throwIfGitHubHeld();
       throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_ACTION_FAILED", applied);
     }
   }
@@ -2081,24 +2107,28 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
     })]).finally(function () { clearTimeout(timer); });
   }
   return {
-    call: function (args) {
+    // `given` is the server call this command came in; without one, the command is its own turn.
+    call: function (args, given) {
+      var turn = given || startTurn();
       var result = queue.then(function () {
-        var work = execute(args);
+        var work = told(args, turn);
         pending.add(work);
         work.then(function () { pending.delete(work); }, function () { pending.delete(work); });
         return bounded(work);
       }).catch(async function (error) {
         var evidence = null;
+        var note;
         if (knownFailure(error) && safeFailure(error).code === "AUTH_TIMEOUT") {
+          if (guard.held.length) note = tellGitHub(turn);
           evidence = await timeoutEvidence().catch(function () { return null; });
           try {
-            try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence); }
+            try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence, note); }
           } finally {
             await bounded(Promise.all(Array.from(stagings))).catch(function () {});
           }
         }
-        throw knownFailure(error) ? withEvidence(error, evidence) : fail("AUTH_OPERATION_FAILED");
-      });
+        throw knownFailure(error) ? withEvidence(error, evidence, note) : fail("AUTH_OPERATION_FAILED");
+      }).finally(function () { if (!given) endTurn(turn); });
       queue = result.catch(function () {});
       return result;
     },
@@ -2130,4 +2160,4 @@ function create(context, outputDir, timeoutMs, runtimePolicy, options) {
   };
 }
 
-module.exports = { create: create, prepare: prepare, inspect: inspect, fingerprint: fingerprint, HOLDS: HOLDS, FOCUSED: FOCUSED, STORE: STORE, CALL: CALL, checkArgs: checkArgs, fail: fail, safeFailure: safeFailure, FAILURES: FAILURES, renderText: renderText, TEXT_BUDGET: TEXT_BUDGET, FAILURE_CODES: Object.keys(FAILURES) };
+module.exports = { create: create, prepare: prepare, inspect: inspect, fingerprint: fingerprint, HOLDS: HOLDS, FOCUSED: FOCUSED, STORE: STORE, CALL: CALL, checkArgs: checkArgs, fail: fail, safeFailure: safeFailure, FAILURES: FAILURES, renderText: renderText, TEXT_BUDGET: TEXT_BUDGET, FAILURE_CODES: Object.keys(FAILURES), startTurn: startTurn, endTurn: endTurn, hasRead: hasRead };
