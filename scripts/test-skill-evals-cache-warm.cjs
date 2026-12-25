@@ -73,8 +73,36 @@ function testSubjectCache(root) {
   fs.writeFileSync(fake, String.raw`
     const fs = require("node:fs"), path = require("node:path");
     const env = process.env, args = process.argv;
-    const record = data => fs.appendFileSync(env.LOG, JSON.stringify(data) + "\n");
-    if (args.includes("--version")) {
+    const mode = fs.readFileSync(path.join(__dirname, "mode"), "utf8");
+    const record = data => fs.appendFileSync(path.join(__dirname, mode + ".jsonl"), JSON.stringify(data) + "\n");
+    const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const cache = env.COPILOT_PKG_CACHE_HOME || env.COPILOT_CACHE_HOME || path.join(env.HOME, "Library", "Caches", "copilot");
+    const arch = path.join(cache, "pkg", "test");
+    const runtime = path.join(arch, "1.0.0");
+    const sample = () => record({ role: "disk", copies: fs.readdirSync(arch, { withFileTypes: true }).filter(entry => entry.isDirectory()).length });
+    function unpack() {
+      if (mode === "normal") pause(1500);
+      const pending = path.join(arch, ".extracting-" + process.pid);
+      fs.mkdirSync(pending, { recursive: true });
+      fs.writeFileSync(path.join(pending, "index.js"), "");
+      sample();
+      if (mode === "warm-failure") { console.error("fixture extraction failed"); process.exit(3); }
+      fs.writeFileSync(path.join(pending, ".extraction-complete"), "");
+      pause(1000);
+      try {
+        fs.renameSync(pending, runtime);
+      } catch (error) {
+        if (!fs.existsSync(runtime)) throw error;
+        fs.rmSync(pending, { recursive: true });
+      }
+      sample();
+      if (mode === "vanishing") fs.mkdirSync(path.join(arch, ".extracting-stale"), { recursive: true });
+    }
+    if (env.COPILOT_SEA_EXTRACT_ONLY === "1") {
+      if (!args.includes("--version") || args.includes("-p") || env.COPILOT_OFFLINE !== "true" || env.COPILOT_GITHUB_TOKEN) throw new Error("unsafe extraction");
+      record({ role: "extract", cache, home: env.HOME });
+      if (mode !== "no-package") unpack();
+    } else if (args.includes("--version")) {
       record({ role: "version" });
       console.log(env.CUSTOM ? "Custom Harness 1" : "GitHub Copilot CLI 1.0.0");
     } else if (args.includes("-s")) {
@@ -84,20 +112,10 @@ function testSubjectCache(root) {
     } else {
       const id = args[args.indexOf("-p") + 1].split("\n").at(-1);
       const suite = fs.realpathSync(path.dirname(path.dirname(env.DESK)));
-      const cache = env.COPILOT_PKG_CACHE_HOME || env.COPILOT_CACHE_HOME || path.join(env.HOME, "Library", "Caches", "copilot");
-      const runtime = path.join(cache, "pkg", "test", "1.0.0");
       const cold = !fs.existsSync(runtime);
       record({ role: "subject", id, suite, runtime, cold, home: env.HOME, profile: env.COPILOT_HOME, cache: env.COPILOT_CACHE_HOME, xdg: env.XDG_CACHE_HOME, state: env.XDG_STATE_HOME, gh: env.GH_CONFIG_DIR, events: env.COPILOT_EVENTS_LOG_DIRECTORY, log: env.COPILOT_PROCESS_LOG_FILE });
-      const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-      if (cold && !env.CUSTOM && !env.NO_PACKAGE) {
-        const pending = path.join(path.dirname(runtime), ".extracting-" + process.pid);
-        fs.mkdirSync(pending, { recursive: true });
-        fs.writeFileSync(path.join(pending, "index.js"), "");
-        if (env.FAIL && id.endsWith("-retry")) { console.error("fixture extraction failed"); process.exit(3); }
-        fs.writeFileSync(path.join(pending, ".extraction-complete"), "");
-        pause(1000);
-        fs.renameSync(pending, runtime);
-      }
+      if (cold && !env.CUSTOM && !env.NO_PACKAGE) unpack();
+      if (env.FAIL && id.endsWith("-retry")) { console.error("fixture subject failed"); process.exit(3); }
       if (!cold || (process.platform === "darwin" && !env.NO_PACKAGE && !env.CUSTOM && !env.FAIL)) {
         const entry = path.join(runtime, "index.js");
         fs.accessSync(entry, fs.constants.R_OK);
@@ -120,7 +138,7 @@ function testSubjectCache(root) {
       fs.mkdirSync(seen, { recursive: true });
       fs.writeFileSync(path.join(seen, id), "");
       const counted = path.join(suite, "counted");
-      if (!env.FAIL && !fs.existsSync(counted)) {
+      if (!env.FAIL && mode !== "vanishing" && !fs.existsSync(counted)) {
         if (id.endsWith("-retry")) {
           waitFor(() => fs.readdirSync(seen).length === 3);
           const copies = fs.readdirSync(suite, { recursive: true, withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name === "1.0.0").length;
@@ -133,32 +151,55 @@ function testSubjectCache(root) {
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer." } }));
     }
   `);
+  // Reproduce cleanup between a recursive listing and the runner's first stat of a transient staging directory.
+  const vanish = path.join(root, "vanish.cjs");
+  fs.writeFileSync(vanish, String.raw`
+    const fs = require("node:fs"), path = require("node:path");
+    const readdir = fs.readdirSync;
+    fs.readdirSync = function (directory, options) {
+      const entries = readdir(directory, options);
+      const staging = path.join("pkg", "test", ".extracting-stale");
+      if (options?.recursive && entries.includes(staging)) fs.rmdirSync(path.join(directory, staging));
+      return entries;
+    };
+  `);
   const run = (name, extra) => {
     const log = path.join(root, `${name}.jsonl`);
-    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: scratch, LOG: log, COPILOT_GITHUB_TOKEN: "synthetic", ...extra };
+    fs.writeFileSync(path.join(root, "mode"), name);
+    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: scratch, COPILOT_GITHUB_TOKEN: "synthetic", ...extra };
     const target = name === "normal" ? ["--changed", "--base", "HEAD"] : ["alpha"];
     const args = [path.join(__dirname, "skill-evals.cjs"), "run", ...target, "--harness", fake, "--concurrency", "6", "--timeout-seconds", "30", "--suite-timeout-seconds", "75"];
+    if (name === "vanishing") args.unshift("--require", vanish);
     const result = spawnSync(process.execPath, args, { cwd: root, env, encoding: "utf8", timeout: 120000 });
-    assert.equal(result.status, extra.FAIL ? 1 : 0, result.error?.message ?? result.stderr);
-    if (extra.FAIL) assert.match(result.stderr, /fixture extraction failed/u);
+    assert.equal(result.status, extra.FAIL || name === "warm-failure" ? 1 : 0, result.error?.message ?? result.stderr);
+    if (extra.FAIL) assert.match(result.stderr, /fixture subject failed/u);
+    if (name === "warm-failure") assert.match(result.stderr, /fixture extraction failed/u);
     assert.deepEqual(fs.readdirSync(scratch), [], "the runner cleans up the suite cache and all cases");
     return fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   };
+  const protectedCache = process.platform === "darwin" || (process.platform !== "win32" && process.getuid() !== 0);
   const noPackage = run("no-package", { NO_PACKAGE: "1" });
   const independent = noPackage.filter(call => call.role === "subject");
   assert.equal(independent.length, 4, "Copilot subjects overlap even when the launcher publishes no package");
-  assert.equal(new Set(independent.filter(call => call.id !== "alpha-retry").map(call => call.runtime)).size, process.platform === "darwin" ? 1 : 2, "only a write-protected cache can be shared before the marker appears");
+  assert.equal(new Set(independent.map(call => call.runtime)).size, 4, "unpublished caches stay private");
   const calls = run("normal", {});
   const counts = calls.filter(call => call.role === "count");
   const subjects = calls.filter(call => call.role === "subject");
   assert.equal(subjects.length, 8, "three subjects and one retry per suite");
-  const protectedCache = process.platform === "darwin" || (process.platform !== "win32" && process.getuid() !== 0);
   if (protectedCache) {
+    const peak = Math.max(...calls.filter(call => call.role === "disk").map(call => call.copies));
+    assert.equal(peak, 1, "slow startup must never leave multiple staging or published copies");
     assert.deepEqual(counts.map(call => call.copies), [1, 1], "one live runtime per suite");
-    assert.equal(subjects.filter(call => call.cold).length, 2, "concurrent cold starts unpack only once per suite");
+    assert.equal(calls.filter(call => call.role === "extract").length, 2, "one bounded offline extraction per suite");
+    assert.equal(subjects.filter(call => call.cold).length, 0, "no subject has to unpack the runtime");
     assert.deepEqual(calls.filter(call => call.role === "writable"), [], "peers cannot modify the published package");
     assert.equal(new Set(subjects.map(call => call.runtime)).size, 2);
     for (const call of subjects) assert.ok(call.runtime.startsWith(call.suite + path.sep));
+    const vanishing = run("vanishing", {});
+    assert.equal(vanishing.filter(call => call.role === "judge").length, 3, "cleaning unrelated staging entries cannot reject a peer");
+    assert.equal(vanishing.filter(call => call.role === "subject" && call.cold).length, 0, "staging cleanup cannot force a second unpack");
+    const warmFailure = run("warm-failure", {});
+    assert.equal(warmFailure.filter(call => ["subject", "judge"].includes(call.role)).length, 0);
   } else {
     assert.equal(new Set(subjects.map(call => call.runtime)).size, subjects.length, "never share writable packages");
   }
@@ -172,7 +213,7 @@ function testSubjectCache(root) {
     assert.notEqual(call.log, host);
   }
   const judges = failed.filter(call => call.role === "judge");
-  assert.equal(judges.length, 2, "other cases can still start after an extraction fails");
+  assert.equal(judges.length, 2, "other cases still finish after a subject fails");
   for (const call of judges) assert.equal(call.cache, host);
   for (const group of [subjects, failed.filter(call => call.role === "subject")]) {
     for (const key of ["home", "profile", "cache", "xdg", "state", "gh"]) {
@@ -180,6 +221,7 @@ function testSubjectCache(root) {
     }
   }
   const custom = run("custom", { CUSTOM: "1", COPILOT_CACHE_HOME: host });
+  assert.equal(custom.filter(call => call.role === "extract").length, 0);
   assert.equal(custom.filter(call => call.role === "subject" && call.cache === host).length, 4, "a custom harness can run concurrently without publishing a package");
   console.log(`subject cache: ${counts.map(call => call.copies).join(", ")} live runtime(s) across two suites; retries, read-only sharing or private fallback, and cleanup: ok`);
 }

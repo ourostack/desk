@@ -18,7 +18,6 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { setTimeout: delay } = require("node:timers/promises");
 
 const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-opus-5.5";
@@ -1210,25 +1209,11 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
   }
 }
 
-// The launcher can rename its staging directory into place. On macOS even its owner cannot then edit the published files from a subject.
-function runtimeCommand(command, directory, publisher) {
-  if (!directory || process.platform !== "darwin") return command;
-  const root = JSON.stringify(directory);
-  const profile = `(version 1)
-(allow default)
-(deny file-write* (subpath ${root}))${publisher ? `
-(allow file-write-create (require-all (subpath ${root}) (regex #"/pkg/[^/]+(/[^/]+)?$")))
-(allow file-write* (require-all (subpath ${root}) (regex #"/pkg/[^/]+/[.]extracting-[^/]+(/.*)?$")))` : ""}`;
-  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
-}
-
 function protectRuntime(runtime) {
   const paths = [runtime.directory, ...fs.readdirSync(runtime.directory, { recursive: true }).map(name => path.join(runtime.directory, name))];
   const entries = paths.map(file => ({ file, stat: fs.lstatSync(file) }));
   if (entries.some(({ stat }) => !stat.isDirectory() && !(stat.isFile() && stat.nlink === 1))) return false;
   if (process.platform === "darwin") return true;
-  // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
-  if (process.platform === "win32" || process.getuid() === 0) return false;
   for (const { file, stat } of entries) {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     try {
@@ -1244,52 +1229,48 @@ function protectRuntime(runtime) {
   return true;
 }
 
-async function withSubjectRuntime(context, env, run) {
-  if (context.isolated !== null || (context.options.harness !== "copilot" && !context.version?.startsWith("GitHub Copilot CLI"))) return run();
+// The native launcher uses this extraction-only invocation before loading the CLI. Give it a private home and no credentials.
+async function prepareSubjectRuntime(context, testCase) {
+  const root = fs.realpathSync(context.template.directory);
+  const runtime = { directory: path.join(root, "copilot-runtime"), directoryFds: [], shared: false };
+  context.runtime = runtime;
+  // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
+  if (process.platform === "win32" || (process.platform !== "darwin" && process.getuid() === 0)) return;
+  const home = path.join(root, "unpack");
+  fs.mkdirSync(home, { mode: 0o700 });
+  const cache = path.join(home, "packages");
+  const env = {
+    PATH: process.env.PATH, HOME: home, TMPDIR: home,
+    COPILOT_HOME: path.join(home, ".copilot"), COPILOT_CACHE_HOME: path.join(home, ".cache"), COPILOT_PKG_CACHE_HOME: cache,
+    COPILOT_SEA_EXTRACT_ONLY: "1", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false",
+  };
+  const result = await runProcess(context.command, ["--no-auto-update", "--version"], { cwd: home, env, timeoutSeconds: budget(context, testCase, 60) });
+  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result)}`);
 
+  // Move only the published version. The launcher's staging entries can disappear at any time.
+  const markers = fs.globSync("pkg/*/*/.extraction-complete", { cwd: cache });
+  if (markers.length === 0) return; // A launcher without a package can still run all its subjects concurrently.
+  if (markers.length !== 1) throw new Error("Copilot extracted more than one runtime");
+  const version = path.dirname(markers[0]);
+  const source = path.join(cache, version);
+  if (fs.realpathSync(source) !== source || !fs.existsSync(path.join(source, "index.js"))) throw new Error("Copilot extracted an invalid runtime");
+  const target = path.join(runtime.directory, version);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.renameSync(source, target);
+  runtime.shared = protectRuntime(runtime);
+}
+
+function runtimeCommand(command, env, runtime) {
+  if (!runtime) return command;
   env.COPILOT_HOME = path.join(env.HOME, ".copilot");
   env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
   env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
+  env.COPILOT_PKG_CACHE_HOME = runtime.shared ? runtime.directory : env.COPILOT_CACHE_HOME;
   delete env.COPILOT_EVENTS_LOG_DIRECTORY;
   delete env.COPILOT_PROCESS_LOG_FILE;
-
-  if (!context.runtime) {
-    const directory = path.join(fs.realpathSync(context.template.directory), "copilot-runtime");
-    fs.mkdirSync(path.join(directory, "pkg"), { recursive: true });
-    const runtime = { directory, directoryFds: [] };
-    context.runtime = runtime;
-    env.COPILOT_PKG_CACHE_HOME = directory;
-    try {
-      return await run(directory, true);
-    } finally {
-      runtime.finished = true;
-    }
-  }
-
-  // Give only an extraction in progress a longer wait. A launcher that never publishes a package must still run cases concurrently.
-  const runtime = context.runtime;
-  const cwd = runtime.directory;
-  runtime.waitStartedAt ??= Date.now();
-  while (runtime.shared === undefined) {
-    if (fs.globSync("pkg/*/*/.extraction-complete", { cwd }).length > 0) {
-      runtime.shared = protectRuntime(runtime);
-      break;
-    }
-    const elapsed = Date.now() - runtime.waitStartedAt;
-    if (runtime.finished || elapsed >= 15000 || context.deadline - Date.now() < 1250 ||
-        (elapsed >= 750 && fs.globSync("pkg/*/.extracting-*", { cwd }).length === 0)) {
-      // On a slow start macOS protects the published version even if two launchers race to rename their staging folders.
-      if (process.platform === "darwin" && !runtime.finished) {
-        env.COPILOT_PKG_CACHE_HOME = cwd;
-        return run(cwd, true);
-      }
-      env.COPILOT_PKG_CACHE_HOME = env.COPILOT_CACHE_HOME;
-      return run();
-    }
-    await delay(50);
-  }
-  env.COPILOT_PKG_CACHE_HOME = runtime.shared ? cwd : env.COPILOT_CACHE_HOME;
-  return run(runtime.shared ? cwd : null, false);
+  if (!runtime.shared || process.platform !== "darwin") return command;
+  const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(runtime.directory)}))`;
+  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
 async function runCaseIn(testCase, context, workspace) {
@@ -1306,12 +1287,10 @@ async function runCaseIn(testCase, context, workspace) {
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited);
   if (testCase.world !== undefined) seedHome(inputRoot, testCase.world, env.HOME);
   const cwd = workspace.repo ?? workspace.desk;
-  const subjectRun = await withSubjectRuntime(context, env, (directory, publisher) => {
-    const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-    const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, directory, publisher) : context.isolated.confined(subjectCommand, workspace.directory, env);
-    return runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
-  });
+  const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+  const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
@@ -1454,6 +1433,9 @@ async function runSuite(entry, context, api) {
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
+    if (!suiteContext.isolated && (options.harness === "copilot" || context.version?.startsWith("GitHub Copilot CLI"))) {
+      await context.limit(() => prepareSubjectRuntime(suiteContext, suite.cases[0]));
+    }
     settled = await Promise.allSettled(suite.cases.map((testCase) => context.limit(async () => {
       progress.started += 1;
       try {
