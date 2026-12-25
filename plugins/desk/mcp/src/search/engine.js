@@ -189,6 +189,9 @@ export function createSearchEngine(options) {
   let refreshing = null
   // During the first read of the desk: resolves once every document outside the archive can be searched.
   let activeIndexed = null
+  let activeRefresh = null
+  let revision = 0
+  const searches = new Set()
   let embedding = null
   let model = null
   let modelError = null
@@ -284,33 +287,59 @@ export function createSearchEngine(options) {
     }
   }
   // `changed` is a desk-relative path with either separator. A change that cannot be placed (null, or a path that leaves the desk) reads the whole desk again.
-  function noteChange(changed) {
+  function noteChange(changed, { folder = false } = {}) {
     const rel = typeof changed === "string" && !path.win32.isAbsolute(changed) && !path.posix.isAbsolute(changed) ? changed.replaceAll("\\", "/") : null
     if (rel === null || rel.split("/").includes("..")) {
       fullScan = true
     } else if (IGNORED.has(rel.split("/")[0])) {
       return
+    } else if (folder) {
+      fullScan = true
     } else if (rel.endsWith(".md")) {
       changedFiles.add(rel)
     } else {
       otherPaths.add(rel)
     }
+    revision++
     dirty = true
   }
 
-  // Whether a changed path that is not a Markdown file may have moved Markdown files: a folder, a folder that is gone
-  // (a name without a dot) or a .gitignore.
-  async function movesFiles(paths) {
-    for (const rel of paths) {
+  // A vanished folder can look like a file, even one ending in .md. Check the first indexed path at or after its prefix.
+  async function movesFiles(paths, files, listed) {
+    let next
+    const hadChildren = (rel) => {
+      next ??= db.prepare("SELECT path FROM docs WHERE path >= ? ORDER BY path LIMIT 1").pluck()
+      return next.get(`${rel}/`)?.startsWith(`${rel}/`)
+    }
+    let newCard
+    for (const rel of files) {
+      if (listed && isArchived(rel)) continue
+      if (hadChildren(rel)) return true
+      if (files.size + paths.size > 1 && rel.endsWith("/task.md") && !hadChildren(path.posix.dirname(rel))) newCard = rel
+    }
+    // Before the first index write a watcher can name just a vanished folder and the new card. A second
+    // named file that still exists is an ordinary save. Leave archived paths for the full refresh to inspect.
+    const candidates = newCard ? [...paths, ...files] : paths
+    for (const rel of candidates) {
+      if (rel === newCard) continue
+      if (listed && isArchived(rel)) {
+        // A watcher names files and folders alike. The first listing can identify a restored task
+        // folder without opening the archive or widening a save because an archived file changed.
+        if (listed.has(`${rel}/task.md`)) return true
+        continue
+      }
       if (rel.split("/").at(-1) === ".gitignore") return true
       const found = await stat(path.join(deskRoot, rel)).catch(() => null)
-      if (found === null ? !rel.split("/").at(-1).includes(".") : found.isDirectory()) return true
+      if (found === null) {
+        if (newCard || !rel.split("/").at(-1).includes(".") || hadChildren(rel)) return true
+      } else if (found.isDirectory()) return true
     }
     return false
   }
 
   function refresh() {
-    refreshing ??= (async () => {
+    if (refreshing !== null) return refreshing
+    refreshing = (async () => {
       ++recoveryGeneration
       directFiles = false
       dirty = false
@@ -325,7 +354,7 @@ export function createSearchEngine(options) {
       try {
         // The index file must not appear before Git ignores `.state/`. Awaiting also lets `refreshing` hold this run before an index that fails to open at once can end it: nothing would clear it again.
         await tidying
-        const scanAll = full || await movesFiles(others)
+        const scanAll = full || await movesFiles(others, files)
         const restoring = indexFailure !== null
         const generation = recoveryGeneration
         // A busy index or a full disk leaves what is stored sound; after any other failure every file is read again.
@@ -359,6 +388,8 @@ export function createSearchEngine(options) {
       if (dirty && indexFailure !== null) return refresh()
       embedInBackground()
     })()
+    activeRefresh?.controller.abort({ replacement: refreshing })
+    activeRefresh = null
     return refreshing
   }
 
@@ -374,19 +405,46 @@ export function createSearchEngine(options) {
     return true
   }
 
+  // Share a pass until another change. The indexer checks the signal before each transaction, so a slower
+  // pass cannot remove a restored file or put an excluded one back after a newer pass.
+  function refreshActive(listed) {
+    if (activeRefresh?.revision === revision && !watcherFailed) return activeRefresh.pending
+    const controller = new AbortController()
+    const { signal } = controller
+    const pending = (async () => {
+      const files = new Set(changedFiles)
+      const scan = fullScan || watcherFailed || await movesFiles(new Set(otherPaths), files, listed)
+      signal.throwIfAborted()
+      // A full refresh must still see a move even after this pass removes the old folder's last indexed child.
+      if (scan) fullScan = true
+      await rebuildIndex(deskRoot, {
+        db, tombstones: { pluginRoot: deskPluginRoot() }, activeOnly: true, signal, ...(scan ? {} : { changed: [...files].filter((rel) => !isArchived(rel)) }),
+      })
+    })().catch((error) => {
+      // The replacement may already have failed and left the queue. Its callers must see that failure too.
+      if (signal.aborted) return signal.reason.replacement
+      activeRefresh = null
+      throw error
+    })
+    activeRefresh?.controller.abort({ replacement: pending })
+    activeRefresh = { revision, controller, pending }
+    return pending
+  }
+
   // `active`: the caller searches outside the archive only.
   async function current(active = false) {
     if (!built || dirty || watcherFailed || db === null || refreshing !== null) {
       const joined = refreshing !== null
       const refreshed = refresh()
-      await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      const listed = await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      if (!joined) return
+      if (refreshing === refreshed) {
+        if (dirty || watcherFailed) await refreshActive(listed)
+        return
+      }
       // A refresh that was already running may have listed the desk's files before a save this search follows.
       // Of the searches that waited together, the first starts the next refresh and the others join it.
-      const ended = refreshing !== refreshed
-      if (!joined || !(dirty || (ended && refreshing !== null))) return
-      if (ended) await refresh()
-      // The archive is still being read, so only the saved files outside it are read beside it. They stay listed for the next refresh.
-      else await rebuildIndex(deskRoot, { db, tombstones: { pluginRoot: deskPluginRoot() }, changed: [...changedFiles].filter((rel) => !isArchived(rel)) })
+      if (dirty || refreshing !== null) await refresh()
     }
   }
 
@@ -589,32 +647,31 @@ export function createSearchEngine(options) {
     return { state, message, sections_total: counts.total, sections_ready: counts.ready, model: MODEL.id, ...removed }
   }
 
-  function markChanged() {
-    fullScan = true
-    dirty = true
-  }
-
   return {
     // Reads the desk into the index in the background, so the first search does not wait for it. A failed read is tried again at the next search.
     warm() { refresh().catch(() => {}) },
     // What a Desk write calls with each desk-relative path it changed, so the next search reads it again.
     noteChange,
     // What the search tools call.
-    lexical,
+    lexical(request) {
+      const search = lexical(request)
+      searches.add(search)
+      return search.finally(() => searches.delete(search))
+    },
     async semantic(request) {
       return recall(request)
     },
     async reindex() {
       rereadAll = true
-      markChanged()
+      noteChange(null)
       await refresh()
       return { status: "ok", action: "reindexed", search: searchStatus() }
     },
     searchStatus,
-    // Resolves once the current refresh and background embedding are done (tests).
+    // Keep the database open until searches that joined the first read have also consumed their results.
     async settled() {
       await Promise.all([cleaning, tidying])
-      while (refreshing || embedding || modelLoading) await Promise.allSettled([refreshing, embedding, modelLoading])
+      while (refreshing || embedding || modelLoading || searches.size) await Promise.allSettled([refreshing, embedding, modelLoading, ...searches])
     },
     async close() {
       if (closing) return closing

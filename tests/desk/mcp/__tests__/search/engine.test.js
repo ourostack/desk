@@ -9,6 +9,7 @@ import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { closeDb, indexDbPath, openDb } from "../../../../../plugins/desk/mcp/src/db/init.js"
 import { createSearchEngine, SEARCH_WORDING } from "../../../../../plugins/desk/mcp/src/search/engine.js"
 import { loadEmbedder } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
+import { moveTaskAlone } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot, writeFile } from "../tools/_search_helpers.js"
 import { fixtureModel } from "./_model_fixture.js"
 import { removeTree } from "../_remove_tree.js"
@@ -234,6 +235,228 @@ test("a changed Markdown file is reread on its own; a folder, a vanished folder 
   assert.deepEqual(await hits("flowers"), [])
 })
 
+test("a search follows moved and archived task folders while the first archive read is paused", async (t) => {
+  const deskRoot = await desk({
+    "food/old/task.md": SOUP,
+    "food/old/notes/recipe.md": SOUP,
+    "food/old/.gitignore": "draft.md\n",
+    "food/old/draft.md": SOUP,
+    "food/finished/task.md": SOUP,
+    "food/_archive/other/task.md": CAR,
+  })
+  const archive = path.join(deskRoot, "food/_archive")
+  const reading = holdRead(t, path.join(archive, "other/task.md"))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+  assert.deepEqual(await hits(), ["food/finished/task.md", "food/old/notes/recipe.md", "food/old/task.md"])
+  await reading.started
+  const visits = t.mock.method(fs, "readdir")
+  await fs.rename(path.join(deskRoot, "food/old"), path.join(deskRoot, "food/new"))
+  engine.noteChange("food/old")
+  engine.noteChange("food/new/task.md")
+  await fs.rename(path.join(deskRoot, "food/finished"), path.join(archive, "finished"))
+  engine.noteChange("food/finished")
+  engine.noteChange("food/_archive/finished")
+  assert.deepEqual(await hits("active"), ["food/new/notes/recipe.md", "food/new/task.md"])
+  assert.ok(reading.paused())
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === archive))
+  const everything = hits("all")
+  reading.resume()
+  assert.deepEqual(await everything, ["food/_archive/finished/task.md", "food/new/notes/recipe.md", "food/new/task.md"])
+  assert.deepEqual(await hits("archived"), ["food/_archive/finished/task.md"])
+})
+
+// Hold the first read of one file after taking its snapshot. A newer search can read the same file.
+function holdRead(t, file) {
+  const { readFile } = fs
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let reads = 0
+  let paused = false
+  t.mock.method(fs, "readFile", async (target, ...args) => {
+    const body = await readFile(target, ...args)
+    if (target === file && ++reads === 1) {
+      paused = true
+      started.resolve()
+      await release.promise
+      paused = false
+    }
+    return body
+  })
+  const deadline = setTimeout(release.resolve, 10_000)
+  const resume = () => { clearTimeout(deadline); release.resolve() }
+  t.after(resume)
+  return { started: started.promise, resume, paused: () => paused, reads: () => reads }
+}
+
+async function moveDuringStartup(t, name = "old") {
+  const deskRoot = await desk({
+    [`food/${name}/task.md`]: SOUP,
+    [`food/${name}/recipe.md`]: SOUP,
+    "food/_archive/other/task.md": CAR,
+  })
+  const archive = holdRead(t, path.join(deskRoot, "food/_archive/other/task.md"))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+  const first = hits("all")
+  await archive.started
+  const move = async (from, to) => {
+    await fs.rename(path.join(deskRoot, "food", from), path.join(deskRoot, "food", to))
+    engine.noteChange(`food/${from}`)
+    engine.noteChange(`food/${to}/task.md`)
+  }
+  await move(name, "new")
+  return { deskRoot, engine, hits, first, archive, move }
+}
+
+for (const name of ["old.v1", "old.md", "_archive/old.md"]) {
+  test(`a vanished task folder named ${name} moves its other files too`, async (t) => {
+    const { hits, first, archive } = await moveDuringStartup(t, name)
+    const active = await hits()
+    archive.resume()
+    await first
+    const moved = ["food/new/recipe.md", "food/new/task.md"]
+    assert.deepEqual([active, await hits("all")], [moved, moved])
+  })
+}
+
+for (const source of ["old.v1", "old.md", "_archive/old.v1", "_archive/old.md"]) {
+  test(`moving ${source} before its first index write finds the whole task`, async (t) => {
+    const deskRoot = await desk({
+      [`food/${source}/task.md`]: `---\ntrack: food\nstatus: drafting\n---\n${SOUP}`,
+      [`food/${source}/recipe.md`]: SOUP,
+      "food/_archive/other/task.md": CAR,
+    })
+    const reading = holdRead(t, path.join(deskRoot, "food", source, "recipe.md"))
+    const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+    const hits = async (scope) => (await engine.lexical({ query: "soup", scope })).results.map((r) => r.path).sort()
+    const first = hits("all")
+    await reading.started
+    if (source.startsWith("_archive/")) {
+      await moveTaskAlone({ deskRoot, search: engine, input: { track: "food", slug: path.basename(source), to_slug: "new", unarchive: true } })
+    } else {
+      await fs.rename(path.join(deskRoot, "food", source), path.join(deskRoot, "food/new"))
+      engine.noteChange(`food/${source}`)
+      engine.noteChange("food/new/task.md")
+      reading.resume()
+    }
+    const active = await hits()
+    if (source.startsWith("_archive/")) assert.ok(reading.paused())
+    reading.resume()
+    await first
+    const moved = ["food/new/recipe.md", "food/new/task.md"]
+    assert.deepEqual([active, await hits("all")], [moved, moved])
+  })
+}
+
+test("a failed replacement startup read also fails the search it superseded", async (t) => {
+  const { deskRoot, engine, hits, archive, first } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const earlier = hits()
+  await recipe.started
+  await writeFile(deskRoot, "food/.gitignore", "recipe.md\n")
+  const { readFile } = fs
+  const denied = t.mock.method(fs, "readFile", async (file, ...args) => {
+    if (file === path.join(deskRoot, "food/.gitignore")) throw Object.assign(new Error("denied"), { code: "EACCES" })
+    return readFile(file, ...args)
+  })
+  engine.noteChange("food/.gitignore")
+  await assert.rejects(hits(), { code: "exclusion_rules_unavailable" })
+  recipe.resume()
+  await assert.rejects(earlier, { code: "exclusion_rules_unavailable" })
+  assert.ok(archive.paused())
+  denied.mock.restore()
+  assert.deepEqual(await hits(), ["food/new/task.md"])
+  archive.resume()
+  await first
+})
+
+test("saving two named files in a new task does not reread unrelated folders", async (t) => {
+  const deskRoot = await desk({ "food/old/task.md": SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  await engine.reindex()
+  await fs.mkdir(path.join(deskRoot, "food/old/.gitignore"))
+  for (const file of ["garden/new/task.md", "garden/new/recipe.md"]) {
+    await writeFile(deskRoot, file, GARDEN)
+    engine.noteChange(file)
+  }
+  const { results } = await engine.lexical({ query: "flowers" })
+  assert.deepEqual(results.map((r) => r.path).sort(), ["garden/new/recipe.md", "garden/new/task.md"])
+})
+
+test("an archived file notification does not widen a new card's startup search", async (t) => {
+  const archived = "food/_archive/old/task.md"
+  const deskRoot = await desk({ "food/other/task.md": SOUP, [archived]: CAR })
+  const reading = holdRead(t, path.join(deskRoot, archived))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const first = engine.lexical({ query: "car", scope: "all" })
+  await reading.started
+  await fs.mkdir(path.join(deskRoot, "food/other/.gitignore"))
+  await writeFile(deskRoot, "garden/new/task.md", GARDEN)
+  engine.noteChange("garden/new/task.md")
+  engine.noteChange(archived)
+  const { results } = await engine.lexical({ query: "flowers" })
+  assert.deepEqual(results.map((r) => r.path), ["garden/new/task.md"])
+  assert.ok(reading.paused())
+  assert.equal(reading.reads(), 1)
+  reading.resume()
+  await first
+})
+
+for (const change of ["move back", "exclusion", "exclusion seen only by the full refresh"]) {
+  test(`a late startup read cannot undo a newer ${change}`, async (t) => {
+    const { deskRoot, engine, hits, first, archive, move } = await moveDuringStartup(t)
+    const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+    const earlier = hits()
+    await recipe.started
+    if (change === "move back") await move("new", "old")
+    else {
+      await writeFile(deskRoot, "food/.gitignore", "recipe.md\n")
+      engine.noteChange("food/.gitignore")
+    }
+    const expected = change === "move back" ? ["food/old/recipe.md", "food/old/task.md"] : ["food/new/task.md"]
+    if (change !== "exclusion seen only by the full refresh") assert.deepEqual(await hits(), expected)
+    assert.ok(archive.paused())
+    archive.resume()
+    await first
+    assert.deepEqual(await hits("all"), expected)
+    assert.ok(recipe.paused())
+    recipe.resume()
+    await earlier
+    assert.deepEqual(await hits(), expected)
+  })
+}
+
+test("searches following the same move share one startup read", async (t) => {
+  const { deskRoot, hits, archive, first } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const active = hits()
+  await recipe.started
+  const visits = t.mock.method(fs, "readdir")
+  const second = hits()
+  recipe.resume()
+  const moved = ["food/new/recipe.md", "food/new/task.md"]
+  assert.deepEqual(await Promise.all([active, second]), [moved, moved])
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === deskRoot))
+  archive.resume()
+  await first
+})
+
+test("closing waits for a startup search without reopening the archive", async (t) => {
+  const { deskRoot, engine, hits, first, archive } = await moveDuringStartup(t)
+  const recipe = holdRead(t, path.join(deskRoot, "food/new/recipe.md"))
+  const searching = hits()
+  await recipe.started
+  archive.resume()
+  await first
+  const closing = engine.close()
+  await new Promise((resolve) => setImmediate(resolve))
+  recipe.resume()
+  const [results] = await Promise.all([searching, closing])
+  assert.deepEqual(results, ["food/new/recipe.md", "food/new/task.md"])
+  assert.equal(archive.reads(), 1)
+})
+
 test("warm reads the desk into the index before the first search", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
@@ -430,9 +653,11 @@ test("closing a search engine aborts an in-flight model download and does not re
   finishLate({ id: "late", embed: () => new Float32Array(4) })
   await closing
   assert.equal(calls, 1)
-  const afterClose = await late.semantic({ kind: "recall", topic: "car" })
+  // The post-close recall reopens the exact-word index. Release it before Windows removes the fixture.
+  const afterClose = await late.semantic({ kind: "recall", topic: "car" }).finally(() => late.close())
   assert.equal(afterClose.search_mode, "exact_words")
   assert.equal(calls, 1, "a closed engine must never start a new model load")
+  assert.equal(existsSync(`${indexDbPath(path.join(deskRoot, ".state"))}-wal`), false, "the last recall left the index open at fixture cleanup")
 })
 
 test("the answering thread opens a WAL index with its schema in place and leaves the final checkpoint to the worker", async (t) => {
@@ -763,6 +988,22 @@ test("a search finds what was saved while the desk is still being read for the f
   const { results } = await engine.lexical({ query: "flowers" })
   assert.deepEqual([results.map((r) => r.path), archiveIn], [["garden/task-b/task.md"], false])
   await everything
+})
+
+test("searches joining a full refresh find the archived task without another pass when nothing changed", async (t) => {
+  const file = "food/_archive/old/task.md"
+  const deskRoot = await desk({ [file]: SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const reading = holdRead(t, path.join(deskRoot, file))
+  const refresh = engine.reindex()
+  await reading.started
+  const visits = t.mock.method(fs, "readdir")
+  const searches = ["archived", "all"].map((scope) => engine.lexical({ query: "soup", scope }))
+  reading.resume()
+  await refresh
+  const answers = await Promise.all(searches)
+  assert.deepEqual(answers.map(({ results }) => results.map((r) => r.path)), [[file], [file]])
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === deskRoot))
 })
 
 test("searches sent together while a refresh runs all find what was saved after that refresh began", async (t) => {
