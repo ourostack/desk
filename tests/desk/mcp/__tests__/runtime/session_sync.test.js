@@ -217,8 +217,16 @@ test("syncWorkspace reports sync_deadline_exceeded and never attempts a fetch wh
 })
 
 for (const cause of ["deadline", "unreachable", "auth_failed"]) test(`session sync counts pending saves without account lookup after ${cause} (#3498)`, async (t) => {
-  const { cloneA: root } = await mkOriginWithClone()
-  await writeAndCommit(root, "local.md", "local\n", "local save")
+  const { origin, cloneA } = await mkOriginWithClone()
+  git(origin, ["--git-dir=.", "config", "uploadpack.allowFilter", "true"])
+  const root = await mkTempRoot("desk-session-sync-partial-")
+  git(root, ["clone", "-q", "--no-local", "--filter=blob:none", "-b", "main", origin, "."])
+  git(root, ["config", "user.email", "test@example.com"])
+  git(root, ["config", "user.name", "Test"])
+  await writeAndCommit(root, "seed.md", "seed\nlocal\n", "local save")
+  await writeAndCommit(cloneA, "seed.md", "incoming\nseed\n", "incoming edit")
+  git(cloneA, ["push", "-q", "origin", "main"])
+  const incoming = git(cloneA, ["rev-parse", "HEAD:seed.md"]).trim()
   const previous = process.env.GIT_CONFIG_PARAMETERS
   process.env.GIT_CONFIG_PARAMETERS = "'credential.helper='"
   t.after(() => {
@@ -237,14 +245,28 @@ for (const cause of ["deadline", "unreachable", "auth_failed"]) test(`session sy
     if (args.includes("--cherry-pick")) assert.equal(opts.env.GIT_NO_LAZY_FETCH, "1")
     return spawnSync(cmd, args, opts)
   }
-  const scheduled = []
-  const result = await syncWorkspace({
-    root, env, spawnGit, now: cause === "deadline" ? checkpointClock().now : Date.now,
-    scheduleDelivery: request => scheduled.push(request.root),
-  })
-  assert.equal(result.cause, cause)
-  assert.equal(result.unpushed.count, 1)
-  assert.deepEqual(scheduled, cause === "deadline" ? [root] : [])
+  const sync = async (deferred = false) => {
+    const scheduled = []
+    const result = await syncWorkspace({
+      root, env: deferred ? { ...env, DESK_PUBLICATION: "deferred" } : env, spawnGit, now: cause === "deadline" ? checkpointClock().now : Date.now,
+      scheduleDelivery: request => scheduled.push(request.root),
+    })
+    assert.equal(result.cause, cause)
+    assert.deepEqual(scheduled, cause === "deadline" && !deferred ? [root] : [])
+    return result
+  }
+  assert.equal((await sync()).unpushed.count, 1)
+  git(root, ["fetch", "-q", "origin"])
+  assert.equal((await sync()).unpushed, undefined, "the worker must verify the unknown count")
+  if (cause === "deadline") {
+    const head = git(root, ["rev-parse", "origin/main"]).trim()
+    updateSyncStatus(root, env, {
+      unmerged_saves: [{ url: "https://example.invalid/fixture/desk/pull/1", head, branch: `desk/publish/${head}`, base: "main", since: "2026-01-01T00:00:00Z", local: true }],
+    })
+    await sync() // The waiting save and the unknown count need only one worker.
+    await sync(true)
+  }
+  assert.ok(git(root, ["rev-list", "--objects", "--all", "--missing=print"]).split("\n").includes(`?${incoming}`))
 })
 
 test("runSessionSyncCli requires --root (or the DESK env var) and never throws when both are missing", async () => {

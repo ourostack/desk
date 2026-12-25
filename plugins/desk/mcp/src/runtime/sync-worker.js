@@ -1478,7 +1478,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
  * The one check `sync-end.cjs` runs at genuine session end (spec.md's
  * "offline rule": a push failure never re-raises on every turn — only once,
  * at genuine session end, if the desk still has unpushed commits then).
- * Purely local: `hasRemoteConfigured` plus one `git rev-list` against the
+ * Purely local: `hasRemoteConfigured` plus a `git rev-list` against the
  * already-known upstream, never a network call and never a push attempt of
  * its own — the background worker alone owns pushing, and a hook that
  * reached for the real filer here would risk the exact hang `runtime/host-
@@ -1496,7 +1496,10 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
  */
 export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
   if (!hasRemoteConfigured(root, spawnGit)) return { state: "clean" }
-  const existing = readSyncStatus({ root, env })
+  return checkSessionEnd({ root, env, spawnGit }, readSyncStatus({ root, env }))
+}
+
+function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
   if (existing?.worktree_pr && isLinkedCheckout(root) &&
       run(spawnGit, root, ["rev-parse", "--verify", "HEAD"]).stdout.trim() === existing.worktree_pr.head) return { state: "clean" }
   const queue = crewQueue(root, env, spawnGit, existing)
@@ -1515,7 +1518,12 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
     if (current.blocked) return queue || unknown ? counted : {}
     return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
   })
-  if (after?.blocked === false && after.unpushed === 0 && (existing?.blocked || after.last_push_at !== existing?.last_push_at)) return { state: "clean" }
+  // The receipt can predate a new save. Check the current tips, then recount once against the new delivery record.
+  if (!rechecked && after?.blocked === false && after.unpushed === 0) {
+    const refs = readUpstreamRefs(root, { forDelivery: true })
+    if (refs !== null && refs.head === refs.target) return { state: "clean" }
+    return checkSessionEnd({ root, env, spawnGit }, after, true)
+  }
 
   const diagnostic = formatDeskProblem({
     mechanism: "desk-sync",

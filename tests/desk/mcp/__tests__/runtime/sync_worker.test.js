@@ -1017,6 +1017,32 @@ test("a delayed unreadable session-end count cannot restore a block cleared by d
   assert.deepEqual(result, { state: "clean" })
 })
 
+test("session end counts the save made after a concurrent delivery instead of trusting its zero (#3498)", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const env = process.env
+  await writeAndCommit(root, "old.md", "older\n", "earlier save")
+  updateSyncStatus(root, env, { blocked: true, reason: "conflict", paths: ["old.md"], unpushed: 1 })
+  let delivered
+  const spawnGit = (cmd, args, opts) => {
+    if (!delivered && args.includes("--cherry-pick")) {
+      git(root, ["push", "-q", "origin", "main"])
+      delivered = updateSyncStatus(root, env, { blocked: false, reason: null, paths: [], unpushed: 0, last_push_at: new Date().toISOString() })
+      writeFileSync(path.join(root, "new.md"), "newer\n")
+      git(root, ["add", "new.md"])
+      git(root, ["commit", "-qm", "new save"])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = finalUnpushedCheck({ root, env, spawnGit })
+  assert.equal(result.state, "unpushed")
+  assert.match(result.diagnostic, /1 local commit.*unpushed_at_session_end/u)
+  const status = readSyncStatus({ root, env })
+  assert.equal(status.reason, "unpushed_at_session_end")
+  assert.equal(status.unpushed, 1)
+  assert.deepEqual(status.paths, [])
+  assert.equal(status.last_push_at, delivered.last_push_at)
+})
+
 test("finalUnpushedCheck falls back to its own reason when an existing blocked status has none", async () => {
   const { cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "more.md", "more\n", "more")
