@@ -217,7 +217,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
-        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn }), { script, env })
+        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env }), { script, env })
       }),
       command("relays status", { effect: "private", summary: "List the relays and refresh the local launcher without acting on relays.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(relayPaths({ env }), input)

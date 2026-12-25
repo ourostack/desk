@@ -3075,6 +3075,30 @@ test("a handoff is read below the line Shepherd puts above every message", () =>
   }
 })
 
+test("a throttled merge write without a configured account uses the known or active login for its own spend", async () => {
+  for (const login of ["writer", undefined]) {
+    const dir = await mkTempRoot("desk-merge-spend-")
+    writeFileSync(path.join(dir, "hosts.yml"), "github.com:\n    user: active\n")
+    const now = Math.floor(Date.now() / 1000)
+    writeFileSync(path.join(dir, "personal.rate"), `4000 ${now + 600} 5000 ${now}\n`)
+    const sent = []
+    const api = await connectGithub(undefined, {
+      login, env: { MS_DESK_QUOTA_DIR: dir, GH_CONFIG_DIR: dir },
+      spawn: () => ({ status: 0, stdout: "fixture" }),
+      fetchImpl: async (url, init) => {
+        sent.push([init.method ?? "GET", new URL(url).pathname])
+        if (url.endsWith("/user")) return new Response('{"login":"active"}')
+        return new Response("{}", { status: 403, headers: { "retry-after": "600" } })
+      },
+    })
+    const result = await api.send("PUT", "/repos/o/pages/pulls/7/merge", { sha: "a".repeat(40) })
+    assert.equal(result.retryAfterMs, 600_000)
+    assert.equal(api.login, login ?? "active")
+    assert.deepEqual(sent, [...(login ? [] : [["GET", "/user"]]), ["PUT", "/repos/o/pages/pulls/7/merge"]])
+    assert.match(readFileSync(path.join(dir, "calls.log"), "utf8"), /\tapi repos\/o\/pages\/pulls\/7\/merge\t.*\twrite\n$/u)
+  }
+})
+
 test("every kind of failed token read names what gh said, or that it stopped", async () => {
   const say = (result) => connectGithub("me", { spawn: () => result, pauseMs: 1 }).catch((error) => error.message)
   assert.match(await say({ status: null, error: new Error("spawnSync gh ETIMEDOUT") }), /ETIMEDOUT/u)

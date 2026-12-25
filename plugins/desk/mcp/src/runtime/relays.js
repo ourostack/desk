@@ -5,11 +5,13 @@
 // branch's latest completed run of a workflow is green; with `strict` it also judges named workflows' jobs (minus advisory ones) and updates a
 // head that is behind its base. Like `drains.js poll`, no model turn is spent: each poll reads GitHub
 // with conditional requests (an unchanged answer is a free 304) and acts. See docs/relays.md.
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
-import { drainsHome, quotaHold, readDrainConfig, readDrainStates } from "./drains.js"
+import { deliveryStatus, dispatchState, mergeDispatchPoll, reconcileDispatch, saveDispatchEvidence } from "./dispatch-journal.js"
+import { drainsHome, quotaHold, rateLimitMessage, readDrainConfig, readDrainStates } from "./drains.js"
+import { MERGE_RECEIPT, mergeCard, openRelayJournal, relayCard, validateRelayJournal } from "./relay-journal.js"
 import { movedSince, readStates, savePolled, writeStates } from "./poll-state.js"
 
 const DEFAULT_EVERY_SECONDS = 30
@@ -86,6 +88,7 @@ export function parseRelayConfig(raw, file) {
   }
   const list = isObject(parsed) ? parsed.relays : undefined
   if (!Array.isArray(list)) throw bad('has no "relays" array')
+  if (parsed.mergeJournal !== undefined || parsed.dispatchJournal !== undefined) throw bad("needs mergeJournal or dispatchJournal on the individual relay")
   const names = new Set()
   return list.map((entry, index) => {
     const at = `relays[${index}]`
@@ -100,6 +103,7 @@ export function parseRelayConfig(raw, file) {
     if (everySeconds !== undefined && (!Number.isInteger(everySeconds) || everySeconds < MIN_EVERY_SECONDS)) throw bad(`${at}.everySeconds is not a whole number of seconds, ${MIN_EVERY_SECONDS} or more`)
     if (backOffWhenIdle !== undefined && typeof backOffWhenIdle !== "boolean") throw bad(`${at}.backOffWhenIdle is not true or false`)
     const common = { name: name.trim(), type, ...(account === undefined ? {} : { account: account.trim() }), ...(readAccount === undefined ? {} : { readAccount: readAccount.trim() }), everySeconds: everySeconds ?? DEFAULT_EVERY_SECONDS, ...(backOffWhenIdle === false ? { backOffWhenIdle } : {}) }
+    if (entry.mergeJournal !== undefined || entry.dispatchJournal !== undefined) Object.assign(common, validateRelayJournal(entry, at, bad))
     if (type === "dispatch") return { ...common, ...parseDispatch(entry, at, bad) }
     return { ...common, ...parseMerge(entry, at, bad) }
   })
@@ -229,18 +233,20 @@ const runSummary = (run) => ({ id: run.id, head_sha: run.head_sha, head_branch: 
 
 const render = (text, run) => text.replace(PLACEHOLDER, (_, field) => String(run[field]))
 
-async function fireDispatch(ctx, state, relay, run) {
+async function prepareDispatch(ctx, state, relay, run) {
   const { fire } = relay
+  const send = async (route, body, action) => {
+    const response = await ctx.api.send("POST", route, body)
+    if (!response.ok) throw Object.assign(httpProblem(action, fire.repo, response), { dispatchRefused: [400, 401, 403, 404, 422, 429].includes(response.status) })
+    return `${fire.repo} ${fire.workflow ?? fire.event}`
+  }
   if (fire.workflow) {
     const ref = fire.ref ?? (await cached(ctx, state, `/repos/${fire.repo}`, (body) => body.default_branch))
     const inputs = fire.inputs ? Object.fromEntries(Object.entries(fire.inputs).map(([key, value]) => [key, render(value, run)])) : undefined
-    const response = await ctx.api.send("POST", `/repos/${fire.repo}/actions/workflows/${encodeURIComponent(fire.workflow)}/dispatches`, { ref, ...(inputs ? { inputs } : {}) })
-    if (!response.ok) throw httpProblem(`dispatch ${fire.workflow}`, fire.repo, response)
-    return `${fire.repo} ${fire.workflow}`
+    return () => send(`/repos/${fire.repo}/actions/workflows/${encodeURIComponent(fire.workflow)}/dispatches`, { ref, ...(inputs ? { inputs } : {}) }, `dispatch ${fire.workflow}`)
   }
-  const response = await ctx.api.send("POST", `/repos/${fire.repo}/dispatches`, { event_type: fire.event, client_payload: { relay: relay.name, run_id: run.id, run_url: run.html_url, head_sha: run.head_sha, head_branch: run.head_branch } })
-  if (!response.ok) throw httpProblem(`send the ${fire.event} event`, fire.repo, response)
-  return `${fire.repo} ${fire.event}`
+  const client_payload = { relay: relay.name, run_id: run.id, run_url: run.html_url, head_sha: run.head_sha, head_branch: run.head_branch }
+  return () => send(`/repos/${fire.repo}/dispatches`, { event_type: fire.event, client_payload }, `send the ${fire.event} event`)
 }
 
 /**
@@ -272,6 +278,9 @@ async function runDispatch(relay, state, ctx) {
   const { watch } = relay
   const route = `/repos/${watch.repo}/actions/workflows/${encodeURIComponent(watch.workflow)}/runs?status=success&per_page=30&exclude_pull_requests=true${watch.branch ? `&branch=${encodeURIComponent(watch.branch)}` : ""}`
   const runs = await cached(ctx, state, route, (body) => body.workflow_runs.filter((run) => run.status === "completed" && run.conclusion === "success").map(runSummary))
+  const prepare = (run) => prepareDispatch(ctx, state, relay, run)
+  if ((ctx.api.dispatchJournalOf || state.delivery) && await reconcileDispatch({ relay, state, ctx, runs, prepare, refusedMs: REFUSED_MS })) return
+  delete state.deliveryCard
   state.waitingOn = `the next successful ${watch.workflow} run${watch.branch ? ` on ${watch.branch}` : ""}`
   if (!state.seeded) {
     state.handled = runs.map((run) => run.id)
@@ -303,7 +312,8 @@ async function runDispatch(relay, state, ctx) {
   }
   let target
   try {
-    target = await fireDispatch(ctx, state, relay, pending.run)
+    const fire = await prepare(pending.run)
+    target = await fire()
   } catch (error) {
     state.retryAt = new Date(ctx.now + REFUSED_MS).toISOString()
     throw error
@@ -325,6 +335,7 @@ const pullSummary = (body) => ({
   headRef: body.head?.ref,
   headRepo: body.head?.repo?.full_name ?? null,
   baseRef: body.base?.ref,
+  baseSha: body.base?.sha,
   baseRepo: body.base?.repo?.full_name,
   mergeable: body.mergeable ?? null,
   mergeableState: body.mergeable_state,
@@ -347,18 +358,17 @@ function mergeMessage(pr, number, method) {
 
 const checkSummary = (run) => ({ id: run.id, name: run.name, status: run.status, conclusion: run.conclusion ?? null, startedAt: run.started_at ?? null })
 
-/** GitHub keeps every attempt of a check on a head, and the newest attempt of each name is the one that counts, as branch rules judge it. */
-function latestCheckRuns(runs) {
-  const newest = new Map()
-  for (const run of runs) {
-    const kept = newest.get(run.name)
-    if (!kept || compareAttempts(run, kept) >= 0) newest.set(run.name, run)
+/** A queued run has no start time. Choose one ordering for the whole check: mixing time and id pairwise can pick an older green run. */
+function latestAttempt(attempts, shared) {
+  const timed = !shared || attempts.every((run) => run.startedAt)
+  let newest
+  for (const run of attempts) {
+    if (!newest || ((timed && (run.startedAt ?? "").localeCompare(newest.startedAt ?? "")) || (run.id ?? 0) - (newest.id ?? 0)) >= 0) newest = run
   }
-  return [...newest.values()]
+  return newest
 }
 
-/** Orders attempts by start time, then by id; an attempt with neither (a plain list) comes later in the list. */
-const compareAttempts = (a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "") || (a.id ?? 0) - (b.id ?? 0)
+const latestCheckRuns = (runs, shared) => [...Map.groupBy(runs, (run) => run.name).values()].map(group => latestAttempt(group, shared))
 
 /** The head's check runs. More than a page cannot be told apart by the first page's ETag, so that answer is read in full every poll. */
 async function readChecks(ctx, state, repo, sha) {
@@ -424,9 +434,9 @@ const isCancelledTemplate = (run, newest) => {
  * Every other check run and commit status on the head must be green too: a check that is not required (a path-filtered one, say) still blocks while it fails or runs, whatever `skippedPasses` says.
  * Only a required check needs `skippedPasses` for a skip: a skipped or neutral check that nothing requires never holds the head.
  */
-export function waitingOnChecks(requiredChecks, runs, skippedPasses = false, statuses = []) {
+export function waitingOnChecks(requiredChecks, runs, skippedPasses = false, statuses = [], shared = false) {
   const green = (run) => run.status === "completed" && (run.conclusion === "success" || (skippedPasses && SKIPPED_PASSES.has(run.conclusion)))
-  const newest = [...latestCheckRuns(runs), ...statuses.map(statusAsRun)]
+  const newest = [...latestCheckRuns(runs, shared), ...statuses.map(statusAsRun)]
   const counted = new Set()
   const required = requiredChecks.flatMap((required) => {
     const found = newest.filter((run) => globPattern(required).test(run.name) || skippedTemplateMatches(run, required))
@@ -475,14 +485,14 @@ async function readMergeChecks(ctx, state, relay, baseRef) {
 
 const RED = new Set(["failure", "timed_out", "cancelled", "startup_failure"])
 const MERGEABLE = new Set(["clean", "unstable", "has_hooks"])
-const mergeabilityUnknown = (pr) => pr.mergeable === null || pr.mergeableState === "unknown"
+const mergeabilityUnknown = (pr, shared) => pr.mergeableState === "unknown" || (pr.mergeable === null && (!shared || !pr.mergeableState))
 
-function waitingOnPull(pr, allowBehind) {
+function waitingOnPull(pr, allowBehind, shared) {
   if (pr.draft) return ["it is a draft"]
   if (pr.mergeable === false || pr.mergeableState === "dirty") return ["it has merge conflicts"]
   // An unknown answer is not waited out: the merge request itself makes GitHub work it out (see `mergeabilityUnknown`).
   if (pr.mergeableState === "behind" && !allowBehind) return [`it is behind ${pr.baseRef}`]
-  if (!MERGEABLE.has(pr.mergeableState) && pr.mergeableState !== "behind" && !mergeabilityUnknown(pr)) return [`GitHub reports it as ${pr.mergeableState}, so the branch rules do not let it merge`]
+  if (!MERGEABLE.has(pr.mergeableState) && pr.mergeableState !== "behind" && !mergeabilityUnknown(pr, shared)) return [`GitHub reports it as ${pr.mergeableState}, so the branch rules do not let it merge`]
   return []
 }
 
@@ -555,7 +565,7 @@ async function strictChecks(relay, state, ctx, sha) {
   const ignored = [...advisoryJobs, ...derived.filter((name) => !requiredJobs.some((required) => sameName(required, name)))]
   const kept = runs.filter((run) => !jobNamed(run.name, ignored))
   warnings.push(...runs.filter((run) => jobNamed(run.name, ignored) && run.status === "completed" && !SKIPPED_PASSES.has(run.conclusion) && run.conclusion !== "success").map((run) => `${run.name} ${run.conclusion} (advisory)`))
-  waiting.push(...waitingOnChecks(relay.requiredChecks, kept, relay.skippedPasses, statuses))
+  waiting.push(...waitingOnChecks(relay.requiredChecks, kept, relay.skippedPasses, statuses, Boolean(ctx.admit)))
   return { waiting, warnings: [...new Set(warnings)] }
 }
 
@@ -580,11 +590,16 @@ async function headHealsMain(ctx, state, relay, record, pr, main) {
     const failed = jobs.filter((job) => job.status === "completed" && RED.has(job.conclusion)).map((job) => job.name)
     if (failed.length === 0) return null
     const { runs } = await readChecks(ctx, state, relay.repo, pr.headSha)
-    const newest = (name) => runs.filter((run) => sameName(run.name, name)).sort((a, b) => b.id - a.id)[0]
+    const newest = (name) => {
+      const attempts = runs.filter((run) => sameName(run.name, name))
+      return ctx.admit ? latestAttempt(attempts, true) : attempts.sort((a, b) => b.id - a.id)[0]
+    }
     if (failed.every((name) => newest(name)?.status === "completed" && newest(name).conclusion === "success")) return { healedBy: failed }
     if (failed.some((name) => newest(name) && !(newest(name).status === "completed" && newest(name).conclusion === "success"))) return null
+    if (ctx.rechecking) return null
     return { notes: [await dispatchMissing(ctx, state, relay, record, pr, failed.filter((name) => !newest(name)))] }
-  } catch {
+  } catch (error) {
+    if (ctx.admit) throw error
     return null
   }
 }
@@ -628,29 +643,34 @@ const updateWaiting = (record, pr) => record.update.failed
   ? [`could not update the branch to ${pr.baseRef} (${record.update.failed}); it needs a push that brings in ${pr.baseRef}`]
   : [`updated branch to ${pr.baseRef}; waiting for GitHub to publish the new head, then for its checks`]
 
-async function findComment(api, repo, number, marker, login) {
+const unknownWriter = () => Object.assign(new Error("Verify the relay writer before polling: the account login is missing or does not match"), { code: "relays_writer_unknown" })
+
+async function findComment(ctx, repo, number, marker, writer) {
   for (let page = 1; page <= COMMENT_PAGES; page++) {
-    const { body, next } = await api.get(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`)
-    const own = body.find((comment) => comment.body?.includes(marker) && (!login || comment.user?.login?.toLowerCase() === login.toLowerCase()))
+    const { body, next } = await readerOf(ctx).get(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`)
+    const own = body.find((comment) => (ctx.admit ? comment.body?.split(/\r?\n/u, 1)[0] === marker : comment.body?.includes(marker))
+      && (!writer || comment.user?.login?.toLowerCase() === writer.toLowerCase()))
     if (own) return own.id
-    if (!next) break
+    if (!next) return null
   }
+  if (ctx.admit) throw Object.assign(new Error(`Check the relay status on #${number}: the reader could not search every comment`), { code: "relays_status_missing" })
   return null
 }
 
 /** Keeps one marked comment per pull request and relay, edited in place; progress-only edits wait `COMMENT_MS`, a merge never does. */
 async function writeStatus(ctx, relay, number, record, text, { final }) {
-  if (record.commentText === text) return
-  if (!final && record.commentId && ctx.now - Date.parse(record.commentAt) < COMMENT_MS) return
+  if (record.commentText === text || (ctx.commentDigest && ctx.commentDigest === digest(text))) return
+  if (!final && (record.commentId || ctx.commentDigest) && ctx.now - Date.parse(record.commentAt) < COMMENT_MS) return
   const marker = `<!-- desk-relay-status:${relay.name} -->`
   const body = `${marker}\n${text}`
-  let id = record.commentId ?? (await findComment(readerOf(ctx), relay.repo, number, marker, ctx.api.login))
+  let id = record.commentId ?? await findComment(ctx, relay.repo, number, marker, ctx.api.login)
   if (id) {
     const response = await ctx.api.send("PATCH", `/repos/${relay.repo}/issues/comments/${id}`, { body })
-    if (response.status === 404) id = null
+    if (response.status === 404 && !ctx.admit) id = null
     else if (!response.ok) throw httpProblem("edit its status comment", relay.repo, response)
   }
   if (!id) {
+    if (ctx.commentDigest) throw Object.assign(new Error("Check the relay account and the existing status comment: the shared journal records a comment this reader cannot find"), { code: "relays_status_missing" })
     const response = await ctx.api.send("POST", `/repos/${relay.repo}/issues/${number}/comments`, { body })
     if (!response.ok) throw httpProblem("comment on the pull request", relay.repo, response)
     id = response.body.id
@@ -685,38 +705,220 @@ function skipRead(relay, state, ctx, number) {
   return true
 }
 
+const digest = (text) => createHash("sha256").update(text).digest("hex")
+const lostAdmission = Symbol("another observer changed this pull")
+const unresolved = (number, final = false) => Object.assign(new Error(`Inspect the pull request, workflow runs and shared journal before resuming: ${final ? "final delivery after the merge" : "a merge relay write"} is unconfirmed for #${number}`), { code: "relays_merge_unconfirmed" })
+const finalPending = (number) => Object.assign(new Error(`Check the final relay comment on #${number}: delivery remains pending after the merge`), { code: "relays_final_pending" })
+const throttled = (retryAt) => Object.assign(new Error(`Wait until ${new Date(retryAt).toISOString()}: GitHub throttled the merge relay`), { code: "relays_merge_throttled" })
+
+function mergeRetryAt(answer, now) {
+  const signalled = signalledRetryAt(answer, now)
+  if (answer.status !== 429 && !answer.rateLimited && !(answer.status === 403 && (signalled || rateLimitMessage(answer.body?.message ?? answer.message)))) return
+  return Math.max((answer.receivedAt ?? now) + REFUSED_MS, signalled ?? 0)
+}
+
+/** The repository, not a single pull, owns update order and the list of unfinished deliveries after pulls close. */
+async function mergeQueue(relay, state, ctx) {
+  const journal = await ctx.mergeJournalOf({ card: mergeCard(relay.repo) })
+  const read = async () => {
+    const value = await journal.read()
+    if (value === null) throw Object.assign(new Error("Check the journal origin and restore the missing repository record before polling. Only a new queue may start empty"), { code: "relays_journal_missing" })
+    if (value?.schema !== MERGE_RECEIPT || !isObject(value.pulls)) throw Object.assign(new Error("Check the merge journal before resuming: the repository record is invalid"), { code: "relays_journal_invalid" })
+    return value
+  }
+  let snapshot = await read()
+  let serial = snapshot.serial
+  const use = (value) => {
+    snapshot = value
+    serial = value.serial
+    ctx.line.head = serial?.number
+  }
+  return {
+    get pulls() { return snapshot.pulls },
+    get retryAt() { return snapshot.retryAt },
+    async resumeSerial() {
+      if (serial && !snapshot.pulls[serial.number]?.pending) {
+        const current = await cached(ctx, state, `/repos/${relay.repo}/pulls/${serial.number}`, pullSummary)
+        if (current.state !== "open" || digest(current.headSha) !== serial.head) serial = undefined
+      }
+      ctx.line.head = serial?.number
+    },
+    async defer(deadline) {
+      for (let attempt = 0; !(snapshot.retryAt >= deadline); attempt++) {
+        if (attempt === 3) throw Object.assign(new Error("Keep all merge observers paused until the journal records the retry deadline. Three attempts failed"), { code: "relays_retry_unconfirmed" })
+        const next = { ...snapshot, retryAt: deadline }
+        if (await journal.swap(snapshot, next) === true) return use(next)
+        use(await read())
+      }
+    },
+    async verify(number, ticket) {
+      use(await read())
+      if (JSON.stringify(snapshot.pulls[number]) !== JSON.stringify(ticket)) throw unresolved(number)
+      if (snapshot.retryAt > ctx.now) throw throttled(snapshot.retryAt)
+    },
+    // Only the owner may finish its ticket. A competing change to another pull can require a fresh CAS, never a second GitHub write.
+    async save(number, receipt, { finish, update = false, retryAt }) {
+      // Require a live ticket before finishing, even after a failed pre-write check.
+      if (finish) use(await read())
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (finish && JSON.stringify(snapshot.pulls[number]) !== JSON.stringify(finish)) throw unresolved(number)
+        const pulls = { ...snapshot.pulls, [number]: receipt }
+        const completed = Object.keys(pulls).filter((key) => pulls[key].merged && !pulls[key].pending && !pulls[key].finalPending)
+        completed.sort((a, b) => (pulls[a].mergedAt ?? 0) - (pulls[b].mergedAt ?? 0))
+        // Keep the fact of a merge even when a delayed GitHub list outlives the detailed receipt.
+        for (const key of completed.slice(0, -MERGED_KEPT)) pulls[key] = { merged: true, pending: false }
+        const next = { schema: MERGE_RECEIPT, pulls }
+        const active = update ? { number, head: receipt.head } : serial
+        const release = finish && active?.number === number && receipt.update?.[active.head]?.failed !== false
+        if (active && !release) next.serial = active
+        const deadline = Math.max(snapshot.retryAt ?? 0, retryAt ?? 0)
+        if (deadline > ctx.now) next.retryAt = deadline
+        if (await journal.swap(snapshot, next) === true) return use(next)
+        const latest = await read()
+        const current = latest.pulls[number]
+        if (current?.attempt !== receipt.attempt) {
+          if (finish) throw unresolved(number)
+          throw lostAdmission
+        }
+        use(latest)
+        if (JSON.stringify(current) === JSON.stringify(receipt)) return
+        if (!finish) throw unresolved(number)
+      }
+      throw unresolved(number)
+    },
+  }
+}
+
+async function currentPull(relay, state, ctx, number, pr, progress = false) {
+  const latest = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
+  if (latest.state !== "open" || latest.headSha !== pr.headSha || latest.headRef !== pr.headRef || latest.headRepo !== pr.headRepo ||
+      latest.baseRef !== pr.baseRef || latest.baseSha !== pr.baseSha || latest.baseRepo !== pr.baseRepo || !latest.labels.includes(relay.label) ||
+      (!progress && waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), true).length)) return null
+  return latest
+}
+
+/** Only a confirmed fast-forward admits a writer. Distinct attempts must never produce identical Git commits. */
+async function observePull(relay, state, ctx, number, pr) {
+  if (!isText(pr.baseRepo) || !sameName(pr.baseRepo, relay.repo)) {
+    delete state.cache[`/repos/${relay.repo}/pulls/${number}`]
+    throw Object.assign(new Error("Check the pull request's canonical base repository and the merge relay configuration: the repository identity is missing or does not match"), { code: "relays_repository_mismatch" })
+  }
+  const before = ctx.queue.pulls[number]
+  if (before && before.pending !== false) throw unresolved(number)
+  if (before?.merged) return
+  const record = (state.prs[number] ??= {})
+  // A local id can predate this writer or the journal. Rediscover the writer's marker on this pull before every edit.
+  delete record.commentId
+  delete record.commentText
+  if (before?.comment) {
+    if (!isText(before.comment.digest)) throw unresolved(number)
+    record.commentAt = before.comment.at
+  }
+  const head = digest(pr.headSha)
+  if (before?.refused?.head === head) record.refused = { sha: pr.headSha, at: before.refused.at, reason: "previous attempt refused" }
+  for (const field of ["dispatch", "update"]) {
+    const previous = before?.[field]?.[head]
+    if (previous) record[field] = { [field === "dispatch" ? "sha" : "from"]: pr.headSha, at: previous.at, ...(previous.failed ? { failed: "GitHub refused the previous attempt on this head" } : {}) }
+  }
+  let ticket
+  let uncertain = false
+  let retryAt
+  const admit = async (update = false) => {
+    if (ticket) return
+    const next = { ...before, pending: true, attempt: randomUUID(), head }
+    await ctx.queue.save(number, next, { update })
+    ticket = next
+  }
+  const send = async (method, route, body) => {
+    if (uncertain) throw unresolved(number)
+    if (retryAt) throw throttled(retryAt)
+    const updating = method === "PUT" && route.endsWith("/update-branch")
+    await admit(updating && relay.strict?.serial !== false)
+    const progress = state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
+    if ((updating || progress || route.endsWith("/dispatches")) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    await ctx.queue.verify(number, ticket)
+    uncertain = true
+    const response = await ctx.api.send(method, route, body)
+    // A disconnect, server error or incomplete success could have applied the write. No other observer may retry it.
+    if (response.ok) {
+      if (method === "PUT" && route.endsWith("/merge") && (response.body?.merged !== true || !isText(response.body.sha))) throw unresolved(number)
+      if (method === "POST" && route.endsWith("/comments") && (!Number.isSafeInteger(response.body?.id) || response.body.id <= 0)) throw unresolved(number)
+      if (method === "PATCH" && (!Number.isSafeInteger(response.body?.id) || !route.endsWith(`/comments/${response.body.id}`))) throw unresolved(number)
+    } else if (!(response.status >= 400 && response.status < 500 && response.status !== 408)) throw unresolved(number)
+    uncertain = false
+    retryAt = mergeRetryAt(response, ctx.now)
+    if (retryAt) {
+      state.mergeRetryAt = retryAt
+      ctx.save()
+      throw throttled(retryAt)
+    }
+    return response
+  }
+  try {
+    await processPull(relay, state, { ...ctx, admit, commentDigest: before?.comment?.digest, api: { ...ctx.api, send } }, number, pr)
+  } finally {
+    const current = state.prs[number] ?? record
+    if (uncertain && current.status !== "merged") throw unresolved(number)
+    if (ticket) {
+      const after = { ...ticket, pending: uncertain }
+      if (current.status === "merged") {
+        after.merged = true
+        after.mergedAt = ctx.now
+        after.finalPending = !current.commentText
+      }
+      if (current.refused?.sha === pr.headSha) after.refused = { head, at: current.refused.at }
+      if (current.commentText) after.comment = { at: current.commentAt, digest: digest(current.commentText) }
+      for (const field of ["dispatch", "update"]) {
+        const action = record[field]
+        if ((action?.sha ?? action?.from) === pr.headSha) after[field] = { ...before?.[field], [head]: { at: action.at, failed: Boolean(action.failed) } }
+      }
+      try {
+        await ctx.queue.save(number, after, { finish: ticket, retryAt })
+      } finally {
+        // If the receipt lost its race, still share the deadline without replacing anyone's ticket.
+        if (retryAt) await ctx.queue.defer(retryAt)
+      }
+    }
+    if (uncertain) throw unresolved(number, true)
+  }
+}
+
 async function handlePull(relay, state, ctx, number) {
   const prs = state.prs
   if (skipRead(relay, state, ctx, number)) return
   const pr = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
   if (pr.state !== "open") return delete prs[number]
-  const record = (prs[number] ??= {})
-  if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
-  record.readAt = new Date(ctx.now).toISOString()
-  record.headSha = pr.headSha
+  if (ctx.mergeJournalOf !== undefined) return observePull(relay, state, ctx, number, pr)
+  return processPull(relay, state, ctx, number, pr)
+}
+
+async function qualifyPull(relay, state, ctx, number, pr, record) {
   const { strict } = relay
-  let waiting = waitingOnPull(pr, Boolean(strict || relay.updateBehind))
+  let waiting = waitingOnPull(pr, Boolean(strict || relay.updateBehind), Boolean(ctx.admit))
   let mainBranch
   let judged
   let warnings = []
   if (!pr.labels.includes(relay.label)) waiting = [`the ${relay.label} label is gone`]
-  if (waiting.length === 0 && strict?.requireCurrentBase && (await headIsBehind(ctx, state, relay, pr))) waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
+  if (waiting.length === 0 && strict?.requireCurrentBase && (await headIsBehind(ctx, state, relay, pr))) {
+    if (ctx.rechecking) waiting = [`it is behind ${pr.baseRef}`]
+    else waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
+  }
   if (waiting.length === 0) {
     const repoChecks = await readMergeChecks(ctx, state, relay, pr.baseRef)
     if (repoChecks) {
       const { runs } = await readChecks(ctx, state, relay.repo, pr.headSha)
       const { statuses } = await readStatuses(ctx, state, relay.repo, pr.headSha)
-      waiting = waitingOnChecks(repoChecks, runs, relay.skippedPasses, statuses)
+      waiting = waitingOnChecks(repoChecks, runs, relay.skippedPasses, statuses, Boolean(ctx.admit))
     } else if (strict) {
       ;({ waiting, warnings } = await strictChecks(relay, state, ctx, pr.headSha))
       if (waiting.length > 0 && record.update && !record.update.failed && record.update.from !== pr.headSha) waiting.unshift(`updated branch to ${pr.baseRef} (the head was ${short(record.update.from)}); waiting for ${strict.requiredWorkflows.join(", ")} on the new head`)
     } else {
       const { runs } = await readChecks(ctx, state, relay.repo, pr.headSha)
       const { statuses } = await readStatuses(ctx, state, relay.repo, pr.headSha)
-      waiting = waitingOnChecks(relay.requiredChecks, runs, relay.skippedPasses, statuses)
+      waiting = waitingOnChecks(relay.requiredChecks, runs, relay.skippedPasses, statuses, Boolean(ctx.admit))
       // A red head that is behind may already be fixed on the base, and a rerun reuses the old tree: bring it up to date. A pending or green head is left, so a busy base does not restart every pull request's checks.
       const red = runs.some((run) => run.status === "completed" && RED.has(run.conclusion))
-      if (relay.updateBehind && waiting.length > 0 && red && (await headIsBehind(ctx, state, relay, pr))) waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
+      if (!ctx.rechecking && relay.updateBehind && waiting.length > 0 && red && (await headIsBehind(ctx, state, relay, pr))) waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
     }
     if (relay.requireMainWorkflowGreen) {
       mainBranch = await cached(ctx, state, `/repos/${relay.repo}`, (body) => body.default_branch)
@@ -733,6 +935,24 @@ async function handlePull(relay, state, ctx, number) {
     }
   }
   if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + REFUSED_MS).toISOString()}`]
+  return { waiting, judged, warnings }
+}
+
+async function processPull(relay, state, ctx, number, pr) {
+  const prs = state.prs
+  const record = (prs[number] ??= {})
+  if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
+  record.readAt = new Date(ctx.now).toISOString()
+  record.headSha = pr.headSha
+  let { waiting, judged, warnings } = await qualifyPull(relay, state, ctx, number, pr, record)
+  if (ctx.admit && waiting.length === 0) {
+    await ctx.admit()
+    // Admission can be slow. Repeat the same gates without cached absence, then read the pull last. Only the SHA binds the PUT.
+    delete state.noMergeChecks?.[pr.baseRef]
+    ;({ waiting, judged, warnings } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
+    pr = await currentPull(relay, state, ctx, number, pr)
+    if (!pr) return delete prs[number]
+  }
   if (waiting.length > 0) {
     if (JSON.stringify(record.waitingOn) !== JSON.stringify(waiting)) note(state, ctx.now, { event: "waiting", number, on: waiting })
     Object.assign(record, { status: "waiting", waitingOn: waiting, at: new Date(ctx.now).toISOString() })
@@ -741,7 +961,7 @@ async function handlePull(relay, state, ctx, number) {
   }
   // The head sha makes GitHub refuse the merge if a push landed after the checks were read.
   const response = await ctx.api.send("PUT", `/repos/${relay.repo}/pulls/${number}/merge`, { merge_method: relay.method, sha: pr.headSha, ...mergeMessage(pr, number, relay.method) })
-  if (!response.ok && response.status === 405 && mergeabilityUnknown(pr)) {
+  if (!response.ok && response.status === 405 && mergeabilityUnknown(pr, Boolean(ctx.admit))) {
     // GitHub works mergeability out when asked, so this refusal is "not yet": read the pull request again next poll, never after the five-minute pause.
     delete state.cache[`/repos/${relay.repo}/pulls/${number}`]
     delete record.readAt
@@ -764,8 +984,7 @@ async function handlePull(relay, state, ctx, number) {
   await writeStatus(ctx, relay, number, prs[number], mergedText(relay, pr, response.body.sha, deleted, judged, warnings), { final: true })
 }
 
-/** Merges each labelled open pull request whose checks and statuses are all green, the required ones included (and the default branch's workflow, when named),, and keeps its status comment current. */
-async function runMerge(relay, state, ctx) {
+async function labelledPulls(relay, state, ctx) {
   const listed = await cached(ctx, state, `/repos/${relay.repo}/issues?state=open&labels=${encodeURIComponent(relay.label)}&per_page=100`, (body) => body.filter((issue) => issue.pull_request).map((issue) => issue.number))
   // GitHub's label-filtered issue list can lag by tens of minutes; the pull request list carries each pull request's labels, so a labelled one the first list misses is still found.
   const direct = await cached(ctx, state, `/repos/${relay.repo}/pulls?state=open&per_page=100`, (body) => body.filter((pull) => (pull.labels ?? []).some((label) => label.name === relay.label)).map((pull) => pull.number))
@@ -780,16 +999,61 @@ async function runMerge(relay, state, ctx) {
   state.idlePolls = labelled.length === 0 ? (state.idlePolls ?? 0) + 1 : 0
   const merged = Object.entries(state.prs).filter(([, record]) => record.status === "merged").sort((a, b) => b[1].at.localeCompare(a[1].at))
   for (const [number] of merged.slice(MERGED_KEPT)) delete state.prs[number]
+  return labelled.sort((a, b) => a - b)
+}
+
+/** A read can exhaust the shared quota before any pull has a ticket, including while listing the queue. */
+async function runMerge(relay, state, ctx) {
   const errors = []
+  let errorCode
   ctx.line = {}
-  for (const number of [...labelled].sort((a, b) => a - b)) {
+  if (ctx.mergeJournalOf !== undefined) {
+    if (!isText(ctx.api.login) || (relay.mergeJournal && !sameName(ctx.api.login, relay.account))) throw unknownWriter()
+    ctx.queue = await mergeQueue(relay, state, ctx)
+    for (const [number, entry] of Object.entries(ctx.queue.pulls)) {
+      if (!entry.pending && !entry.finalPending) continue
+      const issue = entry.pending ? unresolved(number, entry.finalPending) : finalPending(number)
+      errorCode ??= issue.code
+      errors.push(issue.message)
+    }
+  }
+  const until = Math.max(state.mergeRetryAt ?? 0, ctx.queue?.retryAt ?? 0)
+  if (until > ctx.now) {
+    state.hold = `GitHub throttled the merge relay until ${new Date(until).toISOString()}`
+    await ctx.queue?.defer(until)
+    if (errors.length) throw Object.assign(new Error(errors.join("; ")), { code: errorCode })
+    return
+  }
+  delete state.mergeRetryAt
+  const reader = readerOf(ctx)
+  if (ctx.queue) ctx.readApi = { ...reader, get: async (...args) => {
+    try {
+      return await reader.get(...args)
+    } catch (error) {
+      const retryAt = mergeRetryAt(error, ctx.now)
+      if (!retryAt) throw error
+      state.mergeRetryAt = retryAt
+      await ctx.queue?.defer(retryAt)
+      throw throttled(retryAt)
+    }
+  } }
+  await ctx.queue?.resumeSerial()
+  for (const number of await labelledPulls(relay, state, ctx)) {
+    if (ctx.queue?.retryAt > ctx.now) {
+      state.hold = `GitHub throttled writes until ${new Date(ctx.queue.retryAt).toISOString()}`
+      break
+    }
+    if (ctx.queue?.pulls[number]?.pending || ctx.queue?.pulls[number]?.finalPending) continue
     try {
       await handlePull(relay, state, ctx, number)
     } catch (error) {
+      if (error === lostAdmission) continue
+      if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch"].includes(error.code)) throw error
+      if (ctx.mergeJournalOf) errorCode ??= error.code
       errors.push(`#${number}: ${error.message}`)
     }
   }
-  if (errors.length > 0) throw new Error(errors.join("; "))
+  if (errors.length > 0) throw Object.assign(new Error(errors.join("; ")), errorCode ? { code: errorCode } : {})
 }
 
 const RUNNERS = { dispatch: runDispatch, "merge-when-green": runMerge }
@@ -818,6 +1082,7 @@ function safely(read, fallback) {
 function metered(api, meter) {
   return {
     ...api,
+    ...("dispatchJournalOf" in api ? { dispatchJournalOf: (options) => api.dispatchJournalOf?.(options) } : {}),
     get: async (route, options) => {
       try {
         const answer = await api.get(route, options)
@@ -856,8 +1121,9 @@ function recordSpend(state, meter, now) {
  * else the signed-in account (from `signedIn()`, active first) that can read every repository the relay uses. That choice is kept
  * in the relay's state until GitHub refuses it. With no account to pick from, the relay uses the CLI's active account.
  * The state is written before this returns, and again right after each fire or merge, so a restart never repeats either.
+ * Embedders may supply mergeJournalOf({card}) returning a shared read()/swap(before, after) journal per repository. Every observer must opt in.
  */
-export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [] }) {
+export async function pollRelays({ paths, drainFiles, connect, now, signedIn = () => [], mergeJournalOf, env = process.env }) {
   const relays = readRelayConfig(paths.config)
   const stored = readRelayStates(paths.state)
   const states = Object.fromEntries(relays.map((relay) => [relay.name, stored[relay.name]?.type === relay.type ? structuredClone(stored[relay.name]) : { type: relay.type, cache: {}, history: [], ...(relay.type === "merge-when-green" ? { prs: {} } : {}) }]))
@@ -867,6 +1133,28 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
   const save = (name) => {
     writeStates(paths.state, { ...readRelayStates(paths.state), [name]: states[name] })
     stored[name] = structuredClone(states[name])
+  }
+  const configured = relays.filter((entry) => entry.mergeJournal || entry.dispatchJournal)
+  const pins = new Map()
+  for (const relay of configured) {
+    const card = relayCard(relay)
+    if ((relay.mergeJournal && mergeJournalOf !== undefined) || relays.some((other) => other !== relay && relayCard(other) === card)) {
+      throw Object.assign(new Error("Use one journal and one relay for each merge queue or dispatch route: the configured writer is ambiguous"), { code: "relays_journal_ambiguous" })
+    }
+    const { origin, initialCommit } = relay.mergeJournal ?? relay.dispatchJournal
+    pins.set(relay.name, digest(JSON.stringify([card, relay.account, origin, initialCommit])))
+  }
+  for (const [name, prior] of Object.entries(stored)) {
+    if (prior?.journalPin && prior.journalPin !== pins.get(name)) {
+      throw Object.assign(new Error("Check the original relay journal settings before polling: a configured binding changed or disappeared"), { code: "relays_journal_changed" })
+    }
+  }
+  const journals = new Map()
+  for (const relay of configured) journals.set(relay.name, await openRelayJournal(relay, env, Boolean(stored[relay.name]?.journalPin)))
+  for (const [name, pin] of pins) {
+    if (stored[name]?.journalPin) continue
+    states[name].journalPin = pin
+    save(name)
   }
   const connections = new Map()
   const connectOnce = (account) => {
@@ -937,6 +1225,7 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     return { login: undefined, probed, error: transient ?? Object.assign(new Error(`Set "account" on relay ${relay.name} in relays.json: none of the signed-in GitHub accounts (${accounts.join(", ")}) can reach ${repos.join(" and ")}`), { code: "relays_set_account_on_relay" }) }
   }
   await Promise.all(relays.map(async (relay) => {
+    if (relay.type === "dispatch" && (relay.dispatchJournal || states[relay.name].deliveryCard)) states[relay.name] = dispatchState(relay, states[relay.name])
     const state = states[relay.name]
     const intervalMs = pollIntervalMs(relay, state)
     if (state.lastPollAt && now - Date.parse(state.lastPollAt) < intervalMs - DUE_SLACK_MS) return
@@ -970,7 +1259,16 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     try {
       api = await connectOnce(account)
       if (readAccount) readApi = await connectOnce(readAccount)
-      const ctx = { api: metered(api, meter), ...(readApi ? { readApi: metered(readApi, meter) } : {}), now, save: () => save(relay.name), moved: () => movedSince(paths.state, stored, relay.name), touched: new Set() }
+      const ctx = { api: metered(api, meter), ...(readApi ? { readApi: metered(readApi, meter) } : {}), now, save: () => save(relay.name), moved: () => movedSince(paths.state, stored, relay.name), touched: new Set(),
+        mergeJournalOf: relay.mergeJournal ? () => journals.get(relay.name) : mergeJournalOf }
+      if (relay.dispatchJournal) {
+        if (!isText(api.login) || !sameName(api.login, relay.account)) throw unknownWriter()
+        ctx.api.dispatchJournalOf = () => journals.get(relay.name)
+      }
+      if (relay.type === "dispatch" && (ctx.api.dispatchJournalOf || state.delivery)) {
+        state.deliveryCard = relayCard(relay)
+        ctx.saveDispatch = () => saveDispatchEvidence(paths.state, stored, relay.name, state)
+      }
       await RUNNERS[relay.type](relay, state, ctx)
       forget(state, ctx.touched)
       state.lastOkAt = new Date(now).toISOString()
@@ -987,7 +1285,10 @@ export async function pollRelays({ paths, drainFiles, connect, now, signedIn = (
     recordSpend(state, meter, now)
     state.lastPollAt = new Date(now).toISOString()
   }))
-  savePolled(paths.state, stored, states)
+  const { moved } = savePolled(paths.state, stored, states)
+  for (const name of moved) {
+    if (states[name]?.deliveryCard) mergeDispatchPoll(paths.state, name, states[name], true)
+  }
   const apis = await Promise.all([...connections.values()].map((connection) => connection.catch(() => null)))
   const calls = apis.reduce((sum, api) => sum + (api ? api.calls().total : 0), 0)
   const spent = relays.reduce((sum, relay) => sum + (states[relay.name].lastPoll?.at === new Date(now).toISOString() ? states[relay.name].lastPoll.counted : 0), 0)
@@ -1064,13 +1365,15 @@ export function relayStatusLines(relays, states, now) {
     const probe = state.probeRetryAt && Date.parse(state.probeRetryAt) > now ? `, no signed-in account could read it, next account check in ${span(Date.parse(state.probeRetryAt) - now)}` : ""
     const polled = `polled ${ago(state.lastPollAt, now)}${probe}`
     if (relay.type === "dispatch") {
+      if (state.delivery) return `${head} ${relay.watch.repo} ${relay.watch.workflow} -> ${relay.fire.repo}: ${polled}, ${deliveryStatus(state.delivery)}${tail}`
       const last = state.lastFire ? `last fired ${ago(state.lastFire.at, now)} for run ${state.lastFire.runId}${state.lastFire.headSha ? ` on head ${short(state.lastFire.headSha)}` : ""} -> ${state.lastFire.target}` : "never fired"
       const pending = state.pending ? `, head ${short(state.pending.run.head_sha)} (run ${state.pending.run.id}) pending` : ""
       return `${head} ${relay.watch.repo} ${relay.watch.workflow} -> ${relay.fire.repo}: ${polled}, ${last}${pending}, settle ${relay.settleSeconds}s, waiting on ${state.waitingOn}${tail}`
     }
     const open = Object.entries(state.prs).filter(([, record]) => record.status !== "merged")
     const last = state.lastMerge ? `last merged #${state.lastMerge.number} ${ago(state.lastMerge.at, now)}` : "never merged"
-    const waiting = open.length === 0 ? "no labelled pull request" : open.map(([number, record]) => `#${number} waiting on ${(record.waitingOn ?? ["its first look"]).join("; ")}`).join(" | ")
+    const idle = state.lastErrorCode === "relays_merge_unconfirmed" ? "waiting for confirmation" : "no labelled pull request"
+    const waiting = open.length === 0 ? idle : open.map(([number, record]) => `#${number} waiting on ${(record.waitingOn ?? ["its first look"]).join("; ")}`).join(" | ")
     return `${head} ${relay.repo}: ${polled}, ${last}, ${waiting}${tail}`
   })
 }
@@ -1087,6 +1390,7 @@ export function whyRelay(relays, states, name) {
     history: [...state.history].reverse().slice(0, 10),
     waiting: state.waitingOn ?? state.prs ?? null,
     ...(relay.type === "dispatch" ? { lastFiredHead: state.lastFire?.headSha ?? null, pending: state.pending ?? null } : {}),
+    ...(relay.type === "dispatch" && state.delivery ? { delivery: state.delivery } : {}),
     lastError: state.lastError,
   }
 }

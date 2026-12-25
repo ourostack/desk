@@ -1,0 +1,80 @@
+import { readFileSync, realpathSync } from "node:fs"
+import * as path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { createWorkJournal, runWorkCommand } from "../factory/work-journal.js"
+import { dispatchCard, validDispatch } from "./dispatch-journal.js"
+
+export const MERGE_RECEIPT = "desk.merge-queue/1"
+export const mergeCard = (repo) => `merge-when-green:github.com/${repo.toLowerCase()}`
+export const relayCard = (relay) => relay.type === "dispatch" ? dispatchCard(relay) : mergeCard(relay.repo)
+
+const repository = /^[\w-]+\/[\w-][\w.-]*$/u
+const address = /^https:\/\/github\.com\/[\w-]+\/[\w-][\w.-]*\.git$/u
+const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
+
+const commit = value => typeof value === "string" && revision.test(value)
+const absolute = value => typeof value === "string" && path.isAbsolute(value)
+
+export function validateRelayJournal(entry, at, bad) {
+  const dispatch = entry.type === "dispatch"
+  const field = dispatch ? "dispatchJournal" : "mergeJournal"
+  const binding = entry[field]
+  if (entry[dispatch ? "mergeJournal" : "dispatchJournal"] !== undefined || !/^[\w-]+$/u.test(entry.account ?? "") ||
+      !(dispatch ? repository.test(entry.watch?.repo) && repository.test(entry.fire?.repo) : repository.test(entry.repo))) {
+    throw bad(`${at} requires ${field}, owner/name repositories and an explicit writing account`)
+  }
+  const fields = ["clone", "origin", "initialCommit", "trustedCommit"]
+  if (dispatch) fields.push("evidence")
+  if (!binding || typeof binding !== "object" || Object.keys(binding).some((key) => !fields.includes(key)) ||
+      !absolute(binding.clone) || typeof binding.origin !== "string" ||
+      !(address.test(binding.origin) || binding.origin.startsWith("file:///")) || !commit(binding.initialCommit) ||
+      (binding.trustedCommit !== undefined && !commit(binding.trustedCommit)) || (dispatch && !absolute(binding.evidence))) {
+    throw bad(`${at}.${field} needs an absolute clone path, an exact credential-free origin, full commit IDs${dispatch ? " and an absolute evidence file path" : ""}`)
+  }
+  return { [field]: binding }
+}
+
+const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
+
+/** Validate every configured journal before starting any relay. Use the verified URL, never a mutable remote name, for subsequent transport. */
+export async function openRelayJournal(relay, env, requireContinuation) {
+  const { clone, origin, initialCommit, trustedCommit, evidence } = relay.mergeJournal ?? relay.dispatchJournal
+  const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
+  const read = async (...args) => {
+    const result = await runWorkCommand("git", ["-C", clone, ...args], { env: gitEnv, encoding: "utf8", timeout: 10_000 })
+    if (result.status !== 0) throw invalid()
+    return result.stdout.replace(/\r?\n$/u, "")
+  }
+  try {
+    if (Object.keys(env).some((key) => /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|NAMESPACE)$/iu.test(key))) throw invalid()
+    if (origin.startsWith("file:///") && pathToFileURL(realpathSync(fileURLToPath(origin))).href !== origin) throw invalid()
+    // An explicit pushurl can hide pushInsteadOf from get-url even when a literal URL would be redirected.
+    if (path.resolve(await read("rev-parse", "--show-toplevel")) !== realpathSync(clone) || await read("remote") !== "origin" ||
+        await read("config", "--get-regexp", "^remote\\.origin\\.(url|pushurl|mirror|receivepack|uploadpack)$") !== `remote.origin.url ${origin}` ||
+        await read("remote", "get-url", "--all", "origin") !== origin ||
+        await read("remote", "get-url", "--push", "--all", "origin") !== origin) throw invalid()
+    const card = relayCard(relay)
+    const journal = createWorkJournal({ repo: clone, card, env: gitEnv, destination: origin, initialCommit, trustedCommit, requireContinuation })
+    const current = await journal.read()
+    const seed = JSON.parse(await read("show", `${initialCommit}:record.json`))
+    if (evidence) {
+      if (!current || !validDispatch(current, card) || !validDispatch(seed, card) || seed.pending ||
+          seed.published.generation !== seed.confirmed.generation) throw invalid()
+      return { ...journal, observe: () => {
+        try {
+          return JSON.parse(readFileSync(evidence, "utf8"))
+        } catch {
+          throw Object.assign(new Error("Check the publication and receipt file named by dispatchJournal.evidence, then run relays poll again: the relay could not read it as JSON"), { code: "relays_evidence_invalid" })
+        }
+      } }
+    }
+    if (current?.schema !== MERGE_RECEIPT || !current.pulls || typeof current.pulls !== "object" || Array.isArray(current.pulls) ||
+        Object.values(current.pulls).some((entry) => typeof entry?.pending !== "boolean")) throw invalid()
+    if (seed.schema !== MERGE_RECEIPT || JSON.stringify(seed.pulls) !== "{}" || Object.keys(seed).length !== 2) throw invalid()
+    return journal
+  } catch (error) {
+    if (error.code === "work_journal_history_mismatch") throw error
+    // Git diagnostics may echo a misconfigured URL, including its credentials.
+    throw invalid()
+  }
+}

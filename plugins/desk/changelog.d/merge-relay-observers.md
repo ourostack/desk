@@ -1,0 +1,1 @@
+[Relays on two machines](docs/relays.md#running-a-relay-on-two-machines) can share a Git journal to avoid duplicate merges, repair requests and status comments. [Dispatch relays](docs/relays.md#shared-dispatch-receipts) show the published artifact and the receiver’s last confirmation. Neither runner repeats an unconfirmed request.
