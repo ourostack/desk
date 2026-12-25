@@ -198,6 +198,24 @@ test("hook evidence never turns an unverified or conflicting execution into a fa
   assert.deepEqual(hidden.failedSkills, [{ call: 1, skill: null, skillSuccess: false }])
 })
 
+test("hook evidence cannot attribute an unnamed failure to a skill sharing a root tool ID", async t => {
+  const { inspect, events, event, privateText } = await hookFixture(t)
+  const skill = event("tool.execution_start", { toolName: "skill", toolCallId: privateText, arguments: { skill: "start-task" } })
+  const other = event("tool.execution_start", { toolName: "view", toolCallId: privateText })
+  const failed = event("tool.execution_complete", { toolCallId: privateText, success: false })
+  const read = extra => inspect([...events.slice(0, 3), ...extra, failed, events.at(-1)])
+  for (const starts of [[skill, other], [other, skill]]) {
+    assert.deepEqual(read(starts), { status: "unknown", reason: "ambiguous", ambiguity: "duplicate_skill_call_id" })
+  }
+  const unrelated = Array.from({ length: 100 }, (_, i) => [
+    event("tool.execution_start", { toolName: "view", toolCallId: `other-${i}` }),
+    event("tool.execution_complete", { toolCallId: `other-${i}`, success: true }),
+  ]).flat()
+  const control = read([...unrelated, { ...other, agentId: "child" }, skill,
+    event("tool.execution_start", { ...other.data, parentToolCallId: "parent" })])
+  assert.deepEqual(control.failedSkills, [{ call: 1, skill: "start-task", skillSuccess: false }])
+})
+
 test("hook evidence preserves bare and qualified spellings only for the copied plugin's own skills", async t => {
   const { inspect, events, start, end, event, root, skill } = await hookFixture(t)
   const plugins = path.join(root, "readable/plugins")

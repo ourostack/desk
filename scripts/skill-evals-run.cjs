@@ -1074,7 +1074,14 @@ function hookEvents({ directory, cwd, authority }, readable) {
       if (hooks.length + failedSkills.length >= 64) return unknown("oversized");
       failedSkills.push({ call: number, skill: skills.has(name) ? name : null, skillSuccess: false });
     }
-    return failedSkills.length ? { status: "observed", hooks, failedSkills } : { status: "observed", hooks };
+    if (!failedSkills.length) return { status: "observed", hooks };
+    // A completion may omit the tool name. Check both registration orders in the bounded log without storing every other tool ID.
+    for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
+      const { type, data, agentId } = JSON.parse(line);
+      if (type === "tool.execution_start" && agentId === undefined && data.parentToolCallId === undefined &&
+          data.toolName !== "skill" && calls.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
+    }
+    return { status: "observed", hooks, failedSkills };
   } catch (error) {
     return unknown(error.code === "ENOENT" ? "missing" : error instanceof SyntaxError || error instanceof TypeError ? "malformed" : "unreadable");
   }
