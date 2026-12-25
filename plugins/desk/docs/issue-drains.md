@@ -43,7 +43,7 @@ For a named session, only `repo` and `session` are required. `session` is opaque
 
 ## Shared pickup
 
-Use this when whichever agent notices a change can take it. **Only enable it on runners that consume `poll.pickups`.** A runner that only delivers `wakes` will leave work unclaimed. Stop the named drain and reconcile waiting work first. Give each observer its own state file and dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+Use this when whichever agent notices a change can take it. **Run the poll from a worker or operator that can act on `pickups`.** Desk does not start a worker. A runner that only delivers `wakes` will leave work unclaimed. Stop the named drain and reconcile waiting work first. Give each observer a new, private state file and a dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
 
 Initialize once, outside the poller, after verifying there is no prior history for this queue. With the [work journal](../mcp/src/factory/work-journal.js), set `card` to `issue-pickup:github.com/<lowercase-owner>/<lowercase-repo>` and `repo` to a journal clone. Check that `await createWorkJournal({ repo, card }).swap(null, { schema: "desk.issue-pickup/1", card, seeded: false, seen: {}, issues: {} })` returns `true`. Save the full commit ID as `initialCommit`. Protect the journal ref against deletion and rewrites.
 
@@ -60,11 +60,22 @@ Before joining, get the latest verified commit ID from an existing observer or i
 }
 ```
 
-Run `drains.js poll` as usual. The first shared poll records the open issues. On a change, one observer gets a `pickups` entry with the repository, issue number, title, revision and reason. Recheck ownership and the current request. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
+### Take a change or recover a lost reply
 
-`poll` and `status` show `pickupState` by repository. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. A real edit or reopen can produce another pickup.
+Run these commands with the same `--config` and `--state` paths on the same observer:
 
-Keep the observer's state and its clone's `refs/desk-journal-seen/` ref. After a lost admission reply, only the observer whose saved attempt matches the journal can recover the offer. If an offer already printed but remains unconfirmed, check the issue and that observer before intervening. For a missing or divergent journal, restore the verified history at the original origin before polling again. Never initialize a replacement to clear an error.
+```sh
+node <desk>/plugins/desk/mcp/scripts/drains.js poll
+node <desk>/plugins/desk/mcp/scripts/drains.js status
+node <desk>/plugins/desk/mcp/scripts/drains.js poll --resume example/widgets#7
+```
+
+1. The first shared poll records the open issues. On a change, one observer gets a `pickups` entry. Follow its `message` in the [issue drain](../skills/draining-issues/SKILL.md) you are already running. Read the issue, check ownership and recheck the request before acting. A quiet poll needs no worker turn.
+2. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
+3. Check `pickupState` in `poll` or `status`. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. A real edit or reopen can produce another pickup, even in the same second.
+4. **Use `--resume` only after checking the issue and confirming nobody is already working on it.** If Git accepted an admission but its reply went missing, the next poll can return the pickup only on the observer that saved that attempt. If the poll's output was lost, the original observer's `pickupState` lists the `resume` arguments. Run them to recover the same offer in `resumed`. Ordinary polls never resend it. A held poll or a failed verification cannot grant recovery. Check `resumeNote`, `status` and `errors` before trying again. This is still a normal poll: handle any other new `pickups` and `wakes` as usual.
+
+Keep the observer's state, the verified heads beside it (`<state>.pickup-heads.json`) and its clone's `refs/desk-journal-seen/` ref. Repository names share one lowercase identity. A replacement clone must agree with the observer's last verified head. Desk refuses missing history, rollbacks and merges in a pickup journal. Restore the verified linear history at the original origin before polling again. Never initialize a replacement to clear an error.
 
 ## Which issues still need attention?
 

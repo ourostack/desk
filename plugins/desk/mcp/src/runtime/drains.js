@@ -12,7 +12,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { checkPickupBoundaries, openPickupJournal, pollPickup, readPickupReceipt, sameIssueTitle, validatePickup } from "./issue-pickup.js"
+import { checkPickupBoundaries, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, validatePickup } from "./issue-pickup.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -120,7 +120,8 @@ export function installLauncher({ env = process.env, homeDir = os.homedir(), sou
 
 /** Why wakes were made for one issue: its recorded events, newest first, the marker the poll keeps for it and whether a wake is still waiting. */
 export function whyOf(states, repo, number) {
-  const state = states[repo]
+  const canonical = states[repo.toLowerCase()]
+  const state = canonical?.pickupPin ? canonical : states[repo]
   const pickup = state?.pickupState?.find(entry => entry.number === number)
   const wakes = (state?.history ?? []).filter((event) => event.number === number).reverse().slice(0, 10)
   return {
@@ -213,7 +214,7 @@ export function parseDrainConfig(raw, file) {
     if (seen.has(key)) throw bad(`drains[${index}].repo ${repo} is listed twice`)
     seen.add(key)
     return {
-      repo,
+      repo: key,
       ...(entry.pickupJournal ? { pickupJournal: entry.pickupJournal } : { session: session.trim() }),
       ...(account === undefined ? {} : { account: account.trim() }),
       ...(ignoredBodyTrailers === undefined ? {} : { ignoredBodyTrailers: ignoredBodyTrailers.map((key) => key.trim()) }),
@@ -688,12 +689,34 @@ function newsEvent(event, rules, claims, login, openedAt) {
 const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
 /** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
-async function changedByOthers(api, repo, issue, before, digest, ignored, rules, edited) {
-  if (!before) return filedByDrain(issue) ? null : "new issue"
-  if (edited) return edited
-  const since = before.updatedAt
-  const comments = (await api.comments(repo, issue.number, since)).filter((comment) => comment.updated_at > since)
-  if (rules.pickups) readPickupReceipt(rules.pickups[issue.number], comments, api.login)
+async function changedByOthers(api, repo, issue, before, marker, rules, edited) {
+  if (!before && filedByDrain(issue)) return null
+  if (!rules.pickups && (!before || edited)) return edited ?? "new issue"
+  const since = before?.updatedAt ?? issue.updated_at
+  // A follow-up read can outrun the listing. Leave that activity for the revision that actually contains it.
+  const listed = at => !rules.pickups || Date.parse(at) <= Date.parse(issue.updated_at)
+  const from = rules.pickups ? isoSeconds(Date.parse(since) - 1000) : since
+  const observed = (await api.comments(repo, issue.number, from)).filter(comment => listed(comment.updated_at))
+  const events = async () => (await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))).filter(event => listed(event.created_at))
+  let feed, freshEvents
+  let comments = observed.filter(comment => comment.updated_at > since)
+  if (rules.pickups) {
+    // GitHub timestamps have second precision. Remember the content seen at that boundary, even when the next poll lists the same second.
+    const known = new Set(before?.boundary)
+    const boundary = new Set(since === issue.updated_at ? known : [])
+    const fresh = (at, identity) => {
+      if (at !== since && at !== issue.updated_at) return at > since
+      const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex")
+      if (at === issue.updated_at) boundary.add(id)
+      return at > since || (before?.boundary && !known.has(id))
+    }
+    comments = observed.filter(comment => fresh(comment.updated_at, [comment.id, comment.body]))
+    feed = await events()
+    freshEvents = feed.filter(event => fresh(event.created_at, [event.event, event.actor?.login, event.label?.name, event.assignee?.login]))
+    marker.boundary = [...boundary].sort()
+    readPickupReceipt(rules.pickups[issue.number], observed, api.login)
+    if (!before || edited) return edited ?? "new issue"
+  }
   const tail = {}
   for (const entry of comments) {
     if (ownStatus(entry, api.login) || (rules.pickups && isBot(entry) && entry.body?.includes(DRAIN_STATUS_MARKER)) ||
@@ -701,10 +724,11 @@ async function changedByOthers(api, repo, issue, before, digest, ignored, rules,
     return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
   }
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
-  const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
+  feed ??= await events()
   const claims = feed.filter(isDrainLabel)
-  const news = feed.filter((event) => event.created_at > since).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
-  return news ?? (await crossReference(api, repo, issue, since, comments, tail))
+  freshEvents ??= feed.filter(event => event.created_at > since)
+  const news = freshEvents.map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
+  return news ?? (since === issue.updated_at ? null : await crossReference(api, repo, issue, since, comments, tail, listed))
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -734,8 +758,8 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
 }
 
 /** An issue whose `updated_at` moved with nothing else news: a cross-reference that is not the drain's own work is, and says where from. */
-async function crossReference(api, repo, issue, since, recentComments, tail) {
-  const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since)
+async function crossReference(api, repo, issue, since, recentComments, tail, listed) {
+  const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since && listed(event.created_at))
   for (const event of events) {
     if (await selfCaused(api, repo, issue, event, recentComments, tail)) continue
     const source = event.source?.issue ?? {}
@@ -826,7 +850,6 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
   const rules = { pickups, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
-  if (pickups) rules.turns = Object.values(pickups).map(entry => Date.parse(entry.offeredAt))
   const seen = full ? {} : { ...state.seen }
   const recorded = []
   const closed = new Set()
@@ -848,7 +871,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
     const digest = digestOf(issue, trailers)
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
-    if (!state.seeded || (before?.updatedAt === issue.updated_at && (!pickups || before.digest === digest))) continue
+    if (!state.seeded || (before?.updatedAt === issue.updated_at && (!pickups || (!pickups[key] && !before.boundary && before.digest === digest)))) continue
     // A body that changed is news unless bots alone edited it, whoever created the issue.
     const bodyChanged = Boolean(before?.digest) && (before.ignored ?? "") === ignored && before.digest !== digest
     // A record from before titles were kept cannot show the title is unchanged, so its first changed poll is news as it always was.
@@ -856,22 +879,22 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
   const verdicts = await attribute(api, drain, state, todo.filter((item) => item.scan), now)
-  const reads = todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
+  const reads = todo.filter((item) => pickups ? verdicts.get(item.issue.number)?.kind !== "deferred" : item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
-  const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before.updatedAt) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
+  const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before?.updatedAt ?? issue.updated_at) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
-    const { issue, key, before, digest } = item
+    const { issue, key, before } = item
     const verdict = verdicts.get(issue.number)
     try {
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
-      const why = await changedByOthers(view, drain.repo, issue, before, digest, ignored, rules, item.edited)
+      const why = await changedByOthers(view, drain.repo, issue, before, seen[key], rules, item.edited)
       if (verdict?.baseline) seen[key].edits = verdict.baseline
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
       // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
-      // Only an issue that was seen before can fail here (a new one is judged without a read), so there is always a marker to restore.
-      seen[key] = before
+      if (before) seen[key] = before
+      else delete seen[key]
       deferred.push({ number: issue.number, message: error.message, code: error.code })
       if (!held || issue.updated_at < held) held = issue.updated_at
     }
@@ -958,7 +981,7 @@ export function drainReport(paths, drains, states, now, poll) {
  * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
  * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume }) {
   const drains = readDrainConfig(paths.config)
   for (const drain of drains) if (!drain.pickupJournal && readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
   const stored = readDrainStates(paths.state)
@@ -978,17 +1001,19 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
     else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
     else if (drain.pickupJournal) {
-      const { state, observation, offers } = await pollPickup({ drain, state: polled[drain.repo], stored, paths, now, env, openPickup,
+      if (resume?.startsWith(`${drain.repo}#`)) delete polled[drain.repo].syncedAt
+      const result = await pollPickup({ drain, state: polled[drain.repo], stored, paths, now, env, openPickup,
         poll: pickups => pollDrain(drain, polled, { connect, now, desk, pickups }),
         configured: () => readDrainConfig(paths.config).find(entry => entry.repo === drain.repo) })
-      polled[drain.repo] = state
-      observations.set(drain.repo, observation)
-      shared.set(drain.repo, offers)
+      polled[drain.repo] = result.state
+      observations.set(drain.repo, result.observation)
+      if (result.release) shared.set(drain.repo, result)
     } else observations.set(drain.repo, await pollDrain(drain, polled, { connect, now, desk }) ?? { cycle: "failed" })
     stampPoll(drain, polled[drain.repo], stored[drain.repo], now)
   }
+  const releases = await releasePickups(shared, resume)
   const { states, moved } = savePolled(paths.state, stored, polled)
-  const offered = [...shared].filter(([repo]) => !moved.has(repo)).map(([repo, events]) => ({ repo, events }))
+  const offered = releases.filter(batch => !moved.has(batch.repo))
   const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const state = states[drain.repo]
     const events = state.pending
@@ -1011,7 +1036,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       wake.causeState = { freshness: stale ? "stale" : info.freshness, lastCompleteAt: info.lastCompleteAt }
     }
   }
-  return { at: new Date(now).toISOString(), wakes, errors, calls, ...report, ...(report.pickupState && { pickups: offered.flatMap(batch => batch.events) }) }
+  const resumed = offered.find(batch => batch.resumed)?.resumed
+  return { at: new Date(now).toISOString(), wakes, errors, calls, ...report, ...(report.pickupState && { pickups: offered.flatMap(batch => batch.events) }),
+    ...(resume && (resumed ? { resumed } : { resumeNote: `No prior pickup for ${resume} was verified for this observer. Check status, errors and the original observer's state.` })) }
 }
 
 /** Count one more `history_preserved` refusal by `session`, and say why the session is gone once the run of them is long enough, else null. */

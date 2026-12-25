@@ -146,9 +146,10 @@
     {
       "id": "cli:drains poll",
       "group": "drains-issues",
-      "when": "A runner's periodic cycle reading GitHub for each watched repository and collecting the wakes it should deliver now",
+      "when": "Watching GitHub issues, delivering session wakes or taking shared pickups. Use --resume on the winning observer after a lost pickup reply.",
       "effect": "write",
       "errors": [
+        { "code": "poll-resume", "means": "The recovery request does not identify one issue", "fix": "Run drains poll --resume owner/name#123 on the original observer" },
         { "code": "desk-drains-config-invalid", "means": "The drains config is not valid JSON or an entry is malformed, so nothing was polled", "fix": "Correct the entry named in the message against docs/issue-drains.md and poll again" },
         { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read, usually a permissions or owner change", "fix": "Restore read permission on the config file and poll again" }
       ]

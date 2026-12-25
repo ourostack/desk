@@ -41,7 +41,7 @@ export function validateJournalBinding(binding, at, bad, dispatch = false) {
 const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
 
 /** Use the verified URL, never a mutable remote name, for subsequent transport. */
-export async function openPinnedJournal({ clone, origin, initialCommit, trustedCommit }, card, env, requireContinuation, invalid) {
+export async function openPinnedJournal({ clone, origin, initialCommit, trustedCommit }, card, env, requireContinuation, invalid, linearHistory) {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
   const read = async (...args) => {
     const result = await runWorkCommand("git", ["-C", clone, ...args], { env: gitEnv, encoding: "utf8", timeout: 10_000 })
@@ -56,7 +56,7 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
         await read("config", "--get-regexp", "^remote\\.origin\\.(url|pushurl|mirror|receivepack|uploadpack)$") !== `remote.origin.url ${origin}` ||
         await read("remote", "get-url", "--all", "origin") !== origin ||
         await read("remote", "get-url", "--push", "--all", "origin") !== origin) throw invalid()
-    const journal = createWorkJournal({ repo: clone, card, env: gitEnv, destination: origin, initialCommit, trustedCommit, requireContinuation })
+    const journal = createWorkJournal({ repo: clone, card, env: gitEnv, destination: origin, initialCommit, trustedCommit, requireContinuation, linearHistory })
     const current = await journal.read()
     const seed = JSON.parse(await read("show", `${initialCommit}:record.json`))
     return { journal, current, seed }

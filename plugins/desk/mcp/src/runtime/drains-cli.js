@@ -125,9 +125,14 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
     },
     commands: [
-      command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver. With pickupJournal, record changes in shared Git and print this observer’s pickups.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
+      command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver. With pickupJournal, record changes in shared Git and print this observer’s pickups.", flags: {
+        config: CONFIG, state: STATE,
+        resume: { type: "string", placeholder: "<owner/name#123>", description: "Also recover this observer’s previous pickup in resumed after a lost reply. Check for an existing worker first. No worker is launched." },
+      }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        const resume = input.resume?.toLowerCase()
+        if (resume !== undefined && !WHY_TARGET.test(resume)) throw new AxError({ code: "poll-resume", exit: 2, thing: "poll", problem: "--resume needs one issue", fix: "Run drains poll --resume owner/name#123 on the original observer." })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
