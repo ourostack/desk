@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1521 — 2026-12-25
+
+When Desk builds a new search index in the background, a slow first document commit no longer holds up `desk_status` and other requests.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1520 — 2026-12-25
+
+If you move or archive a task while Desk starts, search now shows it only in its new folder. Searches outside the archive still answer without waiting for Desk to finish reading it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1519 — 2026-12-25
 
 If another change reaches `main` while `task_update` is saving a card in a linked worktree, Desk can send the same commit for review when the changes are unrelated. If Desk stops before pushing, the reply shows how to check `main` and publish the saved commit if it’s missing, without repeating the update. An unconfirmed write no longer prompts for signoff or archiving.
