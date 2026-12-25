@@ -1,0 +1,1 @@
+An issue drain now looks up what a person has already said before it leaves an issue waiting for them, and puts a real question where they'll see it. It never waits on a person for a rule it can meet itself, and it looks again at issues left for a person earlier.
