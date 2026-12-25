@@ -42,11 +42,11 @@ One `schedule poll` reads `schedules.json` first if present, then the visible fi
 
 `--config` pointing to another `schedules.json` uses its neighboring `schedules.d/`. Windows matches these paths and the `.json` extension regardless of case. A different filename outside `schedules.d/` still defines an entire independent set, so give it its own `--state` file.
 
-`schedule status --config <path>/schedules.d/builds.json` inspects just that owner, even if another file is broken. `schedule poll` with the same selection checks the entire collection first, including `schedules.json`, because a duplicate name could claim another owner's waiting run. This check also applies with `--state`. Only the selected owner's gates run and only its entries can change. Use the full poll for the runner so it also removes state for deleted schedules.
+`schedule status --config <path>/schedules.d/builds.json` inspects just that owner, even if another file is broken. `schedule poll` with the same selection checks the entire collection first, including `schedules.json`, because a duplicate name could claim another owner's waiting run. This check also applies with `--state`. Only the selected owner's gates run and only that owner's wakes can go out. Desk withdraws stale offers it sees across the collection. Use the full poll for the runner so it also removes state for deleted schedules.
 
-A wake's `done` command carries the poll's `--config` and `--state` overrides. `schedule ack` checks the offer against the latest state before recording the receipt.
+A wake's `done` command carries the poll's `--config` and `--state` overrides. Use that exact command. `schedule ack` checks the latest state and the whole schedule collection before recording the receipt. If it sees another schedule changed or removed, it withdraws that schedule's stale offer too.
 
-Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Fix the named files and run `schedule status` again. The runner can still acknowledge a previous delivery.
+Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Desk holds receipts until it can verify the offer. Fix the named files and run `schedule status` again.
 
 ### Move a schedule without losing a run
 
@@ -60,15 +60,21 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
-- If the session is busy, the app is closed or delivery is uncertain, the runner reports the outcome with `--error`. The schedule stays due and the same wake comes back with the next poll. If an earlier attempt has no receipt or its outcome is uncertain, delivery stays unconfirmed even when a new gate skips the retry or a retry finds the session busy or archived. Only a successful receipt for the original wake confirms that delivery. Acknowledging the owner's alert does not count.
+- If the session is busy, the app is closed or delivery is uncertain, the runner reports the outcome with `--error`. An unchanged schedule stays due and the same wake comes back with the next poll. If an earlier attempt has no receipt or its outcome is uncertain, delivery stays unconfirmed even when a retry finds the session busy or archived. Only a successful receipt for the current wake confirms delivery. Acknowledging the owner's alert does not count.
 - Each scheduled prompt names its text as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
-- The prompt also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
+- The prompt also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. A runner that delivered a wake and lost the ack can recognize the same run across edits and avoid sending it twice.
+
+### Which offer landed?
+
+Scheduled prompts and alert-only notifications carry `"receipt": "desk-schedule-v1"` and a unique `id`. An unchanged retry keeps the same `id` across Desk releases. If a poll or acknowledgement sees the schedule removed or its prompt, destination, alert mode or gate changed, the old `id` cannot confirm delivery again, even if the edit is undone. A replacement for the same due slot gets a fresh `id` and keeps `occurrence`.
+
+Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` in the JSON from `schedule ack`. An error report can change state but never returns that proof. A repeated or stale acknowledgement returns `changed: false`. If the waiting offer predates this protocol or its evidence is incomplete, Desk holds it without sending a replacement. Check the delivery history and `schedule status` before acting.
 
 ## When the session is archived or deleted
 
 Change `session` in the file named by `schedule status` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
 
-Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry.
+Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry. Changing the prompt, mode or gate withdraws the old prompt but leaves the owner alert in place while that destination is blocked.
 
 The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.d/` and `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
 
@@ -135,4 +141,4 @@ A gate that exits 1 with empty stderr still skips quietly. The wake carries `"al
 
 The check time is when the attempt finished, in UTC, even if the gate failed. If the clock moves backward during the check, the alert says `Gate check time unknown` instead of giving a timestamp. A retry keeps the original report, even if its deadline has passed. While delivery is unconfirmed, `schedule status` marks the report stale after one check interval (`whenEveryMinutes`, otherwise `everyMinutes`) or says the check time is unknown. This measures the report's age; Desk does not interpret deadlines in gate text.
 
-If a new gate skips a retry, changing the check interval moves the next check by counting the new interval from the poll that skipped it. Removing a gate leaves a waiting report intact. If its check record is missing, `schedule status` still shows `check time unknown`.
+If a new gate skips a retry, changing the check interval moves the next check by counting the new interval from the poll that skipped it. Removing a gate withdraws its waiting report. The next offer uses the due notice and a fresh `id`.
