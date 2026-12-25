@@ -31,13 +31,18 @@ if (skillManifest !== null) {
 assert.equal(vendorFiles.length, 0);
 assert.equal(lock.sources.some((source) => source.files.some((file) => file.generatedPath.startsWith("plugins/plain-language/"))), false);
 for (const manifest of manifests) {
-  assert.equal(manifest.version, "0.2.20");
+  assert.equal(manifest.version, "0.2.21");
   assert.match(manifest.description, /first-party output policy/u);
 }
-const disclaimers = pluginSkill.split("## Write no defensive disclaimers\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
-assert.match(disclaimers, /defensive disclaiming \(prolepsis\)[\s\S]+unasked objection[\s\S]+maturity[\s\S]+model yours on them[\s\S]+published book's copyright[\s\S]+concrete blockers/u);
-const aiTells = pluginSkill.split("## Don't write like an AI\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
-assert.match(aiTells, /Negative parallelism \(contrastive negation\)[\s\S]+X, not Y[\s\S]+It's not just A, it's B[\s\S]+disambiguation or a safety boundary/u);
+// One principle opens the skill; the three habits it explains and what must still be said unasked sit under it.
+assert.equal(pluginSkill.match(/^## .+$/mu)?.[0], "## Never answer a question that hasn't been asked");
+const unasked = pluginSkill.split("## Never answer a question that hasn't been asked\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+assert.match(unasked, /name the question it answers[\s\S]+decide or act[\s\S]+higher-authority requirement[\s\S]+cut it/u);
+assert.match(unasked, /Defensive disclaimers \(prolepsis\)[\s\S]+objection nobody raised[\s\S]+maturity/u);
+assert.match(unasked, /Extras[\s\S]+caveats, alternatives and background/u);
+assert.match(unasked, /Contrastive negation \(negative parallelism\)[\s\S]+X, not Y[\s\S]+It's not just A, it's B[\s\S]+When nobody told the reader Y, state what something is once/u);
+assert.match(unasked, /Say these unasked[\s\S]+concrete warning[\s\S]+safety boundary[\s\S]+concrete blocker[\s\S]+check that failed, was not run or is still open[\s\S]+correction of something the reader was really told[\s\S]+tell two concrete things apart/u);
+assert.match(unasked, /carries no copyright or legal notice[\s\S]+never tells a subagent to add one[\s\S]+model yours on them[\s\S]+published book's copyright[\s\S]+licence explicitly requires/u);
 assert.match(pluginSkill, /## Serve the reader/u);
 assert.match(pluginSkill, /## Make the answer easy to find/u);
 assert.match(pluginSkill, /## Translate internal identifiers/u);
