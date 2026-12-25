@@ -735,7 +735,7 @@ contract("interaction-style carries the organization sentence exactly once", () 
 contract("track-card-format owns the scope line and says it drives routing", () => {
   const skill = text("plugins/desk/skills/track-card-format/SKILL.md");
   assert.match(skill.split("```yaml", 2)[1].split("```", 1)[0], /^scope: "<what belongs>; not <what doesn't>"$/mu);
-  assert.match(skill, /## Scope line[\s\S]+one line[\s\S]+240 characters[\s\S]+`track_create` requires it[\s\S]+`track_update`[\s\S]+`track_missing_scope`/u);
+  assert.match(skill, /## Scope line[\s\S]+one line[\s\S]+240 characters[\s\S]+`track_update`[\s\S]+`scope_note`[\s\S]+`track_missing_scope`/u);
   assert.match(skill, /scope lines? (?:is|are) how new work is routed|routes? new work by (?:its|the) scope line/iu);
 });
 contract("start-task names from the outcome and routes by scope lines", () => {
@@ -764,10 +764,10 @@ contract("task_update and track_update document refusing another session's unsta
   const description = (tool) => new RegExp(`\\n  ${tool}:\\n    "([^\\n]+)",`, "u").exec(names)[1];
   assert.match(schemas, /allow_dirty: flag\("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses\."\)/u);
   assert.match(schemas, /allow_dirty: flag\("With rename_to: rename even though the track has unstaged changes or untracked, non-ignored files, which a Git desk otherwise refuses because another session may be working there\."\)/u);
-  assert.match(schemas, /A live task cannot merge into a done or cancelled one\./u);
+  assert.match(schemas, /Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left\./u);
   assert.match(schemas, /stages those cards and commits the moved directory/u);
-  assert.match(description("task_update"), /pass `to_track`, `to_slug`, `unarchive` or `into_task` alone/u);
-  assert.match(description("track_update"), /pass `rename_to` alone/u);
+  assert.match(description("task_update"), /pass `to_track`, `to_slug`, `unarchive` or `into_task`, with or without other changes/u);
+  assert.match(description("track_update"), /pass `rename_to`, with or without other changes/u);
   assert.match(description("track_create"), /On a Git desk it stages and commits the new track\.md; a commit failure keeps the written file and is reported in a `commit` field\./u);
   assert.match(description("track_update"), /On a Git desk it stages and commits the track\.md when that file held no unstaged changes before the write; if it did \(another session's edit, say\), the write lands unstaged and uncommitted and the reply has no `commit` field; a commit failure keeps the written file and is reported in a `commit` field\./u);
   const readme = text("plugins/desk/mcp/README.md");

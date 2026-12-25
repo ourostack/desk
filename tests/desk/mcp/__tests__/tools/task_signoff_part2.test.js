@@ -308,6 +308,8 @@ test("the answer carries the sentence the agent must say and no card body text, 
     await sign(root, "private-two", { outcome: "refused", reason: "defect", return_reason: "agent_error" }),
     await sign(root, "private-three", { outcome: "refused", reason: "other", return_reason: "external" }),
     await sign(root, "private-one", { outcome: "accepted" }),
+    await sign(root, "private-one", { outcome: "accepted", reason: "defect" }),
+    await sign(root, "private-one", { outcome: "refused" }),
   ]
   for (const answer of answers) {
     const text = JSON.stringify(answer)
@@ -317,17 +319,14 @@ test("the answer carries the sentence the agent must say and no card body text, 
     assert.ok(answer.say.startsWith("Recorded: ") || answer.say.startsWith("Already recorded: "))
   }
   const errors = []
-  for (const input of [{ outcome: "accepted", reason: "defect" }, { outcome: "refused" }]) {
-    try { await sign(root, "private-one", input) } catch (error) { errors.push(error.message) }
-  }
   try { await sign(root, "gone", { outcome: "accepted" }) } catch (error) { errors.push(error.message) }
-  assert.equal(errors.length, 3)
+  assert.equal(errors.length, 1)
   for (const message of errors) assert.ok(!message.includes(SENTINEL) && !message.includes(root))
 })
 
 test("the tool is listed, has a schema whose fields match TASK_SIGNOFF_FIELDS, and dispatches", async () => {
   assert.ok(TOOL_NAMES.includes("task_signoff"))
-  assert.ok(TOOL_DESCRIPTIONS.task_signoff.startsWith("Record the operator's answer to a delivered task: accepted or refused. Call it only after the operator has answered, in a turn after the one that delivered the work. A refusal needs `reason` (theirs) and `return_reason` (your own reading) and puts the task back to processing."))
+  assert.ok(TOOL_DESCRIPTIONS.task_signoff.startsWith("Record the operator's answer to a delivered task: accepted or refused. Call it only after the operator has answered, in a turn after the one that delivered the work. A refusal puts the task back to processing; give it `reason` (theirs) and `return_reason` (your own reading) when you know them, or add them later."))
   assert.ok(!/witness/iu.test(TOOL_DESCRIPTIONS.task_signoff))
   const schema = TOOL_INPUT_SCHEMAS.task_signoff
   assert.deepEqual(Object.keys(schema.properties).sort(), [...TASK_SIGNOFF_FIELDS].sort())
