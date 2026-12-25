@@ -365,6 +365,10 @@ test("missing or incomplete archive paths stop replay before a pick or push (#34
     [{ status: 0, stdout: "" }, /incomplete/u],
     [{ status: 0, stdout: `${archive}\0reports/source/input.txt` }, /incomplete/u],
     [{ status: 0, stdout: `${archive}\0reports/source/input.txt\0`, error: { code: "ETIMEDOUT" } }, /ETIMEDOUT/u],
+    // Even a complete record can name the wrong save or disguise the live input with a noncanonical path.
+    [{ status: 0, stdout: "reports/_archive/source/input.txt\0/END\n" }, /incomplete/u],
+    [{ status: 0, stdout: `${pending.at(-1)}\0tasks/other.md\0/END\n` }, /incomplete/u],
+    [{ status: 0, stdout: `${archive}\0reports/_archive/source/input.txt\0reports/source/../source/input.txt\0/END\n` }, /incomplete/u],
   ]) {
     let reads = 0
     const spawnGit = (cmd, args, opts) => {
