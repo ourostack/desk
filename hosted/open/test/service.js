@@ -16,7 +16,7 @@ import { localRows, sqliteFiles } from "./sqlite.js";
 
 const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
-const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
+export const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 /** Where an app on the person's own computer waits for its answer. */
 export const HERE = "http://127.0.0.1:51999/answer";
@@ -163,7 +163,7 @@ export async function startService({ signUps = "open" } = {}) {
     client.pipe(worker).pipe(client);
   });
   const store = mkdtempSync(join(tmpdir(), "desk-open-"));
-  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
+  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", WRANGLER_REGISTRY_PATH: join(store, "registry") } }];
   let ouro;
   let url;
   let child;
@@ -279,11 +279,11 @@ export async function startService({ signUps = "open" } = {}) {
   };
 }
 
-// A browser with cookies, on a network of its own unless it's given one. It stops at the first page or at an address outside the service, and can post a page's form.
+// A browser with cookies, which says when it opens a page, on a network of its own unless it's given one. It stops at the first page or at an address outside the service, and can post a page's form.
 export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`) {
   const cookies = new Map();
   const visit = async (address, init = {}) => {
-    const response = await fetch(address, { redirect: "manual", ...init, headers: { ...init.headers, "cf-connecting-ip": network, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
+    const response = await fetch(address, { redirect: "manual", ...init, headers: { "sec-fetch-dest": "document", ...init.headers, "cf-connecting-ip": network, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
       if (value && !/max-age=0/i.test(line)) cookies.set(name, value);

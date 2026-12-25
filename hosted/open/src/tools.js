@@ -14,12 +14,17 @@ const tools = new Map(generated.tools.map((tool) => [tool.name, { check: schemas
 const INSTRUCTIONS =
   "Desk is this person's own private set of notes, kept between chats. They may also share a space of notes with people they chose: start one with space_share, and look in one with desk_search. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and what others left for them. When they ask you to remember something, save it with desk_save. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words, and give a note's name or folder when it helps or they ask.";
 
-// Someone on a private link has no page to sign in to, which is where the other tools send people.
+// Someone who didn't sign in here has no page to sign in to, which is where the other tools send people.
 const BY_LINK = generated.tools.filter(({ name }) => name === "desk_save" || name === "desk_search");
 const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the notes they share with the others who have a link to the same desk. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and what others left for them. When they ask you to remember something, save it with desk_save. It goes in their own part, which the others' links can't open, unless they say it's for everyone. Whoever looks after the desk can open all of it, so never tell them that nobody else can see a note, and say this before you save a password or a secret. When they ask about something they may have told you before, look with desk_search before you say you don't know. Talk about their notes in plain words, and give a note's name or folder when it helps or they ask.";
 
+// The whole desk of someone who has the Desk plugin on their computers. What the plugin alone does is said here, so a chat never tries it another way or says it did it.
+const WHOLE_INSTRUCTIONS =
+  "Desk is this person's whole desk: the same notes, tracks and task cards the Desk plugin keeps on their computers. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and the work that changed last. When they ask what is going on or what is next, look with status. When they ask you to remember something, save it with desk_save. Something to do goes in the track it belongs to, with that track as folder and a status, and is a task card there. When they ask about something they may have told you before, look with desk_search before you say you don't know. Here you can find, save and change notes and cards. Moving or archiving work, checking the proof that work is done, friction, the improvement backlog, procedures, code and files that aren't notes are done with the Desk plugin on a computer: when they ask for one of those, say you can't do it here and offer to save it as a task. Talk about their notes in plain words, and give a note's name when it helps or they ask.";
+
 const WHOLE = 5;
 const REPLY = 60_000;
+const LESSONS = "LESSONS.md";
 const DAY = 86_400_000;
 
 // A place is their own desk, or a space they share. A note in a space is named after it: trip-plan-1f2e3d4c/2026-12/flights.
@@ -51,7 +56,8 @@ function find({ account, spaces }, note = "") {
   const space = spaces.find(({ handle }) => note.startsWith(`${handle}/`));
   return space ? [space, note.slice(space.handle.length + 1)] : [account, note];
 }
-function noSpace({ spaces }, name, nothing) {
+function noSpace({ account, spaces }, name, nothing) {
+  if (account.whole) return refuse("space_missing", `${nothing} This desk has no shared spaces. Leave space out.`);
   const same = spacesCalled(spaces, name);
   if (same.length) return refuse("space_missing", `${nothing} They share ${same.length} spaces called ${same[0].title}. Use the name in brackets, and ask them which if you can't tell:\n${same.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}`);
   return refuse("space_missing", `${nothing} They aren't in a shared space called ${name}. ${spaces.length ? `Theirs are:\n${spaces.map(({ title, handle }) => `- ${title} (${handle})`).join("\n")}` : "They don't share any yet; space_share starts one."}`);
@@ -138,20 +144,25 @@ async function save(given, context) {
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   let whom = args.for?.trim();
   if (whom) {
+    if (account.whole) return refuse("needs_space", "Nothing was saved. for tells someone they share with, and this desk has no shared spaces. Leave for out, and use about for who it is about.");
     if (!place.handle) return refuse("needs_space", `Nothing was saved. for tells someone else, and this would be on their own desk, where nobody else looks. ${spaces.length ? `If they want that person to know, call desk_save again with one of these as space:\n${spaces.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}` : "They don't share a space with anyone yet; space_share starts one."} If nobody needs telling, leave for out.`);
     whom = personIn(place, whom);
     if (!whom) return refuse("person_missing", `Nothing was saved, because ${place.title} doesn't have exactly one person called ${args.for.trim()}. In it: ${place.people.map((one) => one.name).join(", ")}. Use a name from there, or leave for out.`);
   }
   const { status, about: subject, until } = args;
   const marks = Object.fromEntries(Object.entries({ status, for: whom, about: subject?.replace(/\s+/g, " ").trim(), until }).filter(([, value]) => value !== undefined));
-  const { state, name, version, others, was, whom: told, ...rest } = await keep(context, place, { ...args, marks, folder, note: note || undefined });
+  let kept = await keep(context, place, { ...args, marks, folder, note: note || undefined });
+  // How they like things goes with every search, so it can only be so long. The rest has a note of its own, where the plugin puts it too.
+  const spilled = kept.state === "wordy" && account.whole && args.add && !args.find ? await keep(context, place, { add: args.add, note: LESSONS }) : null;
+  if (spilled && ["saved", "waiting", "again"].includes(spilled.state)) kept = spilled;
+  const { state, name, version, others, was, whom: told, ...rest } = kept;
   const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : place.link ? " It's in their own part. The others' links can't open it, but whoever looks after the desk can." : "";
   switch (state) {
     case "saved":
       return {
         text: args.forget
-          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.link ? "the desk's history" : place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
-          : `Saved${madeUp ? ` as a new note, because none is called ${madeUp}. If they meant to change one, nothing there changed: find it with desk_search, and forget the one that is out of date.` : ". A later chat can find it."}${args.status && was && was !== args.status ? ` It was ${was}, and is ${args.status} now.` : ""}${shared}${args.for && told ? ` ${told} hears about it the next time their assistant looks in Desk. It isn't sent to them, so nothing pops up on their phone.` : ""}\nnote: ${from(place, name)}\nversion: ${version}`,
+          ? `Removed, and it won't turn up again${place.handle ? ` for anyone in ${place.title}` : ""}. Tell them once: a copy stays in ${place.link || account.whole ? "the desk's history" : place.handle ? "the space's history until everyone has left it" : account.github ? "the history of their GitHub repository until they delete that, and in ours until they delete the desk" : "their desk's history until they delete the desk"}.`
+          : `Saved${madeUp ? ` as a new note, because none is called ${madeUp}. If they meant to change one, nothing there changed: find it with desk_search, and forget the one that is out of date.` : ". A later chat can find it."}${args.status && was && was !== args.status ? ` It was ${was}, and is ${args.status} now.` : ""}${shared}${kept === spilled ? ` AGENTS.md is full, so it went in ${LESSONS}, with their other lessons. Later chats find it there when they look, but it doesn't come with every search. Tell them that.` : ""}${args.for && told ? ` ${told} hears about it the next time their assistant looks in Desk. It isn't sent to them, so nothing pops up on their phone.` : ""}\nnote: ${from(place, name)}\nversion: ${version}`,
       };
     case "same":
       return { text: `Already saved, word for word. Nothing changed.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
@@ -159,8 +170,10 @@ async function save(given, context) {
       return { text: `Already done: the same change was made a moment ago, so it wasn't made twice. If they do want it twice, rewrite the note with its whole text.${shared}\nnote: ${from(place, name)}\nversion: ${version}` };
     case "waiting":
       if (args.forget) return refuse("save_waiting", "It's gone from their desk, but the second copy doesn't show that yet. Desk keeps trying by itself, so don't ask again. Tell them it's still being removed.");
-      if (account.github && !place.handle && !place.link) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
+      if (account.github && !place.handle && !account.byKey) return refuse("github_waiting", `That isn't safely saved yet. It's on their desk, but their GitHub repository didn't take it. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved, and that ${env.PUBLIC_URL}/account shows what to do if GitHub can't be reached.`);
       return refuse("save_waiting", "That isn't safely saved yet. It's on their desk, but the second copy didn't go through. Desk keeps trying by itself, so don't save it again. Tell them it's still being saved.");
+    case "trackless":
+      return refuse("needs_track", `Nothing was saved. Something to do goes in one of their tracks. Call desk_save again with the one it fits best as folder, and tell them which: ${rest.tracks.join(", ")}.`);
     case "stale":
       return refuse("note_changed", `Nothing was changed, because the note has changed since you read it. This is the note now. Make the change to this text and call desk_save again with this version.\n\n${whole(place, rest.note)}`);
     case "unclear":
@@ -178,7 +191,7 @@ async function save(given, context) {
 
 // Saves to one place, and counts it once its repository has it.
 async function keep({ env, account }, place, change) {
-  const result = await deskOf(env, place).save({ ...change, who: account.root ?? account.id, by: account.name, known: place.sent, root: place.root, shared: Boolean(place.handle) });
+  const result = await deskOf(env, place).save({ ...change, who: account.root ?? account.id, by: account.name, known: place.sent, root: place.root, shared: Boolean(place.handle), tracked: account.whole });
   if (result.state === "saved") {
     await savedNote(env, account, place, result).catch(console.error);
     place.sent = result.commit;
@@ -275,7 +288,7 @@ async function account(_args, { env }) {
   return { text: `They do this themselves, on a page where they sign in. Give them the address: ${env.PUBLIC_URL}/account\nThere they can download everything on their desk, move it to their own GitHub, add another way to sign in, sign out everywhere, or delete the desk. Nothing has changed yet.` };
 }
 
-const offeredTo = ({ link }) => (link ? BY_LINK : generated.tools);
+const offeredTo = ({ byKey }) => (byKey ? BY_LINK : generated.tools);
 
 // An app can hold a list of tools from before this one, whose tools had the same names and other inputs.
 function wrongInput({ name, inputSchema: { properties } }, args) {
@@ -325,7 +338,7 @@ export async function answer(request, env, ctx, account, spaces) {
   ctx.waitUntil(visited(env, account));
   // Every answer is one JSON reply, so there is no stream to open.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
-  const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });
+  const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.whole ? WHOLE_INSTRUCTIONS : account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offeredTo(account) }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => call(params, { env, account, spaces: await spaces() }));
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

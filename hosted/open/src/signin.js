@@ -52,10 +52,13 @@ async function notWorking(env, headers, back) {
   return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If an app already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to the app you came from and connect again."}</p>`, { status: 503, headers });
 }
 
-// To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js).
-export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again } = {}) {
+/** Whether a browser says it's opening this page for someone, by its address or a button on it. A scanner trying addresses doesn't say so. */
+export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "document";
+
+// To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js). `person` is false when it may be a program that asked.
+export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
-  await sentToSignIn(env);
+  if (person) await sentToSignIn(env);
   const verifier = random();
   const nonce = random();
   const { state, headers: sent } = await env.OAUTH_PROVIDER.beginUpstream(wanted, { data: { verifier, nonce, back, change, again, sent: Date.now() }, headers });

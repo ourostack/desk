@@ -312,7 +312,7 @@ export class Desk extends DurableObject {
   #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM notes LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY coalesce(saved.at, json_extract(marks, '$.at'), 0) DESC, id DESC LIMIT ?3`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
 
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
-  async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
+  async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared, tracked }) {
     await this.#ready(known);
     if (note) await this.#fill(pathOf(note.normalize("NFC"), root));
     let old = note && this.#note(pathOf(note.normalize("NFC"), root));
@@ -345,6 +345,10 @@ export class Desk extends DurableObject {
 
     // Something to do that goes in one of the Desk plugin's tracks is a card there, in a folder of its own.
     const end = !old && marks.status && folder && this.#there(`${root}${folder}/track.md`) ? "/task.md" : ".md";
+    if (tracked && !old && marks.status && end === ".md") {
+      const tracks = this.sql.exec("SELECT name FROM notes WHERE name GLOB '[^_]*/track.md' UNION SELECT path FROM due WHERE path GLOB '[^_]*/track.md' ORDER BY 1").toArray().map(({ name }) => name.slice(0, -"/track.md".length)).filter((one) => !one.includes("/"));
+      if (tracks.length) return { state: "trackless", tracks };
+    }
     const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#there(one + end))}${end}`;
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
@@ -473,7 +477,7 @@ export class Desk extends DurableObject {
     const put = (path, oid, body) => {
       const [title, long] = [titleOf(body), body.length > LONGEST];
       this.ctx.storage.transactionSync(() => {
-        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
       });
     };

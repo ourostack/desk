@@ -4,6 +4,7 @@
   "private": true,
   "toolProtocol": 1,
   "scheduleReceiptProtocol": "desk-schedule-v1",
+  "pickupReceiptProtocol": "desk-pickup-v1",
   "type": "module",
   "description": "MCP server for the desk plugin — task/track/friction/lesson CRUD + hybrid lexical+semantic search over the desk workspace. Spawned by the consumer (Claude Code, Copilot CLI, ouroboros daemon) pointed at a desk root via --root.",
   "bin": {
