@@ -18,7 +18,7 @@ function setup(awake = []) {
   });
   const CREWS = JSON.stringify(Object.fromEntries(Object.entries(KEYS).map(([crew, key]) => [crew, { repo: `made/${crew}`, members: { sam: key } }])));
   const env = { CREWS, CREW_HOST: "crew.example", DESK_PUBLIC_URL: "https://desk.example", DESK_GATEWAY: { idFromName: (name) => name, get: desk } };
-  return { sent, ask: (url, headers = {}, method = "GET") => worker.fetch(new Request(url, { method, headers }), env) };
+  return { sent, env, ask: (url, headers = {}, method = "GET") => worker.fetch(new Request(url, { method, headers }), env) };
 }
 
 test("an unsigned call wakes nobody's desk, but the check's desk hears that a run has finished", async () => {
@@ -59,4 +59,22 @@ test("a web page on another site can use a private link, and only a private link
   assert.equal(saved.headers.get("access-control-expose-headers"), "*", "or the page never sees its session id");
   assert.equal((await ask(`https://crew.example/mcp/${"x".repeat(32)}`, page, "POST")).headers.get("access-control-allow-origin"), "*", "a page can tell a dead link from no network");
   for (const method of ["OPTIONS", "POST"]) assert.equal((await ask("https://desk.example/mcp", page, method)).headers.get("access-control-allow-origin"), null);
+});
+
+test("a Crew that has moved is answered by the new Worker at the same address, and one that comes back is answered here", async () => {
+  const link = `https://crew.example/mcp/${KEYS.birch}`;
+  const passed = [];
+  const ask = (moved, url = link) => {
+    const { sent, env } = setup();
+    env.CREWS = JSON.stringify({ birch: { repo: "made/birch", members: { sam: KEYS.birch } }, check: { repo: "made/check", members: { sam: KEYS.check } } });
+    env.MOVED = moved;
+    env.OPEN = { fetch: async (request) => (passed.push([request.url, request.headers.get("mcp-session-id"), await request.text()]), new Response("new")) };
+    return worker.fetch(new Request(url, { method: "POST", headers: { "mcp-session-id": "older" }, body: "hello" }), env).then(async (reply) => ({ sent, text: await reply.text(), any: reply.headers.get("access-control-allow-origin") }));
+  };
+  assert.deepEqual(await ask("birch other"), { sent: [], text: "new", any: "*" });
+  assert.deepEqual(passed.splice(0), [[link, "older", "hello"]]);
+  assert.deepEqual((await ask("birch", `https://crew.example/mcp/${KEYS.check}`)).sent, ["POST crew:check"], "the others stay");
+  assert.deepEqual((await ask("birch", `https://crew.example/mcp/${"x".repeat(32)}`)).sent, [], "a key that is nobody's goes nowhere");
+  for (const back of [undefined, "", "bir"]) assert.deepEqual((await ask(back)).sent, ["POST crew:birch"]);
+  assert.deepEqual(passed, []);
 });

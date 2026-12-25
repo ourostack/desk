@@ -90,6 +90,8 @@ export default {
     if (hostname === env.CREW_HOST) {
       if (request.method === "OPTIONS") return forAnyPage(new Response(null, { status: 204 }));
       const member = memberAt(pathname, env);
+      // Passed on as it came: the key in it is what opens the desk there.
+      if (member?.moved) return forAnyPage(await env.OPEN.fetch(request));
       return forAnyPage(member ? await gateway(member.object)(new Request(new URL(`/mcp/${member.alias}`, request.url), request)) : new Response("Not found", { status: 404, headers: { "x-desk-version": env.DESK_VERSION ?? "unknown" } }));
     }
     if (request.method === "GET" && pathname === "/") {
