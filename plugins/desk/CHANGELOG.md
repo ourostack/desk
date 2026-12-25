@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1511 — 2026-12-25
+
+[Refresh the drain launcher before the first poll](docs/issue-drains.md#a-runner-that-needs-no-checkout) when upgrading. The old launcher can still remove a release a wake needs to report delivery. The updated launcher keeps that release after the poll exits and checks for matching receipts before cleanup. `prune-held` explains any missing evidence.
+
+[Schedules](docs/schedules.md) now identify the exact offer that landed, even when a later Desk release retries it. Changing the prompt, destination, alert mode or gate withdraws the old offer. If Desk cannot verify a waiting offer from an older release, `schedule status` explains why it is held.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1510 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1369, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1509 — 2026-12-25
 
 A passing idea is not a go. When a person muses about a change ("hm, kinda feel like the newsletter would be better weekly"), agents should say what they think and wait, not start on it. In trials of that request on Claude Opus they started in 1 of 30 sessions, against 13 of 60 without the rule. The same rule says a plain ask inside work the person already said go to needs no second go; in the same trials, agents under such a go committed their finished work, and merged it into local `main`, more often. It is in the always-on [foundation](skills/using-desk/SKILL.md).
