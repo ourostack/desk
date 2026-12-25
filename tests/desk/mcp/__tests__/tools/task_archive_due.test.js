@@ -137,7 +137,7 @@ test("readers only on the committed card are still named, and so is a committed 
   await fs.writeFile(file, String(f.card).replace("status: done", "status: cancelled"))
   const updated = await task_update({ ...tools, input: { ...key, note: "Unrelated" } })
   assert.equal(updated.status, "updated")
-  assert.match(updated.live_readers_note, /Git couldn't read the last saved card/u)
+  assert.match(updated.live_readers_note, /the last saved card in Git isn't readable/u)
   await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard"] } } })
   await fs.writeFile(file, f.card)
   const archived = await task_archive({ ...tools, input: { ...key, file: "companion.txt" } })

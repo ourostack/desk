@@ -148,14 +148,15 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel, spaw
     const { resolved, existing } = inspectTarget(absolute)
     if (existing?.isSymbolicLink()) throw refuse("the file there is a symbolic link", { code: "desk_save_target_symlink" })
     if (existing !== undefined && !existing.isFile()) throw refuse("what is there is not a file", { code: "desk_save_target_not_file" })
-    const leads = pathRefusal(path.relative(realRoot, resolved).split(path.sep).join("/"))
+    const real = path.relative(realRoot, resolved).split(path.sep).join("/")
+    const leads = pathRefusal(real)
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
     const known = [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined)
     if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known })
     // Many sessions write one card, so its uncommitted text may be another session's only copy.
-    else if (isLiveCardPath(relativePath) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
-      (hasUnstagedWork(deskRoot, [relativePath], spawnGit) || stagedChanges(deskRoot, [relativePath], spawnGit)?.length !== 0)) {
+    else if (isLiveCardPath(real) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
+      (hasUnstagedWork(deskRoot, [real], spawnGit) || stagedChanges(deskRoot, [real], spawnGit)?.length !== 0)) {
       throw Object.assign(new Error(`desk_save: Read the card with desk_search {"path":${JSON.stringify(relativePath)}}, keep its uncommitted changes, and pass its \`hash\` as that entry's \`expected_hash\`: ${relativePath} holds changes nobody has committed, so nothing was written`), { code: "desk_save_card_uncommitted" })
     }
     checked.push({ absolute, content, relativePath, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })

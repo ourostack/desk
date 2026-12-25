@@ -63,7 +63,7 @@ export function committedReaders(file, spawnGit = spawnSync, committed = readCom
 
 // What task_update says when the card it saved no longer names readers the saved version it replaced did, or that version can't be read.
 export function droppedReadersAnswer(replaced, data, { track, slug }) {
-  if (replaced.state === "unreadable") return { live_readers_note: "Check `live_readers` on this card if a tool reads its folder: Git couldn't read the last saved card. Your update is saved, with the list as it is on disk now." }
+  if (replaced.state === "unreadable") return { live_readers_note: "Check `live_readers` on this card if a tool reads its folder: the last saved card in Git isn't readable. Your update is saved, with the list as it is on disk now." }
   const kept = Array.isArray(data.live_readers) ? data.live_readers : []
   const dropped = [...new Set(Array.isArray(replaced.data?.live_readers) ? replaced.data.live_readers : [])].filter((name) => !kept.includes(name))
   if (dropped.length === 0) return {}

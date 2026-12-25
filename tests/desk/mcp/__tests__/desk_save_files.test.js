@@ -117,7 +117,7 @@ async function assertRefused(root, bad, { input = {}, extra = {}, names = bad.pa
   assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head)
 }
 
-for (const bad of ["../x.md", "/abs.md", ".git/hooks/post-commit", ".GIT/config", "sub/.git/config", ".state/x", ".github/workflows/x.yml", ".GitHub/Workflows/x.yml", "track/task/task.md", "track/task/TASK.md", "a/./../../x.md", "a\\..\\..\\x.md", "bad\0name.md", "", "*.md", "notes?.md", "a[b].md", ":(top)x.md"]) {
+for (const bad of ["../x.md", "/abs.md", ".git/hooks/post-commit", ".GIT/config", "sub/.git/config", ".state/x", ".github/workflows/x.yml", ".GitHub/Workflows/x.yml", "a/./../../x.md", "a\\..\\..\\x.md", "bad\0name.md", "", "*.md", "notes?.md", "a[b].md", ":(top)x.md"]) {
   test(`desk_save refuses \`files\` path ${JSON.stringify(bad)} and writes nothing`, async () => {
     const root = await gitDesk()
     await assertRefused(root, { path: bad, content: "x" }, { names: bad.includes("\0") || bad === "" ? null : bad })
@@ -162,11 +162,13 @@ test("desk_save refuses a `files` path through a symlink inside the desk that le
   assert.equal(await exists(path.join(root, ".git/hooks/post-commit")), false)
 })
 
-test("desk_save refuses a `files` path through a symlink that leads to a live task card", async () => {
+test("desk_save refuses a `files` path through a symlink that leads to a task card nobody has committed", async () => {
   const root = await gitDesk()
   await fs.mkdir(path.join(root, "track/task"), { recursive: true })
+  await fs.writeFile(path.join(root, "track/task/task.md"), "Another session's words\n")
   await fs.symlink("track/task", path.join(root, "alias"))
   await assertRefused(root, { path: "alias/task.md", content: "---\nstatus: done\n---\n" })
+  assert.equal(await fs.readFile(path.join(root, "track/task/task.md"), "utf8"), "Another session's words\n")
 })
 
 test("desk_save refuses a `files` target that is an existing symlink", async () => {

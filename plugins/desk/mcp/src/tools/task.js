@@ -1884,8 +1884,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       }, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } }))))
     }
     // Planning links and opening the move can yield to another writer. atUse guards this snapshot from here on.
-    const capturedCard = prepared.snapshot.get("task.md")?.bytes
-    if (capturedCard && !sourceCardBytes?.equals(capturedCard))
+    // A linked card's snapshot holds the link, not the card's text.
+    const capturedCard = prepared.snapshot.get("task.md")
+    if (capturedCard?.kind === "file" && !sourceCardBytes?.equals(capturedCard.bytes))
       throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
     await withCreatedDirs(path.dirname(archiveDir), async () => {
       if (relocated) await prepared.atUse()
