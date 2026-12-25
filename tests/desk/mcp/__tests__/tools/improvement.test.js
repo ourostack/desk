@@ -13,7 +13,7 @@ import { improvement_open, improvement_next, improvement_update, AUTHORITY, NEXT
 import { callTool, TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { TOOL_NAMES, TOOL_DESCRIPTIONS } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
-import { SOURCES, CLOSE_REASONS, cardKey, readCards } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
+import { SOURCES, CLOSE_REASONS, cardKey, readCards, updateCard } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { READ_ONLY_TOOLS } from "../../../../../plugins/desk/mcp/src/factory/headless-flag.js"
 import { assertRoute } from "./_route_around.js"
 import { removeTree } from "../_remove_tree.js"
@@ -331,6 +331,26 @@ test("improvement_update goes ahead over another claim and names it, and refuses
   const settled = await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: PR })
   assert.deepEqual([settled.status, settled.result], ["refused", "invalid_move"])
   assert.match(settled.next, /^Call improvement_open/u)
+  const shut = await update(w, { key: held.card.key, state: "closed_unverified", close_reason: "duplicate" })
+  assert.match(shut.replaced_note, /said wont_fix and now says duplicate\.$/u)
+  assert.equal((await update(w, { key: held.card.key, state: "closed_unverified", close_reason: "duplicate" })).replaced_note, undefined)
+})
+
+test("a second pull request on a shipped card names the first, and a card under verification says how to ship again", async () => {
+  const w = await where()
+  await open(w, { ...ANDON })
+  const key = cardKey(ANDON.source, ANDON.id)
+  assert.equal((await update(w, { key, countermeasure: PR })).replaced_note, undefined)
+  assert.equal((await update(w, { key, countermeasure: PR })).replaced_note, undefined, "the same pull request replaces nothing")
+  const other = `${PR}9`
+  const second = await update(w, { key, countermeasure: other })
+  assert.ok(second.replaced_note.includes(`${key} said ${PR} and now says ${other}`), second.replaced_note)
+  await updateCard({ deskRoot: w.deskRoot, personPrefix: "", key, now: new Date(), patch: { state: "verifying", shipped_version: "1.0.0" } })
+  const verifying = await update(w, { key, countermeasure: PR })
+  assert.equal(verifying.result, "invalid_move")
+  assert.match(verifying.next, /^Call improvement_update with `state` "open" first/u)
+  assert.equal((await update(w, { key, state: "open" })).status, "updated")
+  assert.equal((await update(w, { key, countermeasure: PR })).status, "updated")
 })
 
 test("a card nobody took ships without a claim, and a batch of settled cards changes nothing", async () => {
@@ -418,4 +438,15 @@ test("on a real repository one open commits exactly the card file", async () => 
   assert.equal(git("log", "-1", "--format=%s").trim(), `improvement: open ${answer.file_name}`)
   assert.match(git("status", "--short"), /\?\? other\.txt/)
   assert.equal(w.pushes.length, 1)
+})
+
+test("a note about another claim names the session when it is known, else the machine", async () => {
+  for (const session of ["lane-7", undefined]) {
+    const w = await where()
+    await open(w, { ...ANDON })
+    const { card } = await next(w, session === undefined ? {} : { session })
+    const [{ claim }] = (await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards
+    const { claim_note: note } = await update(w, { key: card.key, countermeasure: PR })
+    assert.ok(note.includes(claim.session === null ? `a session on machine ${claim.machine.slice(0, 8)}` : `session ${claim.session}`), note)
+  }
 })

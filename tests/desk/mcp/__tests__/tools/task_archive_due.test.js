@@ -285,3 +285,21 @@ test("terminal archive advice does not add a second Git commit or push",async ()
   assert.ok(await fs.stat(f.source))
   await assert.rejects(fs.lstat(f.destination),{code:"ENOENT"})
 })
+
+test("readers dropped by hand are named without the ones still there, and never with a credential", async () => {
+  const f = await archiveFixture()
+  const key = { track: "t", slug: "mode-proof" }
+  const tools = { deskRoot: f.root, schedulePush: noPush }
+  const secret = `ghp_${"a1B2".repeat(9)}`
+  const onDisk = () => fs.writeFile(path.join(f.source, "task.md"), String(f.card).replace("status: done", "status: done\nlive_readers: [dashboard]"))
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard", "importer"] } } })
+  await onDisk()
+  const plain = await task_update({ ...tools, input: { ...key, note: "One" } })
+  assert.match(plain.live_readers_note, /doesn't: importer\./u)
+  assert.deepEqual(readerCall(plain).frontmatter.live_readers, ["dashboard", "importer"])
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard", secret] } } })
+  await onDisk()
+  const hidden = await task_update({ ...tools, input: { ...key, note: "Two" } })
+  assert.match(hidden.live_readers_note, /names Desk doesn't show here/u)
+  assert.ok(!hidden.live_readers_note.includes(secret))
+})

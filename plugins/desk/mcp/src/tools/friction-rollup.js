@@ -1,6 +1,6 @@
 // friction_rollup — scan open friction across `_meta/_friction/*.md`, `<track>/_friction/*.md` (excluding `_archive/`), `_meta/friction.md`
 // and `_meta/improvement/*.md`, optionally reconcile linked GitHub issues/PRs via one batched GraphQL query per repo,
-// cluster remaining items by root cause, and optionally apply reconciliation or archive an entry-only cluster.
+// cluster remaining items by root cause, and optionally apply reconciliation or archive one cluster's entries.
 
 import { deskRelativePath, personPrefix } from "../util/paths.js"
 import { rollupFriction } from "../desk/friction-rollup.js"
@@ -71,7 +71,7 @@ export async function friction_rollup({
     reconcile: values.reconcile === true,
     apply: values.apply === true,
     archiveCluster: values.archive_cluster ?? null,
-    resolution: values.resolution ?? null,
+    resolution: values.resolution,
     minClusterSize: values.min_cluster_size,
     maxOpenItems: values.max_open_items,
     maxAgeHours: values.max_age_hours,

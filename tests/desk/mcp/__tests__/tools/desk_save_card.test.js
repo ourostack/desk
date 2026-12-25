@@ -70,8 +70,11 @@ test("`files` can write a card, but not over changes nobody has committed", asyn
   assert.match((await save({ files })).card_note, /t\/s\/task\.md/u)
   assert.match(git(root, "show", "HEAD:t/s/task.md"), /validating/u)
   writeFileSync(card, `${CARD("processing")}another session's words\n`)
-  await assert.rejects(save({ files }), { code: "desk_save_card_uncommitted" })
-  assert.match(readFileSync(card, "utf8"), /another session's words/u)
+  for (const staged of [false, true]) {
+    if (staged) git(root, "add", "t/s/task.md")
+    await assert.rejects(save({ files }), { code: "desk_save_card_uncommitted" }, `staged: ${staged}`)
+    assert.match(readFileSync(card, "utf8"), /another session's words/u)
+  }
 })
 
 test("a card Desk can't read is saved and named; one Git holds in conflict isn't staged", async (t) => {
@@ -92,4 +95,16 @@ test("a deleted card is committed without a note", async (t) => {
   const saved = await save({ paths: ["t/s"] })
   assert.equal(saved.status, "committed")
   assert.equal(saved.card_note, undefined)
+})
+
+test("a save stops when Git can't list what it staged", async (t) => {
+  const { root, card } = desk(t)
+  writeFileSync(card, `${CARD("processing")}mine\n`)
+  const spawnGit = (command, args, options) => args.includes("--cached") && args.at(-1) === "t/s/task.md"
+    ? { status: 1, stdout: "", stderr: "broken" }
+    : spawnSync(command, args, options)
+  const answer = await desk_save({ deskRoot: root, input: { paths: ["t/s/task.md"], message: "m" }, schedulePush: () => {}, spawnGit })
+  assert.equal(answer.status, "nothing_to_commit", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /could not list the staged changes/u)
+  assert.doesNotMatch(git(root, "show", "HEAD:t/s/task.md"), /mine/u)
 })

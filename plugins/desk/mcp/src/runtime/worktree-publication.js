@@ -307,6 +307,14 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
       "Run git status and finish the Git operation before retrying recovery.")
     return repo
   }
+  if (![parent, head].includes(previous)) {
+    // Another write went up from here meanwhile. This one can't be sent as it was saved, but its files still hold it.
+    checkLocal()
+    const files = pathsBetween(parent, head)
+    const alone = [["--quiet", parent, previous], ["--cached", "--quiet", head], ["--quiet"]]
+      .every(args => git(["--literal-pathspecs", "diff", ...args, "--", ...files]).status === 0)
+    requireSafe(!alone, `Call desk_save ${JSON.stringify({ paths: files, message: read(["log", "-1", "--format=%s", head]) })} to publish this saved change by itself: ${branch} has moved on since, and these files still hold it.`)
+  }
   requireSafe([parent, head].includes(previous) && checkout.disk && isStateBranchName(branch) && isStateBranchName(base) && branch !== base &&
     read(["rev-list", "--parents", "-1", head]) === `${head} ${parent}` &&
     git(["merge-base", "--is-ancestor", baseHead, parent]).status === 0, local)

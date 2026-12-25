@@ -1187,3 +1187,65 @@ test("a lost provider response leaves the staged write for inspection and cannot
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)
 })
+
+for (const staged of [false, true]) test(`track_update leaves another session's track edit alone, staged: ${staged}`, async t => {
+  const { call, lane, provider } = fixture(t)
+  const file = join(lane, "track/track.md")
+  writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother session's edit\n`)
+  if (staged) git(lane, "add", "track/track.md")
+  const theirs = readFileSync(file, "utf8")
+  const result = await call("track_update", { slug: "track", body_append: "Mine" })
+  assert.equal(result.code, "desk_worktree_blocked", JSON.stringify(result))
+  assert.equal(readFileSync(file, "utf8"), theirs)
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("a stopped update can be compared, then saved by itself, after another card and a staged file moved on", async t => {
+  const { provider, call, origin, lane, base, options: { env } } = fixture(t)
+  assert.equal((await call("task_create", { track: "track", slug: "second", title: "Second" })).status, "created")
+  const before = git(lane, "rev-parse", "HEAD")
+  const ref = `refs/heads/${branch}`
+  const stop = provider.remoteChecks + 2
+  provider.onCheck = pass => { if (pass === stop) git(origin, "update-ref", ref, base) }
+  const stopped = await call("task_update", { ...task, note: "The stopped note" })
+  assert.equal(stopped.status, "commit_failed", JSON.stringify(stopped))
+  delete provider.onCheck
+  git(origin, "update-ref", ref, before)
+  writeFileSync(join(lane, "track/existing/mine"), "unrelated\n")
+  git(lane, "add", "track/existing/mine")
+  const [compare] = stopped.commit.route_around.steps
+  assert.equal(childProcess.spawnSync(compare.argv[0], compare.argv.slice(1)).status, 0, "an unrelated staged file is no difference")
+  const resume = stopped.commit.route_around.steps.find(step => step.argv.includes("--publish-saved")).argv
+  assert.equal((await call("task_update", { track: "track", slug: "second", note: "Another card" })).status, "updated")
+  let said = ""
+  const stream = { write: text => { said += text } }
+  const recover = () => runSyncPushCli({ argv: resume.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail })
+  assert.equal(await recover(), 1)
+  const input = JSON.parse(/Call desk_save (\{.*?\}) to publish/u.exec(said)?.[1] ?? "null")
+  assert.deepEqual(input?.paths, [card], said)
+  const saved = await call("desk_save", input)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.match(git(origin, "show", `${branch}:${card}`), /The stopped note/u)
+  assert.equal(git(origin, "diff", "--name-only", `${branch}^`, branch), card)
+  assert.equal(git(lane, "status", "--porcelain"), "A  track/existing/mine")
+  said = ""
+  assert.equal(await recover(), 1)
+  assert.doesNotMatch(said, /Call desk_save/u, "once saved, it is not offered again")
+})
+
+test("a saved commit recorded by an older release still goes out on its existing branch", async t => {
+  const { call, provider, origin, lane, options: { env } } = fixture(t)
+  const parent = (await call("task_update", { ...task, note: "First" })).desk_pr.head
+  const ref = `refs/heads/${branch}`
+  const stop = provider.remoteChecks + 2
+  provider.onCheck = pass => { if (pass === stop) git(origin, "update-ref", "-d", ref, parent) }
+  const stopped = await call("task_update", { ...task, note: "Second" })
+  assert.equal(stopped.status, "commit_failed", JSON.stringify(stopped))
+  git(origin, "update-ref", ref, parent)
+  const { publication: head, steps } = stopped.commit.route_around
+  const { remoteHead, ...older } = recordedPublication({ root: lane, env, head, pending: true })
+  assert.equal(remoteHead, parent)
+  writeFileSync(`${syncStatusPath({ root: lane, env })}.${head}.ready`, JSON.stringify({ ...older, branchExists: true }))
+  await runRoute(steps.find(step => step.argv.includes("--publish-saved")).argv, env, 0, /pull request/iu)
+  assert.equal(git(origin, "rev-parse", branch), head)
+})

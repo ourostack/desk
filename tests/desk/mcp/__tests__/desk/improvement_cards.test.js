@@ -1190,3 +1190,15 @@ test("a legacy reader baseline that is missing fails the compatibility gate inst
   await assert.rejects(() => legacyCards({ DESK_TRIAGE_LEGACY_SOURCE: "relative/checkout" }), /absolute path/u)
   await assert.rejects(() => legacyCards({ DESK_TRIAGE_LEGACY_SOURCE: path.resolve(import.meta.dirname, "..", "..", "..", "..", "..") }), /names this checkout/u)
 })
+
+test("a pull request that replaces another starts its own checks; the same one keeps them", async () => {
+  const where = await desk()
+  const upd = (patch) => updateCard({ ...where, key: ANDON, now: at(2), patch })
+  await open(where)
+  await upd({ state: "shipped", countermeasure: PR_URL })
+  await upd({ checks_run: 1, shipped_version: "1.0.0", last_check_at: iso(at(2)), last_check_result: "version_set" })
+  assert.equal((await upd({ countermeasure: PR_URL })).card.checks_run, 1)
+  const other = PR_URL.replace(/\d+$/u, "99999")
+  const { card } = await upd({ countermeasure: other })
+  assert.deepEqual([card.countermeasure, card.shipped_version, card.checks_run, card.last_check_at, card.last_check_result], [other, null, 0, null, null])
+})

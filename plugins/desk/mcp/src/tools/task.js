@@ -628,7 +628,7 @@ function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
-  const committed = commitPaths(dir, paths, message, spawnGit)
+  const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
   return committed.ok ? undefined : commitFailure({ root: dir, paths, message, committed, card, deskRoot })
 }
 
@@ -1535,10 +1535,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedReaders: () => committedReaders(filePath, spawnGit) }))
   if (frontmatter?.live_readers === undefined && !commit) {
-    // Publishing from a worktree fetches first, so the card this update replaced on the default branch can be newer than the one in HEAD.
+    // A worktree publishes to the default branch, so the card this update replaced is the one there; the branch's own HEAD can stay behind for good.
     const target = published && !lane ? defaultBranchForPublication(path.dirname(filePath), spawnGit) : null
-    const replaced = target === null ? [] : [readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${target}^`)]
-    Object.assign(result, droppedReadersAnswer([committed, ...replaced], merged, { track, slug }))
+    const replaced = target === null ? committed : readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${target}^`)
+    Object.assign(result, droppedReadersAnswer(replaced, merged, { track, slug }))
   }
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result

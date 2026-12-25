@@ -5,13 +5,17 @@
   "commands": [
     {
       "name": "desk-search",
-      "summary": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
+      "summary": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
       "effect": "private",
       "readOnly": true,
       "flags": {
         "query": {
           "type": "string",
           "description": "The search query. Omit it to list documents by update time."
+        },
+        "path": {
+          "type": "string",
+          "description": "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`."
         },
         "newest": {
           "type": "boolean",
@@ -204,7 +208,7 @@
     },
     {
       "name": "friction-rollup",
-      "summary": "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive an entry-only cluster.",
+      "summary": "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive one cluster's entries.",
       "effect": "private",
       "flags": {
         "reconcile": {
@@ -213,11 +217,11 @@
         },
         "apply": {
           "type": "boolean",
-          "description": "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit."
+          "description": "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive one cluster's entries in one commit."
         },
         "archive-cluster": {
           "type": "string",
-          "description": "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards."
+          "description": "With apply: true, archive all entries in this cluster_id. Its open improvement cards stay open, and the reply names them."
         },
         "resolution": {
           "type": "string",

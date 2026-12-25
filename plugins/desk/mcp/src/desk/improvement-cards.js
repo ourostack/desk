@@ -615,7 +615,7 @@ function checkPatch(patch, old) {
  * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. System
  * patches need no `claim_id`; a wrong one is refused always. A move out of `claimed` ends the claim (`expires_at` null); a move to a closed state stamps `closed_at`; a move from
  * `shipped` or `verifying` to `open` adds 1 to `reopened` and clears `countermeasure`, `shipped_version`, `checks_run`, `last_check_at`
- * and `last_check_result`. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `not_found`, `too_many_cards`
+ * and `last_check_result`. A `countermeasure` that replaces another clears the last four too. Refusals: `invalid_location`, `invalid_source`, `unreadable_folder`, `not_found`, `too_many_cards`
  * (the card's own file is bad and the folder is too large to have been repaired), `not_your_claim`, `immutable_field` (+ `field`),
  * `unknown_field` (+ `field`), `invalid_countermeasure`, `invalid_kaizen_url`, `invalid_patch` (+ `field`), `invalid_move` (+ `allowed`),
  * `missing_countermeasure`, `missing_version`, `missing_close_reason`.
@@ -629,7 +629,9 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     if (claimId !== undefined && (old.state !== "claimed" || claimId !== old.claim.claim_id)) return { result: "not_your_claim" }
     const refused = checkPatch(patch, old)
     if (refused !== null) return refused
-    const card = { ...old, ...patch }
+    // What Desk found out about one pull request says nothing about the one that replaces it.
+    const replaced = old.countermeasure !== null && ![undefined, old.countermeasure].includes(patch.countermeasure)
+    const card = { ...old, ...(replaced ? { shipped_version: null, checks_run: 0, last_check_at: null, last_check_result: null } : {}), ...patch }
     if (patch.evidence !== undefined) card.evidence = unique(patch.evidence)
     if (card.state !== old.state) {
       const allowed = updateMoves(old.state)

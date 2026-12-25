@@ -7,6 +7,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { assertRoute } from "./_route_around.js"
 
 function git(root, args) {
   const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
@@ -272,4 +273,37 @@ test("a cut-off local branch update with unreadable readback reports unknown loc
   assert.equal(result.checkout.local_commit.status, "unknown")
   assert.equal(git(worktree, ["show", `${result.desk_commit}:track/outcome/proof.md`]), "proof")
   assert.equal(git(worktree, ["show", ":track/outcome/proof.md"]), "proof")
+})
+
+for (const change of ["edited", "archived"]) test(`a card saved from a stale worktree does not undo what main did to it: ${change}`, async () => {
+  const { root, worktree } = await fixture({ diverged: true })
+  const file = "track/outcome/task.md"
+  if (change === "edited") await fs.appendFile(path.join(root, file), "\nAnother session's progress\n")
+  else {
+    await fs.mkdir(path.join(root, "track/_archive"))
+    git(root, ["mv", "track/outcome", "track/_archive/outcome"])
+  }
+  git(root, ["commit", "-qam", "Another session"])
+  git(root, ["push", "-q", "origin", "main"])
+  const theirs = git(root, ["rev-parse", "HEAD"])
+  const mine = `${await fs.readFile(path.join(worktree, file), "utf8")}\nMine\n`
+  const saveCard = async () => {
+    await fs.writeFile(path.join(worktree, file), mine)
+    return desk_save({ deskRoot: worktree, input: { paths: [file], message: "Save the card" }, schedulePush() {} })
+  }
+  const held = await saveCard()
+  assert.equal(git(root, ["ls-remote", "origin", "refs/heads/main"]).slice(0, 40), theirs, "main keeps the other session's change")
+  assert.match(held.commit.reason, /that this branch doesn't.*nothing was published/su)
+  assert.equal(await fs.readFile(path.join(worktree, file), "utf8"), mine, "this session's text stays in the file")
+  if (change === "archived") return
+  // The commands it gives work as written.
+  assertRoute(held.commit.route_around)
+  const [{ argv }, { step }] = held.commit.route_around.steps
+  assert.match(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout, /Another session's progress/u)
+  const [, restore, merge] = /run git (.+?) and then git (.+?), and make/u.exec(step)
+  for (const command of [restore, merge]) assert.equal(spawnSync("git", command.split(" "), { encoding: "utf8" }).status, 0, command)
+  await fs.appendFile(path.join(worktree, file), "\nMine\n")
+  const again = await desk_save({ deskRoot: worktree, input: { paths: [file], message: "Save the card" }, schedulePush() {} })
+  assert.equal(again.status, "committed", JSON.stringify(again))
+  assert.match(git(root, ["--git-dir", path.join(path.dirname(root), "origin.git"), "show", `main:${file}`]), /Another session's progress[\s\S]*Mine/u)
 })

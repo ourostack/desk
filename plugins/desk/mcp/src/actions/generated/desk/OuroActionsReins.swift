@@ -6,7 +6,7 @@
 import OuroReins
 
 extension DeskSearchInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["query": .string, "newest": .boolean, "limit": .integer, "scope": .oneOf(["active", "archived", "all"])], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["query": .string, "path": .string, "newest": .boolean, "limit": .integer, "scope": .oneOf(["active", "archived", "all"])], required: []) }
 }
 
 extension DeskRecallInput: ReinsInput {

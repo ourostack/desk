@@ -26,7 +26,7 @@ function git(cwd, args) {
   return result.stdout.trim()
 }
 
-async function fixture() {
+async function fixture({ policy = true } = {}) {
   const root = await mkTempDeskRoot()
   const origin = `${root}-origin.git`
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin], { encoding: "utf8" })
@@ -36,7 +36,7 @@ async function fixture() {
   await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
   await fs.mkdir(path.join(root, ".desk"))
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD)
-  await fs.writeFile(path.join(root, ".desk/content-home.json"), JSON.stringify(POLICY))
+  if (policy) await fs.writeFile(path.join(root, ".desk/content-home.json"), JSON.stringify(POLICY))
   git(root, ["add", "."])
   git(root, ["commit", "-q", "-m", "Published context"])
   git(root, ["remote", "add", "origin", origin])
@@ -121,7 +121,7 @@ test("a stale default-branch checkout also names a fetched reader, in the answer
   assert.match(git(root, ["log", "-1", "--format=%B"]), /^task_archive: track\/existing\n\nDesk-Archive-Readers: \["importer"\]$/u)
 })
 
-for (const advance of [false, true]) test(`a note from a stale worktree says which new readers it replaced when it publishes (checkout advances: ${advance})`, async t => {
+for (const advance of [false, true]) test(`a note from a stale worktree never drops new readers unsaid (checkout advances: ${advance})`, async t => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: processing\nlive_readers: [importer]"))
   git(root, ["commit", "-qam", "register importer"])
@@ -138,6 +138,12 @@ for (const advance of [false, true]) test(`a note from a stale worktree says whi
     })
   }
   const result = await update(worktree, { note: "Unrelated" })
+  if (!advance) {
+    assert.equal(result.status, "commit_failed")
+    assert.match(result.commit.reason, /that this branch doesn't.*nothing was published/su)
+    assert.match(remoteCard(origin), /importer/u, "main keeps the reader")
+    return
+  }
   assert.equal(result.status, "updated")
   assert.match(result.live_readers_note, /importer/u)
   const back = JSON.parse(/call task_update (\{.*\})\./u.exec(result.live_readers_note)[1])
@@ -367,3 +373,20 @@ test("#2682: task_archive from a diverged worktree publishes to origin/main and 
   }
 })
 
+test("a branch with its own commits publishes one update after another, and names dropped readers once", async () => {
+  const { origin, worktree } = await fixture({ policy: false })
+  const change = (input) => task_update({ deskRoot: worktree, input: { track: "track", slug: "existing", ...input }, schedulePush() {} })
+  await fs.writeFile(path.join(worktree, "own.md"), "own work\n")
+  git(worktree, ["add", "own.md"])
+  git(worktree, ["commit", "-qm", "own work"])
+  assert.equal((await change({ frontmatter: { live_readers: ["importer"] } })).live_readers_note, undefined)
+  const card = path.join(worktree, "track/existing/task.md")
+  await fs.writeFile(card, (await fs.readFile(card, "utf8")).replace(/live_readers:\n\s+- importer\n/u, ""))
+  assert.match((await change({ note: "Readers gone" })).live_readers_note, /importer/u)
+  for (const note of ["One", "Two"]) {
+    const result = await change({ note })
+    assert.equal(result.status, "updated", JSON.stringify(result))
+    assert.equal(result.live_readers_note, undefined)
+  }
+  assert.match(remoteCard(origin), /One[\s\S]*Two/u)
+})

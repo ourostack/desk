@@ -359,6 +359,7 @@ test("lesson_add desk records a lesson whose owner it can't place, and says why 
     assert.equal(calls.at(-1).input.plugin, plugin)
     assert.equal(calls.at(-1).input.friction_class, "other")
   }
+  assert.match((await add(42)).owner_note, /42 isn't a skill/u)
   assert.equal((await add("brief")).owner_note, undefined)
 })
 

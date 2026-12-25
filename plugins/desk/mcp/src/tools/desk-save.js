@@ -154,7 +154,8 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel, spaw
     const known = [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined)
     if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known })
     // Many sessions write one card, so its uncommitted text may be another session's only copy.
-    else if (isLiveCardPath(relativePath) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content && hasUnstagedWork(deskRoot, [relativePath], spawnGit)) {
+    else if (isLiveCardPath(relativePath) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
+      (hasUnstagedWork(deskRoot, [relativePath], spawnGit) || stagedChanges(deskRoot, [relativePath], spawnGit)?.length !== 0)) {
       throw Object.assign(new Error(`desk_save: Read the card with desk_search {"path":${JSON.stringify(relativePath)}}, keep its uncommitted changes, and pass its \`hash\` as that entry's \`expected_hash\`: ${relativePath} holds changes nobody has committed, so nothing was written`), { code: "desk_save_card_uncommitted" })
     }
     checked.push({ absolute, content, relativePath, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
@@ -427,8 +428,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
-  const cards = savedCards(deskRoot, stagedChanges(deskRoot, changed, spawnGit) ?? [], spawnGit)
-  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true })
+  const changes = stagedChanges(deskRoot, changed, spawnGit)
+  if (changes === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, "git could not list the staged changes") }
+  const cards = savedCards(deskRoot, changes, spawnGit)
+  const committed = commitPaths(deskRoot, changed, message, spawnGit, undefined, { keepLocal: true, keepNewer: changes.flatMap((change) => change.paths).filter(isLiveCardPath) })
   if (!committed.ok) {
     return commitNotMade(commitFailure({ root: deskRoot, paths: listed, message, committed }))
   }
@@ -487,7 +490,7 @@ function savedCards(deskRoot, changes, spawnGit) {
 // Staging a card Git holds in conflict would mark it resolved and publish its markers, and Desk couldn't read the card again.
 function assertNoCardConflict(deskRoot, paths, spawnGit) {
   const held = spawnGit("git", ["-C", deskRoot, "diff", "--name-only", "--relative", "--diff-filter=U", "-z", "--", ...paths], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
-  const card = held.status === 0 ? String(held.stdout).split("\0").find((name) => name !== "" && isLiveCardPath(name)) : undefined
+  const card = String(held.stdout).split("\0").find((name) => isLiveCardPath(name))
   if (card !== undefined) throw Object.assign(new Error(`desk_save: Resolve the merge conflict in ${card}, then save again: Git holds the card in conflict, so nothing was committed`), { code: "desk_save_card_in_conflict" })
 }
 

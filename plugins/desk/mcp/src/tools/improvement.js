@@ -193,6 +193,21 @@ function claimNote(before, claimId) {
   return taken.length === 0 ? null : `Leave word with whoever took this first, unless it was you. Desk made your update over their claim: ${taken.join("; ")}.`
 }
 
+// What the cards said before, where an update replaced an earlier fix or close reason; null when it replaced nothing.
+function replacedNote(before, patch) {
+  const field = patch.countermeasure === undefined ? "close_reason" : "countermeasure"
+  const replaced = before.filter((card) => patch[field] !== undefined && card[field] !== null && card[field] !== patch[field])
+  if (replaced.length === 0) return null
+  const change = replaced.map((card) => `${card.key} said ${card[field]} and now says ${patch[field]}`).join("; ")
+  return `Make sure you meant to replace what was recorded: ${change}.${field === "countermeasure" ? " Desk checks the new pull request from the start." : ""}`
+}
+
+// What to call when a card can't make the move asked for. A settled card has no move left; the other one that can't is a card under verification.
+const MOVE_FIRST = {
+  settled: "Call improvement_open with this card's source and id to reopen it if the problem is back; it is already settled.",
+  verifying: "Call improvement_update with `state` \"open\" first if the last fix didn't work, then ship the new one: Desk is still checking the last one.",
+}
+
 /**
  * improvement_update({ key, claim_id?, state?, countermeasure?, close_reason?, card_keys?, archive_friction? })
  * -> { status: "updated", state, ... } | { status: "refused", result }
@@ -221,6 +236,8 @@ export async function improvement_update({ deskRoot, input, person = null, searc
   const withNotes = (answer, before) => {
     const note = claimNote(before, values.claim_id)
     if (note !== null) answer.claim_note = note
+    const replaced = replacedNote(before, patch)
+    if (replaced !== null) answer.replaced_note = replaced
     if (fix !== null) answer.countermeasure_note = FIXED_WITHOUT_PR_NOTE
     return answer
   }
@@ -249,7 +266,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
       write: () => updateCard({ deskRoot, personPrefix: prefix, key: values.key, patch, now }),
     })
     if (result.result !== "updated") {
-      return withCommit({ status: "refused", result: result.result, ...(result.result === "invalid_move" ? { next: "Call improvement_open with this card's source and id to reopen it if the problem is back; it is already settled." } : {}) }, commit, result.set_aside, leftAlone, routeAround)
+      return withCommit({ status: "refused", result: result.result, ...(result.result === "invalid_move" ? { next: result.allowed.length === 0 ? MOVE_FIRST.settled : MOVE_FIRST.verifying } : {}) }, commit, result.set_aside, leftAlone, routeAround)
     }
     record(search, prefix, result.file_name)
     return withCommit(withNotes({ status: "updated", state: result.card.state }, [result.before]), commit, result.set_aside, leftAlone, routeAround)

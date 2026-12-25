@@ -986,7 +986,7 @@ export async function rollupFriction({
   reconcile = false,
   apply = false,
   archiveCluster = null,
-  resolution = null,
+  resolution = "",
   minClusterSize,
   maxOpenItems,
   maxAgeHours,
@@ -1073,7 +1073,7 @@ export async function rollupFriction({
     if (!cluster) {
       return { status: "refused", code: "cluster_not_found", message: "Call friction_rollup without archive_cluster first, then pass an existing cluster_id." }
     }
-    const resolved = typeof resolution === "string" ? resolution.trim() : ""
+    const resolved = resolution.trim()
     const archived = await archiveFrictionEntries({
       deskRoot,
       personPrefix,
