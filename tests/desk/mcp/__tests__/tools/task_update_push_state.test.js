@@ -110,6 +110,7 @@ test("a push that could not even be scheduled is in the next reply, and an earli
 
   const reply = await update(shared.root, { note: "Scheduling fails." }, { schedulePush: failing })
   assert.equal(reply.desk_pushed, false)
+  assert.equal(reply.desk_push, "blocked")
   assert.equal(reply.desk_push_blocked, "push_not_started")
   assert.equal(reply.desk_unpushed, 1)
   assert.match(reply.desk_note, /could not start/u)

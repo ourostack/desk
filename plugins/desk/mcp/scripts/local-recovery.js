@@ -415,8 +415,9 @@ export async function runRecovery({
     const result = toolPayload(response)
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
-    const queuedPath = result.status === "logged" && result.commit === "queued" ? result.path
-      : result.status === "updated" && result.log?.commit === "queued" ? result.log.path : null
+    const queuedLog = result.status === "logged" && result.commit === "queued" ? result
+      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && result.log?.commit === "queued" ? result.log : null
+    const queuedPath = queuedLog?.path ?? null
     report.git.headAfter = gitHead(root, env)
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
@@ -433,7 +434,8 @@ export async function runRecovery({
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
       report.effects.log = logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
-      report.queued = { path: queuedPath, state: logState, committer: options["publication"] === "deferred" ? "next_session_start" : "background_worker" }
+      const waiting = options["publication"] === "deferred" || queuedLog.desk_push_blocked === "push_not_started"
+      report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
     }
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
@@ -441,7 +443,15 @@ export async function runRecovery({
       : report.git.headBefore !== null && report.git.headAfter !== null
         ? report.git.headBefore !== report.git.headAfter ? "observed" : "not_observed"
         : "unknown"
-    report.effects.push = published ? "pull_request" : status.sync === "no remote configured" ? "not_applicable" : options["publication"] === "deferred" ? "deferred" : "pending"
+    const push = result.desk_push ?? queuedLog?.desk_push
+    report.effects.push = published ? "pull_request"
+      : result.desk_push === "published" && result.desk_pushed === true ? "published"
+      : result.commit?.status === "failed" && !queuedLog ? "not_dispatched"
+      : result.commit?.status === "unknown" ? "unknown"
+      : !push && ["nothing_to_commit", "already_archived"].includes(result.status) ? "not_dispatched"
+      : options["publication"] === "deferred" ? "deferred"
+      : ["pending", "blocked", "not_applicable"].includes(push) ? push
+      : status.sync === "no remote configured" ? "not_applicable" : "pending"
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
@@ -450,10 +460,10 @@ export async function runRecovery({
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.
       const who = report.queued.committer === "background_worker" ? "its commit is pending in Desk's background writer"
-        : "publication is deferred, so no background commit is scheduled: the next Desk session start commits it, or commit that path yourself"
+        : "no background commit is scheduled. A later session can commit and push it, so keep this checkout isolated while publication is prohibited"
       report.readback = `Entry written to ${queuedPath}; ${who}. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
-    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || report.effects.push === "pending" || logPending ||
+    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {
       report.status = "partial"
       report.code = report.effects.commit === "failed" ? "commit_failed"
@@ -461,7 +471,7 @@ export async function runRecovery({
         : commitExpected && report.effects.commit !== "observed" ? "commit_not_observed"
         : logPending ? "commit_queued"
         : report.effects.log === "unknown" ? "log_evidence_unknown"
-        : "push_pending"
+        : report.effects.push === "blocked" ? "push_blocked" : "push_pending"
       exitCode = 2
     } else {
       report.status = "completed"

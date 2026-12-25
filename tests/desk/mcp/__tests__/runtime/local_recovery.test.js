@@ -155,6 +155,8 @@ test("commit failure remains partial and retains the real applied write", async 
   const result = await recover(root)
   assert.equal(result.exitCode, 2, JSON.stringify(result.report))
   assert.equal(result.report.effects.commit, "failed")
+  assert.equal(result.report.effects.push, "not_dispatched")
+  assert.equal(result.report.result.desk_push, undefined)
   assert.equal(result.report.result.status, "commit_failed")
   assert.match(result.report.result.commit.reason, /index\.lock/u)
   t.diagnostic(JSON.stringify({ exitCode: result.exitCode, status: result.report.result.status, commit: result.report.effects.commit }))
@@ -162,12 +164,14 @@ test("commit failure remains partial and retains the real applied write", async 
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
-test("a configured remote is pending, not blanket success", async () => {
+test("a configured remote without an upstream cannot deliver this card", async () => {
   const root = fixture()
   git(root, "remote", "add", "origin", path.join(root, "nonexistent-remote"))
   const result = await recover(root)
   assert.equal(result.exitCode, 2)
-  assert.equal(result.report.effects.push, "pending")
+  assert.equal(result.report.effects.push, "blocked")
+  assert.equal(result.report.code, "push_blocked")
+  assert.equal(result.report.result.desk_push_blocked, "no_upstream")
   assert.match(readFileSync(path.join(root, "work/one/task.md"), "utf8"), /status: processing/u)
 })
 
@@ -217,6 +221,7 @@ for (const deferred of [false, true]) {
       assert.equal(landed, deferred ? before : committed)
       assert.equal(refs(), initialRefs, "a desk write never publishes the local project commit")
       assert.equal(result.report.result.desk_pushed, false)
+      assert.equal(result.report.result.desk_push, deferred ? "deferred" : "pending")
       assert.equal(result.report.result.desk_commit, git(root, "rev-parse", "--short", committed))
       assert.match(result.report.result.desk_note, deferred ? /publication is deferred/iu : /pushing it in the background/u)
     } finally {
@@ -244,6 +249,8 @@ test("deferred publication keeps a feature checkout's card and next session's qu
   assert.equal(result.report.effects.log, "queued")
   assert.equal(result.report.effects.push, "deferred")
   assert.equal(result.report.result.desk_pushed, false)
+  assert.equal(result.report.result.desk_push, "deferred")
+  assert.equal(result.report.result.log.desk_push, "deferred")
   assert.match(result.report.result.desk_note, /publication is deferred/iu)
   assert.match(result.report.result.log.desk_note, /no background commit/iu)
   assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
@@ -377,6 +384,8 @@ for (const [operation, value, expected] of [
     git(root, "add", "peer.txt")
     const result = await recover(root, value, [], launch, operation)
     assert.equal(result.exitCode, 0, JSON.stringify(result.report))
+    assert.equal(result.report.result.desk_push, "not_applicable")
+    assert.doesNotMatch(result.report.result.desk_note, /pushing .*in the background/u)
     assert.ok(readFileSync(path.join(root, expected)).length > 0)
     assert.ok(git(root, "show", "--format=", "--name-only", "HEAD").includes(expected))
     assert.equal(git(root, "diff", "--cached", "--name-only"), "peer.txt")
@@ -1011,6 +1020,7 @@ test("deferred publication reports that no background commit is scheduled for a 
   const headBefore = git(root, "rev-parse", "HEAD")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
   assert.equal(result.report.queued.committer, "next_session_start")
+  assert.equal(result.report.result.desk_push, "deferred")
   assert.equal(result.report.effects.log, "queued")
   assert.equal(result.report.code, "commit_queued")
   assert.match(result.report.readback, /no background commit is scheduled/u)
@@ -1043,6 +1053,34 @@ function isolatedEnv() {
     GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   }
 }
+
+test("the real bootstrap can save locally in a disposable checkout selected before startup", async t => {
+  const source = fixture()
+  const remote = `${source}-bare`
+  const root = `${source}-isolated`
+  git(here, "clone", "--bare", "--no-local", "--", source, remote)
+  git(here, "clone", "--no-local", "--", remote, root)
+  const before = git(remote, "show-ref")
+  const config = `${root}.json`
+  writeFileSync(config, JSON.stringify({ schema_version: 1, desk: { root }, desk_runtime: { semantic: "unsupported" } }))
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { exitCode, report } = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], cwd: root,
+    env: { ...isolatedEnv(), DESK_ACTIVATION_CONFIG: config, GIT_ALLOW_PROTOCOL: "file" },
+    input: input({ ...update, log: "Save this locally." }),
+  })
+  assert.equal(report.transport.shutdown, "closed")
+  assert.equal(exitCode, 2, JSON.stringify(report))
+  assert.equal(report.code, "commit_queued")
+  assert.equal(report.result.desk_push, "deferred")
+  assert.equal(report.result.log.desk_push, "deferred")
+  assert.equal(report.queued.committer, "next_session_start")
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  assert.equal(git(remote, "show-ref"), before)
+  assert.match(git(source, "show", "HEAD:work/one/task.md"), /status: drafting/u)
+  t.diagnostic(JSON.stringify({ effects: report.effects, desk_push: report.result.desk_push, note: report.result.desk_note, log: report.result.log }))
+})
 
 test("the queued commit survives a real spawned bootstrap being closed", async () => {
   const root = fixture()

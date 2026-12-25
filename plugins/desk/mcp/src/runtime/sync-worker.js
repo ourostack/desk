@@ -57,7 +57,7 @@ import { readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
-import { deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
+import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
@@ -186,8 +186,7 @@ export async function aheadBehindCountsAsync({ root, signal }) {
 }
 
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
-export function upstreamAbsent(root, spawnGit) {
-  const remotes = run(spawnGit, root, ["remote"])
+export function upstreamAbsent(root, spawnGit, remotes = run(spawnGit, root, ["remote"])) {
   if (remotes.status === 0 && remotes.stdout.trim() === "") return true
   if (remotes.status === 128 && /not a git repository/iu.test(String(remotes.stderr))) return true
   const branch = run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"])
@@ -1199,16 +1198,18 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
  * Focus, pinned by `sync_worker.test.js`). `spawnWorker` is a test seam.
  */
 export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, logs = false, spawnWorker = defaultSpawnWorker }) {
-  if (isLinkedCheckout(root)) return
+  if (isLinkedCheckout(root)) return "skipped"
   if (logs) markLogsPending({ root, env })
-  if (publicationDeferred(env)) return
+  if (publicationDeferred(env)) return "deferred"
   // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.
-  if (!logs && deliveryIsPublication(root)) return
+  if (!logs && deliveryIsPublication(root)) return "skipped"
   try {
     spawnWorker({ root, env, debounceMs })
+    return "pending"
   } catch (error) {
     // Never a failure of the write tool that asked for the push, but the next reply must not keep saying one is under way.
     recordPushNotStarted({ root, env, error })
+    return "blocked"
   }
 }
 
@@ -1524,6 +1525,31 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 // What a write tool may say about the push it just scheduled.
 // ---------------------------------------------------------------------------
 
+/** Only a publisher's receipt confirms delivery. A worker can still be committing a log even when there is no remote. */
+export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
+  if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
+  const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
+  const deferred = publicationDeferred(env) || queued === "deferred"
+  const result = { desk_pushed: false, ...deskPushNote({ root, env, spawnGit, note, hasPendingLocal: logs, deferred }) }
+  if (deferred) return { ...result, desk_push: "deferred" }
+  if ("desk_push_blocked" in result) return { ...result, desk_push: "blocked" }
+  const local = logs ? "Desk wrote the log locally. Its commit is queued." : "Desk committed this locally."
+  try {
+    if (!readUpstreamRefs(root) && !(logs && defaultBranchForPublication(root, spawnGit))) {
+      const remotes = run(spawnGit, root, ["remote"])
+      if (remotes.status === 0 && remotes.stdout.trim() === "")
+        return { desk_push: "not_applicable", desk_pushed: false, desk_note: `${local} This checkout has no remote.` }
+      if (upstreamAbsent(root, spawnGit, remotes))
+        return { desk_push: "blocked", desk_pushed: false, desk_push_blocked: "no_upstream", desk_note: `${local} This branch has no upstream. Check git branch -vv before reporting a push.` }
+    }
+  } catch {
+    // An unreadable upstream does not establish that there is none.
+  }
+  if (queued === "blocked" || queued === "skipped")
+    return { desk_push: "blocked", desk_pushed: false, desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
+  return { ...result, desk_push: "pending" }
+}
+
 /**
  * The note a write tool returns after Desk committed for it. `note` (which says Desk is pushing in the background) is
  * replaced when publication was deferred or the last push was blocked. Keep the queue details even when this
@@ -1532,7 +1558,7 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
  */
 export function deskPushNote(options) {
   const result = pushStatusNote(options)
-  if (publicationDeferred(options.env ?? process.env)) {
+  if (options.deferred || publicationDeferred(options.env ?? process.env)) {
     result.desk_note = options.hasPendingLocal
       ? "Desk wrote the log locally. Publication is deferred: no background commit or push is scheduled. The next Desk session start can commit it. Do not resend it."
       : "Desk committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout."
