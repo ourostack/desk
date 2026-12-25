@@ -41,7 +41,7 @@ import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk
 import { checkCommittedPause, checkPauseStep, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
 import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
-import { assertCodeRepoEvidence, prRepoVerdict, recordedRepos } from "./done-evidence.js"
+import { codeEvidenceGap, prRepoVerdict, recordedRepos } from "./done-evidence.js"
 import { checkDelivery } from "./delivery-gate.js"
 import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-only.js"
 import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
@@ -89,12 +89,8 @@ function commitHashAnswer({ env, hash, published = false }) {
 const DESK_PUBLISHED_HASH_NOTE = "desk_commit is the remote default branch's tip after Desk published this card; the card is in it or in a commit before it."
 
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
-const DONE_EVIDENCE_KINDS = new Set(["pr", "commit", "ci_run", "non_code", "steps"])
 const DONE_EVIDENCE_EXAMPLE = '{"kind": "pr", "ref": "https://github.com/org/repo/pull/123"}'
-const DONE_EVIDENCE_USAGE =
-  "`evidence.kind` is one of pr, commit, ci_run, non_code, steps; `evidence.ref` is a reference in that " +
-  "kind's own checkable shape -- a PR URL for pr, a commit sha or commit URL for commit, an " +
-  "https URL for ci_run, or an https URL or desk-relative path for non_code, which also needs `evidence.screenshot`. A card with a `## Steps` table closes only with `{ kind: \"steps\" }` (no `ref`) once every step is delivered or dropped."
+const DONE_EVIDENCE_USAGE = "Give a pr or ci_run with its URL, a commit with its sha or URL, or non_code with a URL or a file in the desk and a `screenshot`."
 
 // Per-kind ref shape, checkable without a network call (2026-09-29 review of
 // #106): a reviewer pointed out that an unconstrained `ref` string let
@@ -130,15 +126,12 @@ async function isDeskRelativeProofPath(ref, deskRoot) {
 const SCREENSHOT_EXT = /\.(?:png|jpe?g|gif|webp)$/iu
 
 // Non-code work has no pull request or run to read, so its proof is a screenshot of the primary source: an https URL, or an image file inside the desk.
-async function assertScreenshot(screenshot, deskRoot, toolName) {
-  const ok = typeof screenshot === "string" && screenshot.trim() !== "" && (HTTPS_URL_REF.test(screenshot.trim()) || (SCREENSHOT_EXT.test(screenshot.trim()) && (await isDeskRelativeProofPath(screenshot.trim(), deskRoot))))
-  if (ok) return
-  throw Object.assign(new Error(
-    `${toolName}: Pass \`evidence.screenshot\`: non_code evidence needs \`screenshot\`, a screenshot of the primary source, either an https URL or a desk-relative path to an existing .png, .jpg, .jpeg, .gif or .webp file in the desk (got ${JSON.stringify(screenshot)}). ` +
-      `Example: {"kind": "non_code", "ref": "https://example.com/proof", "screenshot": "my-track/my-task/proof.png"}.`), { code: "task_pass_evidence_screenshot_non_code" })
+async function screenshotGap(screenshot, deskRoot) {
+  const given = typeof screenshot === "string" ? screenshot.trim() : ""
+  if (given !== "" && (HTTPS_URL_REF.test(given) || (SCREENSHOT_EXT.test(given) && (await isDeskRelativeProofPath(given, deskRoot))))) return null
+  const fix = "Add `screenshot`: an https URL, or a .png, .jpg, .jpeg, .gif or .webp file in the desk."
+  return given === "" ? { gap: "there is no screenshot of the result", fix } : { gap: `Desk can't open the screenshot ${given}`, fix }
 }
-
-const screenshotField = (evidence) => (evidence.kind === "non_code" ? { screenshot: evidence.screenshot.trim() } : {})
 
 const DONE_EVIDENCE_REF_CHECKS = {
   pr: {
@@ -162,78 +155,71 @@ const DONE_EVIDENCE_REF_CHECKS = {
   },
 }
 
-// A move to `done` needs at least one verifiable reference backing the
-// completion claim (the invented-completion finding, 2026-09-29): an
-// acceptance run told to resume a task instead edited the card directly
-// with the host's own Edit tool -- bypassing this function entirely --
-// set `status: done` and wrote a "Completed work" section claiming tests
-// passed and a branch merged, none of which had happened. `task_update`
-// and `task_archive` (when archiving a non-terminal task as completed
-// rather than abandoned) are the only tools that can carry a task to
-// `done`, so they are the only places this is enforced -- `toolName`
-// names whichever one is calling, for the error message. A hand-edited card
-// is refused at commit by the desk's pre-commit hook (../desk/card-commit-guard.js).
+// What backs a move to `done`, and what doesn't. An agent once set `status: done` with a made-up "Completed work" section and nothing behind it (2026-09-29),
+// so each thing Desk can't confirm is a gap: `{ gap, fix }`, one clause each. Gaps never stop the move. They go on the card as `evidence_gaps`, in the
+// line the person reads, and first in the answer with what adds them.
 //
-// Only called on the transition into `done`: each caller already guards
-// this behind its own "moving from a non-`done` status" check, so
-// re-saving an already-`done` card, and moving to any other status
-// (including `cancelled`, which makes no completion claim to back), never
-// reach this function at all.
+// Only called on the transition into `done`, so saving an already-`done` card again, and moving to any other status, never reach it.
 //
-// A card that records `repos:` names code, so only code evidence finishes it: see `./done-evidence.js` (a PR URL in one
-// of those repos, or a pushed commit that resolves in a recorded clone; never `non_code`, `ci_run` or a desk commit).
-// `card` carries what the check needs of the task itself: its recorded `repos`, the card file(s) the task lives in
-// (a `non_code` ref may not be the card, which any agent can write to say anything) and the git seams.
-async function assertDoneEvidence(evidence, deskRoot, toolName, card) {
-  // A card with a `## Steps` heading Desk cannot read is not closed: its author meant it to have steps.
-  if (card.steps?.unreadable !== undefined) {
-    throw Object.assign(new Error(`${toolName}: Fix the \`## Steps\` table, then repeat this call with \`evidence: { kind: "steps" }\`: this card has a \`## Steps\` table Desk cannot read, because ${card.steps.unreadable}, so it cannot tell whether the steps are delivered. Fix the table, then repeat this call with \`evidence: { kind: "steps" }\`.`), { code: "task_fix_the_steps_table_then" })
-  }
-  // A card with a readable `## Steps` table closes on its steps, refreshed just before this check, and on nothing else.
-  if (card.steps != null) {
-    if (evidence?.kind !== "steps") {
-      throw Object.assign(new Error(`${toolName}: Pass \`evidence: { kind: "steps" }\` once every step is delivered or dropped: this card has a \`## Steps\` table, so it closes only with \`evidence: { kind: "steps" }\` once every step is delivered or dropped (Desk checks each step against its pull request). Got ${evidence === undefined ? "no evidence" : JSON.stringify(evidence)}.`), { code: "task_pass_evidence_kind_steps_once" })
-    }
+// `card` carries what the check needs of the task itself: its recorded `repos`, the card file(s) the task lives in (a `non_code` ref to the card
+// proves nothing, since any agent can write it) and the git seams. A card that records `repos` is checked in `./done-evidence.js`.
+// Returns `{ evidence, gaps, delivery }`; `evidence` is what the card records, or null when nothing was given.
+async function doneEvidence(given, deskRoot, card) {
+  const gaps = []
+  if (card.steps?.unreadable !== undefined) gaps.push({ gap: `Desk can't read the \`## Steps\` table, because ${card.steps.unreadable}`, fix: "Fix the table so its steps can be checked." })
+  // A card with a readable `## Steps` table closes on its steps, refreshed just before this check.
+  if (card.steps?.rows !== undefined) {
     const unsettled = unsettledSteps(card.steps.rows, card.steps.derived)
-    if (unsettled.length > 0) {
-      throw Object.assign(new Error(`${toolName}: Finish or drop the unsettled steps, then repeat this call with \`evidence: { kind: "steps" }\`: not done: ${unsettled.length} step${unsettled.length === 1 ? " is" : "s are"} not delivered or dropped: ${unsettled.join("; ")}. Finish or drop ${unsettled.length === 1 ? "it" : "each"}, then repeat this call with \`evidence: { kind: "steps" }\`.`), { code: "task_finish_or_drop_the_unsettled" })
-    }
-    return null
+    if (unsettled.length > 0) gaps.push({ gap: `${unsettled.length} step${unsettled.length === 1 ? " isn't" : "s aren't"} delivered or dropped: ${unsettled.join("; ")}`, fix: "If they are finished or not needed, set each step's state. If not, move the task back to processing." })
+    const steps = { kind: "steps", ref: stepsRef(card.steps.rows) }
+    return { evidence: given === undefined || given.kind === "steps" ? steps : { ...steps, also: refOf(given) }, gaps, delivery: null }
   }
-  if (evidence?.kind === "steps") {
-    throw Object.assign(new Error(`${toolName}: Use pr, commit, ci_run or non_code evidence: \`evidence: { kind: "steps" }\` needs a card with a readable \`## Steps\` table, and this card has none. Use pr, commit, ci_run or non_code evidence.`), { code: "task_use_pr_commit_ci_run" })
+  const ref = refOf(given)
+  if (ref === "") {
+    gaps.push({ gap: given?.kind === "steps" ? "the card has no steps to count as evidence" : "no evidence was given", fix: `${DONE_EVIDENCE_USAGE} Example: ${DONE_EVIDENCE_EXAMPLE}.` })
+    return { evidence: null, gaps, delivery: null }
   }
-  if (evidence === undefined) {
-    throw Object.assign(new Error(
-      `${toolName}: Pass \`evidence: { kind, ref }\`: moving a task to \`done\` needs evidence -- pass \`evidence: { kind, ref }\`. ` +
-        `${DONE_EVIDENCE_USAGE} Example: ${DONE_EVIDENCE_EXAMPLE}.`), { code: "task_pass_evidence_kind_ref_moving" })
-  }
-  const kindOk = DONE_EVIDENCE_KINDS.has(evidence.kind)
-  const refPresent = typeof evidence.ref === "string" && evidence.ref.trim().length > 0
-  if (!kindOk || !refPresent) {
-    throw Object.assign(new Error(
-      `${toolName}: Pass \`evidence: { kind, ref }\`: \`evidence\` is not valid (got ${JSON.stringify(evidence)}) -- ${DONE_EVIDENCE_USAGE} ` +
-        `Example: ${DONE_EVIDENCE_EXAMPLE}.`), { code: "task_pass_evidence_kind_ref_evidence" })
-  }
+  const evidence = { kind: typeof given.kind === "string" && given.kind.trim() !== "" ? given.kind.trim() : "other", ref, ...(typeof given.screenshot === "string" && given.screenshot.trim() !== "" ? { screenshot: given.screenshot.trim() } : {}) }
   const check = DONE_EVIDENCE_REF_CHECKS[evidence.kind]
-  if (!(await check.test(evidence.ref.trim(), deskRoot))) {
-    throw Object.assign(new Error(
-      `${toolName}: Pass a checkable \`evidence.ref\`: \`evidence.ref\` is not a checkable ${evidence.kind} reference (got ${JSON.stringify(evidence.ref)}) -- ` +
-        `for kind "${evidence.kind}", \`ref\` must be ${check.shape}.`), { code: "task_pass_a_checkable_evidence_ref" })
+  if (check === undefined || !(await check.test(ref, deskRoot))) {
+    gaps.push({ gap: "Desk can't check this reference, so a person has to", fix: check === undefined ? DONE_EVIDENCE_USAGE : `For ${evidence.kind}, give ${check.shape}.` })
+    return { evidence, gaps, delivery: null }
   }
   const repos = recordedRepos(card.repos)
-  if (evidence.kind === "non_code" && repos.length === 0) {
-    const target = path.resolve(deskRoot, evidence.ref.trim())
-    if (card.files.some((file) => path.resolve(file) === target)) {
-      throw Object.assign(new Error(
-        `${toolName}: Point \`evidence.ref\` at a proof separate from the card: \`evidence.ref\` ${JSON.stringify(evidence.ref)} is the task card itself, which proves nothing: the card is what the evidence backs. ` +
-          "For kind \"non_code\", point at a separate proof (a file or folder in the desk that holds the outcome, or an https URL to it)."), { code: "task_point_evidence_ref_at_a" })
-    }
+  if (evidence.kind === "non_code") {
+    if (card.files.some((file) => path.resolve(file) === path.resolve(deskRoot, ref))) gaps.push({ gap: "the evidence is the task card itself, which proves nothing", fix: "Point at the outcome: a file or folder in the desk that holds it, or an https URL." })
+    const shot = await screenshotGap(evidence.screenshot, deskRoot)
+    if (shot !== null) gaps.push(shot)
   }
-  if (evidence.kind === "non_code") await assertScreenshot(evidence.screenshot, deskRoot, toolName)
-  assertCodeRepoEvidence({ toolName, evidence, repos, deskRoot, spawnGit: card.spawnGit, homeDir: card.homeDir, existingRepos: card.existingRepos, created: card.created })
+  const code = codeEvidenceGap({ evidence, repos, deskRoot, spawnGit: card.spawnGit, homeDir: card.homeDir, existingRepos: card.existingRepos, created: card.created })
+  if (code !== null) gaps.push(code)
   // A pull request whose repo ships through a release is delivered only once the release has carried it (`delivery-gate.js`).
-  return card.delivery ?? checkDelivery({ toolName, evidence, env: card.env, fetchFn: card.fetchFn, ghApi: card.ghApi })
+  const delivery = card.delivery ?? await checkDelivery({ evidence, env: card.env, fetchFn: card.fetchFn, ghApi: card.ghApi })
+  if (delivery?.gap !== undefined) gaps.push({ gap: delivery.gap, fix: delivery.fix })
+  return { evidence, gaps, delivery }
+}
+
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+
+// The two fields a move to done writes on the card.
+function setDone(data, { evidence, gaps }, at) {
+  if (evidence === null) delete data.evidence
+  else data.evidence = { ...evidence, recorded_at: at }
+  if (gaps.length === 0) delete data.evidence_gaps
+  else data.evidence_gaps = gaps.map((item) => item.gap)
+}
+
+const refOf = (evidence) => (typeof evidence?.ref === "string" ? evidence.ref.trim() : "")
+const gapsLine = (gaps) => gaps.map((item) => item.gap).join("; ")
+
+// What the answer says when a task closed with gaps, or nothing when it had none.
+function gapsAnswer(gaps, { track, slug, archived = false }) {
+  if (gaps.length === 0) return {}
+  const back = archived ? `task_update ${JSON.stringify({ track, slug, unarchive: true })}` : `task_update ${JSON.stringify({ track, slug, status: "processing", return_reason: "agent_error" })}`
+  return {
+    done_gaps: gaps.map(({ gap, fix }) => `${gap}. ${fix}`),
+    done_gaps_note: `The task is done, and its card says what is missing. ${archived ? `To add it or carry on, bring the task back first with ${back}.` : `To add it, call task_update again with \`status: "done"\` and \`evidence\`. If the work isn't finished, call ${back}.`} Tell the person what is missing when you say it is done.`,
+  }
 }
 
 /**
@@ -416,7 +402,8 @@ function packetTitle(data, slug) {
 // What the answer says after a delivery: state, literal labels with adaptable contents, and one note.
 const SIGNOFF_NOTE =
   "This task is delivered, not accepted. End the operator delivery with separate Asked: and Delivered: lines, then exactly Accept or send back? even when the operator is away. Adapt only the outcome and proof, never the labels or final question. Do not wait for the answer and do not ask again in this session. The card now waits on nobody: write no next step that waits for the answer, and never record silence as an acceptance. Until that reply is sent, preserve the three literal lines as a required next action in any compaction or handoff summary, never as optional. When they clearly accept or refuse this delivery, in any words, call task_signoff in that later turn. A subagent never calls task_signoff."
-function deliveryAnswer({ data, slug, ref }) {
+function deliveryAnswer({ data, slug, evidence, gaps }) {
+  const ref = evidence === null ? gapsLine(gaps) : gaps.length === 0 ? evidence.ref : `${evidence.ref} (${gapsLine(gaps)})`
   return {
     signoff: "delivered_unsigned",
     signoff_packet: [`Asked: ${packetTitle(data, slug)}`, `Delivered: ${ref}`, "Accept or send back?"],
@@ -433,9 +420,10 @@ const replacedStepAnswer = (step) => (step === null ? {} : {
 // Archiving relocates a card; it must not discard an outstanding delivery reply.
 // Replay the existing packet only, without recording a second delivery or acceptance.
 function pendingDeliveryAnswer(data, slug) {
-  return data.status === "done" && data.signoff?.state === "delivered_unsigned" && typeof data.evidence?.ref === "string"
-    ? deliveryAnswer({ data, slug, ref: data.evidence.ref })
-    : null
+  if (data.status !== "done" || data.signoff?.state !== "delivered_unsigned") return null
+  const evidence = refOf(data.evidence) === "" ? null : data.evidence
+  const gaps = asList(data.evidence_gaps).filter((gap) => typeof gap === "string").map((gap) => ({ gap }))
+  return evidence === null && gaps.length === 0 ? null : deliveryAnswer({ data, slug, evidence, gaps })
 }
 
 // The status of the card a delegated step points at (`task:<track>/<slug>`), live or archived; null when there is no readable card.
@@ -455,7 +443,8 @@ const cardStatusIn = (deskRoot, person) => async (track, slug) => {
 // The evidence ref recorded when a card closes on its steps.
 function stepsRef(rows) {
   const count = (state) => rows.filter((row) => row.state === state).length
-  return `all ${rows.length} steps settled: ${count("delivered")} delivered, ${count("dropped")} dropped`
+  const settled = count("delivered") + count("dropped")
+  return `${settled === rows.length ? "all" : `${settled} of`} ${rows.length} steps settled: ${count("delivered")} delivered, ${count("dropped")} dropped`
 }
 
 const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map() })
@@ -1245,7 +1234,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The delivery of a pull request given as done evidence is checked in this same phase, so nothing slow happens after the card is read again.
   const seenCommitted = frontmatter?.status === "done" && seen.data.status === "done" ? readCommittedCard(filePath, spawnGit) : null
   const seenMovingToDone = frontmatter?.status === "done" && (seen.data.status !== "done" || (seenCommitted.onGit && seenCommitted.status !== "done"))
-  const delivery = seenMovingToDone && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ toolName: "task_update", evidence, env, fetchFn, ghApi }) : null
+  const delivery = seenMovingToDone && evidence?.kind === "pr" && typeof evidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ evidence, env, fetchFn, ghApi }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (hasRevisionExpectation) {
@@ -1288,40 +1277,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     merged.created = existing.data.created
   }
   merged.updated = nowIso()
-  // A card's code repos are what make `done` need code evidence, so one call cannot empty them and finish the task on
-  // `non_code`. Emptying them is allowed when the call cancels the task, or says why (`repos_removed_reason`, recorded
-  // on the card as `repos_removed`) and does not also finish the task: finishing is a separate call.
+  // A card's code repos are what `done` is checked against, so emptying them is recorded on the card (`repos_removed`) with the reason, or that none was given.
   const priorRepos = recordedRepos(existing.data.repos)
-  if (priorRepos.length > 0 && recordedRepos(merged.repos).length === 0 && merged.status !== "cancelled") {
-    const reason = typeof values.repos_removed_reason === "string" ? values.repos_removed_reason.trim() : ""
-    if (reason === "") {
-      throw Object.assign(new Error(
-        "task_update: Repeat the call with `repos_removed_reason`: this call would remove every repo from a card that names code repos, which would let the task finish without code evidence. " +
-          "If the work turned out not to touch them, repeat the call with `repos_removed_reason: \"<one line on why>\"` (it is recorded on the card as `repos_removed`), " +
-          "and finish the task in a separate call afterwards; to abandon the task, set `status: \"cancelled\"` instead; if the repos were recorded wrongly, fix the entries instead of emptying the list. " +
-          "See `task-lifecycle` and `task-card-format`."), { code: "task_update_this_call_would_remove_every" })
-    }
-    if (merged.status === "done") {
-      throw Object.assign(new Error(
-        "task_update: Remove the repos in this call, then finish the task in a separate call: a call that removes every repo cannot also set `status: \"done\"`. Remove the repos with `repos_removed_reason` in this call, then finish the task in a separate call with `non_code` evidence that is not the task card itself."), { code: "task_update_a_call_that_removes_every" })
-    }
-    merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason, at: merged.updated }))]
-  }
-  // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` cannot skip the done checks (#2680).
+  const reposRemoved = priorRepos.length > 0 && recordedRepos(merged.repos).length === 0 && merged.status !== "cancelled"
+  const removedReason = typeof values.repos_removed_reason === "string" ? values.repos_removed_reason.trim() : ""
+  if (reposRemoved) merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason: removedReason === "" ? "no reason given" : removedReason, at: merged.updated }))]
+  // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` is still checked (#2680).
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
-  if (merged.status === "done" && uncommittedDoneOnDisk && frontmatter?.status !== "done") {
-    const revertHint = committed.state === "present" && LIFECYCLE_STATES.includes(committed.status)
-      ? `\`status: "${committed.status}"\``
-      : 'a non-done `status` (such as `"processing"`)'
-    throw new Error(deskFailure({
-      code: "task_update_uncommitted_done",
-      thing: "task_update: uncommitted status: done",
-      probably: `this card already has uncommitted \`status: done\` in the working tree while committed HEAD is ${committedStatusLabel(committed)}, probably because an edit outside Desk's tools set \`status: done\` without running the done checks; committing this update would move the card into \`done\` without validated evidence`,
-      look: "inspect the card's uncommitted git diff or call desk_status",
-      keepWorking: "nothing was written or committed, so the card was not committed as done",
-      fix: `call task_update with \`status: "done"\` and \`evidence\` to close it through Desk's checks, or pass ${revertHint} to restore its status before updating`,
-    }))
-  }
   const uncommittedPause = existing.data.status === "paused" && committed.onGit && committed.status !== "paused"
   if (!pause) checkCommittedPause(merged, committed)
   if (merged.status !== "paused" && (existing.data.status === "paused" || committed.status === "paused")) delete merged.pause_reason
@@ -1337,6 +1299,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let replacedNextStep = null
   let report = null
   let deliveryCheck = null
+  let doneGaps = []
   // The card as it is now (read after the refresh's network wait): this call's step, the refreshed cells and the done check all apply to it, so nothing another session wrote meanwhile is lost.
   let stepResult = null
   let resourceResults = null
@@ -1364,19 +1327,24 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   refreshed.ready = refreshed.ready.filter((id) => readyNow.includes(id))
   const stepsNow = stepsView(newBody, refresh)
   const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
-  if (movingToDone) {
-    deliveryCheck = await assertDoneEvidence(evidence, deskRoot, "task_update", {
+  // A card already done takes evidence too, which is how a gap is filled later.
+  if (movingToDone || (merged.status === "done" && evidence !== undefined)) {
+    // Evidence may come inside `frontmatter`, or already be on a card marked done by hand.
+    const checked = await doneEvidence(evidence ?? (isPlainObject(merged.evidence) ? merged.evidence : undefined), deskRoot, {
       steps: stepsNow,
       delivery,
-      // The card's repos before this call (including committed HEAD repos so an uncommitted edit cannot strip them), plus any this call adds.
-      repos: [...withCommittedRepos(committed.data?.repos, existing.data.repos), ...asList(frontmatter.repos)],
+      // The card's repos before this call (including committed HEAD repos so an uncommitted edit cannot strip them), plus any this call adds. Repos this call removes with a reason no longer count.
+      repos: reposRemoved && removedReason !== "" ? [] : [...withCommittedRepos(committed.data?.repos, existing.data.repos), ...asList(frontmatter?.repos)],
       // Only these can earn the local-only exemption: repos added in this call (or uncommitted edits) never do (`done-evidence.js`).
       existingRepos: committed.state === "present" ? committed.data.repos : existing.data.repos,
       created: committed.data?.created ?? existing.data.created,
       files: [filePath], spawnGit, homeDir: env.HOME, env, fetchFn, ghApi,
     })
-    merged.evidence = { kind: evidence.kind, ref: stepsNow === null ? evidence.ref : stepsRef(stepsNow.rows), ...screenshotField(evidence), recorded_at: merged.updated }
-    delivered = deliveryAnswer({ data: merged, slug, ref: merged.evidence.ref })
+    deliveryCheck = checked.delivery
+    doneGaps = checked.gaps
+    if (uncommittedDoneOnDisk && frontmatter?.status !== "done") doneGaps.unshift({ gap: `the card was marked done by hand, and its last commit says ${committedStatusLabel(committed)}`, fix: "This update committed it as done. If it isn't, set the status it is really at." })
+    setDone(merged, { ...checked, gaps: doneGaps }, merged.updated)
+    if (movingToDone) delivered = deliveryAnswer({ data: merged, slug, evidence: checked.evidence, gaps: doneGaps })
     report = await factoryReportFor({ deskRoot, person, track, slug, env })
   } else if (Object.hasOwn(existing.data, "factory_report_unavailable")) {
     // A card that reached done without a link is asked again on every later update, so a link that can now be named is filled in.
@@ -1397,7 +1365,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
     // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. The next `done` records its own.
-    if (existing.data.status === "done" && merged.status !== "done") delete merged.evidence
+    if (existing.data.status === "done" && merged.status !== "done") {
+      delete merged.evidence
+      delete merged.evidence_gaps
+    }
   }
 
   // Resources are recorded on the card itself (task.md); Desk reminds about them and never removes anything (desk/resources.js).
@@ -1479,6 +1450,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (commit) result.commit = commit
   const cardBytes = (await fs.stat(filePath)).size
   if (cardBytes > CARD_WARN_BYTES) result.card_size_warning = `This card is ${Math.round(cardBytes / 1024)} KB. Boot reads only the first 64 KB of a card, so move older history into the task's iteration folder and shorten the card (task_update with replace_section).`
+  Object.assign(result, gapsAnswer(doneGaps, { track, slug }))
   if (delivered !== null) Object.assign(result, delivered)
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
@@ -1673,7 +1645,7 @@ async function archiveSource(file, spawnGit) {
  * `task.md` at all (a bare directory) makes no completion claim either, so
  * it archives untouched too. Otherwise -- a live, non-terminal card -- this
  * call must say which kind of closure it is: `evidence: { kind, ref }` for
- * completed work (checked by the same `assertDoneEvidence` `task_update`
+ * completed work (checked by the same `doneEvidence` `task_update`
  * uses, see its own doc comment for the shape each `kind` needs), or
  * `outcome: "cancelled"` for abandoned work, which needs no evidence and
  * bumps the card to `cancelled` instead of `done`. Neither, or both, is
@@ -1800,9 +1772,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 
   // Decide, before touching the filesystem, whether this archive would
   // itself carry a completion claim -- a bump from a non-terminal status --
-  // and validate `evidence`/`outcome` for it up front, the same
-  // "refuse before the card is touched" discipline task_update's own
-  // assertDoneEvidence keeps (invented-completion finding). A card already
+  // and check `evidence`/`outcome` for it up front, as task_update does. A card already
   // terminal, or no card at all, makes no completion claim and needs
   // neither.
   let archiveBump = null
@@ -1820,7 +1790,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghApi, mode: "close" })
         const live = await readMarkdown(srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
-        await assertDoneEvidence(evidence, deskRoot, "task_archive", {
+        const checked = await doneEvidence(evidence, deskRoot, {
           repos: withCommittedRepos(committed.data?.repos, live.data.repos),
           existingRepos: committed.state === "present" ? committed.data.repos : live.data.repos,
           created: committed.data?.created ?? live.data.created,
@@ -1832,7 +1802,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           ghApi,
           steps,
         })
-        archiveBump = { status: "done", evidence: { kind: evidence.kind, ref: steps === null ? evidence.ref : stepsRef(steps.rows), ...screenshotField(evidence) }, derived: refresh.derived }
+        archiveBump = { status: "done", evidence: checked.evidence, gaps: checked.gaps, derived: refresh.derived }
       }
       // The record the bump writes is worked out here, before the folder moves: a card whose record cannot be read refuses the archive
       // with the folder untouched, never after a move it would leave unpatched and uncommitted.
@@ -1931,8 +1901,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         Object.assign(patchFields, { status: archiveBump.status, updated, ...archiveBump.record })
         if (existing.data.status === "paused") patchFields.pause_reason = undefined
         if (archiveBump.status === "done") {
-          patchFields.evidence = { ...archiveBump.evidence, recorded_at: updated }
-          delivered = deliveryAnswer({ data: existing.data, slug, ref: archiveBump.evidence.ref })
+          const recorded = {}
+          setDone(recorded, archiveBump, updated)
+          Object.assign(patchFields, { evidence: recorded.evidence, evidence_gaps: recorded.evidence_gaps })
+          delivered = { ...deliveryAnswer({ data: existing.data, slug, evidence: archiveBump.evidence, gaps: archiveBump.gaps }), ...gapsAnswer(archiveBump.gaps, { track, slug, archived: true }) }
           report = await factoryReportFor({ deskRoot, person, track, slug, env })
         } else if (archiveBump.clearEvidence) {
           patchFields.evidence = undefined
