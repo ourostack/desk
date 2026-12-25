@@ -100,7 +100,6 @@ test("readiness diagnostic pure: fork propagation changes only the owned control
   assert.equal(calls.at(-1).args[0], fileURLToPath(entry))
   assert.deepEqual(calls.at(-1).args[2].execArgv, ["--import", diagnosticHelper.href])
   for (const other of [
-    new URL("runtime/status-inspection-child.js", diagnosticSource),
     new URL("file:///outside/readiness/controller-child.js"),
   ]) {
     fork(other, [], options)

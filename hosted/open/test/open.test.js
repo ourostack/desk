@@ -284,6 +284,19 @@ test("a desk indexed by an earlier version of Desk is indexed again", async () =
   assert.match((await sam.search({ words: "numbat" })).text, /sails at nine/);
 });
 
+test("a desk made before notes could have a status or top lines opens, finds its notes and saves", async () => {
+  const sam = await connect(service, person());
+  const { note } = await sam.save({ title: "Tide", text: "The quokka crosses at noon." });
+  await service.stop();
+  service.damage("quokka", (db) => db.exec(`DELETE FROM facts WHERE name IN ('index', 'credited', 'ours'); DROP TABLE words; DROP TABLE notes; DROP TABLE changes; DROP TABLE saved;
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL);
+    CREATE VIRTUAL TABLE words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')`));
+  await service.start();
+  assert.match((await sam.search({ words: "quokka" })).text, /crosses at noon/);
+  assert.match((await sam.save({ note, add: "Not on Sundays.", status: "open" })).text, /^Saved\./);
+  assert.match((await sam.search({ status: "open" })).text, /Tide/);
+});
+
 test("a desk put back to an earlier day takes what its repository has, and keeps what is new", async () => {
   const sam = await connect(service, person());
   const trip = await sam.save({ title: "Trip", text: "Pack the axolotl." });

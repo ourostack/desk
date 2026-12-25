@@ -60,9 +60,10 @@ const rootRank = (root) => ROOT_SOURCE_PRIORITY.indexOf(root.hint === true ? "la
 // declared schema in tool-schemas.js.
 export const DESK_DOCTOR_FIELDS = ["format", "repair", "reindex", "factory_consent"]
 const STATUS_WAIT_MS = 50
-const STATUS_DETAIL_MS = 120
 // The most desk_status spends on its own waits (a new admission attempt, then the runtime status), well inside the 200 ms it must answer in.
 const STATUS_BUDGET_MS = 90
+// A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
+const HOSTED_STATUS_BUDGET_MS = 10000
 // How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
 const STATUS_RUN_LIMIT_MS = 10000
 // How many background attempts that start between a gated call's own admission check and its dispatch it joins before refusing.
@@ -1184,7 +1185,8 @@ export function createDeskSession(deps) {
 
   async function deskStatus(input, signal) {
     // desk_status must answer at once whatever admission is doing: it starts or joins an attempt but waits only briefly for it, and the whole answer shares one time budget.
-    const deadline = Date.now() + STATUS_BUDGET_MS
+    const hosted = isHosted(env)
+    const deadline = Date.now() + (hosted ? HOSTED_STATUS_BUDGET_MS : STATUS_BUDGET_MS)
     // An attempt that was already running (a slow restore, the import of the runtime) is joined, not waited on.
     await admission.refresh({ waitMs: STATUS_WAIT_MS, joinMs: 0 })
     const snapshot = statusSnapshot()
@@ -1192,15 +1194,19 @@ export function createDeskSession(deps) {
     // The admission state the payload is stamped with. A detail computed by this very call is read after `snapshot` was taken, so it can describe a session that was still admitting when admission reaches ready a moment later; stamping it with the later state would report ready next to detail from before it. It is stamped with the state it was computed under instead, and the next call reports the newer one.
     let stamped = null
     let detailFrom = null
+    const arrived = statusSeq
     // A runtime swap clears authority before rechecking the roster. Never cache a workspace scope from that gap.
     const checkingMember = context.crewMemberRequired && !context.authorityAdmitted && !context.member?.problem
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
     } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
-      const joined = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs
-      const run = joined ? statusRun : startStatusRun(input, signal)
-      const outcome = await raceWithTimer(run.promise, Math.max(0, Math.min(STATUS_DETAIL_MS, deadline - Date.now())))
+      let run, joined, outcome
+      do {
+        run = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs ? statusRun : startStatusRun(input, signal)
+        joined = run.seq <= arrived
+        outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
+      } while (hosted && joined && !outcome.timedOut && run.generation === contextGeneration)
       if (run.generation !== contextGeneration) {
         payload = { ...baseDiagnostic(statusSnapshot()), detail_pending: true,
           status_detail: "unavailable: the desk destination changed while this call ran, so its runtime status detail no longer applies; call desk_status again shortly" }
