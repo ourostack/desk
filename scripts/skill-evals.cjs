@@ -708,7 +708,7 @@ function recordReceipt(suiteFile, resultFile, repoRoot, stdinText) {
 
 // The run command's options are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
 function usage() {
-  return "usage: node scripts/skill-evals.cjs validate [repoRoot] | run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
+  return "usage: node scripts/skill-evals.cjs validate [repoRoot] | run <suite-file|suite-id|--changed> | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
 }
 
 async function main(args) {
