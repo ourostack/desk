@@ -13,7 +13,11 @@ import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
+import { EventEmitter } from "node:events"
+import { fileURLToPath } from "node:url"
+import { hookEntries, runHook } from "../../../../blackbox/lib/hooks.mjs"
+import { personEnv } from "../../../../blackbox/lib/world.mjs"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
@@ -280,6 +284,132 @@ test("schedulePush hands off to spawnWorker synchronously, and never throws even
   schedulePush({ root: "/r", env: { A: "1" }, debounceMs: 99, spawnWorker: (args) => { called = args } })
   assert.deepEqual(called, { root: "/r", env: { A: "1" }, debounceMs: 99 })
   assert.doesNotThrow(() => schedulePush({ root: "/r", spawnWorker: () => { throw new Error("boom") } }))
+})
+
+test("twenty overlapping saves share one worker and one final check, including saves at the exit boundary", async () => {
+  const root = await mkTempRoot("desk-push-burst-")
+  const children = []
+  const spawnImpl = () => {
+    const child = Object.assign(new EventEmitter(), { pid: children.length + 1, unref() {} })
+    children.push(child)
+    return child
+  }
+  const save = (at = root, debounceMs = DEFAULT_DEBOUNCE_MS) =>
+    defaultSpawnWorker({ root: at, env: process.env, debounceMs, spawnImpl, findNewerScript: () => null })
+  for (let i = 0; i < 20; i++) save()
+  assert.equal(children.length, 1)
+  save(path.join(root, "another-desk"))
+  save(root, 0)
+  assert.equal(children.length, 3, "another desk and an immediate push start independently")
+  children[1].emit("exit", 0)
+  children[2].emit("exit", 0)
+  children[0].emit("exit", 0)
+  assert.equal(children.length, 4, "even a successful worker may have checked just before the last save")
+  save()
+  save()
+  assert.equal(children.length, 4, "a new burst can join the follow-up")
+  children[3].emit("exit", null, "SIGTERM")
+  assert.equal(children.length, 5, "a crashed worker cannot swallow later saves")
+  children[4].emit("exit", 1)
+  assert.equal(children.length, 5, "a failure alone does not add a retry")
+  save()
+  assert.equal(children.length, 6, "a later save starts fresh")
+  children[5].emit("exit", 0)
+})
+
+test("failed starts free the slot, and switching release or environment never joins the previous worker", async () => {
+  const root = await mkTempRoot("desk-push-start-")
+  const started = []
+  const spawnImpl = (cmd, args) => {
+    if (started.length === 1) {
+      started.push(null)
+      throw new Error("EAGAIN")
+    }
+    const child = Object.assign(new EventEmitter(), { pid: started.length + 1, unref() {}, script: args[0] })
+    started.push(child)
+    return child
+  }
+  let newer = null
+  const save = (env = process.env) => defaultSpawnWorker({
+    root, env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => newer,
+  })
+  save()
+  save()
+  started[0].emit("exit", 0)
+  save()
+  started[2].emit("error", new Error("start failed"))
+  save()
+  started[2].emit("exit", 1)
+  save({ ...process.env })
+  newer = { version: "9.0.0", script: "newer.js", pluginRoot: root }
+  save()
+  assert.equal(started.length, 6)
+  assert.equal(started[5].script, "newer.js")
+  for (const child of started.slice(3)) child.emit("exit", 0)
+})
+
+test("a server exiting with a pending save hands it off without waiting for its first worker", async () => {
+  const root = await mkTempRoot("desk-push-parent-")
+  const launches = path.join(root, "launches")
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/sync-worker.js", import.meta.url)
+  const script = `
+    import { defaultSpawnWorker, DEFAULT_DEBOUNCE_MS } from ${JSON.stringify(module.href)}
+    import { appendFileSync } from "node:fs"
+    import { EventEmitter } from "node:events"
+    const spawnImpl = (cmd, args, options) => {
+      appendFileSync(${JSON.stringify(launches)}, options.detached ? "D" : "F")
+      return Object.assign(new EventEmitter(), { pid: 1, unref() {} })
+    }
+    for (let i = 0; i < 20; i++) defaultSpawnWorker({
+      root: ${JSON.stringify(root)}, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null,
+    })
+    process.exit(0)
+  `
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { timeout: 10000, windowsHide: true })
+  assert.equal(result.status, 0)
+  assert.equal(readFileSync(launches, "utf8"), "DD")
+})
+
+test("the real freshness command stays inside its deadline during a burst and the last commit reaches the remote", async t => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "one.md", "one\n", "one")
+  const exits = []
+  const spawnImpl = (cmd, args, options) => {
+    const first = exits.length === 0
+    const child = spawn(cmd, args, { ...options, windowsHide: true, timeout: 60000 })
+    // Keep the test alive until our detached children close, including the follow-up.
+    child.once("spawn", () => child.ref())
+    exits.push(new Promise(resolve => child.once("close", resolve)))
+    if (first) child.once("exit", () => {
+      // The first worker cannot possibly have seen this commit.
+      git(cloneA, ["commit", "--allow-empty", "-q", "-m", "last"])
+      save()
+    })
+    return child
+  }
+  const save = () => schedulePush({ root: cloneA, spawnWorker: options => defaultSpawnWorker({ ...options, spawnImpl }) })
+  try {
+    for (let i = 0; i < 20; i++) save()
+    assert.equal(exits.length, 1)
+    const pluginRoot = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
+    const [, command] = hookEntries({ host: "copilot", event: "postToolUse", pluginRoot,
+      manifestPath: path.join(pluginRoot, "hooks", "copilot-hooks.json") })
+    const sessionId = "11111111-1111-4111-8111-111111111111"
+    const result = await runHook(command, {
+      cwd: cloneA, env: { ...personEnv(process.env.HOME), PLUGIN_ROOT: pluginRoot, COPILOT_AGENT_SESSION_ID: sessionId },
+      payload: { sessionId, timestamp: Date.now(), cwd: cloneA, toolName: "skill", toolArgs: JSON.stringify({ skill: "brainstorming" }),
+        toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' } },
+    })
+    assert.equal(result.code, 0)
+    assert.deepEqual(JSON.parse(result.stdout), {})
+    t.diagnostic(`20 schedules, ${exits.length} worker(s) started at hook close, ${Math.round(result.ms)} ms from shell launch to close`)
+    assert.ok(!result.timedOut && !result.overBudget && result.ms <= 5000, `freshness hook took ${result.ms} ms`)
+  } finally {
+    for (const exit of exits) await exit
+  }
+  assert.deepEqual(await Promise.all(exits), [0, 0])
+  assert.equal(git(origin, ["rev-parse", "main"]), git(cloneA, ["rev-parse", "HEAD"]))
+  assert.equal(originCommitCount(origin), 3)
 })
 
 test("Review Focus: schedulePush returns immediately, and the real detached worker pushes on its own afterward", async () => {

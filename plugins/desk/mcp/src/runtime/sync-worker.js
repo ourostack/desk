@@ -7,8 +7,8 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// Every save starts a worker, and any number may run at once: each looks at what the remote is missing, and the same commits on the
-// same base always build the same commit, branch and pull request, so a second worker finds the work done.
+// Overlapping saves from one server share a detached worker and one follow-up. Other processes remain independent:
+// the same commits on the same base always build the same commit, branch and pull request.
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -1082,7 +1082,7 @@ async function pushRounds(options, delivery) {
     const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 }, delivery)
     if (result.preserved) return result
     // Looks once more for a commit or a log entry made after its last check. Logs Git would not commit and a long run of entries are left
-    // to the next worker (every entry starts one).
+    // to the next worker (every entry schedules one).
     if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, spawnGit).length > 0) continue
     if (result.result === "blocked" && round < MAX_ROUNDS && typeof observedHead === "string" && observedHead !== "") {
       const headAfter = run(spawnGit, options.root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -1132,6 +1132,13 @@ async function pushRound({
 // Scheduling: a synchronous, fire-and-forget hand-off to a detached worker.
 // ---------------------------------------------------------------------------
 
+const activePushes = new Map()
+
+// An unref'd child may outlive the server. Hand off any later saves before the server loses its exit callbacks.
+function flushPendingPushes() {
+  for (const owner of [...activePushes.values()]) owner.finish()
+}
+
 /**
  * Starts `sync-push.js` detached with ignored stdio and returns without
  * waiting for it. `detached: true` plus `unref()` is what actually lets the
@@ -1141,6 +1148,12 @@ async function pushRound({
  */
 export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
+  const key = JSON.stringify([root, launch.script])
+  const active = activePushes.get(key)
+  if (debounceMs === DEFAULT_DEBOUNCE_MS && active && active.env === env && active.spawnImpl === spawnImpl) {
+    active.pending = true
+    return
+  }
   const child = spawnImpl(process.execPath, [launch.script, "--root", root, "--debounce-ms", String(debounceMs)], {
     detached: true,
     stdio: "ignore",
@@ -1150,6 +1163,27 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
+  if (debounceMs !== DEFAULT_DEBOUNCE_MS || !child.pid || active) return
+
+  const owner = { env, spawnImpl, pending: false, finish }
+  if (!activePushes.size) process.once("exit", flushPendingPushes)
+  activePushes.set(key, owner)
+  child.once("exit", finish)
+  child.once("error", finish)
+
+  function finish() {
+    if (activePushes.get(key) !== owner) return
+    activePushes.delete(key)
+    if (!activePushes.size) process.off("exit", flushPendingPushes)
+    // Even a successful worker may have made its final Git read just before the last save.
+    if (owner.pending) {
+      try {
+        defaultSpawnWorker({ root, env, debounceMs, spawnImpl, findNewerScript })
+      } catch (error) {
+        recordPushNotStarted({ root, env, error })
+      }
+    }
+  }
 }
 
 /**
