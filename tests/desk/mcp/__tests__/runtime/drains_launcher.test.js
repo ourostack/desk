@@ -1,6 +1,7 @@
 // The launcher a wake runner calls: it fetches the release branch into a copy per release, and without one resolves the released Desk through Agency's plugin cache, falls back to the last good path and says so.
 import assert from "node:assert/strict"
 import { spawn as spawnAsync, spawnSync } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import fs, { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
@@ -8,7 +9,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
-import { launch, makeGit } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
+import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
 const SPEC = (channel) => `copilot:github:ourostack/desk:plugins/desk@${channel}`
 
@@ -34,11 +35,11 @@ function run(root, cache, extra = {}) {
   const calls = []
   const err = []
   const status = launch({
-    argv: ["poll"],
+    argv: extra.argv ?? ["poll"],
     env: { XDG_STATE_HOME: path.join(root, "state"), AGENCY_PLUGIN_CACHE: cache, ...extra.env },
     home: root,
     git: Object.hasOwn(extra, "git") ? extra.git : offline,
-    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output } },
+    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output, error: extra.error } },
     stdout: { write: (text) => extra.printed?.(text) },
     stderr: { write: (text) => err.push(text) },
     execPath: "/node",
@@ -551,7 +552,34 @@ async function copies() {
     return { status: 0, stdout: head }
   }
   const refresh = (options = {}) => run(root, path.join(root, "none"), { git, ...options })
-  return { dir, records, commit, refresh, script }
+  return { root, dir, records, commit, refresh, script }
+}
+
+const digest = text => createHash("sha256").update(text).digest("hex")
+const ledger = (records, occurrence) => path.join(records, `${digest(occurrence).slice(0, 32)}.json`)
+const landedAt = "2026-12-01T11:59:00Z"
+const acknowledged = { phase: "acked", landedAt, ackedAt: "2026-12-01T12:00:00Z" }
+
+// A synthetic Shepherd contract-1 record: the wake id binds the exact offer, destination and callback.
+function offerRecord(manifest, done, { legacy = false, ...fields } = {}) {
+  const { occurrence, message } = manifest
+  const runner = "test", session = "11111111-2222-4333-8444-555555555555", host = "far", delivery = "immediate"
+  const generation = 1, offerId = randomUUID()
+  const payload = digest(message)
+  const wire = legacy ? occurrence : `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
+  const bytes = createHash("sha1").update(Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")).update(JSON.stringify([wire, session, payload])).digest()
+  bytes[6] = 0x50 | (bytes[6] & 15)
+  bytes[8] = 0x80 | (bytes[8] & 63)
+  const wakeId = bytes.toString("hex", 0, 16).replace(/^(........)(....)(....)(....)(.*)$/u, "$1-$2-$3-$4-$5")
+  return { occurrence, runner, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
+    ...(!legacy ? { generation, offerId, manifest } : {}), done, ...fields }
+}
+
+function saveSlot(records, pin, held = []) {
+  mkdirSync(records, { recursive: true })
+  const file = ledger(records, pin.occurrence)
+  writeFileSync(file, JSON.stringify({ version: 2, owner: pin.runner, occurrence: pin.occurrence, claimed: true, pin, held }))
+  return file
 }
 
 test("pruning keeps open callbacks after the runner exits, including a blocked replacement behind an acknowledged pin", async () => {
@@ -559,8 +587,8 @@ test("pruning keeps open callbacks after the runner exits, including a blocked r
   const first = commit("1")
   refresh()
   mkdirSync(records, { recursive: true })
-  const file = path.join(records, "offer.json")
-  const offer = (sha) => ({ occurrence: "slot", runner: "test", phase: "pending", done: ["/node", script(sha), "schedule", "ack", "--wake", "private-token"] })
+  const file = ledger(records, "slot")
+  const offer = (sha) => offerRecord({ occurrence: "slot", message: "wake" }, ["/node", script(sha), "schedule", "ack", "--wake", "private-token"])
   const slot = { version: 2, occurrence: "slot", owner: "test", pin: offer(first), held: [] }
   const save = () => writeFileSync(file, JSON.stringify(slot))
   save()
@@ -609,10 +637,7 @@ test("a poll protects its copy before printing, even before Shepherd has written
   assert.match(result.err.join(""), /callback/u)
   assert.doesNotMatch(readFileSync(result.log, "utf8"), /private-token/u)
   mkdirSync(records, { recursive: true })
-  const ack = (command, wake) => writeFileSync(path.join(records, `${wake.occurrence}.json`), JSON.stringify({
-    version: 2, owner: "test", occurrence: wake.occurrence, held: [],
-    pin: { runner: "test", occurrence: wake.occurrence, manifest: wake, done: command, phase: "acked", landedAt: "2026-12-01T11:59:00Z", ackedAt: "2026-12-01T12:00:00Z" },
-  }))
+  const ack = (command, wake) => saveSlot(records, offerRecord(wake, command, acknowledged))
   ack(secondDone, other)
   refresh()
   assert.ok(existsSync(script(first)), "one confirmed callback cannot release another")
@@ -624,24 +649,189 @@ test("a poll protects its copy before printing, even before Shepherd has written
   assert.equal(existsSync(script(first)), false, "the next refresh can reclaim a settled release")
 })
 
-test("a schedule receipt settles the same UUID on another release, never a different offer", async () => {
+test("the first release's acknowledgement cannot release a replacement before or after Shepherd records it", async () => {
   const { records, commit, refresh, script } = await copies()
   const first = commit("1")
   const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
   const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", message: "wake" }
-  const done = (sha, key) => ["/node", script(sha), "schedule", "ack", "--name", "example", "--wake", key]
-  const output = JSON.stringify({ wakes: [{ ...manifest, done: done(first, id) }] })
-  refresh({ output })
+  const done = sha => ["/node", script(sha), "schedule", "ack", "--name", "example", "--wake", id]
+  const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
+  refresh({ output: output(first) })
+  const pin = offerRecord(manifest, done(first))
+  saveSlot(records, pin)
   const next = commit("2")
-  mkdirSync(records, { recursive: true })
-  for (const key of ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", id]) {
-    writeFileSync(path.join(records, "offer.json"), JSON.stringify({
-      version: 2, owner: "test", occurrence: "one", held: [],
-      pin: { runner: "test", occurrence: "one", manifest: { ...manifest, id: key }, done: done(next, key), phase: "acked", landedAt: "2026-12-01T11:59:00Z", ackedAt: "2026-12-01T12:00:00Z" },
-    }))
-    refresh()
-    assert.equal(existsSync(script(first)), key !== id)
+  refresh({ output: output(next) })
+  saveSlot(records, Object.assign(pin, acknowledged))
+  commit("3")
+  refresh()
+  assert.equal(existsSync(script(first)), false)
+  assert.ok(existsSync(script(next)), "the second offer has not reached Shepherd yet")
+  saveSlot(records, pin, [offerRecord(manifest, done(next), { blocked: true })])
+  refresh()
+  assert.ok(existsSync(script(next)))
+})
+
+test("a damaged acknowledgement cannot prove settlement; a verified callback-free wake does not block cleanup", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const manifest = { occurrence: "one", message: "wake" }
+  const done = ["/node", script(first), "schedule", "ack", "--name", "x", "--wake", "id"]
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done }] }) })
+  const pin = offerRecord(manifest, done, acknowledged)
+  commit("2")
+  for (const damage of [{ digest: undefined }, { wakeId: randomUUID() }, { session: randomUUID() }, { offerId: undefined }, { host: "other" }]) {
+    saveSlot(records, { ...pin, ...damage })
+    assert.match(refresh().err.join(""), /prune-held/u)
+    assert.ok(existsSync(script(first)))
   }
+  saveSlot(records, pin)
+  saveSlot(records, offerRecord({ occurrence: "other", message: "no callback" }))
+  assert.deepEqual(refresh().err, [])
+  assert.equal(existsSync(script(first)), false)
+})
+
+test("local receipts release only the matching invocation after the producer confirms delivery", async () => {
+  const { commit, refresh, script } = await copies()
+  const first = commit("1")
+  const id = randomUUID()
+  const issue = ["/node", script(first), "ack", "--repo", "owner/repo", "--wake", "event"]
+  const schedule = ["/node", script(first), "schedule", "ack", "--name", "example", "--wake", id]
+  const output = JSON.stringify({ wakes: [{ done: issue, message: "changes" }, { occurrence: "one", message: "due", receipt: "desk-schedule-v1", id, done: schedule }] })
+  refresh({ output })
+  const positive = { ok: true, changed: true }
+  const record = (command, result) => withCallbackReceipt(command, async () => result)
+  await record([...schedule, "--error", "unknown"], positive)
+  refresh({ output }) // The same offers are retried, not replaced.
+  commit("2")
+  assert.equal(await record(issue, positive), positive)
+  await record(schedule, { ...positive, changed: false })
+  await record(schedule, { ...positive, id: randomUUID() })
+  assert.match(refresh().err.join(""), /local/u)
+  assert.ok(existsSync(script(first)))
+  await record(schedule, { ...positive, id })
+  assert.deepEqual(refresh().err, [])
+  assert.equal(existsSync(script(first)), false)
+})
+
+test("a local receipt cannot override a remote reporting hold or a changed manifest", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const done = ["/node", script(first), "ack", "--repo", "owner/repo", "--wake", "event"]
+  const wake = { done, occurrence: "one", message: "wake" }
+  refresh({ output: JSON.stringify({ wakes: [wake] }) })
+  refresh({ output: JSON.stringify({ wakes: [{ ...wake, message: "changed" }] }) })
+  await withCallbackReceipt(done, async () => ({ ok: true, changed: true }))
+  commit("2")
+  assert.match(refresh().err.join(""), /local/u)
+  assert.ok(existsSync(script(first)))
+  const file = saveSlot(records, offerRecord({ occurrence: "one", message: "wake" }, done, acknowledged))
+  const slot = JSON.parse(readFileSync(file, "utf8"))
+  writeFileSync(file, JSON.stringify({ ...slot, reporting: randomUUID() }))
+  assert.match(refresh().err.join(""), /prune-held/u)
+  assert.ok(existsSync(script(first)))
+})
+
+test("a later publication survives an in-flight producer receipt for the same argv", async () => {
+  const { commit, refresh, script } = await copies()
+  const first = commit("1")
+  const done = ["/node", script(first), "ack", "--repo", "owner/repo", "--wake", "event"]
+  const output = JSON.stringify({ wakes: [{ done, message: "wake" }] })
+  refresh({ output })
+  await withCallbackReceipt(done, async () => {
+    refresh({ output })
+    return { ok: true, changed: true }
+  })
+  commit("2")
+  refresh()
+  assert.ok(existsSync(script(first)))
+})
+
+test("Shepherd starting the callback while cleanup reads its evidence cannot create a gap between holds", async t => {
+  const { dir, records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh({ output: JSON.stringify({ wakes: [{ done: ["/node", script(first), "ack"], message: "changes" }] }) })
+  const second = commit("2")
+  const done = ["/node", script(second), "schedule", "ack", "--name", "example", "--wake", "x"]
+  const manifest = { occurrence: "one", message: "wake" }
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done }] }) })
+  mkdirSync(records, { recursive: true })
+  const history = path.join(dir, "releases", second, ".drains-callbacks")
+  const read = fs.readdirSync
+  let raced = false
+  t.mock.method(fs, "readdirSync", (file, ...args) => {
+    const result = read(file, ...args)
+    if (file === path.join(dir, "releases")) return result.sort()
+    if (file === records && !raced) {
+      raced = true
+      saveSlot(records, offerRecord(manifest, done, { phase: "landed", landedAt }))
+      for (const name of read(history)) unlinkSync(path.join(history, name)) // Producer has replied. Shepherd has not confirmed it.
+    }
+    return result
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  commit("3")
+  refresh()
+  assert.ok(raced)
+  assert.ok(existsSync(script(second)))
+})
+
+test("a log write failure leaves the new status command usable and the refusal visible", async () => {
+  const { dir, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh({ output: JSON.stringify({ wakes: [{ done: ["/node", script(first), "ack"] }] }) })
+  mkdirSync(path.join(dir, "resolve.log"))
+  const next = commit("2")
+  const result = refresh({ argv: ["status"] })
+  assert.equal(result.status, 0)
+  assert.equal(result.calls[0][1][0], script(next))
+  assert.match(result.err.join(""), /prune-held.*local/u)
+  assert.match(result.err.join(""), /resolve\.log/u)
+  assert.ok(existsSync(script(first)))
+})
+
+test("the decoded poll limit admits multibyte output and never forwards a truncated result", async () => {
+  const { root, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const initial = refresh()
+  writeFileSync(script(first), "console.log(JSON.stringify({wakes:[],text:'界'.repeat(3600000)}))")
+  const stdout = []
+  const status = launch({ argv: ["poll"], home: root, env: { XDG_STATE_HOME: path.join(root, "state") },
+    git: () => ({ status: 0, stdout: first }), stdout: { write: text => stdout.push(text) } })
+  assert.equal(status, 0)
+  assert.equal(JSON.parse(String(stdout[0])).text.length, 3600000)
+  for (const options of [{ error: { code: "ENOBUFS" }, status: null, output: '{"wakes":[' }, { output: "a".repeat(10 * 1024 * 1024 + 1) }]) {
+    const result = refresh({ ...options, printed: () => assert.fail("forwarded an incomplete poll") })
+    assert.equal(result.status, 1)
+    assert.match(result.err.join(""), /poll-output/u)
+  }
+  assert.ok(existsSync(initial.log))
+})
+
+test("refreshing the launcher before its first run preserves an old copy and blocks a downgrade", async () => {
+  const { root, dir, commit, refresh, script } = await copies()
+  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, "state") }
+  const first = commit("1")
+  mkdirSync(path.dirname(script(first)), { recursive: true })
+  writeFileSync(script(first), "throw Error('must not run')")
+  const obsolete = path.join(path.dirname(script(first)), "drains-launcher.mjs")
+  writeFileSync(obsolete, "throw Error('obsolete')")
+  writeFileSync(path.join(dir, "last-fetch"), first)
+  installLauncher({ env, source: obsolete })
+  const direct = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
+  const installed = spawnSync(process.execPath, [direct, "status"], { env, encoding: "utf8" })
+  assert.equal(installed.status, 0, installed.stderr)
+  const updated = JSON.parse(installed.stdout).launcher
+  assert.equal(updated.path, path.join(dir, "run.mjs"))
+  assert.equal(updated.sha256, digest(readFileSync(path.join(path.dirname(direct), "drains-launcher.mjs"))))
+  const status = refresh({ argv: ["status"], now: () => new Date() })
+  assert.equal(status.status, 1)
+  assert.deepEqual(status.calls, [])
+  assert.match(status.err.join(""), /older launcher/u)
+  assert.equal(digest(readFileSync(updated.path)), updated.sha256)
+  commit("2")
+  assert.equal(refresh().status, 0)
+  assert.ok(existsSync(script(first)))
 })
 
 test("a missing history, a writer or a damaged record holds cleanup without a fetch failure", async (t) => {
@@ -731,7 +921,7 @@ test("a legacy bare pin and a pre-snapshot callback stay intact; a cleanup error
   const old = path.join(dir, "desk-release", "plugins", "desk", "mcp", "scripts", "drains.js")
   mkdirSync(path.dirname(old), { recursive: true })
   writeFileSync(old, "before snapshots")
-  writeFileSync(path.join(records, "legacy.json"), JSON.stringify({ occurrence: "one", runner: "test", phase: "pending", done: ["/node", script(first), "ack"] }))
+  writeFileSync(ledger(records, "one"), JSON.stringify(offerRecord({ occurrence: "one", message: "wake" }, ["/node", script(first), "ack"], { legacy: true })))
   const spare = commit("2")
   refresh()
   assert.ok(existsSync(script(first)))

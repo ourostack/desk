@@ -1,3 +1,4 @@
+// desk-drains: protects wake callbacks
 // Runs the released Desk's `drains.js` with the arguments given. `drains.js` installs a copy of this file at
 // `<state>/ouroboros-skills/desk/drains/run.mjs`, the one stable path a wake runner needs, so nothing depends on a Desk checkout or
 // on Agency. Each start asks GitHub for the head of ourostack/desk's `release` branch (one cheap `git ls-remote`) and, when it moved,
@@ -22,8 +23,10 @@ const FETCH_MS = 180_000
 const RELEASE = /:github:ourostack\/desk:plugins\/desk@release$/u
 const COMMIT = /^[0-9a-f]{40}$/u
 const CALLBACKS = ".drains-callbacks"
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
 const RUNNER = /^([1-9][0-9]*)-[0-9a-f-]{36}(\.pruning)?$/u
+const POLL_LIMIT = 10 * 1024 * 1024
 
 function stateDir(env, home) {
   const configured = typeof env.XDG_STATE_HOME === "string" ? env.XDG_STATE_HOME.trim() : ""
@@ -181,17 +184,10 @@ function callbackCopy(dir, script) {
   return copy && copy.script === script ? copy : null
 }
 
-// Only the schedule receipt binds the same offer across a release change. All other arguments and the original
-// manifest still have to agree. A legacy command is always pinned byte for byte.
-function callbackKey(dir, manifest, done) {
-  const [node, script, kind, verb, ...args] = done
-  const wake = args.indexOf("--wake")
-  if (manifest.receipt === "desk-schedule-v1" && UUID.test(manifest.id) &&
-      kind === "schedule" && verb === "ack" && wake >= 0 && args[wake + 1] === manifest.id && args.lastIndexOf("--wake") === wake && callbackCopy(dir, script)) {
-    done = [node, null, kind, verb, ...args]
-  }
-  return createHash("sha256").update(JSON.stringify([manifest, done])).digest("hex")
-}
+const digest = text => createHash("sha256").update(text).digest("hex")
+const commandKey = done => digest(JSON.stringify(done))
+// Two releases can print the same schedule token before either offer reaches Shepherd. Never conflate their callbacks.
+const callbackKey = (manifest, done) => `${commandKey(done)}.${digest(JSON.stringify(manifest))}`
 
 // The runner can exit before Shepherd records its offer. Save only an opaque key, never the arguments or message.
 function protectOutput(dir, output) {
@@ -205,12 +201,60 @@ function protectOutput(dir, output) {
     const stat = lstatSync(history, { throwIfNoEntry: false })
     if (!stat) continue // An untracked historical copy is never pruned.
     if (!stat.isDirectory()) throw new Error("unknown history")
-    writeFileSync(path.join(history, callbackKey(dir, manifest, done)), "", { flag: "a" })
+    const kind = manifest.receipt === "desk-schedule-v1" ? "schedule" : "wake"
+    writeFileSync(path.join(history, `${callbackKey(manifest, done)}.${kind}.${randomUUID()}`), "", { flag: "wx" })
   }
 }
 
+// Local delivery has no Shepherd journal. Snapshot this invocation before the producer writes its receipt, so a
+// concurrent reprint cannot lose its hold. A failed or ambiguous acknowledgement never clears one.
+export async function withCallbackReceipt(done, run) {
+  const [, script, kind, verb] = done
+  if ((kind !== "ack" && verb !== "ack") || done.includes("--error")) return run()
+  const root = path.resolve(path.dirname(script), "../../../..")
+  const dir = path.dirname(path.dirname(root))
+  if (!callbackCopy(dir, script)) return run()
+  const history = path.join(root, CALLBACKS)
+  const key = `${commandKey(done)}.`
+  let matches
+  try { matches = readdirSync(history).filter(name => name.startsWith(key)) } catch { return run() }
+  const result = await run()
+  if (!matches.length || result.ok !== true || !(result.changed === true || result.acknowledged > 0)) return result
+  const hold = HOLD.exec(matches[0])
+  if (!hold || !matches.every(name => HOLD.exec(name)?.[1] === hold[1])) return result
+  if (hold[2] === "schedule") {
+    const index = done.indexOf("--wake")
+    if (index < 0 || index !== done.lastIndexOf("--wake") || !UUID.test(result.id) || result.id !== done[index + 1]) return result
+  }
+  for (const name of matches) {
+    try { rmSync(path.join(history, name), { force: true }) } catch { /* Unconfirmed cleanup holds the copy. */ }
+  }
+  return result
+}
+
+// Shepherd's contract-1 marker is UUIDv5(namespace, [wire occurrence, session, payload digest]). Only a verified
+// versioned pin binds a callback. The installed launcher cannot import Shepherd or use its best-effort status view.
+function validOffer(offer, slot, occurrence) {
+  const { runner, offerId, generation, manifest, session, host, delivery, done, message } = offer
+  if (offer.occurrence !== occurrence || runner !== slot.owner || typeof message !== "string" || offer.digest !== digest(message) ||
+      !["pending", "landed", "acked"].includes(offer.phase) || !["immediate", "enqueue"].includes(delivery) ||
+      (done !== undefined && (!Array.isArray(done) || !done.length || !done.every(arg => typeof arg === "string")))) return false
+  if (offer === slot.pin && (!UUID.test(session) || (!(offerId && host === null) && !/^[A-Za-z0-9_][A-Za-z0-9._@-]*$/u.test(host ?? "")))) return false
+  let wire = occurrence
+  if (offerId !== undefined) {
+    if (!UUID.test(offerId) || !Number.isSafeInteger(generation) || manifest?.occurrence !== occurrence || manifest.message !== message ||
+        (manifest.generation !== undefined && !(generation <= slot.highest))) return false
+    wire = `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
+  }
+  const namespace = Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")
+  const id = createHash("sha1").update(namespace).update(JSON.stringify([wire, session, offer.digest])).digest()
+  id[6] = (id[6] & 0x0f) | 0x50
+  id[8] = (id[8] & 0x3f) | 0x80
+  return UUID.test(offer.wakeId) && offer.wakeId.replaceAll("-", "") === id.toString("hex", 0, 16)
+}
+
 // Shepherd keeps a pin and any replacements separately. Landing is not an acknowledgement. Older records were bare pins.
-function callbackEvidence(dir, home) {
+function callbackEvidence(home) {
   const records = path.join(home, "Library", "Caches", "shepherd", "remote-wakes")
   const held = new Set(), settled = new Set()
   const stat = lstatSync(records, { throwIfNoEntry: false })
@@ -221,15 +265,16 @@ function callbackEvidence(dir, home) {
     const record = JSON.parse(readFileSync(path.join(records, entry.name), "utf8"))
     const slot = record.version === 2 ? record : { owner: record.runner, pin: record, held: [] }
     if (typeof record.occurrence !== "string" || !record.occurrence || typeof slot.owner !== "string" || !slot.owner ||
-        !Array.isArray(slot.held) || slot.reporting || (record.version !== undefined && record.version !== 2)) throw new Error("unknown offer")
+        entry.name !== `${digest(record.occurrence).slice(0, 32)}.json` || !Array.isArray(slot.held) || slot.reporting ||
+        (slot.highest !== undefined && !Number.isSafeInteger(slot.highest)) || (record.version !== undefined && record.version !== 2)) throw new Error("unknown offer")
     for (const offer of [...slot.held, ...(slot.pin === null ? [] : [slot.pin])]) {
-      if (offer.occurrence !== record.occurrence || offer.runner !== slot.owner || !["pending", "landed", "acked"].includes(offer.phase)) throw new Error("bad pin")
-      const acked = offer === slot.pin && offer.phase === "acked" && !offer.blocked && !offer.rejected && !offer.lastError &&
+      if (!validOffer(offer, slot, record.occurrence)) throw new Error("bad pin")
+      if (offer.done === undefined && offer.offerId) continue
+      if (!offer.done) throw new Error("unknown legacy callback")
+      const acked = offer.offerId && offer === slot.pin && slot.claimed !== false && offer.phase === "acked" && !offer.blocked && !offer.rejected && !offer.lastError &&
         typeof offer.ackedAt === "string" && typeof offer.landedAt === "string" && Date.parse(offer.ackedAt) >= Date.parse(offer.landedAt)
-      if (acked && offer.done === undefined) continue
-      if (!Array.isArray(offer.done) || !offer.done.length || !offer.done.every(arg => typeof arg === "string")) throw new Error("unknown callback")
       if (acked) {
-        if (offer.manifest?.occurrence === record.occurrence) settled.add(callbackKey(dir, offer.manifest, offer.done))
+        settled.add(callbackKey(offer.manifest, offer.done))
         continue
       }
       for (const arg of offer.done) {
@@ -265,23 +310,29 @@ function pruneIdle(dir, current, runner, home, complain) {
     else rmSync(path.join(dir, "runners", name), { force: true })
   }
   if (busy || currentCopy(dir)?.release !== current) return
-  let evidence
-  const unknown = [], waiting = []
+  // Snapshot every local hold first. Shepherd records its pin before calling the producer, whose reply can
+  // remove that hold. Reading the journal first could miss both sides of the handoff on a later copy.
+  const candidates = [], unknown = [], waiting = [], unconfirmed = []
   for (const name of readdirSync(path.join(dir, "releases"))) {
     const cloning = STAGING.exec(name)
     const root = path.join(dir, "releases", name)
     if (cloning) {
       if (!alive(Number(cloning[1]))) rmSync(root, { recursive: true, force: true })
     } else if (COMMIT.test(name) && name !== current) {
-      try { evidence ??= callbackEvidence(dir, home) } catch {
-        complain("prune-held", "kept older releases because Shepherd's callback records are incomplete or unreadable; check shepherd wakes status")
-        return
-      }
       const history = path.join(root, CALLBACKS)
-      let pending
-      if (lstatSync(history, { throwIfNoEntry: false })?.isDirectory()) pending = readdirSync(history)
-      if (!pending) unknown.push(name.slice(0, 8))
-      else if (evidence.held.has(name) || pending.some(key => !evidence.settled.has(key))) waiting.push(name.slice(0, 8))
+      if (lstatSync(history, { throwIfNoEntry: false })?.isDirectory()) candidates.push({ name, root, pending: readdirSync(history) })
+      else unknown.push(name.slice(0, 8))
+    }
+  }
+  if (candidates.length) {
+    let evidence
+    try { evidence = callbackEvidence(home) } catch {
+      complain("prune-held", "kept older releases because Shepherd's callback records are incomplete or unreadable; check shepherd wakes status")
+      return
+    }
+    for (const { name, root, pending } of candidates) {
+      if (evidence.held.has(name)) waiting.push(name.slice(0, 8))
+      else if (pending.some(key => !evidence.settled.has(HOLD.exec(key)?.[1]))) unconfirmed.push(name.slice(0, 8))
       else rmSync(root, { recursive: true, force: true })
     }
   }
@@ -291,8 +342,8 @@ function pruneIdle(dir, current, runner, home, complain) {
   } else {
     for (const name of ["desk-release", "fetch.lock"]) rmSync(path.join(dir, name), { recursive: true, force: true })
   }
-  for (const [copies, reason] of [[unknown, "missing callback history"], [waiting, "no confirmed wake callback receipt"]]) {
-    if (copies.length) complain("prune-held", `kept ${copies[0]}${copies.length > 1 ? ` and ${copies.length - 1} more` : ""}: ${reason}; check shepherd wakes status`)
+  for (const [copies, reason] of [[unknown, "missing callback history"], [waiting, "open wake callback; check shepherd wakes status"], [unconfirmed, "no matching local or remote callback receipt; check the producer's status"]]) {
+    if (copies.length) complain("prune-held", `kept ${copies[0]}${copies.length > 1 ? ` and ${copies.length - 1} more` : ""}: ${reason}`)
   }
 }
 
@@ -340,8 +391,9 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   const complain = (code, text) => {
     const line = `${now().toISOString()} ${code}: ${text}`
     stderr.write(`${line}\n`)
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(path.join(dir, "resolve.log"), `${line}\n`)
+    try { appendFileSync(path.join(dir, "resolve.log"), `${line}\n`) } catch {
+      stderr.write("log-unavailable: could not write resolve.log; check the drains folder permissions\n")
+    }
   }
   let copy = null
   let fetchError = null
@@ -380,14 +432,34 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
+  // Commands such as poll and status install their own launcher. A cached pre-upgrade copy must not reinstall
+  // unsafe pruning. Acknowledgements never refresh it and must still be allowed to finish.
+  if (argv[0] !== "ack" && argv[1] !== "ack") {
+    const bundled = path.join(path.dirname(script), "drains-launcher.mjs")
+    try {
+      if (lstatSync(bundled, { throwIfNoEntry: false }) && !readFileSync(bundled, "utf8").startsWith("// desk-drains: protects wake callbacks")) {
+        complain("launcher-downgrade", "this copy would install an older launcher; retry after the next release check")
+        return 1
+      }
+    } catch {
+      complain("launcher-unreadable", "cannot check the bundled launcher; check the release's permissions")
+      return 1
+    }
+  }
   const poll = release && argv.includes("poll")
-  const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 10 * 1024 * 1024, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
-  if (poll && result.stdout) {
-    try { protectOutput(dir, result.stdout) } catch {
+  // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
+  const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
+  if (poll) {
+    const output = String(result.stdout ?? "")
+    if (result.error || result.signal || result.status === null || output.length > POLL_LIMIT) {
+      complain("poll-output", "the poll failed or exceeded the output limit; no wakes were printed")
+      return 1
+    }
+    try { protectOutput(dir, output) } catch {
       complain("callback-unrecorded", "could not protect this release for wake callbacks; check the drains release folder and retry the poll")
       return 1
     }
-    stdout.write(result.stdout)
+    if (output) stdout.write(result.stdout)
   }
   return result.status ?? 1
 }
