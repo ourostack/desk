@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
+import { withCallbackReceipt } from "../../scripts/drains-launcher.mjs"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -86,10 +87,11 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
+function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
-  const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
+  const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def,
+    run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args)) })
   const runKeeper = async (input, run) => {
     const home = drainsHome({ env })
     const paths = pathsOf(keeperPaths({ env }), input)
@@ -125,11 +127,17 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     commands: [
       command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, ackFlags: ackFlags(input, paths), desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
       }),
-      command("ack", ACK("repository", { repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." } }), (input) => {
+      command("ack", ACK("repository", {
+        repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
+        session: { type: "string", placeholder: "<id>", description: "The session named in the wake. If it changed, the events stay pending." },
+        config: CONFIG,
+      }), (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const acked = ackWake({ paths, repo: input.repo, wake: input.wake, error: input.error, now: now() })
+        // An older poll's explicit --state can match this home's default even when the poll used another config.
+        if (input.state !== undefined && !input.config && !input.session) paths.config = null
+        const acked = ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now() })
         return input.error ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
@@ -211,7 +219,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
-        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn }), { script, env })
+        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env }), { script, env })
       }),
       command("relays status", { effect: "private", summary: "List the relays and refresh the local launcher without acting on relays.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
@@ -268,5 +276,5 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
 export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }

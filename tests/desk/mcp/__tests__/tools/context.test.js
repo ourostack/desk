@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
@@ -116,6 +117,20 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
   assert.equal(tiny.task.truncated, true)
   assert.match(tiny.task.content, /truncated to fit token budget/u)
   assert.ok(tiny.log_tail.included_entries < 15)
+  // The handover reminder is never cut, and it is the same one task_focus gives.
+  const focused = await taskFocus({ deskRoot: root, input: { track: "interop", slug: "huge-card" } })
+  assert.match(tiny.task.before_handover, /isn't what they asked for yet\.$/u)
+  assert.equal(tiny.task.before_handover, focused.before_handover)
+
+  // With room for some of the log, the newest entries come back whole and the older ones are left out.
+  const some = await desk_context({
+    deskRoot: root,
+    input: { track: "interop", slug: "huge-card", token_budget: 1000 },
+  })
+  assert.ok(some.log_tail.included_entries > 0 && some.log_tail.included_entries < 15)
+  assert.equal(some.log_tail.truncated, true)
+  assert.match(some.log_tail.entries.at(-1).text, /^Entry 15: /u)
+  assert.ok(some.log_tail.entries.every((entry) => !entry.text.includes("truncated to fit")))
 
   await assert.rejects(
     () => desk_context({ deskRoot: root, input: { track: "interop", slug: "missing-task" } }),

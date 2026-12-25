@@ -1,5 +1,74 @@
 # desk plugin — changelog
 
+## 3.2.1509 — 2026-12-25
+
+A passing idea is not a go. When a person muses about a change ("hm, kinda feel like the newsletter would be better weekly"), agents should say what they think and wait, not start on it. In trials of that request on Claude Opus they started in 1 of 30 sessions, against 13 of 60 without the rule. The same rule says a plain ask inside work the person already said go to needs no second go; in the same trials, agents under such a go committed their finished work, and merged it into local `main`, more often. It is in the always-on [foundation](skills/using-desk/SKILL.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1508 — 2026-12-25
+
+When a publication receipt is missing after a squash merge, Crew sync now offers local recovery if it cannot verify your saves, even when a teammate wrote the same final text. If you choose recovery, Desk backs up the old tip, switches to the fetched files without pushing and lists the local commits and files to review, including edits you later undid.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1507 — 2026-12-25
+
+An agent that reads a card with `desk_context` now gets the same reminder beside the next step as one that calls `task_focus`: before sending word that it's ready, log each thing the person asked for, in their own words, beside what they will really get. The reminder is returned whole even when the rest is cut to the token budget.
+
+[Relays on two machines](docs/relays.md#running-a-relay-on-two-machines) can share a Git journal to avoid duplicate merges, repair requests and status comments. [Dispatch relays](docs/relays.md#shared-dispatch-receipts) show the published artifact and the receiver’s last confirmation. Neither runner repeats an unconfirmed request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1506 — 2026-12-25
+
+When merges arrive faster than CI finishes, Desk can release the newest commit that passed both main suites. Later changes keep their own release notes and get the `released` label only when a release carries them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1505 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1368, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1504 — 2026-12-25
+
+[Alert-only schedules](docs/schedules.md#alert-only-schedules) now say when the check finished, even if it failed. If delivery stalls, `schedule status` flags a stale report or unreliable check time. Retries keep the original alert. A gate decision or a refused retry no longer settles an earlier unconfirmed delivery.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1503 — 2026-12-25
+
+A correction made with `task_update` `correct` in the middle of a sentence now puts its `(checked <date>: ...)` note before a following comma, semicolon or colon, so it reads as part of the words it checked.
+
+New Crew saves now reach teammates after a verified squash merge, even when another writer’s drafts keep the checkout behind. The next sync sends the waiting saves without replaying earlier drafts over teammates’ edits. The save reply counts waiting saves, and local recovery lists unpublished changes for review.
+
+[Issue drains](docs/issue-drains.md) now use the poll's custom config when recording a refused wake. If the drain is missing or its session changed, Desk keeps the events pending and explains how to retry.
+
+On a hosted Desk, `desk_status` now waits for a detail that started after the call, so one sent right after a save shows that save. Before, it gave up after 90 ms, which a small server rarely meets, and answered with detail up to a minute old. A Desk on your own machine still answers at once.
+
+Search and file reads in a Crew keep saying how many commits behind the local copy is when a save or its push lands during the read. Before, they answered `behind: null` and said freshness was unknown.
+
+Finished work could reach a person without something they had asked for, because the agent followed the card's next step and never went back to their words. When a card has a next step, `task_focus` now adds a reminder beside it: before sending word that it's ready, log each thing they asked for, in their own words, beside what they will really get, then fix each difference or tell the person plainly that it isn't what they asked for yet. Nothing is blocked.
+
+When a keeper can’t publish its signed heartbeat, `keepers check` and `keepers poll` now show which Git step failed, whether it timed out, the exit code when available and a short Git message with credentials removed. The [saved result](docs/keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) carries the same details, so you can diagnose a failed run without repeating the Git steps.
+
+Someone who opens a shared Crew by private link and has a GitHub account is no longer treated as if they had none, so their assistant can give them paths and GitHub links again.
+
+- **Agents are now told to open the real thing before they explain it, judge an idea for it or suggest one, even in a quick chat.** That covers an app, a site, a repository, a service or a tool, as each person who uses it meets it today. Before, an agent could pitch an idea from its notes alone and suggest something the app already did.
+- **When a note about how something works turns out to be wrong, `task_update`'s `correct` now asks for a pointer to the thing itself, not a new description that will also go out of date.** A single wrong fact, such as a port, is still fixed in place.
+
+A search sent right after a save on a large desk no longer waits for the archive. To read the one saved file again, Desk first opened every folder of the desk looking for `.gitignore` files; now it opens only the folders above that file. Opening a file by its path is quicker for the same reason.
+
+Desk's MCP server now vendors Ouro UI v1.3.1366, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1367, moved by Ouro Current.
+
+`desk_status` checks that the desk folder exists itself instead of starting a second Node process for it. On a small server that process took a third to a half of the whole answer's time.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1502 — 2026-12-24
 
 Searches sent together right after a save now all find it, not only the first one.

@@ -1272,7 +1272,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Use the local:fetched commit pair from sync. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
+        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip under a local ref, follow the fetched Crew files without pushing and list unpublished or unverified commits and files." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },

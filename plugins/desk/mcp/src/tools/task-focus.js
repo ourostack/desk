@@ -135,12 +135,22 @@ export async function shelvedLessons({ deskRoot, person, task }) {
   return { path: deskRelativePath(deskRoot, file), lessons: shown.map(redactCredentialLikeText), not_shown: notShown }
 }
 
+// evals/handover-matches-the-ask.json measures this line; run it before changing the words.
+const BEFORE_HANDOVER =
+  "The next step is an earlier note, not a check of the work. Before you send the person word that it's ready, log (task_update) each thing they asked for, in their own words (later ones replace earlier; \"Done means\" may have dropped some), beside what they will really get. Where the two differ, fix it, or tell them plainly in that message that it isn't what they asked for yet."
+
+/** The reminder that goes beside a card's next step wherever a tool returns one, or nothing when no handover is ahead. */
+export function beforeHandover({ found, card }) {
+  const ahead = nextStepOf(card.content) !== null && !found.archived && card.data.status !== "cancelled"
+  return ahead ? { before_handover: BEFORE_HANDOVER } : {}
+}
+
 /**
  * task_focus
  *
  * Input: { track, slug } or { clear: true }
  *
- * Returns: { status: "focused", track, slug, task_status, title, recent_progress: [string], next_step: string | null, archived?: true,
+ * Returns: { status: "focused", track, slug, task_status, title, recent_progress: [string], next_step: string | null, before_handover?: string, archived?: true,
  * shelved_lessons?: { path, lessons: [string], not_shown } } or { status: "cleared" }. `shelved_lessons` carries the
  * person's shelved lessons (see `shelvedLessons`) when they have any, those closest to this task first. `title` is the card's title (null when it has none), which names the session's Orca tab (runtime/orca-session-title.js). A card found only under `_archive/` is still focused (a session may be wrapping up or
  * reopening finished work) and the answer says `archived: true`. `log` names the task's `log.md` with its entry count and newest entry when it has one. `recent_progress` is the last PROGRESS_ENTRIES entries
@@ -205,6 +215,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
     next_step: nextStepOf(card.content),
     ...(turnEnd === undefined ? await settledLinks({ card, env, gh }) : {}),
   }
+  if (turnEnd === undefined || turnEnd.kind === "done") Object.assign(result, beforeHandover({ found, card }))
   if (turnEnd !== undefined) result.turn_end = turnEnd
   if (card.data.planning_complete === true) result.planning_complete = true
   if (found.archived) result.archived = true

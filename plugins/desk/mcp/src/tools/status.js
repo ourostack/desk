@@ -10,7 +10,7 @@ import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
-import { createStatusInspection, waitForStatusInspection as waitForInspectionChild } from "../runtime/status-inspection.js"
+import { rootStatus } from "../runtime/status-root.js"
 
 
 // desk_status's inputs are read elsewhere: `detail` where the answer is shaped for the caller (runtime/desk-session.js, which
@@ -110,13 +110,13 @@ function callsSettled(calls, ms) {
 }
 
 /**
- * Resolves when the status run that owns `signal` has nothing left: neither its inspection child, nor a Git read, nor the
+ * Resolves when the status run that owns `signal` has nothing left: neither a Git read, nor the
  * call itself with its file reads. A session aborts the run and awaits this before it reports itself closed, so nothing
- * of the run still holds the desk folder. Rejects as the inspection child's wait does, and with `status_call_not_settled`
+ * of the run still holds the desk folder. Rejects with `status_call_not_settled`
  * when the call has not settled within `callSettleMs`; a later wait for the same signal tries again.
  */
 export async function waitForStatusInspection(signal, { callSettleMs = STATUS_CALL_SETTLE_MS } = {}) {
-  await Promise.all([waitForInspectionChild(signal), waitForStatusGitReads(signal), callsSettled(statusCalls.get(signal), callSettleMs)])
+  await Promise.all([waitForStatusGitReads(signal), callsSettled(statusCalls.get(signal), callSettleMs)])
 }
 
 export function desk_status(request) {
@@ -135,34 +135,29 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
   // Internal fixture seam: no collector, timers or output on the ordinary status path.
   const stage = typeof statusContext.statusStages === "function" ? statusContext.statusStages : null
   const writeScope = writeScopeOf(deskRoot, person, statusContext.member ?? null)
-  const reader = createStatusInspection(deskRoot, { signal })
-  try {
-    const root = await (stage ? stage("root_inspection", () => reader.inspect("root", statusContext.root)) : reader.inspect("root", statusContext.root))
-    // The sync section comes last; its worker thread starts while the inspections run.
-    if (root.valid) warmStatusGitReads()
-    const runtime = runtimeStatus(statusContext.runtime ?? {}, env)
-    const activation = activationStatus(statusContext.activation)
-    const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
-    const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
-    const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
-    const readSync = () => syncStatus({ deskRoot: root.path, env, signal, worktree: statusContext.root?.worktree })
+  const root = await (stage ? stage("root_inspection", () => rootStatus(deskRoot, statusContext.root)) : rootStatus(deskRoot, statusContext.root))
+  // The sync section comes last; its worker thread starts while the inspections run.
+  if (root.valid) warmStatusGitReads()
+  const runtime = runtimeStatus(statusContext.runtime ?? {}, env)
+  const activation = activationStatus(statusContext.activation)
+  const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
+  const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
+  const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
+  const readSync = () => syncStatus({ deskRoot: root.path, env, signal, worktree: statusContext.root?.worktree })
 
-    return {
-      status: root.valid ? "ok" : "error",
-      root,
-      activation,
-      runtime,
-      search,
-      write_scope: writeScope,
-      // The redacted active-task listing session start and status render (./desk/active-tasks.js).
-      active_tasks: root.valid ? await (stage ? stage("active_tasks", () => activeTasks(root.path)) : activeTasks(root.path)) : null,
-      friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
-      factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
-      sync: root.valid ? await (stage ? stage("sync_status", readSync) : readSync()) : null,
-      summary: summaryFor({ root, activation, search }),
-    }
-  } finally {
-    await (stage ? stage("reader_close", () => reader.close()) : reader.close())
+  return {
+    status: root.valid ? "ok" : "error",
+    root,
+    activation,
+    runtime,
+    search,
+    write_scope: writeScope,
+    // The redacted active-task listing session start and status render (./desk/active-tasks.js).
+    active_tasks: root.valid ? await (stage ? stage("active_tasks", () => activeTasks(root.path)) : activeTasks(root.path)) : null,
+    friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
+    factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
+    sync: root.valid ? await (stage ? stage("sync_status", readSync) : readSync()) : null,
+    summary: summaryFor({ root, activation, search }),
   }
 }
 
