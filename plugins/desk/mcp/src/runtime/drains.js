@@ -834,11 +834,18 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   let observation
   try {
     const sameAccount = state.loginAccount === undefined ? !drain.account || state.login === drain.account : state.loginAccount === (drain.account ?? null)
-    const knownLogin = !verifyLogin && sameAccount && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
+    const knownLogin = !verifyLogin && sameAccount && (drain.account || state.loginEpoch) && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
     api = await connect(drain.account, verifyLogin ? { verifyLogin } : { login: knownLogin })
+    // The active account can switch without a config edit. A cached connection has made no
+    // requests yet; re-resolve the login only when its existing credential fingerprint changed.
+    if (knownLogin && state.loginEpoch && api.credentialEpoch !== state.loginEpoch) {
+      api = await connect(drain.account, { verifyLogin: true })
+    }
+    if (state.waitLogin && !isText(api.login)) throw Object.assign(new Error("Check the active GitHub account, then retry the poll. Its login could not be verified."), { code: "drains_login_unknown" })
     if (drain.pickupJournal && (!pickups || api.login?.toLowerCase() !== drain.account.toLowerCase())) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
-    if (!knownLogin) {
+    if (!knownLogin || api.login !== knownLogin || state.loginEpoch !== api.credentialEpoch) {
       state.loginAccount = drain.account ?? null
+      state.loginEpoch = api.credentialEpoch
       state.login = api.login
       state.loginAt = new Date(now).toISOString()
     }
@@ -871,6 +878,10 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastErrorCode = left.code
     }
   } catch (error) {
+    if (!pickups && state.pending.some(event => event.lookAgain)) {
+      delete state.syncedAt
+      state.pending = state.pending.map(event => event.lookAgain ? { ...event, waitForRead: true } : event)
+    }
     // A failed second pass must not replace a successful first listing with a later one.
     if (pickups && !state.seeded && state.seedRemaining && state.seedWindow) observation = { cycle: "failed" }
     state.lastError = error.message
@@ -1018,9 +1029,8 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     why = await pickupChanges(api, repo, issue, seed, marker, rules, sinceSeed(seed, evidence, rules, current, state.seedWindow))
   }
   if (why && seed) marker.seedPending = true
-  if (!why) readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
-  const pickup = rules.pickups[key]
-  if (pickup?.status === "unconfirmed" && pickup.lookAgain && !pickup.lookAgain.some(time => marker.lookAgain.times?.includes(time))) delete rules.pickups[key]
+  // A receipt may settle the previous admission in the very read that brings the next change.
+  readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
   seen[key] = marker
   return why
 }
@@ -1108,9 +1118,10 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
     const digest = digestOf(issue, trailers)
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
     const baseline = !state.seeded || before?.updatedAt === issue.updated_at
-    if (baseline && before?.lookAgain && before.goneAt === undefined && before.digest === digest && state.waitLogin === api.login &&
-        (before.lookAgain.count ?? 0) === (issue.comments ?? 0)) {
-      seen[key].lookAgain = before.lookAgain
+    // Timestamps and counts cannot distinguish an in-place comment edit in the same second.
+    // Recheck listed comments even on a refresh. A 304 still skips this path entirely.
+    if (baseline && !issue.comments) {
+      seen[key].lookAgain = issueWaits(issue, [], api.login)
       continue
     }
     // A body that changed is news unless bots alone edited it, whoever created the issue.
@@ -1147,7 +1158,8 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
         const whole = item.baseline || !before?.lookAgain || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
         const since = whole && issue.comments > 0 ? "1970-01-01T00:00:00Z" : before?.updatedAt
         const replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
-        if (whole && issue.comments > 0 && replies.length !== issue.comments) {
+        const growth = issue.comments - (before?.lookAgain?.count ?? 0)
+        if (issue.comments > 0 && (whole ? replies.length !== issue.comments : replies.length < growth)) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login)
@@ -1200,15 +1212,29 @@ function recordEvents(state, recorded, deferred, now, desk, pickups) {
   const news = new Map(recorded.map(event => [event.number, event]))
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
-    if (left.has(number)) continue
+    if (left.has(number) || marker.goneAt !== undefined) continue
     const times = dueTimes(marker, state.reviewed?.[key], now)
-    if (!times.length) continue
-    // Keep the receipt independent of the live lines and the bounded wake history, even across removal.
-    state.reviewed ??= {}
-    state.reviewed[key] = [...(state.reviewed[key] ?? []), ...times]
-    if (pickups) pickupReason(marker.change, marker, [[REVIEW, times]])
-    const event = news.get(number) ?? { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: pending.get(number)?.why ?? REVIEW }
-    event.lookAgain = times
+    const prior = pickups?.[key]?.status === "unconfirmed" ? pickups[key] : undefined
+    const outstanding = prior?.lookAgain ?? []
+    const live = outstanding.filter(time => marker.lookAgain?.times?.includes(time))
+    const withdrawn = live.length !== outstanding.length
+    if (!times.length && !withdrawn && !(live.length && news.has(number))) continue
+    if (times.length) {
+      // Keep the receipt independent of the live lines and the bounded wake history, even across removal.
+      state.reviewed ??= {}
+      state.reviewed[key] = [...(state.reviewed[key] ?? []), ...times]
+    }
+    // Replacing even part of a shared offer fences its receipt. Keep the other live reasons
+    // until an issue-side claim or answer settles them, not merely until the runner saves.
+    const reviews = [...live, ...times]
+    const ordinary = prior?.news ?? (prior && !prior.lookAgain ? "issue changed" : undefined)
+    if (!reviews.length && !ordinary && !news.has(number)) {
+      delete pickups[key]
+      continue
+    }
+    if (pickups) pickupReason(marker.change, marker, [[REVIEW, reviews]])
+    const event = news.get(number) ?? { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: ordinary ?? pending.get(number)?.why ?? REVIEW }
+    if (reviews.length) event.lookAgain = reviews
     news.set(number, event)
   }
   for (const event of news.values()) {

@@ -15,10 +15,15 @@ export function issueWaits(issue, comments, login) {
   const waits = {}
   const read = (body, reply = false) => {
     if (!body?.includes("Look again by:")) return
-    const visible = withoutFences(body)
-      .replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
-      .replace(/<(pre|code|blockquote)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/giu, "")
+    const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+    const hidden = []
     for (const line of visible.split("\n")) {
+      for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
+        const name = tag[2].toLowerCase()
+        if (!tag[1]) hidden.push(name)
+        else if (hidden.at(-1) === name) hidden.pop()
+      }
+      if (hidden.length) continue
       const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
       if (!match) continue
       if (reply) waits.replies = true

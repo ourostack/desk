@@ -153,7 +153,11 @@ Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a co
 
 Each distinct time on an open issue counts once. Multiple times due together share an event (`lookAgain` lists them); a later comment never hides an older live line. Quotes and code blocks do not count. `status` names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. Ordinary issue changes can still wake the drain independently.
 
-The first inventory after upgrade reads existing waits, including older comments. Desk keeps the times in the existing poll state or shared journal. A quiet poll needs no extra GitHub calls. A named drain can report a review straight from an unchanged listing. Shared pickup verifies the due issue before offering the review to one observer. The usual delivery and retry rules apply.
+The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
+
+A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
+
+Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
 
 ### Other issue changes
 

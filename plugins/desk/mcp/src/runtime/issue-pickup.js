@@ -15,6 +15,8 @@ const invalid = () => Object.assign(new Error("Check the pickup journal’s orig
 const isMap = value => value && typeof value === "object" && !Array.isArray(value)
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
+// Carry the job across observers without putting logins, label text or referenced repositories in Git.
+const newsKind = why => /^(?:new issue|title or body edited|changed during initial inventory|reopened|comment \d+|assigned|unassigned|labeled|unlabeled|cross-reference)(?= |$)/u.exec(why)?.[0] ?? "issue changed"
 
 export function validatePickup(drain, at, bad) {
   if (drain.session !== undefined) throw bad(`${at} must have either pickupJournal or session`)
@@ -63,6 +65,7 @@ function validRecord(record, card, policy) {
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
+      (value.news === undefined || value.news === newsKind(value.news)) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
@@ -125,7 +128,7 @@ const noOffer = state => ({ state, observation: { cycle: "failed" } })
 const observerPaths = paths => ["--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
 const receiptResume = ({ drain, paths }, number) => ["poll", "--pickup-receipts", "--resume", `${drain.repo}#${number}`, ...observerPaths(paths)]
 const publicState = ({ issues, seen }, attempts, context) => Object.entries(issues).map(([number, issue]) => {
-  const { owner, ...entry } = issue
+  const { owner, news, ...entry } = issue
   const attempt = attempts[number]
   if (attempt?.receipt && owns(attempt, issue)) {
     entry.runnerSave = pending(attempt) ? "pending" : "saved"
@@ -225,10 +228,12 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const status = state.pickupState.find(item => item.number === event.number)
     if (!attempt.receipt) status.resume = !offered && pickupReceipts ? receiptResume(context, key) : ["poll", "--resume", issue]
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
+    const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY}` :
+      event.lookAgain ? " Also review the passed look-again time. It does not lift the hold." : ""
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${event.lookAgain ? ` The ${REVIEW}. ${REVIEW_ONLY}` : ""} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
@@ -316,7 +321,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       preparedAttempts[key] = winner && owns(winner, current.issues[key]) ? { ...winner, replacement: attempt } : attempt
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed",
-        ...(event.why === REVIEW && { lookAgain: event.lookAgain }) }
+        ...(event.why !== REVIEW && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }) }
     }
     const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed }
     const pickupWriter = state.pending.length ? await claim() : undefined

@@ -1309,9 +1309,12 @@ test("look-again backfill finds every live time, including an old unmarked reply
     const out = await w.poll(NOW + (index + 1) * 60_000)
     assert.deepEqual(out.wakes[0].events.map(event => event.lookAgain), [[time]])
   }
+  assert.equal(w.calls.comments.length, 1, "no history rescan on quiet polls")
+  replies[0].body = `Look again by: ${one}\nLook again by: 2026-11-13T07:01Z`
   assert.deepEqual((await w.poll(NOW + HOUR)).wakes, [])
-  assert.equal(w.calls.comments.length, 1, "no history rescan on quiet polls or the hourly inventory")
+  assert.equal(w.calls.comments.length, 2, "the hourly inventory checks same-second edits even when the count is unchanged")
   assert.equal(w.state().history.length, 3)
+  assert.deepEqual((await w.poll(NOW + HOUR + 60_000)).wakes[0].events[0].lookAgain, ["2026-11-13T07:01Z"])
 })
 
 test("look-again groups already overdue times on the first inventory and preserves the hold", async () => {
@@ -1353,6 +1356,83 @@ test("a same-second comment count change and a different polling account refresh
   w.connect = async (account, { login }) => ({ ...w.api, login: login ?? account })
   w.delta = async () => ({ notModified: true })
   assert.deepEqual((await w.poll(NOW + 120_000)).wakes[0].events[0].lookAgain, ["2026-11-13T06:02Z"])
+})
+
+test("a same-second same-count comment edit replaces the cached look-again time on a refreshed listing", async () => {
+  const w = await deltaWorld([{ ...issue(1, T(0)), comments: 1 }])
+  const reply = statusComment(1, T(0))
+  const set = minute => { reply.body = `${DRAIN_STATUS_MARKER}\nLook again by: 2026-11-13T06:0${minute}Z` }
+  set(1)
+  w.comments = async () => [reply]
+  await w.poll()
+  set(2)
+  w.delta = async () => ({ issues: w.issues })
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  w.delta = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 120_000)).wakes[0].events[0].lookAgain, ["2026-11-13T06:02Z"])
+  assert.equal(w.calls.comments.length, 2)
+})
+
+test("a growing comment count without the new comment cannot advance the look-again inventory", async () => {
+  const w = await world([{ ...issue(1, T(0)), comments: 0 }])
+  await w.poll()
+  Object.assign(w.issues[0], { comments: 1, updated_at: T(1) })
+  const failed = await w.poll()
+  assert.equal(failed.errors[0]?.code, "drains_comments_incomplete")
+  assert.equal(w.state().seen[1].updatedAt, T(0))
+  w.comments = async () => [{ ...statusComment(1, T(1)), body: `${DRAIN_STATUS_MARKER}\nLook again by: 2026-11-13T06:00Z` }]
+  assert.equal((await w.poll()).wakes[0].events[0].why, "look-again time passed")
+})
+
+test("the active account can change without a config edit; look-again ignores its predecessor and reuses the new identity", async () => {
+  const drain = { repo: DRAIN.repo, session: DRAIN.session }
+  const w = await world([{ ...issue(1, T(0)), comments: 2 }], { drain })
+  let user = "first"
+  const calls = []
+  w.connect = async (account, options) => connectGithub(account, {
+    ...options, spawn: () => ({ status: 0, stdout: `synthetic-identity-${user}` }), env: {},
+    fetchImpl: async url => {
+      const { pathname, searchParams } = new URL(url)
+      calls.push(pathname)
+      if (pathname === "/user") return Response.json({ login: user })
+      if (pathname === "/graphql") return Response.json({ errors: [{ message: "use REST" }] })
+      if (pathname.endsWith("/comments")) return Response.json(["first", "second"].map((login, i) => ({
+        ...statusComment(i + 1, T(0), login), body: `Look again by: 2026-11-13T06:0${i + 1}Z`,
+      })))
+      if (searchParams.get("state") === "open") return Response.json(w.issues)
+      return new Response(null, { status: 304 })
+    },
+  })
+  assert.deepEqual((await w.poll()).errors, [])
+  user = "second"
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  assert.equal(w.state().login, user)
+  assert.equal(calls.filter(route => route === "/user").length, 2)
+  calls.length = 0
+  const due = await w.poll(NOW + 120_000)
+  assert.deepEqual(due.wakes[0].events[0].lookAgain, ["2026-11-13T06:02Z"])
+  assert.deepEqual(calls, ["/repos/acme/widgets/issues"])
+  assert.doesNotMatch(JSON.stringify([w.state(), due]), /synthetic-identity/u)
+})
+
+test("a failed listing cannot replay a rejected look-again wake until a successful inventory", async () => {
+  const w = await deltaWorld([issue(1, T(0), "Wait", "Look again by: 2026-11-13T06:00Z")])
+  w.refuse = "not delivered"
+  const [offer] = (await w.poll()).wakes
+  w.delta = async () => { throw new Error("unavailable") }
+  const failed = await w.poll(NOW + 60_000)
+  assert.match(failed.errors[0].error, /unavailable/u)
+  assert.deepEqual(failed.wakes, [])
+  w.delta = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 120_000)).wakes, [offer])
+  assert.equal(w.opened, 2)
+})
+
+test("nested HTML quotes hide look-again times until the outer close", async () => {
+  const body = "<blockquote>\n<blockquote cite='example'>\nquotation\n</blockquote>\nLook again by: 2026-11-13T04:00Z\n</blockquote>\nLook again by: 2026-11-13T06:01Z"
+  const w = await deltaWorld([issue(1, T(0), "Review", body)])
+  assert.deepEqual((await w.poll()).wakes, [])
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes[0].events[0].lookAgain, ["2026-11-13T06:01Z"])
 })
 
 test("look-again ignores examples and other accounts, reports bad or missing times, and clears repaired status", async () => {
