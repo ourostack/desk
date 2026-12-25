@@ -5,12 +5,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
-import { copyFileSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, unlinkSync } from "node:fs"
+import { copyFileSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, retainAttempt } = require("../../../../../scripts/skill-evals-run.cjs")
+const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -75,8 +75,15 @@ async function hookFixture(t) {
     end("b", "postToolUse", {}), end("a", "postToolUse", { additionalContext: `Desk intake handoff (context only; ${privateText})` }),
     event("session.shutdown", { shutdownType: "routine" }),
   ]
-  function retain(lines, overrides = {}) {
+  function seed(lines) {
     if (lines) writeFileSync(file, lines.map(line => JSON.stringify(line)).join("\n") + "\n")
+  }
+  function inspect(lines, overrides = {}) {
+    seed(lines)
+    return hookEvents({ directory: folder, cwd: workspace.repo, authority, ...overrides }, readable)
+  }
+  function retain(lines, overrides = {}) {
+    seed(lines)
     const id = retainAttempt(context, testCase, new Date(), { code: 1, stdout: "", stderr: "", ...overrides }, workspace, authority)
     const target = path.join(keep, id + ".raw", "hooks.json")
     const raw = readFileSync(target, "utf8")
@@ -84,11 +91,11 @@ async function hookFixture(t) {
     assert.equal(statSync(target).mode & 0o077, 0)
     return JSON.parse(raw)
   }
-  return { retain, readers, context, events, workspace, root, keep, privateText, start, end, event, skill, state, file, sessionId }
+  return { inspect, retain, readers, context, testCase, events, workspace, root, keep, privateText, start, end, event, skill, state, file, sessionId }
 }
 
 test("isolated kept attempts retain only paired hook metadata, even when the subject fails", { skip: process.platform === "win32" }, async t => {
-  const { retain, events, privateText, start, end, event, skill } = await hookFixture(t)
+  const { inspect, retain, events, privateText, start, end, event, skill } = await hookFixture(t)
   const execution = event("tool.execution_start", { toolName: "skill", toolCallId: "call", arguments: skill.toolArgs })
   const result = retain([...events.slice(0, 3), execution, ...events.slice(3)])
   assert.equal(result.status, "observed")
@@ -98,11 +105,12 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
     { hook: "postToolUse", call: 1, skill: "start-task", skillSuccess: true, success: true, context: true, deskIntake: true },
     { hook: "postToolUse", call: 1, skill: "start-task", skillSuccess: true, success: true, context: false },
   ])
+  assert.deepEqual(inspect(), { status: result.status, hooks: result.hooks })
   const other = start("c", "postToolUse", { ...skill, toolCallId: "different", toolArgs: { skill: privateText } })
-  const separate = retain([...events.slice(0, -1), other, end("c", "postToolUse", undefined), events.at(-1)])
+  const separate = inspect([...events.slice(0, -1), other, end("c", "postToolUse", undefined), events.at(-1)])
   assert.deepEqual(separate.hooks.at(-1), { hook: "postToolUse", call: 2, skill: null, skillSuccess: null, success: true, context: null })
   const wrong = end("init", "sessionStart", { additionalContext: `# Using Desk\n${privateText} amended` })
-  assert.equal(retain([...events.slice(0, 2), wrong, events.at(-1)]).hooks[0].standingAuthority, false)
+  assert.equal(inspect([...events.slice(0, 2), wrong, events.at(-1)]).hooks[0].standingAuthority, false)
   const incomplete = retain(events.slice(0, -1), { timedOut: true })
   assert.equal(incomplete.status, "unknown")
   assert.equal(incomplete.reason, "incomplete")
@@ -110,22 +118,128 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
 })
 
 test("a foreign session, a missing hook result or an unsafe event log is unknown", { skip: process.platform === "win32" }, async t => {
-  const { retain, root, events, workspace, state, file, sessionId, event } = await hookFixture(t)
-  assert.equal(retain([event("session.start", { sessionId, context: { cwd: root } }), ...events.slice(1)]).reason, "foreign")
-  const missing = event("tool.execution_start", { toolName: "skill", toolCallId: "another", arguments: { skill: "start-task" } })
-  assert.equal(retain([...events.slice(0, 3), missing, events.at(-1)]).reason, "incomplete")
-  assert.equal(retain([...events.slice(0, 5), events.at(-1)]).reason, "incomplete")
-  assert.equal(retain([...events.slice(0, -1), events[5], events.at(-1)]).reason, "ambiguous")
+  const { inspect, root, events, workspace, state, file, sessionId, event } = await hookFixture(t)
+  assert.equal(inspect(events, { cwd: root }).reason, "foreign")
+  assert.equal(inspect(events, { directory: root }).reason, "foreign")
+  assert.equal(inspect([event("session.start", { sessionId, context: { cwd: root } }), ...events.slice(1)]).reason, "foreign")
   writeFileSync(file, "{\n")
-  assert.equal(retain().reason, "malformed")
+  assert.equal(inspect().reason, "malformed")
+  writeFileSync(file, Buffer.from([0xff]))
+  assert.equal(inspect().reason, "malformed")
   truncateSync(file, 32 * 1024 * 1024)
-  assert.equal(retain().status, "unknown")
+  assert.equal(inspect().status, "unknown")
   unlinkSync(file)
-  assert.equal(retain().reason, "missing")
+  assert.equal(inspect().reason, "missing")
   symlinkSync(path.join(workspace.directory, "environment.sh"), file)
-  assert.equal(retain().reason, "unreadable")
-  mkdirSync(path.join(state, "second"))
-  assert.equal(retain().reason, "ambiguous")
+  assert.equal(inspect().reason, "unreadable")
+  renameSync(path.join(state, sessionId), path.join(state, "foreign"))
+  assert.equal(inspect().reason, "foreign")
+  mkdirSync(path.join(state, sessionId))
+  assert.equal(inspect().reason, "ambiguous")
+  renameSync(state, `${state}-other`)
+  mkdirSync(state)
+  assert.equal(inspect().reason, "missing")
+  renameSync(state, `${state}-empty`)
+  symlinkSync(`${state}-other`, state)
+  assert.equal(inspect().reason, "unreadable")
+})
+
+test("an unreadable session directory cannot leak its diagnostic or imply that no hook ran", async t => {
+  const { inspect, events } = await hookFixture(t)
+  t.mock.method(require("node:fs"), "opendirSync", () => { throw Object.assign(new Error("private diagnostic"), { code: "EACCES" }) })
+  assert.deepEqual(inspect(events), { status: "unknown", reason: "unreadable" })
+})
+
+test("a hook request cannot nominate its own trusted reader directory over stdin", async t => {
+  const { inspect, events, workspace, root } = await hookFixture(t)
+  assert.equal(inspect(events).status, "observed")
+  const script = require.resolve("../../../../../scripts/skill-evals-run.cjs")
+  const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo, readable: path.join(root, "readable") })
+  const result = spawnSync(process.execPath, [script, "hooks"], { cwd: root, encoding: "utf8", input })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), { status: "unknown", reason: "foreign" })
+})
+
+test("hook evidence distinguishes failed, unlabelled and child calls from successful root calls", async t => {
+  const { inspect, events, start, end, event, skill, root } = await hookFixture(t)
+  mkdirSync(path.join(root, "readable/plugins/no-skills"))
+  writeFileSync(path.join(root, "readable/plugins/desk/skills/README"), "")
+  const failed = start("failed", "postToolUse", { ...skill, toolCallId: undefined, toolResult: { resultType: "failure" } })
+  const failure = end("failed", "postToolUse", { additionalContext: "ignored" })
+  failure.data.success = false
+  const result = inspect([...events.slice(0, 3),
+    event("assistant.message", {}), { ...events[3], agentId: "child" },
+    start("child", "postToolUse", { ...skill, agentId: "child" }), end("child", "postToolUse", {}),
+    start("shell", "postToolUse", { toolName: "bash" }), end("shell", "postToolUse", {}),
+    start("stop", "agentStop", {}), end("stop", "agentStop", {}),
+    failed, failure, events.at(-1)], { authority: null })
+  assert.equal(result.hooks[0].standingAuthority, null)
+  assert.deepEqual(result.hooks.slice(1), [{ hook: "postToolUse", call: null, skill: "start-task", skillSuccess: false, success: false, context: null }])
+})
+
+test("hook evidence refuses broken pairs, reused identities, unexpected inputs and over-budget traces", async t => {
+  const { inspect, events, start, end, event, skill, root } = await hookFixture(t)
+  const execution = id => event("tool.execution_start", { toolName: "skill", toolCallId: id, arguments: { skill: "start-task" } })
+  const post = changes => start("extra", "postToolUse", { ...skill, ...changes })
+  function rejects(reason, lines) {
+    assert.deepEqual(inspect(lines), { status: "unknown", reason })
+  }
+  rejects("incomplete", events.slice(1))
+  rejects("incomplete", events.slice(0, -1))
+  rejects("incomplete", [events[0], events.at(-1)])
+  rejects("ambiguous", [...events, events[0]])
+  for (const [reason, extra] of [
+    ["malformed", [{}]],
+    ["ambiguous", [events[0]]],
+    ["ambiguous", [event("session.resume", {})]],
+    ["incomplete", [execution("missing")]],
+    ["ambiguous", [execution("same"), execution("same")]],
+    ["ambiguous", [events[1]]],
+    ["ambiguous", [events[2]]],
+    ["incomplete", [events[3]]],
+    ["incomplete", [events[5]]],
+    ["malformed", [start("", "postToolUse", skill)]],
+    ["malformed", [event("hook.start", { hookInvocationId: "bad", hookType: "sessionStart" })]],
+    ["malformed", [post({ toolName: null })]],
+    ["foreign", [post({ cwd: root })]],
+    ["malformed", [post({ toolArgs: null })]],
+    ["malformed", [post({ toolCallId: " " })]],
+    ["ambiguous", [events[3], post({ toolArgs: { skill: "another" } })]],
+    ["malformed", [post({}), event("hook.end", { hookInvocationId: "extra", hookType: "postToolUse" })]],
+    ["oversized", Array.from({ length: 65 }, (_, i) => execution(`tool-${i}`))],
+    ["oversized", Array.from({ length: 64 }, (_, i) => start(`skill-${i}`, "postToolUse", skill))],
+    ["oversized", Array.from({ length: 4096 }, (_, i) => start(`hook-${i}`, "agentStop", {}))],
+  ]) rejects(reason, [...events.slice(0, 3), ...extra, events.at(-1)])
+})
+
+test("only the declared personal grant can supply the reference for a crew case", async t => {
+  const { context, testCase, root } = await hookFixture(t)
+  assert.equal(await fixtureAuthority(context, {}, null), null)
+  assert.equal(await fixtureAuthority(context, testCase, "alex"), null)
+  const source = `${testCase.world}/desk/desks/alex/AGENTS.md`
+  context.sources.push(source)
+  assert.equal(await fixtureAuthority(context, testCase, "alex"), null)
+  mkdirSync(path.dirname(path.join(root, source)), { recursive: true })
+  writeFileSync(path.join(root, source), "## Standing authority\n\n- Local changes only.\n")
+  assert.equal(await fixtureAuthority(context, testCase, "alex"), "- Local changes only.")
+})
+
+test("a failed subject still retains a bounded unknown when its isolated reader fails", { skip: process.platform === "win32" }, async t => {
+  const { context, keep, workspace, retain, events } = await hookFixture(t)
+  context.command = ["/usr/bin/false"]
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = () => context.command
+  isolation.confined.mock.mockImplementationOnce(() => ["/usr/bin/false"])
+  await assert.rejects(runCaseIn({ id: "failed" }, context, workspace), /subject process exited 1/u)
+  const report = JSON.parse(readFileSync(path.join(keep, readdirSync(keep)[0], "hooks.json"), "utf8"))
+  assert.equal(report.reason, "unreadable")
+  isolation.confined.mock.mockImplementationOnce(() => { throw new Error("private reader details") })
+  assert.deepEqual(retain(events), report)
+  const kept = readdirSync(keep)
+  context.options.keep = null
+  await assert.rejects(runCaseIn({ id: "without-keep" }, context, workspace), /subject process exited 1/u)
+  assert.deepEqual(readdirSync(keep), kept)
 })
 
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {
@@ -135,7 +249,16 @@ test("only isolated kept attempts use a reader, with a fresh environment outside
   assert.equal(readers.length, 1)
   assert.equal(readFileSync(path.join(folder, "environment.sh"), "utf8"), privateText)
   assert.ok(readers.every(r => path.dirname(r.caseDirectory) === root && r.caseDirectory !== folder && r.readable.includes(folder) && !Object.keys(r.env).length))
+  workspace.repo = null
+  const deskEvents = events.map(({ type, data }) => {
+    if (type === "session.start") return { type, data: { ...data, context: { cwd: workspace.desk } } }
+    if (type === "hook.start") return { type, data: { ...data, input: { ...data.input, cwd: workspace.desk } } }
+    return { type, data }
+  })
+  assert.equal(retain(deskEvents).status, "observed")
   const ran = readers.length
+  context.options.keep = path.join(keep, "missing")
+  assert.throws(() => retain(events), error => error.storage === true)
   context.options.keep = null
   assert.equal(retainAttempt(context, { id: "fixture" }, new Date(), {}, workspace), null)
   context.options.keep = keep

@@ -913,8 +913,8 @@ async function fixtureAuthority(context, testCase, person) {
 }
 
 // A skill name in an event is arbitrary text. Only retain names found in the read-only plugin copy.
-function copiedSkills() {
-  const plugins = path.join(__dirname, "plugins");
+function copiedSkills(readable) {
+  const plugins = path.join(readable, "plugins");
   const skills = new Set();
   for (const plugin of fs.readdirSync(plugins, { withFileTypes: true })) {
     const folder = path.join(plugins, plugin.name, "skills");
@@ -944,10 +944,10 @@ function hookResult(row, success, output, authority) {
 }
 
 // The boot-acceptance transcript keeps content and tolerates missing lines. Here either would invalidate the observation.
-function hookEvents({ directory, cwd, authority }) {
+function hookEvents({ directory, cwd, authority }, readable) {
   const unknown = reason => ({ status: "unknown", reason });
   try {
-    if (path.basename(__dirname) !== "readable" || path.dirname(directory) !== path.dirname(__dirname) ||
+    if (path.basename(readable) !== "readable" || path.dirname(directory) !== path.dirname(readable) ||
         !path.basename(directory).startsWith("case-") || !["desk", "repo"].some(name => path.join(directory, name) === cwd)) return unknown("foreign");
     const state = "config/home/.copilot/session-state";
     let dir = directory;
@@ -968,7 +968,7 @@ function hookEvents({ directory, cwd, authority }) {
     const log = boundedText(directory, `${state}/${id}/events.jsonl`, 16 * 1024 * 1024);
     if (log === null) return unknown("unreadable");
 
-    const skills = copiedSkills();
+    const skills = copiedSkills(readable);
     const starts = new Map(), calls = new Map(), executions = new Map(), hooks = [];
     let opened = false, closed = false;
     for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
@@ -1449,15 +1449,14 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, retainAttempt };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
-/* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
 if (require.main === module) {
   if (process.argv[2] === "hooks") {
     let request = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", chunk => { request += chunk; });
-    process.stdin.on("end", () => process.stdout.write(JSON.stringify(hookEvents(JSON.parse(request)))));
+    process.stdin.on("end", () => process.stdout.write(JSON.stringify(hookEvents(JSON.parse(request), __dirname))));
   } else process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));
 }
