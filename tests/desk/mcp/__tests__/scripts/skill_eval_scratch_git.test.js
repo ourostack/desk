@@ -42,6 +42,7 @@ async function hookFixture(t) {
   const state = path.join(folder, "config/home/.copilot/session-state")
   const file = path.join(state, sessionId, "events.jsonl")
   for (const dir of [keep, path.join(plugin, "skills/start-task"), workspace.repo, workspace.desk, path.dirname(file)]) mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(plugin, "skills/start-task/SKILL.md"), "# Start a task\n")
   for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) copyFileSync(require.resolve(`../../../../../scripts/${name}`), path.join(readable, name))
   const privateText = "private synthetic content"
   writeFileSync(path.join(folder, "environment.sh"), privateText)
@@ -115,6 +116,52 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
   assert.equal(incomplete.status, "unknown")
   assert.equal(incomplete.reason, "incomplete")
   assert.deepEqual(incomplete.pluginCopyIds, result.pluginCopyIds)
+})
+
+test("hook evidence preserves bare and qualified spellings only for the copied plugin's own skills", async t => {
+  const { inspect, events, start, end, event, root, skill } = await hookFixture(t)
+  const plugins = path.join(root, "readable/plugins")
+  for (const [owner, name] of [["superpowers", "brainstorming"], ["bad.name", "start-task"], ["desk", "bad.name"]]) {
+    const folder = path.join(plugins, owner, "skills", name)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(path.join(folder, "SKILL.md"), "# Example\n")
+  }
+  mkdirSync(path.join(plugins, "desk/skills/empty"))
+  function record(name, resultName = name) {
+    const request = { ...skill, toolArgs: { skill: name }, toolResult: { resultType: "success",
+      textResultForLlm: `Skill "${resultName}" loaded successfully. Follow the instructions in the skill context.` } }
+    const execution = event("tool.execution_start", { toolName: "skill", toolCallId: request.toolCallId, arguments: request.toolArgs })
+    const result = inspect([...events.slice(0, 3), execution, start("skill", "postToolUse", request),
+      end("skill", "postToolUse", { additionalContext: "synthetic context" }), events.at(-1)])
+    return result.hooks.at(-1)
+  }
+  const bare = record("start-task")
+  assert.equal(bare.skill, "start-task")
+  assert.deepEqual(record("desk:start-task"), { ...bare, skill: "desk:start-task" })
+  assert.deepEqual(record("superpowers:brainstorming"), { ...bare, skill: "superpowers:brainstorming" })
+  assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  for (const name of ["desk:brainstorming", "superpowers:start-task", "unknown:start-task", "desk:missing", "desk:empty",
+    "bad.name:start-task", "desk:bad.name", "desk:desk:start-task", "desk:../start-task", " desk:start-task", "arbitrary text"]) {
+    assert.deepEqual(record(name), { ...bare, skill: null }, name)
+  }
+})
+
+test("the longest qualified skill evidence fits the isolated reader's 16 KiB limit", { skip: process.platform === "win32" }, async t => {
+  const { inspect, retain, root, start, end, events } = await hookFixture(t)
+  const plugin = "p".repeat(64), name = "s".repeat(64), qualified = `${plugin}:${name}`
+  const folder = path.join(root, "readable/plugins", plugin, "skills", name)
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(path.join(folder, "SKILL.md"), "# Example\n")
+  const input = { toolName: "skill", toolArgs: { skill: qualified }, toolResult: { resultType: "failure" } }
+  const pairs = Array.from({ length: 63 }, (_, i) => [
+    start(`hook-${i}`, "postToolUse", input), end(`hook-${i}`, "postToolUse", { additionalContext: "other context" }),
+  ]).flat()
+  const result = retain([...events.slice(0, 3), ...pairs, events.at(-1)])
+  assert.equal(result.status, "observed")
+  assert.equal(result.hooks.length, 64)
+  assert.ok(result.hooks.slice(1).every(row => row.skill === qualified && row.skillSuccess === false && row.context === true))
+  assert.ok(Buffer.byteLength(JSON.stringify(result) + "\n") <= 16 * 1024)
+  assert.deepEqual(inspect().hooks, result.hooks)
 })
 
 test("a foreign session, a missing hook result or an unsafe event log is unknown", { skip: process.platform === "win32" }, async t => {

@@ -916,11 +916,16 @@ async function fixtureAuthority(context, testCase, person) {
 function copiedSkills(readable) {
   const plugins = path.join(readable, "plugins");
   const skills = new Set();
+  // Keep the two parts bounded so 64 hook rows still fit the 16 KiB reader buffer.
+  const safeName = /^[a-z0-9][a-z0-9-]{0,63}$/u;
   for (const plugin of fs.readdirSync(plugins, { withFileTypes: true })) {
     const folder = path.join(plugins, plugin.name, "skills");
-    if (!plugin.isDirectory() || !fs.existsSync(folder) || !fs.lstatSync(folder).isDirectory()) continue;
+    if (!plugin.isDirectory() || !safeName.test(plugin.name) || !fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue;
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-      if (entry.isDirectory() && /^[a-z0-9-]{1,64}$/u.test(entry.name)) skills.add(entry.name);
+      if (!entry.isDirectory() || !safeName.test(entry.name) ||
+          !fs.lstatSync(path.join(folder, entry.name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue;
+      skills.add(entry.name);
+      skills.add(`${plugin.name}:${entry.name}`);
     }
   }
   return skills;
