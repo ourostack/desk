@@ -83,25 +83,36 @@ function testSubjectCache(root) {
       console.log(JSON.stringify({ checks: ids.map(([, id]) => ({ id, evidence: "Answer.", passed: true })) }));
     } else {
       const id = args[args.indexOf("-p") + 1].split("\n").at(-1);
-      const suite = path.dirname(path.dirname(env.DESK));
+      const suite = fs.realpathSync(path.dirname(path.dirname(env.DESK)));
       const cache = env.COPILOT_PKG_CACHE_HOME || env.COPILOT_CACHE_HOME || path.join(env.HOME, "Library", "Caches", "copilot");
       const runtime = path.join(cache, "pkg", "test", "1.0.0");
       const cold = !fs.existsSync(runtime);
-      record({ role: "subject", id, suite, runtime, cold, home: env.HOME, profile: env.COPILOT_HOME, cache: env.COPILOT_CACHE_HOME, xdg: env.XDG_CACHE_HOME, state: env.XDG_STATE_HOME, gh: env.GH_CONFIG_DIR });
+      record({ role: "subject", id, suite, runtime, cold, home: env.HOME, profile: env.COPILOT_HOME, cache: env.COPILOT_CACHE_HOME, xdg: env.XDG_CACHE_HOME, state: env.XDG_STATE_HOME, gh: env.GH_CONFIG_DIR, events: env.COPILOT_EVENTS_LOG_DIRECTORY, log: env.COPILOT_PROCESS_LOG_FILE });
       const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-      if (cold && !env.CUSTOM) {
+      if (cold && !env.CUSTOM && !env.NO_PACKAGE) {
         const pending = path.join(path.dirname(runtime), ".extracting-" + process.pid);
         fs.mkdirSync(pending, { recursive: true });
         fs.writeFileSync(path.join(pending, "index.js"), "");
         if (env.FAIL && id.endsWith("-retry")) { console.error("fixture extraction failed"); process.exit(3); }
-        pause(200);
+        fs.writeFileSync(path.join(pending, ".extraction-complete"), "");
+        pause(1000);
         fs.renameSync(pending, runtime);
+      }
+      if (!cold || (process.platform === "darwin" && !env.NO_PACKAGE && !env.CUSTOM && !env.FAIL)) {
+        const entry = path.join(runtime, "index.js");
+        fs.accessSync(entry, fs.constants.R_OK);
+        try {
+          fs.closeSync(fs.openSync(entry, "r+"));
+          record({ role: "writable", id });
+        } catch (error) {
+          if (!["EPERM", "EACCES", "EROFS"].includes(error.code)) throw error;
+        }
       }
       // Hold the first wave of subjects open together until the retry case counts the live runtimes.
       const waitFor = ready => {
-        const deadline = Date.now() + 25000;
+        const deadline = Date.now() + (env.NO_PACKAGE ? 2000 : 25000);
         while (!ready()) {
-          if (Date.now() > deadline) throw new Error("subjects did not overlap");
+          if (Date.now() > deadline) { console.error("subjects did not overlap"); process.exit(9); }
           pause(10);
         }
       };
@@ -133,19 +144,33 @@ function testSubjectCache(root) {
     assert.deepEqual(fs.readdirSync(scratch), [], "the runner cleans up the suite cache and all cases");
     return fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   };
+  const noPackage = run("no-package", { NO_PACKAGE: "1" });
+  const independent = noPackage.filter(call => call.role === "subject");
+  assert.equal(independent.length, 4, "Copilot subjects overlap even when the launcher publishes no package");
+  assert.equal(new Set(independent.filter(call => call.id !== "alpha-retry").map(call => call.runtime)).size, process.platform === "darwin" ? 1 : 2, "only a write-protected cache can be shared before the marker appears");
   const calls = run("normal", {});
   const counts = calls.filter(call => call.role === "count");
-  assert.deepEqual(counts.map(call => call.copies), [1, 1], "one live runtime per suite");
   const subjects = calls.filter(call => call.role === "subject");
   assert.equal(subjects.length, 8, "three subjects and one retry per suite");
-  assert.equal(subjects.filter(call => call.cold).length, 2, "concurrent cold starts unpack only once per suite");
-  assert.equal(new Set(subjects.map(call => call.runtime)).size, 2);
-  for (const call of subjects) assert.ok(call.runtime.startsWith(call.suite + path.sep));
+  const protectedCache = process.platform === "darwin" || (process.platform !== "win32" && process.getuid() !== 0);
+  if (protectedCache) {
+    assert.deepEqual(counts.map(call => call.copies), [1, 1], "one live runtime per suite");
+    assert.equal(subjects.filter(call => call.cold).length, 2, "concurrent cold starts unpack only once per suite");
+    assert.deepEqual(calls.filter(call => call.role === "writable"), [], "peers cannot modify the published package");
+    assert.equal(new Set(subjects.map(call => call.runtime)).size, 2);
+    for (const call of subjects) assert.ok(call.runtime.startsWith(call.suite + path.sep));
+  } else {
+    assert.equal(new Set(subjects.map(call => call.runtime)).size, subjects.length, "never share writable packages");
+  }
   assert.equal(calls.filter(call => call.role === "version").length, 1);
   assert.equal(calls.filter(call => call.role === "judge").length, 6);
   const host = path.join(root, "host");
-  const failed = run("failure", { FAIL: "1", COPILOT_PKG_CACHE_HOME: host, COPILOT_CACHE_HOME: host, COPILOT_HOME: host, XDG_CACHE_HOME: host });
+  const failed = run("failure", { FAIL: "1", COPILOT_PKG_CACHE_HOME: host, COPILOT_CACHE_HOME: host, COPILOT_HOME: host, XDG_CACHE_HOME: host, COPILOT_EVENTS_LOG_DIRECTORY: host, COPILOT_PROCESS_LOG_FILE: host });
   assert.ok(!fs.existsSync(host), "no subject unpacks into the caller's cache");
+  for (const call of failed.filter(call => call.role === "subject")) {
+    assert.notEqual(call.events, host);
+    assert.notEqual(call.log, host);
+  }
   const judges = failed.filter(call => call.role === "judge");
   assert.equal(judges.length, 2, "other cases can still start after an extraction fails");
   for (const call of judges) assert.equal(call.cache, host);
@@ -156,5 +181,5 @@ function testSubjectCache(root) {
   }
   const custom = run("custom", { CUSTOM: "1", COPILOT_CACHE_HOME: host });
   assert.equal(custom.filter(call => call.role === "subject" && call.cache === host).length, 4, "a custom harness can run concurrently without publishing a package");
-  console.log("subject cache: one runtime in each of two concurrent suites, including retries; cleanup on success and failure");
+  console.log(`subject cache: ${counts.map(call => call.copies).join(", ")} live runtime(s) across two suites; retries, read-only sharing or private fallback, and cleanup: ok`);
 }
