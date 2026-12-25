@@ -5,8 +5,8 @@
 // - One attempt an hour per machine, so a host whose update keeps failing is not asked again at every boot. The attempt is stamped
 //   before anything is spawned, and a boot that sees the stamp starts nothing. Boots that miss each other's stamp each run the host's
 //   own update command, which does nothing the second time.
-// - A tiny detached runner (a `node -e` script) runs the host's command in its own process group, kills the whole group at the
-//   8 s deadline, so no grandchild from a launcher shim survives, then records the outcome in the stamp and `repairs.log`.
+// - A tiny detached runner (a `node -e` script) stops the host's command at its deadline, then records the outcome in the
+//   stamp and `repairs.log`. On POSIX it kills the whole process group so no grandchild from a launcher shim survives.
 //   The limit holds without the boot process, which has exited by then.
 // - Boot reports what it started. A failure shows in the next boot, from the stamp, as the manual step; it is never shown as an error.
 //
@@ -28,6 +28,8 @@ import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-sta
 import { updateFileSync } from "../util/update-file.js"
 
 export const REFRESH_TIMEOUT_MS = 8000
+// Claude refreshes the marketplace before installing Desk. Give both steps the same budget as the marketplace CI check.
+const CLAUDE_REFRESH_TIMEOUT_MS = 30_000
 export const REFRESH_TTL_MS = 60 * 60 * 1000
 export const REFRESH_STAMP_FILE = "desk-refresh.json"
 export const REFRESH_SWITCH = "DESK_BOOT_AUTO_REFRESH"
@@ -138,7 +140,10 @@ export function startedLine(finding, plan) {
  * Starts a ready plan, detached, and returns at once: `{ state: "started" }`, `{ state: "started_elsewhere" }` when another boot
  * has stamped an attempt, or `{ state: "failed" }` when it could not start. Never throws and never waits; the runner outlives this process. `spawn` is for tests.
  */
-export function startStaleRefresh({ prepared, finding, env, root, now = Date.now, spawn = nodeSpawn, timeoutMs = REFRESH_TIMEOUT_MS }) {
+export function startStaleRefresh({
+  prepared, finding, env, root, now = Date.now, spawn = nodeSpawn,
+  timeoutMs = prepared.plan.host === "claude" ? CLAUDE_REFRESH_TIMEOUT_MS : REFRESH_TIMEOUT_MS,
+}) {
   const { plan, dir } = prepared
   const stamp = path.join(dir, REFRESH_STAMP_FILE)
   const attemptedAt = new Date(now()).toISOString()
