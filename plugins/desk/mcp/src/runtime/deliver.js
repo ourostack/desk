@@ -550,26 +550,28 @@ function sharedObjectLanded(git, stderr, cause) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay(options) {
-  let built = replayOnce(options)
+export function replay({ git, mergeHead = null, originalObjects = false, ...options }) {
+  // A replacement shows a different tree under the original ID. Never publish its original parent or
+  // retry a replay whose replacement refs could change. Pin the original objects across both attempts otherwise.
+  if (!originalObjects || mergeHead !== null) {
+    const replacements = git(["replace", "--list"])
+    if (replacements.status !== 0 || replacements.error || replacements.signal || replacements.stdout || replacements.stderr) mergeHead = null
+    else originalObjects = true
+  }
+  const view = originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}
+  const attempt = () => replayOnce({ ...options, git, mergeHead, view })
+  let built = attempt()
   // Git may have staged changes or advanced HEAD before the timeout. Rebuild once from the pinned base in
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
-  const retried = built.pickFailure?.error?.code === "ETIMEDOUT"
-  if (retried) built = replayOnce(options)
+  const retried = originalObjects && built.pickFailure?.error?.code === "ETIMEDOUT"
+  if (retried) built = attempt()
   if (built.pickFailure) return { error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried }) }
   return built
 }
 
-function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead = null, originalObjects = false, recordSource = false }) {
-  // Git can show a replacement's tree under the original ID, but a push transmits the original object.
-  // Keep such replays linear. Otherwise pin the original view for the whole merge, even if a ref appears mid-pick.
-  if (mergeHead !== null) {
-    const replacements = git(["replace", "--list"])
-    if (replacements.status !== 0 || replacements.error || replacements.stdout || replacements.stderr) mergeHead = null
-  }
-  const view = mergeHead === null && !originalObjects ? {} : { GIT_NO_REPLACE_OBJECTS: "1" }
-  const read = args => git(args, undefined, view)
-  const added = addWorktree(git, paths, onto)
+function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, recordSource = false }) {
+  const read = (args, timeout) => git(args, timeout, view)
+  const added = addWorktree(read, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
@@ -631,24 +633,24 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       continue
     }
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
-    const unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
       if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
-        wt(["cherry-pick", "--abort"])
-        skipped.push({ commit, paths: conflicted })
-        continue
-      }
-      const finished = pick(empty ? "--skip" : "--continue")
-      if (failedPick(finished)) return { pickFailure: finished }
-      if (finished.status === 0) {
-        if (empty) noops.push(commit)
-        replayed.push(commit)
-        continue
+        unresolved = conflicted
+      } else {
+        const finished = pick(empty ? "--skip" : "--continue")
+        if (failedPick(finished)) return { pickFailure: finished }
+        if (finished.status === 0) {
+          if (empty) noops.push(commit)
+          replayed.push(commit)
+          continue
+        }
       }
     }
-    wt(["cherry-pick", "--abort"])
+    const aborted = wt(["cherry-pick", "--abort"])
+    if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted }
     skipped.push({ commit, paths: unresolved })
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
