@@ -69,6 +69,30 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await one.search()).text, /all 9 notes/);
 });
 
+test("a new note with a made-up name is saved, and one that is there still needs its version", async () => {
+  const sam = await connect(service, person());
+  const made = await sam.save({ note: "tent pegs", title: "Tent pegs", text: "In the red toolbox." });
+  assert.match(made.text, /^Saved as a new note, because none is called tent pegs\. .*nothing there changed/);
+  assert.notEqual(made.note, "tent pegs");
+  const untitled = await sam.save({ note: "locker number.md", text: "48." });
+  assert.match((await sam.search({ note: untitled.note })).text, /# locker number\n/);
+  assert.match((await sam.save({ note: "walnuts", title: "Nia is allergic to walnuts", about: "Nia" })).text, /put what they want remembered in text/);
+  const { text, isError } = await sam.save({ note: made.note, title: "Tent pegs", text: "In the shed." });
+  assert.ok(isError && /version/.test(text));
+  const { result } = await rpc(service, sam.tokens.access_token, "tools/call", { name: "space_share", arguments: { title: "Camping", notes: [made.note] } });
+  const shared = /- (camping-\S+?)\/(\S+?):/i.exec(result.content[0].text);
+  assert.ok((await sam.save({ note: shared[2], space: "Camping", title: "Tent pegs", text: "In the shed." })).isError, "one that is there in the space they named is found too");
+  assert.ok((await sam.save({ note: "gone", version: "1", title: "Tent pegs", text: "In the shed." })).isError);
+  assert.match((await sam.search({ words: "pegs" })).text, /red toolbox/);
+});
+
+test("a refusal has its reason in words, and nothing an app could show in their place", async () => {
+  const { tokens } = await connect(service, person());
+  const { result } = await rpc(service, tokens.access_token, "tools/call", { name: "desk_save", arguments: { note: "tent pegs", title: "Tent pegs", about: "Tent pegs" } });
+  assert.deepEqual([result.isError, result.structuredContent], [true, undefined]);
+  assert.match(result.content[0].text, /\w+ \w+ \w+/);
+});
+
 test("nobody reaches another person's desk", async () => {
   const [sam, kit] = [await connect(service, person()), await connect(service, person())];
   const { note, version } = await sam.save({ title: "Diary", text: "Only for me: marmalade." });

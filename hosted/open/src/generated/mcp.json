@@ -45,7 +45,7 @@
           },
           "about": {
             "type": "string",
-            "description": "Who or what it is about, when the title doesn't say. Nobody is told. With note, empty takes it off.",
+            "description": "Only a name: the person or thing it is about, when the title doesn't say. The words to remember go in text. Nobody is told. With note, empty takes it off.",
             "maxLength": 200
           },
           "until": {
