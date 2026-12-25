@@ -299,6 +299,7 @@ export function publish(options) {
 
 // Git may lose the reply after the remote accepts the push. Only a single, exact ref at the push destination can settle that.
 function confirmsPush(repo, ref, commit) {
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(commit)) return false
   const read = (args) => {
     const run = git(repo, args)
     return run.error || run.status !== 0 ? null : run.stdout.replace(/\r?\n$/u, "")
@@ -332,7 +333,7 @@ function publishResult({ repo, host, now, identity, context }) {
       if (step === "push" && confirmsPush(repo, ref, out)) return { shared: true }
       return { shared: false, failure: publicationFailure(step, run, input) }
     }
-    out = run.stdout.trim()
+    out = run.stdout.replace(/\r?\n$/u, "")
   }
   return { shared: true }
 }
@@ -421,7 +422,7 @@ export function readKeeperConfig(file) {
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, clock, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork, observedBeats }) {
+export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, clock = Date.now, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork, observedBeats }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })

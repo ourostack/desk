@@ -260,7 +260,7 @@ test("a peer with an ssh alias is read over ssh, and an unusable alias or failed
   const before = process.env.PATH
   process.env.PATH = `${dir}${path.delimiter}${before}`
   try {
-    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], now })
+    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], now, clock: () => now })
     assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings.length, 0)
     assert.equal((await run({ host: "mini", ssh: "bad alias" })).findings.length, 1)
     writeFileSync(path.join(dir, "ssh"), "#!/bin/sh\nexit 255\n")
@@ -435,6 +435,26 @@ test("a push address that resolves to another remote or to multiple destinations
   execFileSync("git", ["-C", repo, "remote", "set-url", "--add", "--push", "origin", bare], options)
   assert.equal(publish(args), false)
   assert.equal(reads, 0, "never query the wrong repository or just one of several")
+})
+
+test("readback requires a single full SHA-1 or SHA-256 commit ID even when Git echoes a malformed ID", t => {
+  const { home, repo } = heartbeatRepo()
+  const identity = loadIdentity(path.join(home, "keeper-identity"))
+  const ref = "refs/heartbeats/mini"
+  const sha1 = "a".repeat(40)
+  const sha256 = "b".repeat(64)
+  let id
+  interceptKeeperGit(t, repo, (args, execute) => {
+    if (args.includes("commit-tree")) return { status: 0, stdout: `${id}\n` }
+    if (args[0] === "push") return { status: 1, stderr: "lost reply" }
+    if (args[0] === "ls-remote" && !args.includes("--get-url")) return { status: 0, stdout: `${id}\t${ref}\n` }
+    return execute()
+  })
+  const ids = [sha1, sha256, `${sha1}\t${ref}\n${sha1}`, `${sha1}a`, "z".repeat(40)]
+  assert.deepEqual(ids.map(value => {
+    id = value
+    return publish({ repo, host: "mini", identity, now: 1_000 })
+  }), [true, true, false, false, false])
 })
 
 test("an unconfirmed push keeps its sanitized timeout through missing, mismatched and unreadable refs", async t => {
