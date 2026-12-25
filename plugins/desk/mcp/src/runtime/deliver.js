@@ -64,7 +64,7 @@ export function gitEnv() {
   return { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: sshCommand, GIT_EDITOR: "true", GIT_LFS_SKIP_SMUDGE: "1" }
 }
 
-// Reads of the local repository: a read the clock cut off is asked again with more room, because on a loaded machine its answer is late, not missing. Anything that writes or reaches the network is never asked twice.
+// A read the clock cut off is asked again with more room. Some reads can fetch promised objects, but never retry a push or replay here.
 const LOCAL_READS = new Set(["rev-parse", "remote", "config", "merge-base", "rev-list", "symbolic-ref", "ls-tree", "show", "cat-file"])
 
 // The Git subcommand of an argument list that may open with `-c key=value` pairs.
@@ -82,8 +82,8 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     const once = (limit) => spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
     let result = once(timeout)
     let retried = false
-    const timedOutOnExit = retryTimedOutExit && result.status === 0 && result.error?.code === "ETIMEDOUT"
-    if ((result.status === null || timedOutOnExit) && LOCAL_READS.has(subcommand(args))) {
+    const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
+    if (retry && LOCAL_READS.has(subcommand(args))) {
       retried = true
       result = once(timeout * 3)
     }
@@ -175,10 +175,11 @@ function readFailureOf(result) {
 }
 
 // A process can handle SIGTERM and exit zero after spawnSync timed out. Only retry here, where even the second answer is checked for a spawn error.
-function pendingList(spawnGit, root, args, delivered = []) {
+function pendingList(spawnGit, root, args, { delivered = [], localOnly = false } = {}) {
   const git = runner(spawnGit, root, { retryTimedOutExit: true })
-  const result = git(["rev-list", "--reverse", "--no-merges", ...args])
-  if (result.status !== 0 || result.error !== null) return { ok: false, failure: readFailureOf(result) }
+  const env = localOnly ? { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : {}
+  const result = git(["rev-list", "--reverse", "--no-merges", ...args], undefined, env)
+  if (result.status !== 0 || result.error || result.signal) return { ok: false, failure: readFailureOf(result) }
   const commits = result.stdout.split(/\r?\n/u)
   if (commits.pop() !== "" || commits.some((sha) => !OBJECT_ID.test(sha))) return { ok: false, failure: readFailureOf(result) }
   const done = new Set(delivered)
@@ -191,9 +192,9 @@ function pendingList(spawnGit, root, args, delivered = []) {
  * omitted, falls back to the named tracking ref from `upstreamOf` whenever `@{u}` itself fails to resolve (for example
  * when the remote's fetch rule omits this branch, regardless of Git's locale).
  */
-export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null }) {
+export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false }) {
   const git = runner(spawnGit, root)
-  const list = (ref) => pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], delivered)
+  const list = (ref) => pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { delivered, localOnly })
   let result = list(upstream ?? "@{u}")
   if (upstream === null && result.failure?.status === 128 && git(["rev-parse", "--verify", "--quiet", "@{u}"]).status !== 0) {
     const resolved = upstreamOf(git)
@@ -204,8 +205,8 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
 
 /**
  * The local commits, oldest first, that the upstream has neither by identity nor by an identical change, and that
- * were not already delivered as a resolved copy (`delivered`, the original commits a replay delivered). Local, never
- * a network call; `null` when there is no upstream to compare with. `head` bounds the range (a commit id, or HEAD).
+ * were not already delivered as a resolved copy (`delivered`, the original commits a replay delivered). `null` when
+ * the comparison is unavailable, including missing blobs on a `localOnly` read. `head` bounds the range (a commit id, or HEAD).
  */
 export function undeliveredCommits(options) {
   const read = readUndeliveredCommits(options)
@@ -612,7 +613,12 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
-  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
+  // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
+  // attempts at the same pick; Git can check this short-lived sparse worktree directly.
+  const wt = (args, timeout, env) => inTree([
+    "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
+    "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
+  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -788,7 +794,7 @@ export function crewHistoryHeld(root, git) {
  * ancestor or as rebased copies with nothing left undelivered) up to the upstream's last fetched commit, the way
  * `git checkout` would: a file another session changed, or an untracked file in the way, stops the move instead of
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
- * Local only: it never fetches, and `diverged` means delivery of the whole local history could not be verified.
+ * Uses the last fetched tip. A patch comparison can still need promised blobs unless this is an inspection.
  */
 export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
   const git = runner(spawnGit, root)
@@ -809,7 +815,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
-    const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target })
+    const pending = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: target, localOnly: inspectOnly })
     if (!pending.ok || pending.commits.length > 0) return { state: "diverged" }
   }
 
