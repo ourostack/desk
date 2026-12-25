@@ -1,5 +1,43 @@
 # desk plugin — changelog
 
+## 3.2.1535 — 2026-12-25
+
+**Desk's browser says what a step can do to the person, then does it when asked again.**
+
+- **GitHub sign-in and sign-out in `mine`:** the first request to sign out, to switch accounts and to sign in is each held back and explained, because it can sign the person out of their live browser. From the agent's next action on, that kind goes through for the rest of that browser.
+- **Debugging and `HOME`:** debugging flags on a signed-in browser, and a Mac `HOME` with no keychain folder, are explained once before the browser opens. The same call again, sent after that reply, opens it.
+- **Pictures:** a screenshot of a page Desk can't fully read is kept, and every such picture's `blurNote` names the part whose secrets may not be blurred. Pages with closed shadow roots can be read and acted on.
+- **`fresh` commands:** every Playwright CLI command and option runs. `kill-all`, `attach` and `open --profile` first say that they reach other browsers, and the same command again runs.
+- **Linked profile files:** `mine` opens when `Local State`, a cookie file or its folder is a link, and says which one and where it leads. It brings the newest sign-ins from beside the real cookie file, and never follows a link to saved passwords.
+
+If Git times out while replaying your saves, Desk retries once in a clean private checkout when it can use the same commits. Desk also checks that Git listed every changed path before moving files a tool may still need. If recovery fails, the whole batch stays local and Desk reports what stopped the push.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1534 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1378, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1533 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1377, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1532 — 2026-12-25
+
+Claude Code now installs and updates Desk from the checked stable release, even when newer changes on `main` are still waiting for checks. Existing `desk@ourostack` installs switch on their next marketplace and plugin update. Desk then checks for newer versions on the same release branch at startup.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1531 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1376, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1530 — 2026-12-25
 
 The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now gives a check that tells a failed search from an empty queue. Before, a refused GitHub sign-in started an agent, and a lost network looked like nothing to do. Its prompt also has the drain look up what a person has already said before it leaves an issue waiting for them.
