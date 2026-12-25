@@ -11,6 +11,8 @@ const headless = (env) => { try { return require("../../mcp/src/factory/headless
 const proofRun = (env) => { try { return require("../../mcp/src/factory/headless-flag.cjs").isProofFactorySession(env); } catch { const v = String(env?.DESK_FACTORY_PROOF ?? ""); return v !== "" && v !== "0"; } };
 const { limitWorker, startDetached } = require("./detach-worker.cjs");
 const MAX_INPUT = 1024 * 1024;
+// The stable code printed when a session's facts could not be handed to the worker.
+const FACTS_NOT_RECORDED = "facts_not_recorded";
 
 async function readInput(stream, timeoutMs = 150) {
   return new Promise((resolve) => {
@@ -182,7 +184,8 @@ async function kickAtTurnEnd(env, start, resolveOnce, scope) {
 async function startCapture(host, input, entry, env = process.env) {
   if (headless(env)) return;
   const payload = await readInput(input);
-  if (payload !== null) await startDetached(entry, [host, "--factory-worker", "--detached"], payload, { env });
+  const started = payload !== null && await startDetached(entry, [host, "--factory-worker", "--detached"], payload, { env });
+  if (!started) process.stderr.write(`[desk-factory] ${FACTS_NOT_RECORDED}\n`);
 }
 
 // The command line of the entry file `hooks/factory-end.cjs`, which a host registers and the detached worker process runs again.

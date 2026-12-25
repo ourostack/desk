@@ -16,12 +16,13 @@ function noteFile(env, session) {
 
 // What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
+  const none = { note: null, told: [] };
   try {
     const info = fs.lstatSync(file);
-    if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) throw new Error("not Desk's note file");
+    if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) return none;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
     return { note: typeof value?.note === "string" ? value.note : null, told: Array.isArray(value?.told) ? value.told : [] };
-  } catch { return { note: null, told: [] }; }
+  } catch { return none; }
 }
 
 function write(file, value) {

@@ -829,7 +829,7 @@
       "when": "For a host that registers it as its own session-end and stop hook: it records the session's facts in the background",
       "effect": "write",
       "errors": [
-        { "code": "facts-not-recorded", "means": "The input wasn't one JSON object within 150 ms, or the background worker couldn't start, so nothing was recorded; it prints nothing and exits 0.", "fix": "Run factory status, then flush; the next session end retries." }
+        { "code": "facts-not-recorded", "means": "The input wasn't one JSON object within 150 ms, or the background worker couldn't start, so nothing was recorded; it prints facts_not_recorded and exits 0.", "fix": "Run factory status, then flush; the next session end retries." }
       ]
     },
     {

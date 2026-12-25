@@ -370,7 +370,7 @@ test("an unwritable ledger is an unverified diagnostic, never a verified ending"
   const file = path.join(ctx.base, "not-a-dir")
   await fs.writeFile(file, "x")
   const r = await checkTurnEnd({ ...f, env: { ...f.env, XDG_STATE_HOME: file } })
-  assert.deepEqual(r, { status: "unavailable", diagnostic: "ledger_unwritable" })
+  assert.deepEqual(r, { status: "unavailable", diagnostic: "ledger_unwritable", card: "desk-plugin/keep-moving" })
 }))
 
 // The card a call belongs to is the one focused when it was invoked, not the one focused when its result arrives.
@@ -550,18 +550,18 @@ test("an untrusted ledger (symlink, loose mode, or FIFO) is reported as ledger_u
   await fs.mkdir(external, { recursive: true })
   await fs.mkdir(path.dirname(dir), { recursive: true })
   await fs.symlink(external, dir)
-  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted", card: "desk-plugin/keep-moving" })
   assert.deepEqual(await fs.readdir(external), [])
 
   await fs.unlink(dir)
   await fs.mkdir(dir, { mode: 0o700 })
   await fs.chmod(dir, 0o777)
-  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted", card: "desk-plugin/keep-moving" })
   assert.deepEqual(await fs.readdir(dir), [])
 
   await fs.chmod(dir, 0o700)
   execFileSync("mkfifo", [path.join(dir, `${ID}.jsonl`)])
-  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted" })
+  assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "ledger_untrusted", card: "desk-plugin/keep-moving" })
 }))
 
 test("a gate child that prints a result and then exits non-zero is unverified, never silent success", async () => {

@@ -552,7 +552,7 @@
     {
       "id": "hook:desk claude Stop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code ends an agent turn: records how the open card was left, or a note for the next prompt when nothing was recorded. It never holds the turn",
+      "when": "Claude Code ends an agent turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
@@ -596,7 +596,7 @@
     {
       "id": "hook:desk copilot agentStop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Copilot ends a turn: records how the open card was left, or a note for the next prompt when nothing was recorded. It never holds the turn",
+      "when": "Copilot ends a turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
