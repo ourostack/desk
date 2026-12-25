@@ -81,13 +81,13 @@ const DESK_COMMIT_HASH_NOTE = "desk_commit is the local commit; if the push reba
 const DESK_PUBLISHED_NOTE = "Desk card only: Desk published this card to the remote's default branch from this worktree, so it is already on the remote. Run no git for it. Desk did not push your project's code; say code was pushed only if your own git push succeeded."
 // A hosted desk's push is the only durable copy and may rebase the commit, so the answer carries no hash at all: a hash quoted from it can name a commit origin never had.
 const DESK_COMMIT_PENDING_NOTE = "desk_commit is left out: this desk is hosted, its push can rebase the commit, and the hash origin will hold is not known yet. Say the change is saved and its push is pending, quote no commit hash, and call desk_status to see when it has been pushed."
-// `hash` as the answer's `desk_commit` fields: the local sha on a machine, a pending note on a hosted desk, and always the remote tip once the card was published.
+// A published receipt identifies the captured change. A squash can give the remote branch a different commit.
 function commitHashAnswer({ env, hash, published = false }) {
   if (!published && publicationDeferred(env)) return { desk_commit: hash, desk_commit_note: "desk_commit identifies the local commit." }
   if (!published && isHosted(env)) return { desk_commit_pending: DESK_COMMIT_PENDING_NOTE }
   return { desk_commit: hash, desk_commit_note: published ? DESK_PUBLISHED_HASH_NOTE : DESK_COMMIT_HASH_NOTE }
 }
-const DESK_PUBLISHED_HASH_NOTE = "desk_commit is the remote default branch's tip after Desk published this card; the card is in it or in a commit before it."
+const DESK_PUBLISHED_HASH_NOTE = "desk_commit identifies the commit containing the saved changes. A squash merge or a later change can give the remote default branch a different hash."
 
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const DONE_EVIDENCE_KINDS = new Set(["pr", "commit", "ci_run", "non_code", "steps"])
@@ -1474,7 +1474,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
-  // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
+  // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
   const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
@@ -1486,7 +1486,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
   if (contentAdmission !== null) result.content_admission = contentAdmission
-  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, desk_push: logged.desk_push }
+  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
   if (logged?.commit === "queued" && logged.desk_push !== "pending") {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked

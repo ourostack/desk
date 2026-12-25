@@ -65,11 +65,13 @@ git clone --no-local -- "$source" "$isolated"
 node mcp/bootstrap.cjs --root "$isolated" --publication deferred
 ```
 
-Connect the consumer to that server over stdio. For a single card or file operation, the [local recovery client](mcp/README.md) can launch it instead: `node mcp/scripts/local-recovery.js --root "$isolated" --publication deferred --operation task_update` reads the ordinary tool arguments as JSON from stdin. Use the same approved identity and activation settings. If the consumer cannot select this route, skip writes to syncing desks.
+Connect the consumer to that server over stdio. For a single card or file operation, the [local recovery client](mcp/README.md) can launch it instead: `node mcp/scripts/local-recovery.js --root "$isolated" --publication deferred --operation task_update` reads the ordinary tool arguments as JSON from stdin. Omit `desk`: deferred recovery accepts only the checkout selected by `--root`. Use the same approved identity and activation settings. If the consumer cannot select this route, skip writes to syncing desks.
 
 Keep the clone out of normal sessions, hooks and sync workers for its whole lifetime. Deferral ends with the process. A later ordinary sync can publish every local commit and commit waiting logs. Verify the exact files at `HEAD` and check `git status --short` for queued entries. Preserve the isolated clone until authorized handoff or disposal; never attach it to normal sync without permission to publish.
 
-Read `desk_push` on a successful Git write, and `log.desk_push` for a log queued alongside a card. `pending` means Desk requested a background push, `deferred` means this launch left publication to the caller, `blocked` names a problem in `desk_push_blocked`, and `not_applicable` means there is no remote. `published` confirms publication on the default branch; `pull_request` confirms the review branch only. `desk_pushed: false` alone says no push was confirmed. A log's `commit: "queued"` means the entry is written but its commit is still pending. Do not resend it.
+Read `desk_push` on a successful Git write, and `log.desk_push` for a log queued alongside a card. `pending` means Desk requested a background push, `deferred` means this launch left publication to the caller, `blocked` names a problem in `desk_push_blocked`, and `not_applicable` means there is no remote. `published` confirms publication on the default branch; `pull_request` confirms the review branch only. A squash merge can give the default branch a different hash from `desk_commit`. `desk_pushed: false` alone says no push was confirmed.
+
+A log's `commit: "queued"` means the entry is written but its commit is still pending. Do not resend it. Read `committer` on that log to see whether this call started a `background_worker` or left the commit for `next_session_start`. A recorded push failure can outlast the attempt that caused it. If a card commit fails under deferred publication, follow only verified local recovery steps in the same isolated checkout.
 
 ### Missing Desk MCP and search
 

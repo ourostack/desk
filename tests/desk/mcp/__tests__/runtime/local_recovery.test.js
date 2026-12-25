@@ -731,6 +731,12 @@ async function mixed(during, answer = MIXED, extra = []) {
 }
 const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
 
+test("a retained push failure does not override this log's actual worker dispatch", async () => {
+  const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
+  assert.equal(report.queued.committer, "background_worker")
+  assert.match(report.readback, /background writer/u)
+})
+
 test("a verified branch PR and the new committed log agree on successful worktree publication", async () => {
   const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true }
   const { report, exitCode } = await mixed(root => {

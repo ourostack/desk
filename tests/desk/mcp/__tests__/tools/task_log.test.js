@@ -108,7 +108,7 @@ test("a log entry rides with the rest of the call and the card keeps its own com
   const answer = await call(root, { log: "Ruling: ship it.", note: "Shipped." })
   assert.equal(answer.status, "updated")
   assert.equal(answer.desk_push, "pending")
-  assert.deepEqual(answer.log, { path: "track/work/log.md", commit: "queued", desk_push: "pending" })
+  assert.deepEqual(answer.log, { path: "track/work/log.md", commit: "queued", committer: "background_worker", desk_push: "pending" })
   assert.match(git(root, ["log", "-1", "--format=%s"]), /task_update: track\/work/u)
   commitWaitingLogs(root)
   assert.match(git(root, ["log", "-1", "--format=%s"]), /task_update: log track\/work/u)

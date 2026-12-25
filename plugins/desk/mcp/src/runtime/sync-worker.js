@@ -1530,7 +1530,10 @@ export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync,
   if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
   const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
   const deferred = publicationDeferred(env) || queued === "deferred"
-  const result = { desk_pushed: false, ...deskPushNote({ root, env, spawnGit, note, hasPendingLocal: logs, deferred }) }
+  // The retained push failure describes an earlier attempt, not who will commit this log.
+  const committer = deferred || queued === "blocked" || queued === "skipped" ? "next_session_start" : "background_worker"
+  const saved = { desk_pushed: false, ...(logs ? { committer } : {}) }
+  const result = { ...saved, ...deskPushNote({ root, env, spawnGit, note, hasPendingLocal: logs, deferred }) }
   if (deferred) return { ...result, desk_push: "deferred" }
   if ("desk_push_blocked" in result) return { ...result, desk_push: "blocked" }
   const local = logs ? "Desk wrote the log locally. Its commit is queued." : "Desk committed this locally."
@@ -1538,15 +1541,15 @@ export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync,
     if (!readUpstreamRefs(root) && !(logs && defaultBranchForPublication(root, spawnGit))) {
       const remotes = run(spawnGit, root, ["remote"])
       if (remotes.status === 0 && remotes.stdout.trim() === "")
-        return { desk_push: "not_applicable", desk_pushed: false, desk_note: `${local} This checkout has no remote.` }
+        return { ...saved, desk_push: "not_applicable", desk_note: `${local} This checkout has no remote.` }
       if (upstreamAbsent(root, spawnGit, remotes))
-        return { desk_push: "blocked", desk_pushed: false, desk_push_blocked: "no_upstream", desk_note: `${local} This branch has no upstream. Check git branch -vv before reporting a push.` }
+        return { ...saved, desk_push: "blocked", desk_push_blocked: "no_upstream", desk_note: `${local} This branch has no upstream. Check git branch -vv before reporting a push.` }
     }
   } catch {
     // An unreadable upstream does not establish that there is none.
   }
   if (queued === "blocked" || queued === "skipped")
-    return { desk_push: "blocked", desk_pushed: false, desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
+    return { ...saved, desk_push: "blocked", desk_push_blocked: "push_not_started", desk_note: `${local} Desk did not start a push. Check desk_status for details.` }
   return { ...result, desk_push: "pending" }
 }
 
