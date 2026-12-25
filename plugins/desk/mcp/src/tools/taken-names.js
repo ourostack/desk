@@ -11,7 +11,7 @@ const WORKABLE = /^[A-Za-z0-9]+(?:[._-]+[A-Za-z0-9]+)*$/u
 const shown = new Set()
 
 /** Whether this is the first time these values were asked about in this process. */
-function firstTime(...parts) {
+export function firstTime(...parts) {
   const key = createHash("sha256").update(JSON.stringify(parts)).digest("hex")
   if (shown.has(key)) return false
   shown.add(key)

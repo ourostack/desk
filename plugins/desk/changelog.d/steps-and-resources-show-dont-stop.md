@@ -4,3 +4,4 @@
 - **Resources:** you can record anything you created, in your own words. Desk still reminds only about worktrees and branches, and `resource_notes` says so.
 - **Tables:** `replace_section` and `correct` can edit the Steps and Resources tables. If the edit leaves a row Desk can't read, `table_notes` says which and how to fix it. A step in the same call goes into the edited table, and prose with no table gets its table under it.
 - **Archived tasks:** the error for updating one now gives the single call that brings it back and changes it.
+- **Friction reports:** machine paths no longer stop an issue from being filed: Desk writes them as `<path>`. Text that looks like it holds a credential is shown once before anything is saved, and the same call again files it. Longer reports fit.
