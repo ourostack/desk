@@ -363,8 +363,21 @@ test("a card nobody took ships without a claim, and a batch of settled cards cha
   assert.deepEqual(await update(w, { key, archive_friction: true, countermeasure: PR }), again)
 })
 
+test("a batch naming a card that is not there says which one, and changes nothing", async () => {
+  const w = await where()
+  await open(w, { ...ANDON })
+  const key = cardKey(ANDON.source, ANDON.id)
+  const missing = "andon:ourostack/factory#99"
+  for (const extra of [{}, { archive_friction: true }]) {
+    assert.deepEqual(await update(w, { key, card_keys: [key, missing], countermeasure: PR, ...extra }), { status: "refused", result: "not_found", key: missing })
+    const malformed = await update(w, { key, card_keys: [key, "no source"], countermeasure: PR, ...extra })
+    assert.deepEqual([malformed.status, malformed.key], ["refused", undefined])
+  }
+  assert.equal((await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards[0].state, "open")
+})
+
 test("a fix that is not a pull request closes the card, keeps its words in the commit and never on the card", async () => {
-  for (const extra of [{}, { card_keys: [] , archive_friction: true }, { card_keys: ["andon:ourostack/factory#1"] }]) {
+  for (const extra of [{}, { state: "shipped" }, { state: "closed_unverified" }, { card_keys: [] , archive_friction: true }, { card_keys: ["andon:ourostack/factory#1"] }]) {
     const w = await where()
     const held = await claimed(w)
     if (extra.card_keys?.length) extra.card_keys = [held.card.key]

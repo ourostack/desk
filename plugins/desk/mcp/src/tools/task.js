@@ -2013,7 +2013,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     Object.assign(result, archivedReadersAnswer([...readers, ...prepared.git?.published?.readers ?? []], { track, slug, from: relPath(deskRoot, srcDir), pending: commit !== undefined }))
     if (evidence !== undefined && outcome !== undefined) {
       result.outcome_note = archiveBump === null
-        ? `Leave out \`evidence\` and \`outcome\` for a finished task. This one was already ${finalStatus ?? "without a card"}, so neither was used.`
+        ? "Leave out `evidence` and `outcome` for a finished task. This one was already finished or has no card, so neither was used."
         : "Use `evidence` for finished work and `outcome: \"cancelled\"` for dropped work. You gave both, so the task is archived as cancelled and the evidence isn't on its card."
     }
     const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result

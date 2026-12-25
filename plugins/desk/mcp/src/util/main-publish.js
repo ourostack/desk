@@ -341,7 +341,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const answer = publishedAnswer(git, target, localCapture, commit)
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
       const landed = guarded.length > 0 ? treeLines(spawnGit, top, target, guarded) : []
-      for (const file of guarded) if (lineOf(landed, file) === lineOf(wanted, file)) recordToolCommit(top, process.env, lastChange(target, file))
+      for (const file of guarded.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) recordToolCommit(top, process.env, lastChange(target, file))
       return { ...answer, ...readers }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")

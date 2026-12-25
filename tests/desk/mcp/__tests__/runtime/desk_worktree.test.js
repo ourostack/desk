@@ -1031,7 +1031,7 @@ test("a remote advance during the write holds the card without pushing or adopti
   // A release that didn't record the remote head left whether the branch existed; its saved commit still goes out.
   const { remoteHead, ...older } = recordedPublication({ root: lane, env, head: route.publication, pending: true })
   assert.equal(remoteHead, null)
-  writeFileSync(`${active}.ready`, JSON.stringify({ ...older, branchExists: false }))
+  writeFileSync(`${syncStatusPath({ root: lane, env })}.${route.publication}.ready`, JSON.stringify({ ...older, branchExists: false }))
   await runRoute(resume, env, 0, /pull request.*17/iu)
   assert.deepEqual(provider.pushes, [`${route.publication}:refs/heads/${branch}`])
   assert.equal(git(lane, "rev-parse", "HEAD"), route.publication)

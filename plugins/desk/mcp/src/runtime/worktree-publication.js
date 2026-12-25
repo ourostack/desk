@@ -274,7 +274,7 @@ function recordedPull(gh, { branch, base, head, url, repo }, remote) {
   if (url === null) {
     // A lost create response has no PR number. Do not choose between multiple possible receipts.
     const prs = gh(["pr", "list", "--head", branch, "--base", base, "--state", "all", ...fields])
-    const receipts = Array.isArray(prs) ? prs.filter(one => one?.headRefOid === head) : []
+    const receipts = [prs].flat().filter(one => one?.headRefOid === head)
     requireSafe(receipts.length === 1, remote)
     pr = receipts[0]
   } else {

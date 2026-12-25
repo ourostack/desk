@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { archiveMessage, readersTold } from "../../../../../plugins/desk/mcp/src/tools/task-archive-due.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { openArchiveMoveSession } from "../../../../../plugins/desk/mcp/src/tools/archive-move.js"
 import { createFocusHolder } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -135,6 +136,7 @@ test("readers only on the committed card are still named, and so is a committed 
   await fs.writeFile(file, "---\nstatus: done\nlive_readers: [broken\n---\n")
   git(f.root, "commit", "-qam", "invalid declaration")
   await fs.writeFile(file, String(f.card).replace("status: done", "status: cancelled"))
+  assert.match((await taskFocus({ ...tools, input: key })).live_readers_note, /couldn't read the card's list/u)
   const updated = await task_update({ ...tools, input: { ...key, note: "Unrelated" } })
   assert.equal(updated.status, "updated")
   assert.match(updated.live_readers_note, /the last saved card in Git isn't readable/u)
@@ -165,6 +167,20 @@ test("given both evidence and a cancelled outcome, the task is archived as cance
   const { data } = await readFront(path.join(f.root, archived.path))
   assert.equal(data.status, "cancelled")
   assert.equal(data.evidence, undefined)
+})
+
+test("evidence and an outcome given for a task that is already finished are said to be unused", async () => {
+  const f = await fixture()
+  await update(f, { frontmatter: { status: "cancelled" } })
+  const archived = await task_archive({ deskRoot: f.root, input: { ...target, evidence, outcome: "cancelled" }, schedulePush: noPush })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.outcome_note, /neither was used/u)
+})
+
+test("the readers an archive's commit names are read back, and a damaged line names none", () => {
+  assert.deepEqual(readersTold(archiveMessage("task_archive: t/x", ["importer"])), ["importer"])
+  assert.deepEqual(readersTold(archiveMessage("task_archive: t/x", ["importer"]).slice(0, -1)), [])
+  assert.deepEqual(readersTold("task_archive: t/x"), [])
 })
 
 for (const status of ["done","cancelled"]) test(`a live ${status} update advises archival without performing it`,async () => {
