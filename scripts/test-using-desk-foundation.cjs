@@ -396,7 +396,7 @@ function main() {
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
-    // on main, and plain asks under a standing go stalled in 13 of 180 against 49 of 360. Trials of the first half alone
+    // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
     /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
     /Use plain chat, no question forms/u,
