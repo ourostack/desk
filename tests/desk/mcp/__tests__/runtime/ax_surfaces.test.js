@@ -50,6 +50,7 @@ const NOT_ERRORS = {
   "plugins/desk/hooks/lib/factory-end.cjs#desk-delivery-unverified": "a log line the delivery hook writes",
   "plugins/desk/hooks/lib/factory-end.cjs#desk-delivery-unverified~2": "a log line the delivery hook writes",
   "plugins/desk/hooks/lib/factory-end.cjs#desk-turn-end-unverified": "a log line the turn-end gate writes",
+  "plugins/desk/mcp/src/runtime/session-trailer.js#make-sure-this-force-push": "a note beside a push that goes ahead, not a failure",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified": "a log line the turn-end hook writes",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified-unknown": "a log line the turn-end hook writes",
   "plugins/desk/mcp/src/search/engine.js#meaning-based-search-is-off": "a status note, not a failure",

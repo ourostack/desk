@@ -418,7 +418,7 @@ test("the card guard's note doesn't stop the finish of a live card, and the fini
   assert.equal(overridden.state, "held", "never runs with the guard's override set")
   assert.equal(overridden.reason.includes(TOOL_COMMIT_ENV), false, "the reply never names the override, so an agent cannot copy it")
   assert.deepEqual(snapshot(root, ["greenhouse/watering-api/task.md"]), before)
-  assert.equal(finish(root, ["greenhouse/watering-api/task.md"], "card", committed, { commit: true }).state, "committed")
+  assert.equal(finish(root, ["greenhouse/watering-api/task.md"], "card", committed, { commit: true }).state, "finished")
 })
 
 test("the command line prints JSON and exits 0 done, 3 ready, 4 held, 5 unknown, 2 usage", async () => {
