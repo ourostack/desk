@@ -113,14 +113,14 @@ If any of these fail, `desk_doctor` explains why. Desk never ends setup by being
 
 ### Updating
 
-With `autoUpdate` on, Claude Code picks up new versions at startup. To update now:
+With `autoUpdate` on, Claude Code refreshes the marketplace and its plugins in the background. Existing `desk@ourostack` installs switch to the stable release on that refresh. To update now, run both commands in order:
 
 ```bash
 claude plugin marketplace update ourostack
 claude plugin update desk@ourostack
 ```
 
-Claude Code keys its plugin cache on the version string, so a change reaches installed users only when its plugin version is bumped.
+Start a new session to use the update. The marketplace stays on `main` and gets Desk’s files and version from `release`. You don’t need to reinstall Desk or change the marketplace address.
 
 ## Copilot CLI
 

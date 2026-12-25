@@ -1,5 +1,5 @@
 // Refreshing a stale Desk on the host that cached it, so the next session runs the newer version. Boot's stale-Desk check
-// (`./stale-desk.js`) finds that the running Desk is behind `main`; this module picks the host's own refresh command and
+// (`./stale-desk.js`) finds that the running Desk is behind its channel; this module picks the host's own refresh command and
 // starts it fully detached, after boot has written its output, so boot never waits for it.
 //
 // - One attempt an hour per machine, so a host whose update keeps failing is not asked again at every boot. The attempt is stamped
@@ -23,7 +23,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { appendRepairLog, resolveDeskStateDir } from "./last-start.js"
 import { behindText, channelLabel } from "./stale-desk.js"
-import { isAgencySession } from "./desk-channel.js"
+import { claudeMarketplace, isAgencySession } from "./desk-channel.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
 import { updateFileSync } from "../util/update-file.js"
 
@@ -32,16 +32,7 @@ export const REFRESH_TTL_MS = 60 * 60 * 1000
 export const REFRESH_STAMP_FILE = "desk-refresh.json"
 export const REFRESH_SWITCH = "DESK_BOOT_AUTO_REFRESH"
 
-// Only plain spec and plugin names ever reach a command line.
-const SAFE_ARG = /^[A-Za-z0-9._@:/+-]+$/u
-
-/** The marketplace a Claude Code install of Desk came from: `<home>/plugins/cache/<marketplace>/<plugin>/<version>`. */
-export function claudeMarketplace({ pluginRoot, name = "desk" }) {
-  const parts = path.resolve(pluginRoot).split(path.sep)
-  const at = parts.lastIndexOf("cache")
-  if (at < 1 || parts[at - 1] !== "plugins" || parts[at + 2] !== name || parts.length !== at + 4) return null
-  return SAFE_ARG.test(parts[at + 1]) ? parts[at + 1] : null
-}
+export { claudeMarketplace }
 
 /** True when `pluginRoot` is inside Copilot's installed-plugins directory (`$COPILOT_HOME`, else `~/.copilot`), not a `--plugin-dir` or a dev checkout. */
 export function copilotInstalled({ env, pluginRoot, homeDir }) {
