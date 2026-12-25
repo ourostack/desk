@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import { runHook } from "../../../../../plugins/desk/hooks/lib/factory-end.cjs"
 import { resolveHookDeskRoot } from "../../../../../plugins/desk/mcp/scripts/resolve-desk-root.js"
 import { factoryStateRoot, listMarkers, readMarker, requestFinalize, setConsent, writeMarker } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
@@ -140,9 +140,7 @@ test("I4 an actual activation FIFO cannot hold the end hook past its deadline", 
   })
   assert.equal(result.status, 0, String(result.error))
   assert.equal(result.stdout, "")
-  // This legacy accounting fixture has no admitted human-turn envelope. The
-  // reply guard must disclose that it did not verify delivery, without blocking.
-  assert.equal(result.stderr, "[desk-delivery] unverified: foreign_session\n")
+  assert.equal(result.stderr, "")
   assert.ok(performance.now() - start < 2000)
 }))
 
@@ -161,24 +159,6 @@ test("I4 canonical hook resolution refuses linked, nonregular and oversized acti
   assert.equal(bound(ctx.base).root, null)
   await json(config, { schema_version: 1, desk: { root: ctx.desk }, padding: "x".repeat(65536) })
   assert.equal(bound(config).root, null)
-}))
-
-test("I4 the hook terminates and reaps its exact worker even when that worker blocks synchronously", () => scratch(async (ctx) => {
-  const marker = await session(ctx)
-  const preload = path.join(ctx.base, "block-worker.mjs")
-  const receipt = path.join(ctx.base, "blocked-worker.pid")
-  await fs.writeFile(preload, `import fs from "node:fs"; if (process.argv.includes("--factory-worker") && !process.argv.includes("--detached")) { fs.writeFileSync(${JSON.stringify(receipt)}, String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000); }\n`)
-  const start = performance.now()
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../../../../plugins/desk/hooks/factory-end.cjs", import.meta.url)), "claude"], {
-    env: { ...ctx.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }, encoding: "utf8", timeout: 2500,
-    input: JSON.stringify({ session_id: ID, cwd: ctx.desk, transcript_path: marker.log_path, hook_event_name: "Stop" }),
-  })
-  assert.equal(result.status, 0, result.stderr)
-  assert.equal(result.stdout, "")
-  assert.equal(result.stderr, "[desk-delivery] unverified: hook_worker_unavailable (deadline)\n")
-  const pid = Number(await fs.readFile(receipt, "utf8"))
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
-  assert.ok(performance.now() - start < 2000)
 }))
 
 const RESUME = "2026-09-26T09:00:00.000Z"

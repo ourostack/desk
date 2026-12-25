@@ -213,7 +213,7 @@ For each host, keep an evidence index with one row per setup gate and scenario: 
 
 ### 4. A desk that needs tidying (lands by the evaluation)
 
-**Do:** end the session and confirm that its owned tidy processes have stopped. Right before this scenario, make the throwaway desk messy and clear only its completed tidy record, so the one-time tidy's check fires ([the one-time tidy](../migrations/02-tidy-desk.md)). Do not delete holds to force admission: if one remains, record the gate as `blocked` with its reason. The block stops if the desk has no `git config user.name`; set one there first. It deletes nothing: it moves the tidy record aside inside `$EVAL`. The block writes no task card, because Desk's commit hook refuses a task card committed by hand ([the card guard](../mcp/src/desk/card-commit-guard.js)); the mess is made of files an ordinary commit accepts.
+**Do:** end the session and confirm that its owned tidy processes have stopped. Right before this scenario, make the throwaway desk messy and clear only its completed tidy record, so the one-time tidy's check fires ([the one-time tidy](../migrations/02-tidy-desk.md)). Do not delete holds to force admission: if one remains, record the gate as `blocked` with its reason. The block stops if the desk has no `git config user.name`; set one there first. It deletes nothing: it moves the tidy record aside inside `$EVAL`. The block writes no task card, because cards are written by Desk's tools, and one committed by hand gets a note ([the card guard](../mcp/src/desk/card-commit-guard.js)); the mess is made of files an ordinary commit accepts.
 
 ```sh
 ( set -eu

@@ -524,7 +524,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
       return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
     }
   }
-  // The desk's own pre-commit hook (`desk/card-commit-guard.js`) refuses a commit that changes a task card unless Desk is the one committing:
+  // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })

@@ -129,7 +129,6 @@
   "factory/controller_segments.test.js": 0.3,
   "factory/copilot_turn_index.test.js": 0.9,
   "factory/credential.test.js": 0.2,
-  "factory/delivery_stop.test.js": 2.3,
   "factory/derive_claude.test.js": 0.8,
   "factory/derive_claude_memory.test.js": 1.1,
   "factory/derive_codex.test.js": 1.7,
