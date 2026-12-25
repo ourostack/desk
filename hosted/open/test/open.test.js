@@ -385,11 +385,20 @@ test("putting a desk right can be interrupted anywhere, and loses nothing", asyn
   await sam.save({ title: "One", text: "quoll one" });
   await sam.save({ title: "Two", text: "quoll two" });
   await service.stop();
-  // As left by a stop just after the repository's own commits came back.
-  service.damage("quoll", (db) => db.exec("INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // As left by a stop just after the repository's own commits came back, by a Desk from before each save kept its own commit.
+  service.damage("quoll", (db) => db.exec("ALTER TABLE changes DROP COLUMN made; CREATE TABLE carried (path TEXT PRIMARY KEY, was TEXT, content TEXT); INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // And what two people added to a note that has other text by now.
+  service.damage("quoll", (db) => {
+    const { name: path } = db.prepare("SELECT name FROM notes WHERE body LIKE '%quoll one%'").get();
+    db.prepare("INSERT INTO carried VALUES (?, 'what it was', 'an older text with both')").run(path);
+    for (const [name, add] of [["Jo", "- jam"], ["Sam", "- eggs"]]) db.prepare("INSERT INTO changes (path, name, change, at) VALUES (?, ?, ?, ?)").run(path, name, JSON.stringify({ add }), Date.now());
+  });
   await service.start();
   const { text } = await sam.search();
   assert.match(text, /all 4 notes/);
+  const month = new Date().toISOString().slice(0, 7);
+  const one = (await sam.search({ note: `${month}/one` })).text;
+  assert.match(one, /quoll one\n+- jam\n- eggs/);
   await sam.save({ title: "Five", text: "quoll five" });
   assert.doesNotMatch((await sam.search()).text, /isn't safely saved/);
 });
@@ -421,11 +430,24 @@ test("a save the repository didn't take is not called saved, and is sent later",
   for (const folder of folders) chmodSync(folder, 0o500);
   const late = await sam.save({ title: "Late", text: "wombat" }).finally(() => { for (const folder of folders) chmodSync(folder, 0o700); });
   assert.ok(late.isError && /isn't safely saved yet/.test(late.text), late.text);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /isn't safely saved yet/);
   assert.match((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
-  assert.match((await sam.save({ title: "Next", text: "sends both" })).text, /^Saved\./);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /Already saved/);
-  assert.equal((await counts()).save_waiting, 2);
+  // Asking again sends it.
+  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /^Already saved/);
+  assert.doesNotMatch((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
+  assert.equal((await counts()).save_waiting, 1);
+});
+
+test("a repository that lost everything gets all of it again with the next save", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "Kept", text: "an okapi" });
+  const at = join(service.store, "v3/artifacts");
+  const git = (repo, ...command) => { try { return execFileSync("git", ["-C", repo, ...command], { stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  const repo = readdirSync(at, { recursive: true }).filter((name) => /(^|\/)HEAD$/.test(name)).map((name) => join(at, name, "..")).find((one) => /okapi/.test(git(one, "grep", "okapi", "main")));
+  git(repo, "update-ref", "-d", "refs/heads/main");
+  const next = await sam.save({ title: "Next", text: "a tapir" });
+  assert.match(next.text, /^Saved\./);
+  assert.match(git(repo, "grep", "-h", "-E", "okapi|tapir", "main"), /okapi[\s\S]*tapir|tapir[\s\S]*okapi/);
+  assert.equal(git(repo, "rev-list", "--count", "main").trim(), "2");
 });
 
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
