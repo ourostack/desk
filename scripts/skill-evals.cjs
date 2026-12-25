@@ -399,7 +399,9 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin"];
+const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
+const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
 const personLine = /^[a-z0-9-]+\n?$/u;
 
@@ -427,6 +429,18 @@ function validateWorld(suite, testCase, repoRoot, label) {
   }
   if (entries.includes("held-out") && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
     fail(`${label}: world ${world} has held-out/ but suite ${suite.id} has no evals/fixtures/<name> source whose repository copy runs it`);
+  }
+  if ((entries.includes("repo-worktree") || entries.includes("repo-origin")) && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
+    fail(`${label}: world ${world} has repo-worktree/ or repo-origin but suite ${suite.id} has no evals/fixtures/<name> source for the project they build on`);
+  }
+  if (entries.includes("repo-worktree")) {
+    const branchFile = path.join(directory, "repo-worktree", "branch");
+    if (!(fs.existsSync(branchFile) && fs.statSync(branchFile).isFile() && peerBranch.test(fs.readFileSync(branchFile, "utf8").trim()))) {
+      fail(`${label}: world ${world} repo-worktree/branch must be a file naming the peer's branch (lowercase segments, optionally slash-separated, e.g. work/replace-filter)`);
+    }
+  }
+  if (entries.includes("repo-origin") && !(fs.statSync(path.join(directory, "repo-origin")).isFile() && originUrl.test(fs.readFileSync(path.join(directory, "repo-origin"), "utf8").trim()))) {
+    fail(`${label}: world ${world} repo-origin must be a file holding one remote URL (https://, git@ or ssh://), e.g. https://github.com/sample/pumps.git`);
   }
   if (fs.existsSync(path.join(directory, "desk-origin-branches"))) {
     for (const name of fs.readdirSync(path.join(directory, "desk-origin-branches"))) {
@@ -760,4 +774,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, validateWorld, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
