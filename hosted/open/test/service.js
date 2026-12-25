@@ -17,6 +17,8 @@ const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new U
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+/** Where an app on the person's own computer waits for its answer. */
+export const HERE = "http://127.0.0.1:51999/answer";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWS_SECRET = "made-up-news-secret";
@@ -26,7 +28,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, asked: [] };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, wholeOnly: false, asked: [], meanwhile: [], taken: [] };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "" } });
@@ -37,6 +39,7 @@ function github(folder) {
       const end = all.indexOf("\r\n\r\n");
       const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
       const { Status: status = "200", ...rest } = headers;
+      if (path.endsWith("/git-upload-pack")) state.taken.push(all.length - end - 4);
       response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
     });
     // Git may answer without reading the whole request, and then its answer says why.
@@ -86,6 +89,10 @@ function github(folder) {
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
+      // One that can't send only what is new.
+      if (state.wholeOnly && rest === "/git-upload-pack" && body.includes("have ")) return json({}, 500);
+      // What someone else does just before a save arrives, once each.
+      if (rest === "/git-receive-pack") state.meanwhile.shift()?.();
       git(request, `/${name}.git${rest}`, url.search.slice(1), body, response);
     },
   };
@@ -274,7 +281,7 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
       else cookies.delete(name);
     }
     const to = response.headers.get("location") && new URL(response.headers.get("location"), address).href;
-    if (to?.startsWith("https://")) return { left: new URL(to) };
+    if (to?.startsWith("https://") || to?.startsWith(HERE)) return { left: new URL(to) };
     if (to) return visit(to);
     return { status: response.status, headers: response.headers, html: await response.text(), address };
   };
@@ -313,13 +320,13 @@ export async function rpc(service, token, method, params) {
 export const person = (email = `${randomUUID()}@example.com`) => ({ oid: randomUUID(), email });
 
 /** Signs `who` in from a fresh browser and a fresh client, making their desk if they have none, and returns their tools. */
-export async function connect(service, who, network) {
-  const app = await client(service);
+export async function connect(service, who, network, redirect) {
+  const app = await client(service, redirect);
   const web = browser(service, network);
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
   if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");
-  if (page.html?.includes("Connect this desk to Claude?")) page = await web.press(page, "Connect");
+  if (page.html?.includes("Connect this desk to ")) page = await web.press(page, "Connect");
   if (!page.left) throw new Error(`Not connected: ${page.html}`);
   const tokens = await app.exchange(page.left.searchParams.get("code"));
   const call = async (name, args) => {

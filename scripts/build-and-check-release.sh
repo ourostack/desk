@@ -60,7 +60,13 @@ trap restore EXIT
 if [ "$dry_run" = true ] && [ -z "$(git ls-files 'plugins/desk/changelog.d/*.md' | grep -v '/README\.md$' || true)" ]; then
   printf 'A throwaway fragment folded by the release dry run.\n' > "$throwaway"
 fi
+# A dry run on a branch behind the channel must not inherit a release it does not carry.
+if git show-ref --verify --quiet refs/remotes/origin/release && git merge-base --is-ancestor refs/remotes/origin/release "$base"; then
+  export RELEASE_PREVIOUS="$scratch/previous-changelog.md"
+  git show refs/remotes/origin/release:plugins/desk/CHANGELOG.md > "$RELEASE_PREVIOUS"
+fi
 node scripts/release-desk.cjs --date "$(date -u +%F)" --stage "$stage" > "$release_json"
+unset RELEASE_PREVIOUS
 if [ "$(node -p 'require(process.argv[1]).released' "$release_json")" != "true" ]; then
   echo "No changelog fragment or stage transition is pending; nothing to release."
   output "released=false"

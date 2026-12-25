@@ -19,6 +19,7 @@ import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 import { decide as decideLaneModel } from "../../../../../plugins/desk/hooks/lib/lane-model.cjs"
 import { installSessionTrailerHooks } from "../../../../../plugins/desk/mcp/src/runtime/session-trailer.js"
+import { pollRelays } from "../../../../../plugins/desk/mcp/src/runtime/relays.js"
 import { scratch, ID, START, END } from "../factory/_session_helpers.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -321,6 +322,24 @@ test("a successor refusal opens with the fix when usage is missing or differs fr
   check()
 }))
 
+test("a shared merge relay opens both unconfirmed outcomes with the action to take before resuming", () => scratch(async ({ base }) => {
+  const config = path.join(base, "relays.json")
+  writeFileSync(config, JSON.stringify({ relays: [{ name: "queue", type: "merge-when-green", repo: "example/sample", requiredChecks: ["build"] }] }))
+  const now = Date.parse(START)
+  for (const finalPending of [false, true]) {
+    const connect = async () => ({ login: "writer", quota: () => null, calls: () => ({ total: 0 }) })
+    const mergeJournalOf = () => ({ read: async () => ({
+      schema: "desk.merge-queue/1", retryAt: now + 60_000, pulls: { 7: { pending: true, finalPending } },
+    }) })
+    const { errors } = await pollRelays({ paths: { config, state: path.join(base, `state-${finalPending}.json`) }, drainFiles: {}, now, connect, mergeJournalOf })
+    assert.equal(errors[0].code, "relays_merge_unconfirmed")
+    assertActionable(assert, errors[0].error)
+    assert.match(firstSentence(errors[0].error), /journal/u)
+    assert.match(errors[0].error, /unconfirmed for #7/u)
+    assert.equal(errors[0].error.includes("after the merge"), finalPending)
+  }
+}))
+
 test("every file under plugins/desk that emits a denial is accounted for in this test", () => {
   const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |unstage="git -C|echo "Desk refused this commit|new Error\(\s*`Resolve state/gmu
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
@@ -332,6 +351,8 @@ test("every file under plugins/desk that emits a denial is accounted for in this
     "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     "mcp/src/desk/card-commit-guard.js": 3,
+    // Each unresolved(...) call reports one of the two unconfirmed relay outcomes above.
+    "mcp/src/runtime/relays.js": 15,
     // Its `unresolved` is a sync outcome, not a denial.
     "mcp/src/runtime/session-sync.js": 4,
   }

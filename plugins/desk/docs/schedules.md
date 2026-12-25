@@ -32,7 +32,7 @@ For one owner, keep using `schedules.json` beside the drains' `config.json` in `
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique across all files. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique across all files. Editing a prompt takes effect at the next poll. Changing `everyMinutes` counts the next run from that poll, except when an alert is waiting for delivery. That alert keeps its wake and receipt, and the new interval counts from delivery.
 
 ### Let each repository own its schedules
 
@@ -60,7 +60,7 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 
 - A schedule seen for the first time runs one interval later, not at once.
 - A due schedule is offered once per poll with the same wake id until a delivery lands. Three missed intervals send one prompt, because the next run is counted from the delivery that landed, never from the missed one.
-- If the session is busy, the app is closed or delivery is uncertain, the runner reports the failure with `--error`. The schedule stays due and the same wake comes back with the next poll.
+- If the session is busy, the app is closed or delivery is uncertain, the runner reports the outcome with `--error`. The schedule stays due and the same wake comes back with the next poll. If an earlier attempt has no receipt or its outcome is uncertain, delivery stays unconfirmed even when a new gate skips the retry or a retry finds the session busy or archived. Only a successful receipt for the original wake confirms that delivery. Acknowledging the owner's alert does not count.
 - Each scheduled prompt names its text as `replaces`, so a runner that supports it takes an older copy of the prompt still queued in the session back before it sends the new one.
 - The prompt also carries `nextAt`, the due slot it belongs to, and `occurrence`, an id made from the schedule's name and `nextAt` only. The wake `id` changes when the prompt or session is edited inside a slot, but `occurrence` stays the same until an ack moves `nextAt` on, so a runner that delivered a wake and lost the ack can tell the next offer is the same run and not send it twice.
 
@@ -93,11 +93,11 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 | Exit | The poll |
 | --- | --- |
-| 0 | Delivers the prompt with the command's stdout, trimmed and cut at 2048 characters, appended as `Why now: …`. Empty output adds nothing. |
+| 0 | Offers the prompt with the command's stdout, trimmed and cut at 2048 characters, appended as `Why now: …`. Empty output adds nothing. |
 | 1 (with empty stderr) | Skips quietly: nothing is sent, status records `skipped (when: nothing to do)` and the time, and the gate runs again one interval on. |
-| 1 with stderr, anything else, a timeout, or a command that cannot start | Delivers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a safety net. |
+| 1 with stderr, anything else, a timeout, or a command that cannot start | Offers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a safety net. |
 
-`schedule status` shows the gate's last result on the schedule's line, such as `last gate: skipped (when: nothing to do) 3m ago`.
+`schedule status` shows the gate's last result on the schedule's line, such as `last gate: skipped (when: nothing to do) 3m ago`. A gate can pass or fail before the runner sends anything. Only a successful receipt updates `last sent`.
 
 `whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
@@ -128,7 +128,11 @@ Alert from schedule "<name>" (occurrence <occurrence>, due <nextAt>). <reason> T
 | The schedule | `<reason>` |
 | --- | --- |
 | Has no `when` gate | `It is due.` |
-| Its gate exits 0 | `Condition: <line>.`, where `<line>` is the first non-empty line of the gate's stdout, NFKC-normalized, with everything outside printable ASCII (control characters, ANSI codes) and the characters `` ` `` `<` `>` `[` `]` `\|` `*` `_` `!` removed, whitespace collapsed and cut at 160 characters ending in `...`. If nothing is left: `Condition: (the gate gave no reason).` |
-| Its gate exits 1 with stderr, exits anything else, times out or cannot run | `The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
+| Its gate exits 0 | `Gate checked at <time>. The condition may have changed. Condition: <line>.`, where `<line>` is the first non-empty line of the gate's stdout, NFKC-normalized, with everything outside printable ASCII (control characters, ANSI codes) and the characters `` ` `` `<` `>` `[` `]` `\|` `*` `_` `!` removed, whitespace collapsed and cut at 160 characters ending in `...`. If nothing is left, the condition reads `Condition: (the gate gave no reason).` |
+| Its gate exits 1 with stderr, exits anything else, times out or cannot run | `Gate attempt finished at <time>. The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
 
-A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. A held wake comes back with the same alert text. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule, and `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, nothing changes.
+A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule. `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, the wake uses the regular prompt.
+
+The check time is when the attempt finished, in UTC, even if the gate failed. If the clock moves backward during the check, the alert says `Gate check time unknown` instead of giving a timestamp. A retry keeps the original report, even if its deadline has passed. While delivery is unconfirmed, `schedule status` marks the report stale after one check interval (`whenEveryMinutes`, otherwise `everyMinutes`) or says the check time is unknown. This measures the report's age; Desk does not interpret deadlines in gate text.
+
+If a new gate skips a retry, changing the check interval moves the next check by counting the new interval from the poll that skipped it. Removing a gate leaves a waiting report intact. If its check record is missing, `schedule status` still shows `check time unknown`.

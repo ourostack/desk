@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { EventEmitter } from "node:events"
+import { EventEmitter, once } from "node:events"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
@@ -47,14 +47,17 @@ const args = process.argv.slice(2)
 fs.appendFileSync(path.join(__dirname, "calls.log"), JSON.stringify({ args, cwd: process.cwd() }) + "\\n")
 const verb = args[1] === "eval" ? args[2] : args[1], mode = process.env.FAKE_CLI_MODE || ""
 if (verb === "open" && mode === "open-fail") { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
-if (verb === "open" && mode === "open-hang") setTimeout(() => {}, 10000)
-if (verb === "open" && mode === "open-hang-loud") { process.stderr.write("Waiting for the browser\\n"); setTimeout(() => {}, 10000) }
 // "open-stall-once" hangs silently on the first open only, and "open-stall-then-fail" then fails on the second, so a retry is what gets the browser, or not.
 const openCalls = verb === "open" ? fs.readFileSync(path.join(__dirname, "calls.log"), "utf8").trim().split("\\n").filter((line) => JSON.parse(line).args[1] === "open").length : 0
-if (verb === "open" && mode === "open-stall-once" && openCalls === 1) setTimeout(() => {}, 10000)
-if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 1) setTimeout(() => {}, 10000)
-// "open-stall-exit-zero" is the real CLI: it traps SIGTERM while it starts its daemon, then exits 0 when stopped.
-if (verb === "open" && mode === "open-stall-exit-zero" && openCalls === 1) { process.on("SIGTERM", () => process.exit(0)); setTimeout(() => {}, 10000) }
+if (verb === "open" && (mode === "open-hang" || mode === "open-hang-loud" ||
+    (openCalls === 1 && ["open-stall-once", "open-stall-then-fail", "open-stall-exit-zero"].includes(mode)))) {
+  // The real CLI traps SIGTERM while it starts its daemon, then exits 0 when stopped.
+  if (mode === "open-stall-exit-zero") process.on("SIGTERM", () => process.exit(0))
+  setTimeout(() => process.exit(1), 10000)
+  const stalled = () => fs.writeFileSync(path.join(__dirname, "stalled-" + openCalls), "")
+  if (mode === "open-hang-loud") process.stderr.write("Waiting for the browser\\n", stalled)
+  else stalled()
+}
 if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 2) { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
 if (verb === "open" && mode === "open-pw-timeout" && openCalls === 1) { process.stderr.write("TimeoutError: Timeout 450ms exceeded.\\n[err] FAKE_CHROMIUM_LOG_1\\n"); process.exit(1) }
 if (verb === "open" && mode.startsWith("open-daemon-err")) {
@@ -1649,25 +1652,78 @@ test("browser_command runs only page commands, refuses options that switch sessi
   await controller.closeAll()
 })
 
-test("a start that hangs past its budget says it timed out", async () => {
-  const loud = await setup({ mode: "open-hang-loud" })
-  const talker = web.createController({ ...loud.options, openMs: 1000 })
-  assert.equal(text(await talker.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start within 1 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
-  assert.deepEqual(fs.readdirSync(loud.tmp), [])
-})
-
-// Retry timings: the first try gets 0.6 s; a second try gets at least 0.5 s, the rest of the 1 s budget.
-const retryOptions = (options) => ({ ...options, openMs: 1000, firstOpenMs: 600, retryMinMs: 500 })
+// A slow Node start can consume either short budget before the fake CLI even logs the open (#3350).
+// Advance Desk's clock only once the child has armed a stall. Processes, pipes and cleanup stay real.
+async function openWithStallClock(t, mode, { retry = true } = {}) {
+  const fixture = await setup({ mode })
+  const budgets = retry ? { openMs: 1000, firstOpenMs: 600, retryMinMs: 500 } : { openMs: 1000 }
+  const controller = web.createController({ ...fixture.options, ...budgets, idleMs: 0 })
+  const childProcess = require("node:child_process")
+  const { execFile } = childProcess
+  let active, disposed = false
+  const observe = t.mock.method(childProcess, "execFile", (node, args, options, done) => {
+    if (args[0] !== path.join(fixture.cliDir, "cli.js")) return execFile(node, args, options, done)
+    active = execFile(node, args, options, (...reply) => {
+      // A late callback must not launch a retry after the guard has ended the test.
+      if (!disposed) done(...reply)
+    })
+    return active
+  })
+  const stopped = []
+  const failure = Promise.withResolvers()
+  // Arm the real deadline before freezing time so even a lost execFile callback fails the test.
+  const deadline = setTimeout(() => failure.reject(new Error(`${mode} exceeded the real-time guard`)), 20000)
+  const clock = t.mock.timers
+  clock.enable({ apis: ["Date", "setTimeout"], now: Date.now() })
+  const watch = setInterval(() => {
+    try {
+      const attempt = stopped.length + 1
+      if (!fs.existsSync(path.join(fixture.cliDir, `stalled-${attempt}`))) return
+      const ms = attempt === 1 ? budgets.firstOpenMs ?? budgets.openMs : budgets.retryMinMs
+      clock.tick(ms - 1)
+      assert.ok(!active.killed && running(active.pid), `attempt ${attempt} must still be running at ${ms - 1} ms`)
+      clock.tick(1)
+      assert.ok(active.killed, `attempt ${attempt} must be stopped at ${ms} ms`)
+      stopped.push(active)
+    } catch (error) { failure.reject(error) }
+  }, 10)
+  try {
+    const opening = controller.call("browser_context", { action: "open", browser: "fresh" })
+    const result = await Promise.race([opening, failure.promise])
+    assert.ok(stopped.every((child) => child.signalCode !== null || child.exitCode !== null), "each stopped CLI exited")
+    t.after(() => controller.closeAll())
+    return { ...fixture, controller, result, stopped }
+  } finally {
+    disposed = true
+    clearInterval(watch)
+    clock.reset()
+    clearTimeout(deadline)
+    observe.mock.restore()
+    if (active?.pid && active.exitCode === null && active.signalCode === null) {
+      const closed = once(active, "close", { signal: AbortSignal.timeout(2000) })
+      active.kill("SIGKILL")
+      await closed
+    }
+  }
+}
 const openCount = (calls) => calls().filter((call) => call.args[1] === "open").length
 
-test("a fresh start that stalls is stopped, and tried once more in a new context", async () => {
-  const { options, tmp, root, calls } = await setup({ mode: "open-stall-once" })
-  const controller = web.createController(retryOptions(options))
-  const opened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+test("a start that hangs past its budget says it timed out", async (t) => {
+  const { result, tmp } = await openWithStallClock(t, "open-hang-loud", { retry: false })
+  assert.equal(text(result), "The browser did not start within 1 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
+  assert.deepEqual(fs.readdirSync(tmp), [])
+})
+
+test("a fresh start that stalls is stopped, and tried once more in a new context", async (t) => {
+  const { controller, result, tmp, root, calls, stopped } = await openWithStallClock(t, "open-stall-once")
+  const opened = json(result)
   assert.equal(opened.retried, true)
-  const [first, second] = calls().filter((call) => call.args[1] === "open")
+  assert.equal(stopped.length, 1)
+  assert.deepEqual(calls().map((call) => call.args[1]), ["open", "close", "open"])
+  const [first, closed, second] = calls()
   assert.notEqual(path.basename(first.cwd), path.basename(second.cwd), "the second try has its own context folder")
-  assert.ok(calls().some((call) => call.args[1] === "close" && path.basename(call.cwd) === path.basename(first.cwd)), "the stalled try was closed")
+  assert.equal(path.basename(second.cwd), `desk-browser-${opened.contextId}`)
+  assert.equal(closed.cwd, first.cwd, "the stalled try was closed")
   assert.equal(fs.existsSync(path.join(tmp, path.basename(first.cwd))), false, "the stalled try's folder is gone")
   assert.deepEqual(fs.readdirSync(tmp), [path.basename(second.cwd)], "only the opened context's folder is left")
   assert.deepEqual(fakesRunning(root), [])
@@ -1675,47 +1731,42 @@ test("a fresh start that stalls is stopped, and tried once more in a new context
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start stopped for stalling is not taken for opened when the CLI exits 0 on the stop", async () => {
-  const { options, tmp, calls } = await setup({ mode: "open-stall-exit-zero" })
-  const controller = web.createController(retryOptions(options))
-  const opened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+test("a fresh start stopped for stalling is not taken for opened when the CLI exits 0 on the stop", async (t) => {
+  const { controller, result, tmp, calls, stopped } = await openWithStallClock(t, "open-stall-exit-zero")
+  const opened = json(result)
+  if (!isWindows) assert.equal(stopped[0].exitCode, 0)
   assert.equal(opened.retried, true, "the stopped try is tried again, not reported as the open browser")
   assert.equal(openCount(calls), 2)
   await controller.closeAll()
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start that stalls on both tries says so, and leaves nothing behind", async () => {
-  const { options, tmp, root, calls } = await setup({ mode: "open-hang" })
-  const controller = web.createController(retryOptions(options))
-  const stalled = await controller.call("browser_context", { action: "open", browser: "fresh" })
+test("a fresh start that stalls on both tries says so, and leaves nothing behind", async (t) => {
+  const { result: stalled, tmp, root, calls, stopped } = await openWithStallClock(t, "open-hang")
   assert.equal(stalled.isError, true)
+  assert.equal(stopped.length, 2)
   assert.equal(text(stalled), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser.")
   assert.equal(openCount(calls), 2)
   assert.deepEqual(fs.readdirSync(tmp), [])
   assert.deepEqual(fakesRunning(root), [])
 })
 
-test("a stalled first try and a failed second try are both reported", async () => {
-  const { options, tmp, calls } = await setup({ mode: "open-stall-then-fail" })
-  const controller = web.createController(retryOptions(options))
-  const failed = await controller.call("browser_context", { action: "open", browser: "fresh" })
+test("a stalled first try and a failed second try are both reported", async (t) => {
+  const { result: failed, tmp, calls } = await openWithStallClock(t, "open-stall-then-fail")
   assert.equal(failed.isError, true)
   assert.equal(text(failed), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try failed. Try again, or use a fresh browser. Details: Browser failed\nline two")
   assert.equal(openCount(calls), 2)
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start that times out while printing is tried again, and one that exits with an error is not", async () => {
+test("a fresh start that times out while printing is tried again, and one that exits with an error is not", async (t) => {
   // Chrome prints warnings while it hangs (D-Bus on Linux), so output is no sign of progress (#763).
-  const loud = await setup({ mode: "open-hang-loud" })
-  const talker = web.createController(retryOptions(loud.options))
-  assert.equal(text(await talker.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
+  const loud = await openWithStallClock(t, "open-hang-loud")
+  assert.equal(text(loud.result), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
   assert.equal(openCount(loud.calls), 2)
   assert.deepEqual(fs.readdirSync(loud.tmp), [])
-  const failing = await setup({ mode: "open-fail" })
-  const failer = web.createController(retryOptions(failing.options))
-  assert.equal(text(await failer.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start. Try again, or use a fresh browser. Details: Browser failed\nline two")
+  const failing = await openWithStallClock(t, "open-fail")
+  assert.equal(text(failing.result), "The browser did not start. Try again, or use a fresh browser. Details: Browser failed\nline two")
   assert.equal(openCount(failing.calls), 1)
   assert.deepEqual(fs.readdirSync(failing.tmp), [])
 })
