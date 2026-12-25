@@ -16,8 +16,13 @@ export const MAIN = `refs/heads/${BRANCH}`;
 const NEWS = 700_000;
 // Bytes. A pack with nothing in it is only its own name.
 const EMPTY = 32;
-// Bytes of what was just downloaded that stay in memory for the next step. Reading them back from storage took longer than the download.
-const KEPT = 8_000_000;
+// Bytes of what was just downloaded that stay in memory for the next step. Reading them back from storage took longer than the download. Each one takes about `EACH` more than its content, and one bigger than `MOST` isn't kept. A download is in memory too while it is taken apart, so with a big one less is kept: `BOTH` together.
+const KEPT = 12_000_000;
+const BOTH = 30_000_000;
+const EACH = 900;
+const MOST = 1_000_000;
+// How many commits are read to find who changed what.
+const FAR = 2000;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -41,9 +46,9 @@ async function* lines(body, most = FULL) {
   }
 }
 const plainText = (bytes) => new TextDecoder().decode(bytes);
-// The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that. `oldest` is the commit whose own history isn't here, or what was in there is taken to be here and left out.
-async function packOf(remote, wants, { from, part, oldest } = {}) {
-  const asked = ["no-progress", "ofs-delta", part && "filter blob:none", part && !from && "deepen 1", oldest && `shallow ${oldest}`, ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
+// The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that. `alone` leaves out what they need.
+async function packOf(remote, wants, { from, part, alone } = {}) {
+  const asked = ["no-progress", "ofs-delta", part && "filter blob:none", alone && "filter tree:0", (alone || (part && !from)) && "deepen 1", ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
   const pack = [];
   let began = false;
   let refused;
@@ -66,10 +71,12 @@ async function* upTo(most, body) {
 const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
 const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
-export function openRepo(sql) {
+/** `away` gives where the rest is of a repository held in part, and null for any other. */
+export function openRepo(sql, away = async () => null) {
   const files = sqlFiles(sql);
-  // What the last download brought, by path.
+  // What the last download brought, by path, and how much more fits.
   const fresh = new Map();
+  let room = KEPT;
   const at = { fs: { ...files, promises: { ...files.promises, readFile: async (path, options) => fresh.get(path) ?? files.promises.readFile(path, options) } }, gitdir };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
@@ -78,9 +85,31 @@ export function openRepo(sql) {
   clear(ASIDE);
   let downloads = 0;
   const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
-  const head = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
+  const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
-  const entries = async (tree) => (tree ? (await git.readTree({ ...at, oid: tree })).tree : []);
+  const keep = async (oid, type, object) => {
+    const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+    const data = loose(type, object);
+    await at.fs.promises.writeFile(path, data);
+    if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
+    return path;
+  };
+  // A repository held in part has none of the history before it began, but GitHub takes it to have that. So what an undo brings back isn't sent, nor is the commit that an older branch began at. These are asked for by name, when they are needed.
+  const bring = async (oids) => {
+    const remote = await away();
+    if (remote) while (oids.length) await unpack(() => packOf(remote, oids.splice(0, BATCH), { alone: true }), keep);
+  };
+  // What is in each of the folders `trees`, by its name. `known` has some of them already.
+  async function lists(trees, known = new Map()) {
+    const read = async (oid) => (await git.readTree({ ...at, oid })).tree;
+    const found = new Map([[null, []]]);
+    for (const oid of trees) if (!found.has(oid)) found.set(oid, known.get(oid) ?? (await read(oid).catch(missing)));
+    const gone = [...found.keys()].filter((oid) => !found.get(oid));
+    if (gone.length) await bring([...gone]);
+    for (const oid of gone) found.set(oid, await read(oid));
+    return found;
+  }
+  const entries = async (tree = null) => (await lists([tree])).get(tree);
 
   // The tree `oid` with `bytes` at `path`, or without that file when `bytes` is null. Null when nothing is left in it.
   async function edit(oid, [name, ...rest], bytes) {
@@ -120,24 +149,30 @@ export function openRepo(sql) {
 
   // Calls `each(path, before, after)` for every file and folder that isn't the same in two trees. Folders that are the same aren't opened.
   // `known` keeps what is read of `was` for a walk that has it as `is`, as the next older commit does.
-  async function walk(was, is, each, folder = "", known = new Map()) {
-    if (was === is) return;
-    const [old, now] = await Promise.all([entries(was), known.get(is) ?? entries(is)]);
-    known.delete(is);
-    known.set(was, old);
-    const [before, after] = [old, now].map((list) => new Map(list.map((entry) => [entry.path, entry])));
-    for (const path of new Set([...before.keys(), ...after.keys()])) {
-      const [a, b] = [before.get(path), after.get(path)];
-      if (a?.oid === b?.oid) continue;
-      each(folder + path, a, b);
-      const inside = (one) => (one?.type === "tree" ? one.oid : null);
-      if (inside(a) || inside(b)) await walk(inside(a), inside(b), each, `${folder}${path}/`, known);
+  async function walk(was, is, each, known = new Map()) {
+    const inside = (one) => (one?.type === "tree" ? one.oid : null);
+    // A level at a time, so that what isn't here is asked for together.
+    for (let level = [["", was ?? null, is ?? null]]; level.length; ) {
+      const pairs = level.filter(([, a, b]) => a !== b);
+      const found = await lists(pairs.flatMap(([, a, b]) => [a, b]), known);
+      level = [];
+      for (const [folder, a, b] of pairs) {
+        known.delete(b);
+        if (a) known.set(a, found.get(a));
+        const [before, after] = [a, b].map((oid) => new Map(found.get(oid).map((entry) => [entry.path, entry])));
+        for (const path of new Set([...before.keys(), ...after.keys()])) {
+          const [old, now] = [before.get(path), after.get(path)];
+          if (old?.oid === now?.oid) continue;
+          each(folder + path, old, now);
+          level.push([`${folder}${path}/`, inside(old), inside(now)]);
+        }
+      }
     }
   }
   async function markdown(was, is, known) {
     const found = new Map();
     const file = (one) => (one?.type === "blob" ? one.oid : null);
-    await walk(was, is, (path, a, b) => { if (path.endsWith(".md") && file(a) !== file(b)) found.set(path, [file(a), file(b)]); }, "", known);
+    await walk(was, is, (path, a, b) => { if (path.endsWith(".md") && file(a) !== file(b)) found.set(path, [file(a), file(b)]); }, known);
     return found;
   }
 
@@ -151,7 +186,9 @@ export function openRepo(sql) {
     try {
       await at.fs.promises.writeFile(`${dir}/new.pack`, await get());
       await written();
-      if ((await at.fs.promises.stat(`${dir}/new.pack`)).size <= EMPTY) return;
+      const { size } = await at.fs.promises.stat(`${dir}/new.pack`);
+      if (size <= EMPTY) return;
+      room = Math.min(room, BOTH - size);
       const { oids } = await git.indexPack({ ...aside, dir, filepath: "new.pack" });
       // Nothing in there changes from here on, and isomorphic-git asks about the same few files again for every object.
       const known = new Map();
@@ -159,7 +196,7 @@ export function openRepo(sql) {
       const still = { ...aside, fs: { promises: { ...at.fs.promises, stat } } };
       for (const [i, oid] of oids.entries()) {
         const { type, object } = await git.readObject({ ...still, oid, format: "content" });
-        if (!i) await keepBases(aside.cache);
+        if (!i) await keepBases(aside.cache, Math.min(KEPT, BOTH - size) / 2);
         await each(oid, type, object);
         if (i % 200 === 0) await written();
       }
@@ -168,13 +205,44 @@ export function openRepo(sql) {
     }
   }
 
+  // The blob at `path` in `tree`, or null.
+  async function blobAt(tree, path) {
+    let one = { type: "tree", oid: tree };
+    for (const name of path.split("/")) one = one?.type === "tree" && (await entries(one.oid)).find((entry) => entry.path === name);
+    return one?.type === "blob" ? one.oid : null;
+  }
+
+  // The commits in the history of `to` that aren't in that of `until`. The newest is read first on both sides, so nothing much older than where they part is read. Wrong clocks can only make it a few too many.
+  async function since(to, until) {
+    const old = new Map();
+    const news = new Map();
+    let next = [];
+    const see = async (oid, was) => {
+      if (!oid || old.get(oid) || old.get(oid) === was) return;
+      old.set(oid, was);
+      const commit = await commitAt(oid).catch(missing);
+      if (commit) next.push([oid, commit]);
+    };
+    await see(until, true);
+    await see(to, false);
+    while (old.size <= FAR && next.some(([oid]) => !old.get(oid))) {
+      const newest = next.reduce((a, b) => (b[1].committer.timestamp > a[1].committer.timestamp ? b : a));
+      next = next.filter((one) => one !== newest);
+      const [oid, commit] = newest;
+      if (old.get(oid)) news.delete(oid);
+      else news.set(oid, commit);
+      for (const parent of commit.parent) await see(parent, old.get(oid));
+    }
+    return news;
+  }
+
   const refs = async ({ url, authorization }) => {
     const all = await git.listServerRefs({ http: within(20), url, protocolVersion: 1, headers: { authorization } });
     return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
   };
 
   return {
-    head,
+    head: last,
     /** The repository as a folder Git can clone, up to `commit`: each file's path, and a function that reads it. */
     folder(commit) {
       const objects = sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ? ORDER BY path", `${gitdir}/objects/%`).toArray();
@@ -192,16 +260,16 @@ export function openRepo(sql) {
       ];
     },
     /** Whether `commit` is in this desk's history. */
-    has: async (commit) => reaches(await head(), commit),
+    has: async (commit) => reaches(await last(), commit),
     /** Every commit in this desk's history after `until`, as far as it is here. */
     async all(until) {
       const seen = new Set(until && [until]);
-      for await (const _ of history(await head(), seen));
+      for await (const _ of history(await last(), seen));
       return seen;
     },
     /** The commits after `from`, oldest first, each with the Markdown files it changed as `differ` gives them. When `from` isn't in the history, `all` of what differs is given as one. */
     async after(from) {
-      const to = await head();
+      const to = await last();
       const found = [];
       for (let oid = to; oid !== from; oid = found[0].parent[0]) {
         const commit = from && oid && (await commitAt(oid).catch(missing));
@@ -216,31 +284,74 @@ export function openRepo(sql) {
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
     async commit(files, message, by) {
-      const parent = await head();
+      const parent = await last();
       let tree = parent && (await commitAt(parent)).tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
       tree ??= await git.writeTree({ ...at, tree: [] });
       return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
     },
 
-    /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back, and one held in part as far as it is here. */
+    /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
+      const head = await last();
+      const news = await since(head, until);
+      // Without the commit it was at before, a desk held in part begins here, and what came before isn't asked for.
+      const began = until && (await commitAt(until).catch(missing));
+      const parentOf = async (oid) => {
+        const here = await commitAt(oid).catch(missing);
+        if (here || !began) return here;
+        await bring([oid]);
+        return commitAt(oid).catch(missing);
+      };
       const known = new Map();
-      let oid = await head();
-      let commit = oid && (await commitAt(oid));
-      for (let far = 0; commit && oid !== until && far < 2000; far += 1) {
-        const { author, tree, parent: [parent] } = commit;
-        const before = parent && (await commitAt(parent).catch(missing));
-        if (parent && !before) break;
-        for (const path of (await markdown(before?.tree, tree, known)).keys()) each(path, plain(author.name), author.timestamp * 1000);
-        [oid, commit] = [parent, before];
+      const waits = new Map();
+      for (const { parent } of news.values()) for (const one of parent) waits.set(one, (waits.get(one) ?? 0) + 1);
+      // Which files each commit is still asked about: only `paths`, or with `all`, every one but those.
+      const asked = new Map([[head, { all: true, paths: new Set() }]]);
+      const ask = (oid, all, paths) => {
+        const had = asked.get(oid);
+        if (!had) return asked.set(oid, { all, paths });
+        if (all && had.all) return asked.set(oid, { all, paths: paths.intersection(had.paths) });
+        if (!all && !had.all) return asked.set(oid, { all, paths: paths.union(had.paths) });
+        asked.set(oid, { all: true, paths: all ? paths.difference(had.paths) : had.paths.difference(paths) });
+      };
+      for (const next = [head]; next.length; ) {
+        const oid = next.shift();
+        const commit = news.get(oid);
+        if (!commit) continue;
+        const { all, paths } = asked.get(oid);
+        const { author, tree, parent: [first, ...others] } = commit;
+        const before = (all || paths.size) && first && (await parentOf(first));
+        if (before || (!first && (all || paths.size))) {
+          const changed = await markdown(before?.tree, tree, known);
+          const rest = new Set([...changed.keys()].filter((path) => all !== paths.has(path)));
+          if (first) ask(first, all, all ? paths.union(rest) : paths.difference(rest));
+          for (const other of others) {
+            const theirs = rest.size && (await parentOf(other));
+            if (!theirs) continue;
+            const same = new Set();
+            for (const path of rest) if ((await blobAt(theirs.tree, path)) === changed.get(path)[1]) same.add(path);
+            ask(other, false, same);
+            for (const path of same) rest.delete(path);
+          }
+          for (const path of rest) each(path, plain(author.name), author.timestamp * 1000);
+        }
+        for (const one of commit.parent) {
+          waits.set(one, waits.get(one) - 1);
+          if (!waits.get(one)) next.push(one);
+          if (!asked.has(one)) ask(one, false, new Set());
+        }
       }
+    },
+    /** Lets go of what the last download left in memory. */
+    rest() {
       fresh.clear();
+      room = KEPT;
     },
 
     // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
     async push(remote, { from = null, batch = 20 } = {}) {
-      const to = await head();
+      const to = await last();
       const refused = (why) => Object.assign(new Error(why), { code: "GitPushError" });
       // An earlier try can have landed some of it.
       let there = from ?? (await refs(remote)).get(MAIN);
@@ -281,11 +392,7 @@ export function openRepo(sql) {
     files: async (commit) => new Map([...(await differ(null, commit))].map(([path, [, oid]]) => [path, oid])),
 
     /** The blob at `path` in `commit`, or null. */
-    async find(commit, path) {
-      let one = commit && { type: "tree", oid: (await commitAt(commit)).tree };
-      for (const name of path.split("/")) one = one?.type === "tree" && (await entries(one.oid)).find((entry) => entry.path === name);
-      return one?.type === "blob" ? one.oid : null;
-    },
+    find: async (commit, path) => commit && blobAt((await commitAt(commit)).tree, path),
 
     /** How many objects are here. */
     count: () => sql.exec("SELECT count(*) AS n FROM files WHERE part = 0 AND folder > ? AND folder < ?", `${gitdir}/objects/`, `${gitdir}/objects0`).one().n,
@@ -311,25 +418,13 @@ export function openRepo(sql) {
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
-      let kept = 0;
-      fresh.clear();
-      const oldest = remote.part && (await at.fs.promises.readFile(`${gitdir}/shallow`, "utf8").catch(() => null))?.trim();
-      // Without that, a repository held in part is taken as it is now.
-      if (remote.part && !oldest) from = null;
-      const download = async (from) => unpack(() => packOf(remote, [there], { part: remote.part, from, oldest: from && oldest }), async (oid, type, object) => {
-        const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-        const data = loose(type, object);
-        await at.fs.promises.writeFile(path, data);
-        if ((kept += data.byteLength) <= KEPT) fresh.set(path, data);
-        objects.add(path);
-      });
+      const download = (from) => unpack(() => packOf(remote, [there], { part: remote.part, from }), async (...one) => { objects.add(await keep(...one)); });
       // A repository that can't send only a part is asked for all of it.
       if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
       const whole = !(there && from && (await reaches(there, from)));
       if (there && whole) {
         objects.clear();
-        fresh.clear();
-        kept = 0;
+        this.rest();
         await download();
       }
       return {
@@ -338,7 +433,6 @@ export function openRepo(sql) {
         take() {
           if (!there) return;
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
-          if (whole && remote.part) at.fs.writeText(`${gitdir}/shallow`, `${there}\n`);
           at.fs.writeText(`${gitdir}/${MAIN}`, `${there}\n`);
         },
       };
@@ -347,7 +441,7 @@ export function openRepo(sql) {
 }
 
 // isomorphic-git 1.45.16 means to keep the objects that others in a pack are built on, but never starts the count that decides it, so it builds up to 50 again for each one it reads. Without its index here, that is all that happens.
-async function keepBases(cache) {
+async function keepBases(cache, most) {
   const packs = cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")];
   for (const index of await Promise.all(packs?.values() ?? [])) {
     let bytes = 0;
@@ -355,7 +449,9 @@ async function keepBases(cache) {
     index.offsetCache = new Proxy(new Map(), {
       get: (kept, start) => kept.get(start),
       set(kept, start, one) {
-        if ((bytes += one.object.byteLength) > KEPT) kept.clear(bytes = one.object.byteLength);
+        const size = one.object.byteLength + EACH;
+        if (size > Math.min(MOST, most)) return true;
+        if ((bytes += size) > most) kept.clear(bytes = size);
         return Boolean(kept.set(start, one));
       },
     });
