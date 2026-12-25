@@ -112,7 +112,16 @@ function wrong({ title, text, note, version, forget, find, add, status, folder, 
   return null;
 }
 
-async function save(args, context) {
+// A name made up for a new note is no reason to lose it. One that is there needs its version, and AGENTS.md means that note.
+async function withoutMadeUp({ note, ...args }, context) {
+  const { title, text, version, find: piece, add, forget } = args;
+  const [there, name] = note && title?.trim() && text?.trim() && !(version || piece || add || forget) && !/(^|\/)AGENTS\.md$/i.test(note) ? find(context, note) : [];
+  const fresh = there && !there.handle && (await deskOf(context.env, there).search({ note: name, known: there.sent, root: there.root })).state !== "found";
+  return fresh ? args : { note, ...args };
+}
+
+async function save(given, context) {
+  const args = await withoutMadeUp(given, context);
   const problem = wrong(args);
   if (problem) return refuse(...problem);
   const { env, account, spaces } = context;

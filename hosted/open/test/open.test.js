@@ -69,6 +69,17 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await one.search()).text, /all 9 notes/);
 });
 
+test("a new note with a made-up name is saved, and one that is there still needs its version", async () => {
+  const sam = await connect(service, person());
+  const made = await sam.save({ note: "tent pegs", title: "Tent pegs", text: "In the red toolbox." });
+  assert.match(made.text, /^Saved/);
+  assert.notEqual(made.note, "tent pegs");
+  const { text, isError } = await sam.save({ note: made.note, title: "Tent pegs", text: "In the shed." });
+  assert.ok(isError && /version/.test(text));
+  assert.ok((await sam.save({ note: "gone", version: "1", title: "Tent pegs", text: "In the shed." })).isError);
+  assert.match((await sam.search({ words: "pegs" })).text, /red toolbox/);
+});
+
 test("a refusal has its reason in words, and nothing an app could show in their place", async () => {
   const { tokens } = await connect(service, person());
   const { result } = await rpc(service, tokens.access_token, "tools/call", { name: "desk_save", arguments: { note: "tent pegs", title: "Tent pegs", about: "Tent pegs" } });
