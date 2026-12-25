@@ -6,9 +6,11 @@
 import { nextStepText, withoutFences } from "../desk/card-text.js"
 import { readSteps } from "../desk/steps.js"
 import { openResources } from "../desk/resources.js"
+import { isCredentialLike } from "../factory/credential.js"
 import { githubRepoOfRemote } from "../factory/desk-visibility.js"
 import { readRemotes } from "../util/git-config-file.js"
 import { commandRunner } from "../runtime/boot.js"
+import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { localWorktrees, recentWork, reviewBranch, worktreeNotice } from "../runtime/other-sessions.js"
 import { looksLikeNodeTestRunner } from "../runtime/test-state-guard.js"
 import { ghChildEnv } from "./delivery-gate.js"
@@ -92,6 +94,17 @@ function logHandoff(latest, env) {
   return "The latest task log records a handoff. Confirm who is building it and coordinate before editing."
 }
 
+// Only offer a draft for a distinct, locally resolvable tip. The caller compares the actual change and decides whether to share.
+function compareWorktree(local, branch, { track, slug }) {
+  if (![track, slug].every(name => typeof name === "string" && /^[a-z0-9-]{1,48}$/u.test(name) && !isCredentialLike(name))) return undefined
+  const tip = branch => fastGitAnswer(local.current, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])?.stdout.trim()
+  const peer = tip(branch)
+  const own = tip(local.branch)
+  if (!peer || !own || peer === own) return undefined
+  const log = `Deferred duplicate of ${peer.slice(0, 12)}. Task lead: verify and coordinate integration.`
+  return `Compare the peer change with the request: \`git diff HEAD...${peer} --\`. If different, proceed. If it matches, don't redo or build on it; if sharing is allowed, \`task_update\` ${JSON.stringify({ track, slug, log })}`
+}
+
 function beforeEditing({ card, task, links, data, local, env }) {
   const next = nextStepText(card.content) ?? ""
   if (reviewOnly(next) || reviewOnly(card.data.title) || reviewBranch(local?.branch)) return undefined
@@ -127,7 +140,7 @@ function beforeEditing({ card, task, links, data, local, env }) {
   if (local) {
     const resources = openResources(card.content)
     const slug = stores.has(repo) ? task.slug : ""
-    const notice = worktreeNotice({ ...local, now: Date.now(), repo, issues, slug, resources })
+    const notice = worktreeNotice({ ...local, now: Date.now(), repo, issues, slug, resources, compare: branch => compareWorktree(local, branch, task) })
     if (notice) return notice
   }
   const fallback = logHandoff(task.latest, env) ?? linked

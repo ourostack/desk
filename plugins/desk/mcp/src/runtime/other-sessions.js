@@ -158,7 +158,7 @@ export const recentWork = (at, now = Date.now()) => Number.isFinite(at) && Math.
 const issueOf = (branch) => /(?:^|\/)(?:issue|gh)[/-](\d+)(?:[/-]|$)/iu.exec(branch)?.[1]
 
 // A worktree is a lead, never a claim. Compare exact issue numbers or multi-word outcomes, not files or repo names.
-export function worktreeNotice({ trees, current, now, slug, issues, resources, repo }) {
+export function worktreeNotice({ trees, current, now, slug, issues, resources, repo, compare }) {
   const mine = trees.find(tree => tree.dir === current)?.branch
   if (!mine || reviewBranch(mine)) return undefined
   const outcome = slug ?? mine.split("/").at(-1)
@@ -172,7 +172,7 @@ export function worktreeNotice({ trees, current, now, slug, issues, resources, r
     const activity = tree.activity === undefined ? lastGitActivity(tree.dir) : tree.activity
     if (!(tree.sessions > 0 || recentWork(activity, now))) continue
     const match = issue ? `issue #${number}` : sameOutcome ? "the same task name" : "a resource on this card"
-    return `Another worktree matches ${match}. Compare it with \`git worktree list\` and coordinate before editing if the changes overlap.`
+    return compare?.(tree.branch) ?? `Another worktree matches ${match}. Compare it with \`git worktree list\` and coordinate before editing if the changes overlap.`
   }
   return undefined
 }

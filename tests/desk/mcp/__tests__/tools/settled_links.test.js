@@ -2,12 +2,13 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { execFileSync } from "node:child_process"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
-import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const pull = (state, closedAt = null) => ({ __typename: "PullRequest", state, closedAt })
@@ -294,6 +295,89 @@ test("a follow-up sees another checkout on focused creation and resume, without 
   assert.equal((await taskFocus(call)).before_editing, undefined)
   assert.equal((await taskFocus({ ...call, inspect: async () => { throw new Error("git unavailable") } })).before_editing, undefined)
   assert.equal((await taskFocus({ ...call, inspect: () => new Promise(() => {}) })).before_editing, undefined)
+})
+
+test("a matching checkout offers a read-only comparison and an optional handoff for the current card", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const root = await fs.realpath(await mkTempDeskRoot())
+  const project = path.join(root, "project")
+  const other = path.join(root, "private-location")
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+    cwd, encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_ALLOW_PROTOCOL: "" },
+  }).trim()
+  await fs.mkdir(project)
+  git(project, "init", "-q", "-b", "main")
+  git(project, "config", "remote.origin.url", "https://github.com/sample/labels.git")
+  await fs.writeFile(path.join(project, "label.txt"), "Small\n")
+  git(project, "add", "label.txt")
+  git(project, "commit", "-qm", "Initial label")
+  git(project, "worktree", "add", "-q", "-b", "private-worker/adjust-label", other)
+  const input = { track: "packing", slug: "adjust-label" }
+  const folder = path.join(deskRoot, input.track, input.slug)
+  await fs.mkdir(folder, { recursive: true })
+  const card = "---\nstatus: processing\nrepos:\n  - name: sample/labels\n---\n**Next step:** Change the small label to medium.\n"
+  await fs.writeFile(path.join(folder, "task.md"), card)
+  const call = { deskRoot, input, statusContext: { launchCwd: project } }
+  const focus = async () => (await taskFocus(call)).before_editing
+  assert.match(await focus(), /worktree list/u, "a concurrent start is only a lead")
+  await fs.writeFile(path.join(other, "label.txt"), "Medium\n")
+  git(other, "commit", "-qam", "Private subject")
+  const peer = git(other, "rev-parse", "HEAD")
+  const [notice, context] = await Promise.all([focus(), desk_context({ ...call, input: { ...input, token_budget: 200 } })])
+  assert.equal(context.task.before_editing, notice)
+  assert.match(context.task.before_handover, /each thing they asked for/u)
+  assert.ok(context.budget.used_chars <= context.budget.char_budget)
+  const { before_editing, before_handover, frontmatter, content } = context.task
+  assert.equal(context.budget.used_chars, JSON.stringify({ before_editing, before_handover }).length + JSON.stringify(frontmatter).length + content.length)
+  assert.doesNotMatch(notice, /private|fixture@|label\.txt|Small|Medium/iu)
+  const command = /`git (diff [^`]+)`/u.exec(notice)?.[1]
+  assert.ok(command, notice)
+  assert.match(git(project, ...command.split(" ")), /-Small\n\+Medium/u)
+  assert.match(notice, /different.*proceed/iu)
+  assert.match(notice, /if (?:the )?.*match/iu)
+  assert.match(notice, /if .*allowed|if .*authorized/iu)
+  const update = JSON.parse(/`task_update` (\{.+\})/u.exec(notice)[1])
+  assert.deepEqual(Object.keys(update).sort(), ["log", "slug", "track"])
+  assert.equal(update.track, input.track)
+  assert.equal(update.slug, input.slug)
+  assert.ok(update.log.includes(peer.slice(0, 12)))
+  assert.match(update.log, /defer.*integrat/iu)
+  assert.deepEqual(await fs.readdir(folder), ["task.md"], "inspection did not log or change the task")
+  assert.equal(await fs.readFile(path.join(folder, "task.md"), "utf8"), card)
+  git(other, "branch", "-m", "review/adjust-label")
+  assert.equal(await focus(), undefined)
+  git(other, "branch", "-m", "work/adjust-label-size")
+  assert.equal(await focus(), undefined)
+  assert.equal(git(other, "rev-parse", "HEAD"), peer)
+  assert.equal(git(project, "status", "--porcelain"), "")
+  assert.equal(git(other, "status", "--porcelain"), "")
+  const logged = await task_update({ deskRoot, input: update, spawnGit: () => ({ status: 1 }), schedulePush: () => assert.fail("unexpected publication") })
+  assert.equal(logged.status, "logged")
+  assert.ok((await fs.readFile(path.join(folder, "log.md"), "utf8")).includes(update.log))
+})
+
+test("a legacy task name cannot enter the proposed log call even when the branches differ", async () => {
+  const current = await mkTempDeskRoot()
+  const refs = path.join(current, ".git", "refs", "heads")
+  await fs.mkdir(path.join(refs, "topic"), { recursive: true })
+  await fs.writeFile(path.join(current, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.writeFile(path.join(refs, "main"), "a".repeat(40))
+  await fs.writeFile(path.join(refs, "topic", "adjust-label"), "b".repeat(40))
+  await fs.writeFile(path.join(current, ".git", "config"), '[remote "origin"]\nurl = https://github.com/sample/labels.git\n')
+  const inspect = async () => ({
+    current, branch: "main",
+    trees: [{ dir: current, branch: "main" }, { dir: "other", branch: "topic/adjust-label", sessions: 1 }],
+  })
+  const card = { content: "", data: { repos: [{ name: "sample/labels" }] } }
+  for (const track of ["sk-private", "quoted`name"]) {
+    const result = await settledLinks({ card, task: { track, slug: "adjust-label", launchCwd: current }, inspect })
+    assert.match(result.before_editing, /worktree list/u)
+    assert.doesNotMatch(result.before_editing, /task_update|private|quoted|git diff/u)
+  }
+  const task = { track: "packing", slug: "adjust-label", launchCwd: current }
+  assert.match((await settledLinks({ card, task, inspect })).before_editing, /git diff/u)
+  await fs.writeFile(path.join(refs, "topic", "adjust-label"), "not-a-commit")
+  assert.doesNotMatch((await settledLinks({ card, task, inspect })).before_editing, /git diff|task_update/u)
 })
 
 test("current handoffs and delegated steps distinguish assignment from work; callbacks and reviews stay quiet", async () => {
