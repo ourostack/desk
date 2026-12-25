@@ -9,7 +9,6 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createInterface } = require("node:readline");
 const { classifyPauseIntent } = require("../../mcp/src/desk/pause-intent.cjs");
 const { MAX_WAIT_MS, UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
 const {
@@ -25,8 +24,8 @@ const {
   matchObservedCondition,
 } = require("./turn-end-sources.cjs");
 const TAG = "[DESK_TURN_END_GATE]";
-const MAX_BYTES = 64 * 1024 * 1024;
-const MAX_LINE = 2 * 1024 * 1024;
+const MAX_LINE = 16 * 1024 * 1024;
+const READ_BYTES = 256 * 1024;
 const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_update|task_archive|task_signoff|track_update)$/u;
 // A wake exists only if a supported registrar returned a confirmed registration (see wake-state.cjs). Any other tool that looks like one is reported as unsupported.
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
@@ -163,7 +162,7 @@ const MAX_RESULT = 65536;
 function parse(value) {
   if (plain(value)) return value;
   const t = resultText(value);
-  if (!t || t.length > MAX_RESULT) return null;
+  if (!t || t.length > MAX_RESULT || !t.trimStart().startsWith("{")) return null;
   try { const v = JSON.parse(t); return plain(v) ? v : null; } catch { return null; }
 }
 
@@ -257,14 +256,14 @@ function simpleCommand(command) {
 // `gh pr create` / `gh ouro-pr`, or the sha in a single `git commit`'s `[branch sha]` line. A result that says the PR already exists is not new work.
 function producedBy(words, raw) {
   if (!words || words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return null;
-  const lines = raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean);
   if (words[0] === "gh" && (words[1] === "pr" && words[2] === "create" || words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-")))) {
     if (/already exists/iu.test(raw)) return null;
+    const lines = raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean);
     const last = lines.filter(x => !/^ouro-pr:/u.test(x)).at(-1);
     return last && PR_URL.test(last) ? last.toLowerCase() : null;
   }
   if (words[0] === "git" && words[1] === "commit") {
-    for (const line of lines) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
+    for (const line of raw.split(/\r?\n/u)) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line.trim()); if (m) return m[1].toLowerCase(); }
   }
   return null;
 }
@@ -361,13 +360,12 @@ function callOf(name, args) {
   if (!text(name)) return null;
   const match = DESK.exec(name);
   const target = plain(args) && text(args.track) && text(args.slug) ? `${args.track}/${args.slug}` : null;
-  const raw = plain(args) ? JSON.stringify(args) : "";
-  if (!match) return { kind: null, name, args: raw, command: plain(args) && text(args.command) ? args.command : null, clear: plain(args) && args.clear === true };
-  if (match[1] === "task_focus" && plain(args) && args.clear === true) return { kind: "task_focus", clear: true, name, args: raw };
+  if (!match) return { kind: null, name, command: plain(args) && text(args.command) ? args.command : null, clear: plain(args) && args.clear === true };
+  if (match[1] === "task_focus" && plain(args) && args.clear === true) return { kind: "task_focus", clear: true, name };
   const moveTo = match[1] === "task_update" && target && plain(args) && (text(args.to_track) || text(args.to_slug) || text(args.into_task))
     ? `${text(args.to_track) ? args.to_track : args.track}/${text(args.into_task) ? args.into_task : text(args.to_slug) ? args.to_slug : args.slug}` : null;
   const renameTrack = match[1] === "track_update" && plain(args) && text(args.slug) && text(args.rename_to) ? { from: args.slug, to: args.rename_to } : null;
-  return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, renameTrack };
+  return { kind: match[1], target, name, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, renameTrack };
 }
 
 // A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
@@ -522,6 +520,45 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
   }
 }
 
+// The gate runs in its own child. Scan in order: focus and proof can be arbitrarily far apart.
+// Bound a record before decoding it (readline would first accumulate the whole line).
+function readTranscript(log, stat, giveUpAt, visit) {
+  const unchanged = other => other.dev === stat.dev && other.ino === stat.ino && other.size === stat.size && other.mtimeMs === stat.mtimeMs;
+  const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_LINE + 1));
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const consume = bytes => {
+    const line = decoder.decode(bytes);
+    if (line.trim()) visit(JSON.parse(line));
+  };
+  const fd = fs.openSync(log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!unchanged(fs.fstatSync(fd))) return "transcript_unreadable";
+    let pending = 0, remaining = stat.size;
+    while (remaining > 0) {
+      if (Date.now() >= giveUpAt) return "deadline";
+      const n = fs.readSync(fd, buffer, pending, Math.min(remaining, READ_BYTES, buffer.length - pending));
+      if (!n) return "transcript_unreadable";
+      remaining -= n;
+      const bytes = buffer.subarray(0, pending + n);
+      let start = 0;
+      for (let end = bytes.indexOf(10, pending); end !== -1; end = bytes.indexOf(10, start)) {
+        if (Date.now() >= giveUpAt) return "deadline";
+        consume(bytes.subarray(start, end));
+        start = end + 1;
+      }
+      pending = bytes.length - start;
+      if (pending > MAX_LINE) return "transcript_limit";
+      if (pending > 0 && start) bytes.copy(buffer, 0, start);
+    }
+    if (Date.now() >= giveUpAt) return "deadline";
+    if (pending) consume(buffer.subarray(0, pending));
+    if (!unchanged(fs.lstatSync(log))) return "transcript_unreadable";
+    return Date.now() >= giveUpAt ? "deadline" : null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, giveUpAt = Infinity }) {
   if (!plain(payload) || !["copilot", "claude"].includes(host)) return { status: "excluded" };
   if (env.DESK_FACTORY_HEADLESS && env.DESK_FACTORY_HEADLESS !== "0") return { status: "excluded" };
@@ -543,27 +580,18 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return cannotJudge("foreign_transcript");
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
-  let bytes = 0;
   try {
     const stat = await fs.promises.lstat(log);
-    if (!stat.isFile() || stat.size > MAX_BYTES) return cannotJudge("transcript_limit");
+    if (!stat.isFile()) return cannotJudge("transcript_unreadable");
     const actual = await fs.promises.realpath(log);
     if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");
-    const stream = fs.createReadStream(log);
-    const lines = createInterface({ input: stream, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        bytes += Buffer.byteLength(line) + 1;
-        if (bytes > MAX_BYTES || Buffer.byteLength(line) > MAX_LINE) return cannotJudge("transcript_limit");
-        if (Date.now() >= giveUpAt) return cannotJudge("deadline");
-        if (!line.trim()) continue;
-        let e; try { e = JSON.parse(line); } catch { return cannotJudge("transcript_unreadable"); }
-        const time = Date.parse(e.timestamp);
-        // Claude Code writes some lines (mode, last-prompt, permission-mode) with no timestamp; none of them is part of a turn.
-        if (!Number.isFinite(time) || time > until) continue;
-        if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
-      }
-    } finally { lines.close(); stream.destroy(); }
+    const diagnostic = readTranscript(log, stat, giveUpAt, e => {
+      const time = Date.parse(e.timestamp);
+      // Claude Code writes some lines (mode, last-prompt, permission-mode) with no timestamp; none of them is part of a turn.
+      if (!Number.isFinite(time) || time > until) return;
+      if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
+    });
+    if (diagnostic) return cannotJudge(diagnostic);
   } catch { return cannotJudge("transcript_unreadable"); }
   if (!s.envelope) return cannotJudge("foreign_session");
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
