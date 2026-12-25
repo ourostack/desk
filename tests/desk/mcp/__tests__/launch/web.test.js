@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { EventEmitter } from "node:events"
+import { EventEmitter, once } from "node:events"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
@@ -17,6 +17,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { different } from "../_file_identity.js"
 import { NO_POSIX_MODES, isWindows } from "../_platform.js"
 import { fakeDriver, PASSWORD } from "./_auth_fixtures.js"
+import { browserEnv } from "../../../../blackbox/lib/world.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
@@ -46,14 +47,17 @@ const args = process.argv.slice(2)
 fs.appendFileSync(path.join(__dirname, "calls.log"), JSON.stringify({ args, cwd: process.cwd() }) + "\\n")
 const verb = args[1] === "eval" ? args[2] : args[1], mode = process.env.FAKE_CLI_MODE || ""
 if (verb === "open" && mode === "open-fail") { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
-if (verb === "open" && mode === "open-hang") setTimeout(() => {}, 10000)
-if (verb === "open" && mode === "open-hang-loud") { process.stderr.write("Waiting for the browser\\n"); setTimeout(() => {}, 10000) }
 // "open-stall-once" hangs silently on the first open only, and "open-stall-then-fail" then fails on the second, so a retry is what gets the browser, or not.
 const openCalls = verb === "open" ? fs.readFileSync(path.join(__dirname, "calls.log"), "utf8").trim().split("\\n").filter((line) => JSON.parse(line).args[1] === "open").length : 0
-if (verb === "open" && mode === "open-stall-once" && openCalls === 1) setTimeout(() => {}, 10000)
-if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 1) setTimeout(() => {}, 10000)
-// "open-stall-exit-zero" is the real CLI: it traps SIGTERM while it starts its daemon, then exits 0 when stopped.
-if (verb === "open" && mode === "open-stall-exit-zero" && openCalls === 1) { process.on("SIGTERM", () => process.exit(0)); setTimeout(() => {}, 10000) }
+if (verb === "open" && (mode === "open-hang" || mode === "open-hang-loud" ||
+    (openCalls === 1 && ["open-stall-once", "open-stall-then-fail", "open-stall-exit-zero"].includes(mode)))) {
+  // The real CLI traps SIGTERM while it starts its daemon, then exits 0 when stopped.
+  if (mode === "open-stall-exit-zero") process.on("SIGTERM", () => process.exit(0))
+  setTimeout(() => process.exit(1), 10000)
+  const stalled = () => fs.writeFileSync(path.join(__dirname, "stalled-" + openCalls), "")
+  if (mode === "open-hang-loud") process.stderr.write("Waiting for the browser\\n", stalled)
+  else stalled()
+}
 if (verb === "open" && mode === "open-stall-then-fail" && openCalls === 2) { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
 if (verb === "open" && mode === "open-pw-timeout" && openCalls === 1) { process.stderr.write("TimeoutError: Timeout 450ms exceeded.\\n[err] FAKE_CHROMIUM_LOG_1\\n"); process.exit(1) }
 if (verb === "open" && mode.startsWith("open-daemon-err")) {
@@ -161,7 +165,10 @@ async function setup({ cli = true, mode = "", npmMode, platform } = {}) {
     fs.copyFileSync(cliSource, path.join(cliDir, "cli.js"))
   }
   const profiles = path.join(root, "profiles")
+  // Only the stub drivers see this empty directory. It contains no keychain.
+  fs.mkdirSync(path.join(root, "Library", "Keychains"), { recursive: true })
   const env = { ...process.env, DESK_BROWSER_STATE_DIR: state, FAKE_CLI_MODE: mode, FAKE_CLI_SOURCE: cliSource, FAKE_DAEMON_SOURCE: daemonSource, FAKE_BROWSER_SOURCE: browserSource, FAKE_DAEMON_LOG: path.join(root, "daemons.log"), FAKE_NPM_MODE: npmMode ?? "ok", FAKE_FINAL: installDir }
+  env.HOME = root
   const options = {
     env, tmpDir: tmp, npmCli: npm, exists: onlyEdge, platform: platform ?? process.platform,
     authDriver: fakeDriver().driver,
@@ -304,6 +311,68 @@ test("copyProfile leaves cookies encrypted and lists the ones the opened browser
 test("Desk's browser never asks the macOS keychain for anything, which could put a password box on an empty screen", () => {
   const source = fs.readFileSync(new URL("../../../../../plugins/desk/mcp/web.cjs", import.meta.url), "utf8")
   assert.doesNotMatch(source, /find-generic-password|find-internet-password|["']security["']|Safe Storage/)
+})
+
+for (const browser of ["fresh", "mine"]) {
+  test(`macOS refuses ${browser} before launching with a test app's HOME`, async () => {
+    const { root, options, profiles, calls } = await setup({ platform: "darwin" })
+    makeProfile(path.join(profiles, "edge"))
+    const native = fakeDriver()
+    const home = path.join(root, "app-home")
+    fs.mkdirSync(home)
+    const controller = web.createController({ ...options, homeDir: root, env: { ...options.env, HOME: home }, authDriver: native.driver })
+    const result = await controller.call("browser_context", { action: "open", browser })
+    assert.equal(result.isError, true)
+    assert.equal(result.structuredContent.code, "browser_home_unsafe")
+    assert.match(text(result), /HOME.*keychain/i)
+    assert.ok(!text(result).includes(home))
+    assert.deepEqual(calls(), [])
+    assert.deepEqual(native.calls, [])
+  })
+}
+
+test("only macOS needs a Keychains directory in the browser's HOME", async () => {
+  const { root, options } = await setup()
+  const home = path.join(root, "app-home")
+  fs.mkdirSync(path.join(home, "Library"), { recursive: true })
+  fs.writeFileSync(path.join(home, "Library", "Keychains"), "")
+  for (const [platform, HOME, refused] of [["darwin", home, true], ["darwin", "", true], ["darwin", root, false], ["linux", home, false]]) {
+    const controller = web.createController({ ...options, platform, env: { ...options.env, HOME } })
+    const result = await controller.call("browser_context", { action: "open" })
+    assert.equal(result.isError, refused, text(result))
+    await controller.closeAll()
+  }
+})
+
+test("Mac browser tests keep both the app and Desk state isolated and refuse a shared account", async (t) => {
+  const { root } = await setup()
+  const home = path.join(root, "app".repeat(35))
+  const app = { HOME: home, DESK_PLUGIN_ROOT: "fixture", PWTEST_SOCKETS_DIR: home }
+  const host = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" }
+  const account = { username: "runner", homedir: root }
+  t.mock.method(os, "userInfo", () => account)
+  t.mock.method(os, "tmpdir", () => root)
+  await onMac(() => {
+    assert.throws(() => browserEnv(home, app, { host: {} }), /disposable/)
+    assert.throws(() => browserEnv(home, app, { host, mine: true }), /without --mine/)
+    assert.throws(() => browserEnv(home, app, { host: { ...host, DESK_BROWSER_SOURCE_ONLY: "1" } }), /disposable/)
+    const browser = browserEnv(home, app, { host })
+    assert.equal(browser.HOME, root)
+    assert.equal(browser.TMPDIR, home)
+    assert.equal(app.HOME, home)
+    assert.equal(browser.DESK_PLUGIN_ROOT, app.DESK_PLUGIN_ROOT)
+    const sockets = browser.PWTEST_SOCKETS_DIR
+    assert.equal(path.dirname(sockets), root)
+    // The runner's 60-byte temp path must leave room for the CLI socket and the terminating NUL.
+    assert.ok(60 + Buffer.byteLength(`/${path.basename(sockets)}/cli/0123456789abcdef-desk.sock`) <= 103)
+    if (!isWindows) assert.equal(fs.statSync(sockets).mode & 0o777, 0o700)
+    assert.notEqual(browserEnv(home, app, { host }).PWTEST_SOCKETS_DIR, sockets)
+    for (const key of ["DESK_BROWSER_STATE_DIR", "npm_config_userconfig", "npm_config_cache"]) {
+      assert.ok(browser[key].startsWith(home + path.sep), key)
+    }
+    account.username = "person"
+    assert.throws(() => browserEnv(home, app, { host }), /disposable/)
+  })
 })
 
 test("copyProfile falls back to Default for a missing, unsafe or malformed last_used", async () => {
@@ -1583,25 +1652,78 @@ test("browser_command runs only page commands, refuses options that switch sessi
   await controller.closeAll()
 })
 
-test("a start that hangs past its budget says it timed out", async () => {
-  const loud = await setup({ mode: "open-hang-loud" })
-  const talker = web.createController({ ...loud.options, openMs: 1000 })
-  assert.equal(text(await talker.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start within 1 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
-  assert.deepEqual(fs.readdirSync(loud.tmp), [])
-})
-
-// Retry timings: the first try gets 0.6 s; a second try gets at least 0.5 s, the rest of the 1 s budget.
-const retryOptions = (options) => ({ ...options, openMs: 1000, firstOpenMs: 600, retryMinMs: 500 })
+// A slow Node start can consume either short budget before the fake CLI even logs the open (#3350).
+// Advance Desk's clock only once the child has armed a stall. Processes, pipes and cleanup stay real.
+async function openWithStallClock(t, mode, { retry = true } = {}) {
+  const fixture = await setup({ mode })
+  const budgets = retry ? { openMs: 1000, firstOpenMs: 600, retryMinMs: 500 } : { openMs: 1000 }
+  const controller = web.createController({ ...fixture.options, ...budgets, idleMs: 0 })
+  const childProcess = require("node:child_process")
+  const { execFile } = childProcess
+  let active, disposed = false
+  const observe = t.mock.method(childProcess, "execFile", (node, args, options, done) => {
+    if (args[0] !== path.join(fixture.cliDir, "cli.js")) return execFile(node, args, options, done)
+    active = execFile(node, args, options, (...reply) => {
+      // A late callback must not launch a retry after the guard has ended the test.
+      if (!disposed) done(...reply)
+    })
+    return active
+  })
+  const stopped = []
+  const failure = Promise.withResolvers()
+  // Arm the real deadline before freezing time so even a lost execFile callback fails the test.
+  const deadline = setTimeout(() => failure.reject(new Error(`${mode} exceeded the real-time guard`)), 20000)
+  const clock = t.mock.timers
+  clock.enable({ apis: ["Date", "setTimeout"], now: Date.now() })
+  const watch = setInterval(() => {
+    try {
+      const attempt = stopped.length + 1
+      if (!fs.existsSync(path.join(fixture.cliDir, `stalled-${attempt}`))) return
+      const ms = attempt === 1 ? budgets.firstOpenMs ?? budgets.openMs : budgets.retryMinMs
+      clock.tick(ms - 1)
+      assert.ok(!active.killed && running(active.pid), `attempt ${attempt} must still be running at ${ms - 1} ms`)
+      clock.tick(1)
+      assert.ok(active.killed, `attempt ${attempt} must be stopped at ${ms} ms`)
+      stopped.push(active)
+    } catch (error) { failure.reject(error) }
+  }, 10)
+  try {
+    const opening = controller.call("browser_context", { action: "open", browser: "fresh" })
+    const result = await Promise.race([opening, failure.promise])
+    assert.ok(stopped.every((child) => child.signalCode !== null || child.exitCode !== null), "each stopped CLI exited")
+    t.after(() => controller.closeAll())
+    return { ...fixture, controller, result, stopped }
+  } finally {
+    disposed = true
+    clearInterval(watch)
+    clock.reset()
+    clearTimeout(deadline)
+    observe.mock.restore()
+    if (active?.pid && active.exitCode === null && active.signalCode === null) {
+      const closed = once(active, "close", { signal: AbortSignal.timeout(2000) })
+      active.kill("SIGKILL")
+      await closed
+    }
+  }
+}
 const openCount = (calls) => calls().filter((call) => call.args[1] === "open").length
 
-test("a fresh start that stalls is stopped, and tried once more in a new context", async () => {
-  const { options, tmp, root, calls } = await setup({ mode: "open-stall-once" })
-  const controller = web.createController(retryOptions(options))
-  const opened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+test("a start that hangs past its budget says it timed out", async (t) => {
+  const { result, tmp } = await openWithStallClock(t, "open-hang-loud", { retry: false })
+  assert.equal(text(result), "The browser did not start within 1 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
+  assert.deepEqual(fs.readdirSync(tmp), [])
+})
+
+test("a fresh start that stalls is stopped, and tried once more in a new context", async (t) => {
+  const { controller, result, tmp, root, calls, stopped } = await openWithStallClock(t, "open-stall-once")
+  const opened = json(result)
   assert.equal(opened.retried, true)
-  const [first, second] = calls().filter((call) => call.args[1] === "open")
+  assert.equal(stopped.length, 1)
+  assert.deepEqual(calls().map((call) => call.args[1]), ["open", "close", "open"])
+  const [first, closed, second] = calls()
   assert.notEqual(path.basename(first.cwd), path.basename(second.cwd), "the second try has its own context folder")
-  assert.ok(calls().some((call) => call.args[1] === "close" && path.basename(call.cwd) === path.basename(first.cwd)), "the stalled try was closed")
+  assert.equal(path.basename(second.cwd), `desk-browser-${opened.contextId}`)
+  assert.equal(closed.cwd, first.cwd, "the stalled try was closed")
   assert.equal(fs.existsSync(path.join(tmp, path.basename(first.cwd))), false, "the stalled try's folder is gone")
   assert.deepEqual(fs.readdirSync(tmp), [path.basename(second.cwd)], "only the opened context's folder is left")
   assert.deepEqual(fakesRunning(root), [])
@@ -1609,47 +1731,42 @@ test("a fresh start that stalls is stopped, and tried once more in a new context
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start stopped for stalling is not taken for opened when the CLI exits 0 on the stop", async () => {
-  const { options, tmp, calls } = await setup({ mode: "open-stall-exit-zero" })
-  const controller = web.createController(retryOptions(options))
-  const opened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+test("a fresh start stopped for stalling is not taken for opened when the CLI exits 0 on the stop", async (t) => {
+  const { controller, result, tmp, calls, stopped } = await openWithStallClock(t, "open-stall-exit-zero")
+  const opened = json(result)
+  if (!isWindows) assert.equal(stopped[0].exitCode, 0)
   assert.equal(opened.retried, true, "the stopped try is tried again, not reported as the open browser")
   assert.equal(openCount(calls), 2)
   await controller.closeAll()
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start that stalls on both tries says so, and leaves nothing behind", async () => {
-  const { options, tmp, root, calls } = await setup({ mode: "open-hang" })
-  const controller = web.createController(retryOptions(options))
-  const stalled = await controller.call("browser_context", { action: "open", browser: "fresh" })
+test("a fresh start that stalls on both tries says so, and leaves nothing behind", async (t) => {
+  const { result: stalled, tmp, root, calls, stopped } = await openWithStallClock(t, "open-hang")
   assert.equal(stalled.isError, true)
+  assert.equal(stopped.length, 2)
   assert.equal(text(stalled), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser.")
   assert.equal(openCount(calls), 2)
   assert.deepEqual(fs.readdirSync(tmp), [])
   assert.deepEqual(fakesRunning(root), [])
 })
 
-test("a stalled first try and a failed second try are both reported", async () => {
-  const { options, tmp, calls } = await setup({ mode: "open-stall-then-fail" })
-  const controller = web.createController(retryOptions(options))
-  const failed = await controller.call("browser_context", { action: "open", browser: "fresh" })
+test("a stalled first try and a failed second try are both reported", async (t) => {
+  const { result: failed, tmp, calls } = await openWithStallClock(t, "open-stall-then-fail")
   assert.equal(failed.isError, true)
   assert.equal(text(failed), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try failed. Try again, or use a fresh browser. Details: Browser failed\nline two")
   assert.equal(openCount(calls), 2)
   assert.deepEqual(fs.readdirSync(tmp), [])
 })
 
-test("a fresh start that times out while printing is tried again, and one that exits with an error is not", async () => {
+test("a fresh start that times out while printing is tried again, and one that exits with an error is not", async (t) => {
   // Chrome prints warnings while it hangs (D-Bus on Linux), so output is no sign of progress (#763).
-  const loud = await setup({ mode: "open-hang-loud" })
-  const talker = web.createController(retryOptions(loud.options))
-  assert.equal(text(await talker.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
+  const loud = await openWithStallClock(t, "open-hang-loud")
+  assert.equal(text(loud.result), "The browser did not start: the first try did not start within 0.6 seconds and was stopped, and the second try did not start within 0.5 seconds and was stopped. Try again, or use a fresh browser. Details: Waiting for the browser")
   assert.equal(openCount(loud.calls), 2)
   assert.deepEqual(fs.readdirSync(loud.tmp), [])
-  const failing = await setup({ mode: "open-fail" })
-  const failer = web.createController(retryOptions(failing.options))
-  assert.equal(text(await failer.call("browser_context", { action: "open", browser: "fresh" })), "The browser did not start. Try again, or use a fresh browser. Details: Browser failed\nline two")
+  const failing = await openWithStallClock(t, "open-fail")
+  assert.equal(text(failing.result), "The browser did not start. Try again, or use a fresh browser. Details: Browser failed\nline two")
   assert.equal(openCount(failing.calls), 1)
   assert.deepEqual(fs.readdirSync(failing.tmp), [])
 })
@@ -2192,7 +2309,7 @@ async function realSetup() {
   const root = await mkTempRoot("desk-web-real-")
   const tmp = path.join(root, "tmp")
   fs.mkdirSync(tmp)
-  const env = { ...process.env, DESK_BROWSER_STATE_DIR: path.join(root, "state") }
+  const env = { ...browserEnv(root), DESK_BROWSER_STATE_DIR: path.join(root, "state") }
   const page = http.createServer((request, response) => {
     response.setHeader("content-type", "text/html")
     if (request.url === "/set") response.setHeader("set-cookie", "desk=signed-in; Max-Age=86400; Path=/")
@@ -2294,6 +2411,26 @@ test("a browser that cannot be reopened after an idle close says why, and the ne
   const again = await controller.call("browser_command", { contextId, args: ["snapshot"] })
   assert.equal(again.isError, false, text(again))
   assert.match(again.content.at(-1).text, /reopened this browser/u)
+  await controller.closeAll()
+})
+
+test("an unsafe HOME on idle reopen returns a refusal without discovery and the same context can retry", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  let discoveries = 0
+  const controller = web.createController({ ...options, idleMs: 0, exists(file) { discoveries++; return onlyEdge(file) } })
+  const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+  controller.settings.contexts[contextId].lastUsed = 0
+  await controller.releaseIdle()
+  const before = [discoveries, calls().length]
+  options.env.HOME = path.join(root, "app-home")
+  const snapshot = () => controller.call("browser_command", { contextId, args: ["snapshot"] })
+  const refused = await snapshot()
+  assert.equal(refused.structuredContent.code, "browser_home_unsafe")
+  assert.deepEqual([discoveries, calls().length], before)
+  options.env.HOME = root
+  const retried = await snapshot()
+  assert.equal(retried.isError, false)
+  assert.match(retried.content.at(-1).text, /reopened this browser/u)
   await controller.closeAll()
 })
 

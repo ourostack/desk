@@ -1,0 +1,11 @@
+{
+  "name": "people-skills",
+  "version": "0.1.1",
+  "description": "Two skills for dealing with people: learning the truth from users, after Rob Fitzpatrick's The Mom Test, and writing to someone so it lands well, after Dale Carnegie's How to Win Friends and Influence People.",
+  "author": {
+    "name": "ourostack",
+    "url": "https://github.com/ourostack/desk"
+  },
+  "license": "MIT",
+  "skills": "./skills/"
+}

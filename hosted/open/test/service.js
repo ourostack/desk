@@ -1,43 +1,119 @@
 // The real Worker in Cloudflare's local simulator, a made-up Ouro sign-in, and a client that connects the way Claude does.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, createVerify, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { createConnection, createServer as createRelay } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { localRows, sqliteFiles } from "./sqlite.js";
 
 const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+/** Where an app on the person's own computer waits for its answer. */
+export const HERE = "http://127.0.0.1:51999/answer";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWS_SECRET = "made-up-news-secret";
 const url64 = (bytes) => Buffer.from(bytes).toString("base64url");
-const freePort = async () => {
-  const server = createServer().listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address();
-  server.close();
-  return port;
-};
+
+const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
+
+// GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
+function github(folder) {
+  const state = { repositories: [], person: "sam", down: false, halfway: false, wholeOnly: false, asked: [], meanwhile: [], taken: [] };
+  const codes = new Set();
+  const git = (request, path, query, body, response) => {
+    const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "" } });
+    const parts = [];
+    child.stdout.on("data", (part) => parts.push(part));
+    child.on("close", () => {
+      const all = Buffer.concat(parts);
+      const end = all.indexOf("\r\n\r\n");
+      const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
+      const { Status: status = "200", ...rest } = headers;
+      if (path.endsWith("/git-upload-pack")) state.taken.push(all.length - end - 4);
+      response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
+    });
+    // Git may answer without reading the whole request, and then its answer says why.
+    child.stdin.on("error", () => {});
+    child.stdin.end(body);
+  };
+  return {
+    state,
+    /** Makes an empty repository that is chosen for Desk, and returns it with its folder. */
+    make(name, more = {}) {
+      const at = join(folder, `${name}.git`);
+      mkdirSync(at, { recursive: true });
+      execFileSync("git", ["init", "-q", "--bare", "-b", "main", at]);
+      execFileSync("git", ["-C", at, "config", "http.receivepack", "true"]);
+      const one = { id: state.repositories.length + 100, full_name: name, private: true, size: 0, permissions: { push: true }, installation: 7, at, ...more };
+      state.repositories.push(one);
+      return one;
+    },
+    answer(request, url, body, json, response) {
+      const path = url.pathname.replace(/^\/github/, "");
+      const key = request.headers.authorization ?? "";
+      if (state.down) return json({}, 503);
+      if (path === "/login/oauth/authorize") {
+        const code = randomUUID();
+        codes.add(code);
+        return response.writeHead(302, { location: `${url.searchParams.get("redirect_uri")}?${new URLSearchParams({ code, state: url.searchParams.get("state") })}` }).end();
+      }
+      if (path === "/login/oauth/access_token") {
+        const sent = new URLSearchParams(body.toString());
+        return json(codes.delete(sent.get("code")) && sent.get("client_secret") === "made-up-github-secret" ? { access_token: `theirs-${state.person}` } : { error: "bad_verification_code" });
+      }
+      const mine = state.repositories.filter((one) => key === `Bearer theirs-${state.person}` && one.installation);
+      if (path === "/user/installations") return json({ installations: [...new Set(mine.map(({ installation }) => installation))].map((id) => ({ id })) });
+      const [, listed] = /^\/user\/installations\/(\d+)\/repositories$/.exec(path) ?? [];
+      if (listed) return json({ repositories: mine.filter(({ installation }) => installation === Number(listed)) });
+      const [, minted] = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path) ?? [];
+      if (minted) {
+        const [head, claims, signature] = key.replace("Bearer ", "").split(".");
+        if (!createVerify("RSA-SHA256").update(`${head}.${claims}`).verify(app.publicKey, signature, "base64url")) return json({}, 401);
+        const wanted = JSON.parse(body.toString());
+        state.asked.push(wanted);
+        const repositories = state.repositories.filter((one) => one.installation === Number(minted) && wanted.repository_ids.includes(one.id));
+        return repositories.length ? json({ token: `for-${repositories[0].id}`, repositories }, 201) : json({}, 422);
+      }
+      const [, name, rest] = /^\/([\w-]+\/[\w-]+)\.git(\/.*)$/.exec(path) ?? [];
+      const one = state.repositories.find(({ full_name }) => full_name === name);
+      if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
+      // It lists what it has, and then the download fails.
+      if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
+      // One that can't send only what is new.
+      if (state.wholeOnly && rest === "/git-upload-pack" && body.includes("have ")) return json({}, 500);
+      // What someone else does just before a save arrives, once each.
+      if (rest === "/git-receive-pack") state.meanwhile.shift()?.();
+      git(request, `/${name}.git${rest}`, url.search.slice(1), body, response);
+    },
+  };
+}
 
 // Ouro's sign-in: whoever `person` is signs in at once. It also takes the news, and keeps what it was sent.
-async function outside() {
+async function outside(store) {
+  const hub = github(join(store, "github"));
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
   const state = { person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
-    let body = "";
-    for await (const part of request) body += part;
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    const whole = Buffer.concat(parts);
+    const body = whole.toString();
     const json = (value, status = 200) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (url.pathname.startsWith("/github/")) return hub.answer(request, url, whole, json, response);
     if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
     if (url.pathname.endsWith("/authorize")) {
@@ -62,41 +138,87 @@ async function outside() {
     json({ ok: true }, 202);
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  return { state, server, url: `http://127.0.0.1:${server.address().port}` };
+  return { state, hub, server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
 export async function startService({ signUps = "open" } = {}) {
-  const store = mkdtempSync(join(tmpdir(), "desk-open-"));
-  const ouro = await outside();
-  const port = await freePort();
-  const url = `http://localhost:${port}`;
-  const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET };
-  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
-  execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
-  let child;
-  let log = "";
-  const start = async () => {
-    child = spawn(...run("dev", "--local", "--test-scheduled", "--port", String(port), "--inspector-port", "0", "--local-upstream", `localhost:${port}`, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`])));
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (log += part));
-    for (let tries = 0; tries < 240 && child.exitCode === null; tries += 1) {
-      if (await fetch(`${url}/nothing`).then(({ status }) => status === 404, () => false)) return;
-      await new Promise((resolve) => setTimeout(resolve, 250));
+  // Links and OAuth grants need one origin even when the previous Worker's port is taken.
+  const sockets = new Set();
+  let workerPort;
+  const relay = createRelay((client) => {
+    if (!workerPort) return client.destroy();
+    const worker = createConnection(workerPort, "127.0.0.1");
+    for (const socket of [client, worker]) {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
     }
-    throw new Error(`The Worker didn't start:\n${log.slice(-3000)}`);
+    client.on("error", () => worker.destroy());
+    worker.on("error", () => client.destroy());
+    client.pipe(worker).pipe(client);
+  });
+  const store = mkdtempSync(join(tmpdir(), "desk-open-"));
+  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
+  let ouro;
+  let url;
+  let child;
+  let closed;
+  let log = "";
+  const stop = async () => {
+    workerPort = undefined;
+    for (const socket of sockets) socket.destroy();
+    if (!child) return;
+    const running = child;
+    for (const signal of ["SIGTERM", "SIGKILL"]) {
+      running.kill(signal);
+      await Promise.race([closed, delay(5000, undefined, { ref: false })]);
+      if (child !== running) return;
+    }
+    throw new Error("The Worker didn't stop within ten seconds.");
+  };
+  const start = async () => {
+    if (child) throw new Error("The Worker is already running.");
+    const since = log.length;
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const [command, args, options] = run("dev", "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", new URL(url).host, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]));
+    child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    closed = new Promise((resolve) => child.once("close", () => {
+      child = undefined;
+      workerPort = undefined;
+      resolve();
+    }));
+    child.on("error", (error) => (log += error.message));
+    child.on("message", (message) => {
+      if (typeof message === "string") {
+        try { message = JSON.parse(message); } catch { return; }
+      }
+      if (message?.event === "DEV_SERVER_READY" && Number.isInteger(message.port)) workerPort = message.port;
+    });
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (log += part));
+    const signal = AbortSignal.timeout(60_000);
+    while (child && !signal.aborted) {
+      if (workerPort && await fetch(`${url}/nothing`, { signal }).then(({ status }) => status === 404, () => false)) return;
+      await delay(250);
+    }
+    await stop();
+    throw new Error(`The Worker didn't start:\n${log.slice(since).slice(-3000)}`);
   };
   // A run that fails or is stopped halfway takes its simulator with it.
-  process.once("exit", () => child.kill());
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
-  const stop = async () => {
-    if (child.exitCode !== null) return;
-    const ended = once(child, "exit");
-    child.kill("SIGTERM");
-    await ended;
+  const kill = () => child?.kill();
+  const quit = () => process.exit(1);
+  process.once("exit", kill);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, quit);
+  const close = async () => {
+    relay.close();
+    ouro?.server.close();
+    ouro?.server.closeAllConnections();
+    await stop();
+    process.off("exit", kill);
+    for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, quit);
+    rmSync(store, { recursive: true, force: true });
   };
   const sqlite = (folder, find) => {
-    const at = join(store, "v3", folder);
-    for (const name of readdirSync(at, { recursive: true }).filter((one) => one.endsWith(".sqlite") && !one.endsWith("metadata.sqlite"))) {
-      const db = new DatabaseSync(join(at, name));
+    for (const file of sqliteFiles(store, folder)) {
+      const db = new DatabaseSync(file);
       try {
         if (find(db)) return;
       } finally {
@@ -105,17 +227,32 @@ export async function startService({ signUps = "open" } = {}) {
     }
     throw new Error(`Nothing found in ${folder}`);
   };
-  await start();
+  try {
+    ouro = await outside(store);
+    relay.listen(0, "127.0.0.1");
+    await once(relay, "listening");
+    const { address, port } = relay.address();
+    url = `http://${address}:${port}`;
+    execFileSync(...run("d1", "migrations", "apply", "ouro-desk-open", "--local"));
+    await start();
+  } catch (error) {
+    await close();
+    throw error;
+  }
   return {
     url,
     store,
     ouro: ouro.state,
+    github: ouro.hub,
     log: () => log,
     start,
     stop,
     tick: () => fetch(`${url}/__scheduled?cron=*`),
     /** Rows from the service's database, the way we would look ourselves. */
-    rows: async (sql) => JSON.parse((await promisify(execFile)(...run("d1", "execute", "ouro-desk-open", "--local", "--json", "--command", sql))).stdout)[0].results,
+    rows: localRows(store, async (sql) => {
+      const { stdout } = await promisify(execFile)(...run("d1", "execute", "ouro-desk-open", "--local", "--json", "--command", sql));
+      return JSON.parse(stdout)[0].results;
+    }),
     /** Runs `change` on the one desk whose store has a note with `words`. The service must be stopped. */
     damage: (words, change) =>
       sqlite("do", (db) => {
@@ -132,11 +269,7 @@ export async function startService({ signUps = "open" } = {}) {
         cpSync(kept, stores, { recursive: true });
       };
     },
-    async close() {
-      await stop();
-      ouro.server.close();
-      rmSync(store, { recursive: true, force: true });
-    },
+    close,
   };
 }
 
@@ -151,7 +284,7 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
       else cookies.delete(name);
     }
     const to = response.headers.get("location") && new URL(response.headers.get("location"), address).href;
-    if (to?.startsWith("https://")) return { left: new URL(to) };
+    if (to?.startsWith("https://") || to?.startsWith(HERE)) return { left: new URL(to) };
     if (to) return visit(to);
     return { status: response.status, headers: response.headers, html: await response.text(), address };
   };
@@ -163,8 +296,8 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
     const [, action] = /action="([^"]+)"/.exec(html);
     const fields = [...html.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replaceAll("&quot;", '"')]);
     const [, attributes] = [...html.matchAll(/<button([^>]*)>([^<]*)</g)].find((one) => one[2] === label);
-    const name = / name="(\w+)"/.exec(attributes)?.[1];
-    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, "1"]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
+    const [, name, value] = / name="(\w+)" value="([^"]*)"/.exec(attributes) ?? [];
+    return visit(new URL(action.replaceAll("&amp;", "&"), service.url).href, { method: "POST", body: new URLSearchParams([...fields, ...Object.entries(typed).filter(([, value]) => value), ...(name ? [[name, value]] : [])]), headers: { origin: page.headers.get("referrer-policy") === "no-referrer" ? "null" : service.url } });
   };
   return { visit, press, cookies };
 }
@@ -190,13 +323,13 @@ export async function rpc(service, token, method, params) {
 export const person = (email = `${randomUUID()}@example.com`) => ({ oid: randomUUID(), email });
 
 /** Signs `who` in from a fresh browser and a fresh client, making their desk if they have none, and returns their tools. */
-export async function connect(service, who, network) {
-  const app = await client(service);
+export async function connect(service, who, network, redirect) {
+  const app = await client(service, redirect);
   const web = browser(service, network);
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
   if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");
-  if (page.html?.includes("Connect this desk to Claude?")) page = await web.press(page, "Connect");
+  if (page.html?.includes("Connect this desk to ")) page = await web.press(page, "Connect");
   if (!page.left) throw new Error(`Not connected: ${page.html}`);
   const tokens = await app.exchange(page.left.searchParams.get("code"));
   const call = async (name, args) => {

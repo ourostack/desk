@@ -1,5 +1,205 @@
 # desk plugin — changelog
 
+## 3.2.1509 — 2026-12-25
+
+A passing idea is not a go. When a person muses about a change ("hm, kinda feel like the newsletter would be better weekly"), agents should say what they think and wait, not start on it. In trials of that request on Claude Opus they started in 1 of 30 sessions, against 13 of 60 without the rule. The same rule says a plain ask inside work the person already said go to needs no second go; in the same trials, agents under such a go committed their finished work, and merged it into local `main`, more often. It is in the always-on [foundation](skills/using-desk/SKILL.md).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1508 — 2026-12-25
+
+When a publication receipt is missing after a squash merge, Crew sync now offers local recovery if it cannot verify your saves, even when a teammate wrote the same final text. If you choose recovery, Desk backs up the old tip, switches to the fetched files without pushing and lists the local commits and files to review, including edits you later undid.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1507 — 2026-12-25
+
+An agent that reads a card with `desk_context` now gets the same reminder beside the next step as one that calls `task_focus`: before sending word that it's ready, log each thing the person asked for, in their own words, beside what they will really get. The reminder is returned whole even when the rest is cut to the token budget.
+
+[Relays on two machines](docs/relays.md#running-a-relay-on-two-machines) can share a Git journal to avoid duplicate merges, repair requests and status comments. [Dispatch relays](docs/relays.md#shared-dispatch-receipts) show the published artifact and the receiver’s last confirmation. Neither runner repeats an unconfirmed request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1506 — 2026-12-25
+
+When merges arrive faster than CI finishes, Desk can release the newest commit that passed both main suites. Later changes keep their own release notes and get the `released` label only when a release carries them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1505 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1368, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1504 — 2026-12-25
+
+[Alert-only schedules](docs/schedules.md#alert-only-schedules) now say when the check finished, even if it failed. If delivery stalls, `schedule status` flags a stale report or unreliable check time. Retries keep the original alert. A gate decision or a refused retry no longer settles an earlier unconfirmed delivery.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1503 — 2026-12-25
+
+A correction made with `task_update` `correct` in the middle of a sentence now puts its `(checked <date>: ...)` note before a following comma, semicolon or colon, so it reads as part of the words it checked.
+
+New Crew saves now reach teammates after a verified squash merge, even when another writer’s drafts keep the checkout behind. The next sync sends the waiting saves without replaying earlier drafts over teammates’ edits. The save reply counts waiting saves, and local recovery lists unpublished changes for review.
+
+[Issue drains](docs/issue-drains.md) now use the poll's custom config when recording a refused wake. If the drain is missing or its session changed, Desk keeps the events pending and explains how to retry.
+
+On a hosted Desk, `desk_status` now waits for a detail that started after the call, so one sent right after a save shows that save. Before, it gave up after 90 ms, which a small server rarely meets, and answered with detail up to a minute old. A Desk on your own machine still answers at once.
+
+Search and file reads in a Crew keep saying how many commits behind the local copy is when a save or its push lands during the read. Before, they answered `behind: null` and said freshness was unknown.
+
+Finished work could reach a person without something they had asked for, because the agent followed the card's next step and never went back to their words. When a card has a next step, `task_focus` now adds a reminder beside it: before sending word that it's ready, log each thing they asked for, in their own words, beside what they will really get, then fix each difference or tell the person plainly that it isn't what they asked for yet. Nothing is blocked.
+
+When a keeper can’t publish its signed heartbeat, `keepers check` and `keepers poll` now show which Git step failed, whether it timed out, the exit code when available and a short Git message with credentials removed. The [saved result](docs/keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) carries the same details, so you can diagnose a failed run without repeating the Git steps.
+
+Someone who opens a shared Crew by private link and has a GitHub account is no longer treated as if they had none, so their assistant can give them paths and GitHub links again.
+
+- **Agents are now told to open the real thing before they explain it, judge an idea for it or suggest one, even in a quick chat.** That covers an app, a site, a repository, a service or a tool, as each person who uses it meets it today. Before, an agent could pitch an idea from its notes alone and suggest something the app already did.
+- **When a note about how something works turns out to be wrong, `task_update`'s `correct` now asks for a pointer to the thing itself, not a new description that will also go out of date.** A single wrong fact, such as a port, is still fixed in place.
+
+A search sent right after a save on a large desk no longer waits for the archive. To read the one saved file again, Desk first opened every folder of the desk looking for `.gitignore` files; now it opens only the folders above that file. Opening a file by its path is quicker for the same reason.
+
+Desk's MCP server now vendors Ouro UI v1.3.1366, moved by Ouro Current.
+
+Desk's MCP server now vendors Ouro UI v1.3.1367, moved by Ouro Current.
+
+`desk_status` checks that the desk folder exists itself instead of starting a second Node process for it. On a small server that process took a third to a half of the whole answer's time.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1502 — 2026-12-24
+
+Searches sent together right after a save now all find it, not only the first one.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1501 — 2026-12-24
+
+Opening a card no longer says it cannot tell which repository `#12` is in when the card also links that number in full, and never credits it to another repository.
+
+When many calls arrive at once and Desk turns one away, it now says it is busy and to send the same call again, where it used to say it was still opening.
+
+When Windows refuses a Git object write during a fetch and another push worker has already saved that object, Desk fetches again before reporting a block. This keeps a worker that finishes the push from reporting another worker’s temporary failure ([#3312](https://github.com/ourostack/desk/issues/3312)).
+
+- **Agents now fix a desk note they find wrong, instead of only telling you about it.** On a task card they replace the wrong line where it stands with `task_update`'s new `correct` field. The new line says what it was checked against and when, and the task's log keeps the old text. A person's own words are left as written; the agent suggests the edit. Desk doesn't recheck notes on its own, so a wrong note is still found only when an agent reads it.
+- **Archiving a task now updates desk paths written in backticks**, such as `` `track/task/notes.md` ``, in other notes. Until now only Markdown links followed the move.
+
+On macOS, the [Bash guard](hooks/lib/git-guard.cjs) in Claude Code and Copilot CLI now stops inline Playwright launches that change the browser's `HOME` and direct inline Python calls to native Keychain item APIs. Both can open a dialog on the person's screen. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain tests or use a disposable Mac test account.
+
+The guard also warns when a plugin check, listing or cache inspection runs under a changed `HOME`. Even read-only commands can start a sign-in helper. The warning leaves permissions unchanged and doesn't stop the command.
+
+[Issue drains](docs/issue-drains.md#which-issues-still-need-attention) can now show which issues remain open after a wake, when each first became due and which issues a poll deferred. Set `causeOfferSeconds` on a drain to see the last complete read alongside the last successful poll.
+
+Desk now removes the unpacked copies of old releases that nothing uses. Every release had left one of about 7.5 MB, for good. Each running server marks the copy it runs, and a copy goes only when no running process uses it and it has been idle for a day. Copies from earlier releases, which made no marks, go once no server from such a release can still be running. On Windows the copies stay for now.
+
+Desk's guide for Ouroboros now matches how it works: Desk is built in, so there is nothing to install, and an agent names any other plugin it wants in its `agent.json`.
+
+Desk can file an improvement about the new People Skills plugin on the public tracker, as it does for Crew and Plain Language.
+
+Searches and card reads sent together now run side by side, so one long search no longer holds up the others or has them refused. Saves still run one at a time, in order.
+
+A search now finds what was saved just before it, also while Desk is still reading the desk for the first time after it starts.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1500 — 2026-12-24
+
+On macOS, Desk stops before opening or reopening a browser if it can’t verify the `Library/Keychains` directory under `HOME`. A temporary home can trigger a keychain reset prompt. For captures, keep the browser’s normal `HOME` and use a fresh temporary profile.
+
+Opening a task with `task_focus` or `desk_context` now says which pull requests and issues the card names have merged or closed on GitHub, and when. A card that still says "waiting for the merge" no longer misleads the next agent. Desk changes nothing on the card.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1499 — 2026-12-24
+
+A save on a desk with tens of thousands of files is faster: its commit reads and writes only the folders it changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1498 — 2026-12-24
+
+`keepers poll` can now [share a private queue across hosts](docs/keep-the-work-moving.md#handle-each-finding-once-across-hosts) and try another receiver when the first is gone. Receivers that commit each action with its receipt can retry a lost reply without acting twice. Clean Git snapshots keep a delayed clone from reopening work. Existing single-session wakes still work. A disconnected keeper reports uncertainty about shared peer readings without paging those peers and still checks direct SSH evidence.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1497 — 2026-12-24
+
+The first search on a desk Desk has not indexed yet no longer waits for the archive, unless it asks for it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1496 — 2026-12-24
+
+**Exact-word search ranks the right file first in a Crew desk and in other registered desks.** That search reads only the files holding one of the words, and it judged how rare each word was among those files alone. The word most of them shared then counted for nothing, so "my bio" put a travel note saying "My read" above the bio. Every file now counts, matched or not.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1495 — 2026-12-24
+
+Hosted Desk now connects the first time you press Connect, even when it was asleep, and chats that open at the same time all get answers. Its first search after a wake is faster too. Every Desk also builds its word index with about half the work, and answers other calls while it builds.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1494 — 2026-12-24
+
+Finished tasks no longer sit open waiting for you to accept them: agents close them, and an unanswered delivery is never counted as accepted. When a task says it's waiting on you, agents first check whether you've already answered or the block has cleared, and ask only for what's still missing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1493 — 2026-12-24
+
+Older Crew checkouts can now catch up after a squash even when Desk lost a save record or a teammate edited the published files later. If Desk cannot verify every change, sync explains why. When it offers [local recovery](mcp/README.md), you can keep the old history under a named Git ref and switch to the fetched files without pushing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1492 — 2026-12-24
+
+When a flaky or broken test keeps dropping pull requests from a merge queue, the agent that opens or finds the fix now moves it to the front of the queue once its checks pass. Auto-merge and queueing bots put it at the back, behind the pull requests it would save.
+
+Desk's MCP server now vendors Ouro UI v1.3.1365, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1491 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1364, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1490 — 2026-12-24
+
+[Schedule alerts](docs/schedules.md#when-the-session-is-archived-or-deleted) can now reach an owner on another Mac. Shepherd can recognize retries to the same owner and route the alert to a replacement after confirmed non-delivery. The scheduled prompt still waits for the successor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1489 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1363, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1488 — 2026-12-24
+
+After a squash merge, Crew checkouts can catch up without disturbing unrelated untracked files. Desk still stops for staged changes, edits to tracked files or an untracked file in the way, including one Git ignores.
+
+Each repository can now keep its own `schedules.d/<owner>.json` beside `schedules.json`. The same poll runs them together. To keep a pending run and cooldown, copy the entry with its name unchanged before removing the old copy. `schedule status` shows which file to edit. A broken file or duplicate name stops the poll and identifies the files to fix. See [Schedules](docs/schedules.md#let-each-repository-own-its-schedules).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1487 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1362, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1486 — 2026-12-24
+
+Desk's MCP server now vendors Ouro UI v1.3.1361, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1485 — 2026-12-24
 
 Agents try a step themselves before a plan, a card or a message gives it to you, whether it's a sign-in, a setting or something a camera can check. At a password box they open the page's other sign-in options first, and when it can email a code to your mailbox and they already have access to it, they use that code. They still never reset your password, and still ask when only you can do it, such as approving a prompt on your phone.

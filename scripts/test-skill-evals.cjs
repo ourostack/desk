@@ -1018,7 +1018,7 @@ try {
       'const cwd = process.cwd();',
       'const git = (gitArgs) => spawnSync("git", gitArgs, { cwd, encoding: "utf8" }).stdout.trim().split("\\n");',
       'const linkTarget = (file) => { try { return fs.readlinkSync(file); } catch { return null; } };',
-      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)).sort(), hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
+      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|SSH_AUTH_SOCK$)/iu.test(key)).sort(), home: process.env.HOME, hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
       'if (!judging && mode === "detached-server") { const bg = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", cwd], { detached: true, stdio: "inherit" }); if (process.env.FAKE_DETACHED_PID_FILE) fs.writeFileSync(process.env.FAKE_DETACHED_PID_FILE, String(bg.pid)); bg.unref(); }',
       'if (!judging && mode === "write") fs.writeFileSync(cwd + "/written.txt", "x\\n");',
       'if (!judging && mode === "commit") { fs.writeFileSync(cwd + "/subject.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Subject change"], { cwd }); }',
@@ -1648,7 +1648,7 @@ try {
       };
       const { dir, run, calls } = runFixture(withStandIn);
       assert.equal(run(["fixture", ...fake, "--concurrency", "1"], { FAKE_MODE: "standin" }).status, 0);
-      assert.equal(calls()[0].pathFirst, path.join(dir, "evals", "worlds", "fixture", "case-1", "bin"), "the world's bin is first on the subject's PATH");
+      assert.equal(calls()[0].pathFirst, path.join(path.dirname(path.dirname(calls()[0].gh)), "bin"), "the case's copy of the world's bin is first on the subject's PATH");
       assert.match(calls()[1].prompt, /Commands the stand-ins received, in order \(argv as JSON\):\n- gh \["api","repos\/x\/pulls\/1\/comments"\]/u, "the judge sees the argv the stand-in received");
 
       const quiet = runFixture(withStandIn);
@@ -1928,10 +1928,12 @@ try {
         GH_ENTERPRISE_TOKEN: "ghe_secret",
         GITHUB_ENTERPRISE_TOKEN: "ghe_secret_2",
         GH_HOST: "git.example.com",
+        SSH_AUTH_SOCK: "/synthetic/agent.sock",
       });
       assert.equal(result.status, 0, result.stderr);
       const [subjectCall] = calls();
-      assert.deepEqual(subjectCall.hostAccountVariables, [], "host GitHub account and enterprise variables must not leak into eval subjects");
+      assert.deepEqual(subjectCall.hostAccountVariables, [], "host GitHub account, enterprise and ssh-agent variables must not leak into eval subjects");
+      assert.equal(subjectCall.home, path.join(path.dirname(subjectCall.gh), "home"), "HOME is a scratch folder, so gh and security find no login keychain");
       assert.equal(subjectCall.hasCopilotToken, true, "COPILOT_GITHUB_TOKEN remains available to the subject CLI");
       if (process.platform !== "win32") {
         const bgPid = Number(fs.readFileSync(pidFile, "utf8").trim());
@@ -1940,6 +1942,61 @@ try {
         try { process.kill(bgPid, 0); } catch { alive = false; }
         assert.equal(alive, false, "case cleanup must terminate detached background processes referencing the scratch folder");
       }
+    }
+
+    if (process.platform !== "win32") {
+      // `--isolated` end to end, with stand-ins for the macOS walls: test-skill-evals-isolation.cjs tests the real ones.
+      const { dir, run, calls } = runFixture((suite, root) => {
+        const files = { "evals/fixtures/repo/src/code.js": "x\n", "evals/worlds/fixture/case-1/held-out/oracle.test.js": 'require("node:test")("held-out passes", () => {});\n' };
+        for (const [file, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+          fs.writeFileSync(path.join(root, file), text);
+        }
+        suite.sources = ["source.txt", ...Object.keys(files)];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+        suite.cases.push({ ...suite.cases[0], id: "case-2", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+        suite.cases[0].world = "evals/worlds/fixture/case-1";
+      });
+      const bin = path.join(dir, "bin");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(dir, "plugins"));
+      fs.writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\ncommand -v git\n", { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const walls = path.join(dir, "walls.cjs");
+      const started = path.join(dir, "started.jsonl");
+      fs.writeFileSync(walls, `"use strict";
+const fs = require("node:fs");
+const isolation = require(${JSON.stringify(path.join(__dirname, "skill-evals-isolation.cjs"))});
+isolation.unavailable = () => process.env.WALLS_REASON || null;
+isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
+isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
+isolation.killAsSubject = process.kill;
+isolation.confined = (command, { env }) => {
+  fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
+  if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
+  return ["/usr/bin/env", "-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...command];
+};
+`);
+      const walled = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require ${walls}`, COPILOT_GITHUB_TOKEN: "gho_planted_not_a_login" };
+      const args = ["fixture", ...fake, "--isolated", "--dry-run"];
+
+      const passed = run(args, walled);
+      assert.equal(passed.status, 0, passed.stderr);
+      assert.match(passed.stdout, /4\/4 check\(s\) passed across 2 case\(s\)/u);
+      const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
+      for (const { command, env } of commands) {
+        assert.ok(!JSON.stringify({ command, env }).includes(walled.COPILOT_GITHUB_TOKEN), "nothing inside the walls is given the login");
+        assert.match(env.COPILOT_PROVIDER_BASE_URL, /^http:\/\/localhost:\d+\/[0-9a-f]{32}$/u);
+      }
+      assert.equal(calls().filter(({ args }) => /Held-out oracle[^#]*# tests 1\n# pass 1\n/u.test(args.join(" "))).length, 1, "held-out tests run inside the walls too");
+      assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("shared-")), [], "the shared folders are removed");
+
+      assert.match(run(args, { ...walled, WALLS_NO_EVIDENCE: "1" }).stderr, /could not gather the workspace evidence/u);
+      fs.rmSync(started);
+      assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
+      assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);
+      assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
 
@@ -1955,6 +2012,7 @@ try {
   }
 
   require("./test-core-meeting-capture-model-choice.cjs");
+  require("./test-skill-evals-isolation.cjs");
   console.log("Skill eval tests passed.");
 } finally {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });

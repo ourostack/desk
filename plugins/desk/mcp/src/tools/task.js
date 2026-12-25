@@ -48,7 +48,7 @@ import { readCommittedCard, committedArchiveBlock } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { prepareArchiveState, prepareArchivedCardPublication, archivePublicationState, qualifyArchiveFailure } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkCardLinks, linksReport } from "./archive-links.js"
-import { appendProgressNote, localDate, replaceNextStep, replaceSection } from "./task-body.js"
+import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move.js"
 import { nextStepOf } from "../desk/active-tasks.js"
@@ -355,7 +355,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -415,7 +415,7 @@ function packetTitle(data, slug) {
 
 // What the answer says after a delivery: state, literal labels with adaptable contents, and one note.
 const SIGNOFF_NOTE =
-  "This task is delivered, not accepted. End the operator delivery with separate Asked: and Delivered: lines, then exactly Accept or send back? even when the operator is away. Adapt only the outcome and proof, never the labels or final question. Do not wait for the answer and do not ask again in this session. Until that reply is sent, preserve the three literal lines as a required next action in any compaction or handoff summary, never as optional. When they answer, call task_signoff in that later turn. A subagent never calls task_signoff."
+  "This task is delivered, not accepted. End the operator delivery with separate Asked: and Delivered: lines, then exactly Accept or send back? even when the operator is away. Adapt only the outcome and proof, never the labels or final question. Do not wait for the answer and do not ask again in this session. The card now waits on nobody: write no next step that waits for the answer, and never record silence as an acceptance. Until that reply is sent, preserve the three literal lines as a required next action in any compaction or handoff summary, never as optional. When they clearly accept or refuse this delivery, in any words, call task_signoff in that later turn. A subagent never calls task_signoff."
 function deliveryAnswer({ data, slug, ref }) {
   return {
     signoff: "delivered_unsigned",
@@ -423,6 +423,12 @@ function deliveryAnswer({ data, slug, ref }) {
     signoff_note: SIGNOFF_NOTE,
   }
 }
+
+// The next step that finishing a card removed, handed back in case it named work that is still to do.
+const replacedStepAnswer = (step) => (step === null ? {} : {
+  replaced_next_step: redactCredentialLikeText(step),
+  replaced_next_step_note: "Desk removed this next step because the task is done. If it names work that still matters, create a task for it.",
+})
 
 // Archiving relocates a card; it must not discard an outstanding delivery reply.
 // Replay the existing packet only, without recording a second delivery or acceptance.
@@ -503,6 +509,24 @@ const stepVerdict = (repos, context) => (name, prRepo) => prRepoVerdict(recorded
 const STEP_INPUT = { tool: "task_update", field: "step", effect: "no step was changed", example: '{"id": "api-change", "depends_on": [], "repo": "widgets"}' }
 
 const REPLACE_SECTION_INPUT = { tool: "task_update", field: "replace_section", effect: "no section was changed", example: '{"heading": "Progress log", "markdown": "- 2026-10-22: shortened; history moved to the iteration folder"}' }
+
+// `correct` as a list of `{ wrong, right, checked }`, each a nonempty string; one object, or JSON text, is read the same way.
+function correctionList(given) {
+  if (given === undefined) return undefined
+  let items = given
+  if (typeof items === "string") {
+    try {
+      items = JSON.parse(items)
+    } catch {
+      // Refused below as not a list.
+    }
+  }
+  items = Array.isArray(items) ? items : [items]
+  if (items.length === 0 || !items.every((item) => ["wrong", "right", "checked"].every((key) => typeof item?.[key] === "string" && item[key].trim() !== ""))) {
+    throw Object.assign(new Error("task_update: Pass `correct` as a list of `{ wrong, right, checked }`, all nonempty text; nothing was changed. Example: {\"correct\": [{\"wrong\": \"The API listens on 4410.\", \"right\": \"The API listens on 4700.\", \"checked\": \"config/api.json at 48e83cd\"}]}."), { code: "task_update_correct_must_be_a_list" })
+  }
+  return items
+}
 
 // `resource` and `resources` together are one ordered list of rows, written and committed once.
 function resourceList(given, one) {
@@ -1009,6 +1033,7 @@ function patchedCardText(raw, existing, fields) {
  *     frontmatter?: object,   // shallow-merged into existing frontmatter; a
  *                             // JSON-string object is parsed, anything else
  *                             // is refused before the card is touched
+ *     correct?: { wrong, right, checked }[],  // wrong text replaced in place; the old text goes to log.md
  *     body_append?: string,   // appended to existing body (blank line sep)
  *     evidence?: { kind, ref },  // required only when this call moves the
  *                             // task into `done` from a non-`done` status;
@@ -1112,7 +1137,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (values.child_session !== undefined && values.log === undefined) {
     throw Object.assign(new Error("task_update: Pass `log` with `child_session`: the child's session id is recorded in the log entry that says what was delegated; nothing was changed. Example: {\"track\": \"t\", \"slug\": \"s\", \"child_session\": \"<its session id>\", \"log\": \"Delegated S2 to S4\"}."), { code: "task_update_child_session_needs_log" })
   }
-  const logText = values.log === undefined ? undefined : requiredText(values.log, "log")
+  let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
@@ -1160,6 +1185,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
+  const corrections = correctionList(values.correct)
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
   const note = values.note === undefined ? undefined : requiredText(values.note, "note")
@@ -1308,6 +1334,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A backwards move without a reason is refused here, before anything is written or requested.
   const returnReason = checkReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason })
   let delivered = null
+  let replacedNextStep = null
   let report = null
   let deliveryCheck = null
   // The card as it is now (read after the refresh's network wait): this call's step, the refreshed cells and the done check all apply to it, so nothing another session wrote meanwhile is lost.
@@ -1382,8 +1409,19 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       resourceResults.push(applied.row)
     }
   }
+  if (corrections !== undefined) {
+    const corrected = correctBody(newBody, corrections, localDate())
+    newBody = corrected.body
+    logText = [logText, corrected.log].filter(Boolean).join("\n\n")
+  }
   if (section !== undefined) newBody = replaceSection(newBody, section.heading, section.markdown)
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
+  else if (delivered !== null) {
+    // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
+    const finished = finishNextStep(newBody)
+    newBody = finished.body
+    replacedNextStep = finished.replaced
+  } else if (existing.data.status === "done" && merged.status !== "done") newBody = reopenNextStep(newBody)
   if (note !== undefined) newBody = appendProgressNote(newBody, note, localDate())
   if (typeof body_append === "string" && body_append.length > 0) {
     const sep = newBody.endsWith("\n\n") || newBody.length === 0 ? "" : "\n\n"
@@ -1441,6 +1479,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const cardBytes = (await fs.stat(filePath)).size
   if (cardBytes > CARD_WARN_BYTES) result.card_size_warning = `This card is ${Math.round(cardBytes / 1024)} KB. Boot reads only the first 64 KB of a card, so move older history into the task's iteration folder and shorten the card (task_update with replace_section).`
   if (delivered !== null) Object.assign(result, delivered)
+  Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result.step_note))
@@ -1876,6 +1915,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     let finalStatus = null
     let cardBody = ""
     let delivered = null
+    let replacedNextStep = null
     let report = null
     if (await pathExists(filePath)) {
       if (sourceCardBytes === null || !(await fs.readFile(filePath)).equals(sourceCardBytes))
@@ -1914,6 +1954,20 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         if (await writeDerivedCells(filePath, archiveBump.derived))
           search?.noteChange(relPath(deskRoot, filePath))
       }
+      // Only a card this archive finishes: one that was already done is archived byte for byte, so a half-published archive can be retried.
+      if (archiveBump?.status === "done") {
+        const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(expected)
+        const body = expected.slice(head.length)
+        const finished = finishNextStep(body)
+        if (finished.replaced !== null) {
+          if (!(await fs.readFile(filePath)).equals(Buffer.from(expected)))
+            throw Object.assign(new Error("task_archive: Call task_archive again: card changed while its next step was being written; outside edits were retained"), { code: "task_archive_card_changed_during_next_step" })
+          replacedNextStep = finished.replaced
+          expected = head + finished.body
+          await writeFileAtomic(filePath, expected)
+          search?.noteChange(relPath(deskRoot, filePath))
+        }
+      }
       if (linkPlan) {
         const linked = await relinkCardLinks({ plan: linkPlan, text: expected, cardFile: filePath, cardRel: `${track}/_archive/${slug}/task.md` })
         if (linked !== expected) search?.noteChange(relPath(deskRoot, filePath))
@@ -1950,6 +2004,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (delivered !== null) Object.assign(result, delivered)
       Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
+    Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
     const linkState = linkWork ? linkWork.state : prepared.stagedLinks
     const links = linkState ? linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel))) : null

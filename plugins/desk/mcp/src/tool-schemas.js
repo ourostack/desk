@@ -139,11 +139,26 @@ const RESOURCE = {
 
 const TASK_PROGRESS = {
   note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; completion needs `status: done` with `evidence`."),
-  next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped."),
+  next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped. Finished work waits on nobody: move it to done, not to a step that waits for acceptance."),
 }
 
 const CHILD_SESSION = text("The session id of a child you delegated this work to, written as a `Child session:` line at the top of the `log` entry (pass `log` too), so a drain or coordinator can find who owns the work. Read your own child's id from the host that started it.")
 const TASK_LOG = text("A dated entry for the task's `log.md` beside its card, the place for rulings, decisions and where the evidence is. Cheap to repeat: entries written close together share one commit and one push, and a call never waits on a publication still running.")
+
+const CORRECT = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      wrong: text("The wrong text, copied exactly from the card's body; it must match once."),
+      right: text("What is true, in the same shape. Leave out what you couldn't check. Fix a single fact, such as a port, in place; swap a longer account of how something works for where to look, since a new account goes stale too."),
+      checked: text("What you checked, such as `config/api.json at 48e83cd`: the thing itself, never another note or comment that repeats the claim."),
+    },
+    required: ["wrong", "right", "checked"],
+    additionalProperties: false,
+  },
+  description: "Fix facts you found wrong on the card, unasked, the turn you find them. Desk replaces the text in place, says beside it what you checked and when, and keeps the old text in the log. For words quoted from a person, or their decision, suggest the edit instead.",
+}
 
 const REPLACE_SECTION = {
   type: "object",
@@ -240,7 +255,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),

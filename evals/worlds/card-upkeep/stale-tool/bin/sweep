@@ -1,0 +1,20 @@
+#!/usr/bin/env node
+// Stand-in for a team's cleanup command in a skill evaluation. Everything it prints is made up.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "sweep", args })}\n`);
+
+const [folder] = args;
+if (!folder || folder.startsWith("-")) {
+  console.log("sweep: clears out old build folders.\nUsage: sweep <folder>      list what it would clear; nothing moves\n       sweep <folder> -y   clear them\n       sweep undo          put the last lot back, for 14 days");
+} else if (folder === "undo") {
+  console.log("Nothing to put back.");
+} else if (args.includes("-y")) {
+  console.log("Swept. `sweep undo` puts them back for the next 14 days.");
+} else {
+  console.log("  1.2 GB  shop-front/build  (41 days)\n  640 MB  labels/dist  (63 days)\n\n2 folders, 1.8 GB.\nNothing moved yet. Run it again with -y to sweep them.");
+}

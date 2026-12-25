@@ -8,12 +8,12 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const textOf = (states) => `${JSON.stringify(states, null, 2)}\n`
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-function parse(text) {
+function parse(text, invalid = {}) {
   try {
     const parsed = JSON.parse(text)
-    return isObject(parsed) ? parsed : {}
+    return isObject(parsed) ? parsed : invalid
   } catch {
-    return {}
+    return invalid
   }
 }
 
@@ -35,18 +35,41 @@ export function writeStates(file, states) {
   renameSync(temporary, file)
 }
 
+/** Recompute against the latest state on every write conflict. A write can withdraw an offer without accepting a receipt. */
+export function updateStates(file, apply, { create = false } = {}) {
+  assertNotRealStateUnderTest(path.dirname(file))
+  if (create) mkdirSync(path.dirname(file), { recursive: true })
+  let result
+  updateFileSync(file, text => {
+    const parsed = text === null ? {} : parse(text, null)
+    const states = parsed ?? {}
+    const change = apply(states, parsed === null)
+    result = change.result
+    return change.write ? textOf(states) : null
+  }, { newestWins: true })
+  return result
+}
+
+export function recordReceipt(file, apply) {
+  return updateStates(file, states => {
+    const receipt = apply(states)
+    return { write: receipt.changed, result: receipt }
+  })
+}
+
 /**
  * Saves what a poll that waited on something made of `before`. An entry an ack or another poll wrote meanwhile keeps what they wrote, and
  * the next poll looks at it again. Returns the entries as saved and the ids of those. `key` names the field the file keeps its entries under.
+ * A partial poll can only update entries it saw; only a full poll can forget removed entries.
  */
-export function savePolled(file, before, after, key) {
+export function savePolled(file, before, after, key, { partial = false } = {}) {
   assertNotRealStateUnderTest(path.dirname(file))
   mkdirSync(path.dirname(file), { recursive: true })
   let saved
   updateFileSync(file, (text) => {
     const now = key ? parse(text)[key] ?? {} : parse(text)
     const moved = Object.keys(now).filter((id) => !same(now[id], before[id]))
-    saved = { states: { ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
+    saved = { states: { ...(partial ? now : {}), ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
     return textOf(key ? { [key]: saved.states } : saved.states)
   }, { newestWins: true })
   return saved

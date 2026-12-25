@@ -1,7 +1,8 @@
 // Which page answers which address.
-import { ACCOUNT, account, failed } from "./account.js";
+import { account, failed } from "./account.js";
 import { count } from "./accounts.js";
-import { go, show, startAgain } from "./html.js";
+import { ACCOUNT, go, show, startAgain } from "./html.js";
+import { fromGithub, GITHUB } from "./move.js";
 import { people } from "./people.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
 
@@ -26,6 +27,8 @@ async function answer(request, env) {
     }
     case "GET /callback":
       return cameBack(request, env);
+    case `GET ${GITHUB}`:
+      return fromGithub(request, env);
     case "POST /start":
       return start(request, env);
     default:

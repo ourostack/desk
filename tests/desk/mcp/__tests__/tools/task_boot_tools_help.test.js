@@ -9,7 +9,7 @@ import { promises as fs } from "node:fs"
 import { activeTasks } from "../../../../../plugins/desk/mcp/src/desk/active-tasks.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { replaceSection } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
+import { correctBody, localDate, replaceSection } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 async function bigCard(body) {
@@ -118,6 +118,57 @@ test("task_update replace_section replaces one section and leaves the frontmatte
   assert.match(raw, /## Ruling\n\nnew text\n\n## Other\n\nkeep/u)
   assert.match(raw, /^---\n(?:.*\n)*?title: T\n(?:.*\n)*?---\n/u)
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "a-task", replace_section: { heading: "Ruling" } } }), /replace_section/u)
+})
+
+test("task_update correct fixes wrong text in place, says what it was checked against and logs the old text", async () => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "a-task", title: "T", body: "## Facts\n\n- The key lives only on the workshop Mac.\n- Port 4410.\n" } })
+  const correct = [
+    { wrong: "The key lives only on the workshop Mac.", right: "The key is also in the relay repo.", checked: "keys/ at 48e83cd" },
+    { wrong: "Port 4410", right: "Port 4700", checked: "relay.json (main)" },
+  ]
+  const result = await task_update({ deskRoot: root, input: { track: "t", slug: "a-task", correct: JSON.stringify(correct), log: "Found while answering a question." } })
+  assert.equal(result.status, "updated")
+  const day = localDate()
+  const card = () => fs.readFile(path.join(root, "t", "a-task", "task.md"), "utf8")
+  assert.ok((await card()).includes(`- The key is also in the relay repo. (checked ${day}: keys/ at 48e83cd)\n- Port 4700. (checked ${day}: relay.json (main))\n`), await card())
+  const log = await fs.readFile(path.join(root, "t", "a-task", "log.md"), "utf8")
+  assert.match(log, /Found while answering a question\.\n\nCorrected the card\.\n\n- Was: The key lives only on the workshop Mac\.\n- Now: The key is also in the relay repo\. \(checked: keys\/ at 48e83cd\)\n\n- Was: Port 4410/u)
+  await task_update({ deskRoot: root, input: { track: "t", slug: "a-task", correct: { wrong: "Port 4700.", right: "Port 4800.", checked: "x" } } })
+  assert.ok((await card()).includes(`- Port 4800. (checked ${day}: x)\n`), "a second correction replaces the first one's check")
+  for (const bad of [[], "nonsense", [null], [{ wrong: "Port 4800.", right: "y" }], [{ wrong: " ", right: "y", checked: "z" }]]) {
+    await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "a-task", correct: bad } }), { code: "task_update_correct_must_be_a_list" })
+  }
+})
+
+test("a correction marks its check in prose only, so code, links and tables still work", () => {
+  const fix = (body, wrong, right, checked = "z") => correctBody(body, [{ wrong, right, checked }], "2026-01-02").body
+  const mark = " (checked 2026-01-02: z)"
+  assert.equal(fix("Port 1, open.", "Port 1", "Port $&"), `Port $&${mark}, open.`)
+  assert.equal(fix("```\ncurl a:1\n```\n", "a:1", "a:2"), "```\ncurl a:2\n```\n")
+  assert.equal(fix("Run `curl a:1 now`.", "a:1", "a:2"), "Run `curl a:2 now`.")
+  assert.equal(fix("Run `curl a:1`.", "a:1", "a:2"), `Run \`curl a:2\`.${mark}`)
+  assert.equal(fix("[x](http://a:1/y)", "a:1", "a:2"), "[x](http://a:2/y)")
+  assert.equal(fix("| Port |\n|---|\n| 1 |\n", "1", "2"), "| Port |\n|---|\n| 2 |\n")
+  assert.equal(fix("The gate is open; the relay runs.", "open", "shut"), `The gate is shut${mark}; the relay runs.`, "the check stays with its half of the sentence")
+  assert.equal(fix("The gate is open; the relay runs.", "is open;", "is shut;"), `The gate is shut${mark}; the relay runs.`)
+  assert.equal(fix(`The gate is shut${mark}; the relay runs.`, "shut", "ajar", "y"), "The gate is ajar (checked 2026-01-02: y); the relay runs.")
+  assert.equal(fix("- one\r\n- two\r\n", "- one\n- two", "- 1\n- 2", "a\nb"), "- 1\r\n- 2 (checked 2026-01-02: a b)\r\n")
+  assert.equal(fix("#3 is open", "#3 is open", "#3 is merged"), `#3 is merged${mark}`)
+  // task_create writes the Steps table first, so the prose under it is still the card's own.
+  assert.equal(fix("## Steps\n\n| Step |\n|---|\n| a |\n\nPort 1.\n", "Port 1.", "Port 2."), `## Steps\n\n| Step |\n|---|\n| a |\n\nPort 2.${mark}\n`)
+})
+
+test("corrections are matched against the card as it was read, and a refusal says what to do", () => {
+  const card = "Port 1.\nHost a.\n\n## Resources\n\n| Resource |\n|---|\n| disk 9 |\n"
+  const fix = (...items) => correctBody(card, items.map(([wrong, right, checked = "z"]) => ({ wrong, right, checked })), "2026-01-02").body
+  assert.ok(fix(["Port 1.", "Port 2.", "Host a."], ["Host a.", "Host b."]).startsWith("Port 2. (checked 2026-01-02: Host a.)\nHost b. (checked 2026-01-02: z)\n"))
+  assert.throws(() => fix(["Port 5", "y"]), /`correct\[0\]\.wrong` exactly from the card's body.*matches 0 times/u)
+  assert.throws(() => fix(["o", "y"]), /matches \d+ times/u)
+  assert.throws(() => fix(["disk 9", "y"]), /`step` or `resource`/u)
+  assert.throws(() => fix(["## Resources", "y"]), /`replace_section`/u)
+  assert.throws(() => fix(["Port 1.", "## Steps"]), /`replace_section`/u)
+  assert.throws(() => fix(["Port 1.\nHost", "y"], ["Host a", "z"]), /Pass the `correct` items/u)
 })
 
 test("task_update warns when the card exceeds 64 KB, and not otherwise", async () => {

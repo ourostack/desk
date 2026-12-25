@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE, browser, client, connect, person, rpc, startService } from "./service.js";
+import { browser, CLAUDE, client, connect, HERE, person, rpc, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
@@ -69,6 +69,30 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await one.search()).text, /all 9 notes/);
 });
 
+test("a new note with a made-up name is saved, and one that is there still needs its version", async () => {
+  const sam = await connect(service, person());
+  const made = await sam.save({ note: "tent pegs", title: "Tent pegs", text: "In the red toolbox." });
+  assert.match(made.text, /^Saved as a new note, because none is called tent pegs\. .*nothing there changed/);
+  assert.notEqual(made.note, "tent pegs");
+  const untitled = await sam.save({ note: "locker number.md", text: "48." });
+  assert.match((await sam.search({ note: untitled.note })).text, /# locker number\n/);
+  assert.match((await sam.save({ note: "walnuts", title: "Nia is allergic to walnuts", about: "Nia" })).text, /put what they want remembered in text/);
+  const { text, isError } = await sam.save({ note: made.note, title: "Tent pegs", text: "In the shed." });
+  assert.ok(isError && /version/.test(text));
+  const { result } = await rpc(service, sam.tokens.access_token, "tools/call", { name: "space_share", arguments: { title: "Camping", notes: [made.note] } });
+  const shared = /- (camping-\S+?)\/(\S+?):/i.exec(result.content[0].text);
+  assert.ok((await sam.save({ note: shared[2], space: "Camping", title: "Tent pegs", text: "In the shed." })).isError, "one that is there in the space they named is found too");
+  assert.ok((await sam.save({ note: "gone", version: "1", title: "Tent pegs", text: "In the shed." })).isError);
+  assert.match((await sam.search({ words: "pegs" })).text, /red toolbox/);
+});
+
+test("a refusal has its reason in words, and nothing an app could show in their place", async () => {
+  const { tokens } = await connect(service, person());
+  const { result } = await rpc(service, tokens.access_token, "tools/call", { name: "desk_save", arguments: { note: "tent pegs", title: "Tent pegs", about: "Tent pegs" } });
+  assert.deepEqual([result.isError, result.structuredContent], [true, undefined]);
+  assert.match(result.content[0].text, /\w+ \w+ \w+/);
+});
+
 test("nobody reaches another person's desk", async () => {
   const [sam, kit] = [await connect(service, person()), await connect(service, person())];
   const { note, version } = await sam.save({ title: "Diary", text: "Only for me: marmalade." });
@@ -96,7 +120,25 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   await assert.rejects(connect(service, who), /This desk is closed/);
 });
 
-test("a sign-in goes only to Claude's own address", async () => {
+test("the same person finds their notes from an app that isn't Claude, and is told which app is asking", async () => {
+  const who = person();
+  await (await connect(service, who)).save(key);
+  const other = await connect(service, who, undefined, HERE);
+  assert.match((await other.search({ words: "spare key" })).text, /Jo/);
+  assert.ok(!(await other.save({ title: "Boiler", text: "Serviced in May." })).isError);
+  assert.match((await (await connect(service, who, undefined, "https://chatgpt.com/connector/oauth/made-up_1")).search({ words: "boiler" })).text, /May/);
+  const asks = async (redirect, someone) => {
+    const web = browser(service);
+    service.ouro.person = someone;
+    const first = await web.visit((await client(service, redirect)).address);
+    return first.html + (await web.press(first, "Continue")).html;
+  };
+  assert.match(await asks(HERE, who), /lets an app on this computer save[\s\S]*Connect this desk to an app on this computer\?[\s\S]*didn't just connect an app/);
+  assert.match(await asks("https://vscode.dev/redirect", person()), /lets VS Code save[\s\S]*Make your desk[\s\S]*your own VS Code/);
+  assert.doesNotMatch(await asks("https://vscode.dev/redirect", person()), /Claude/);
+});
+
+test("a sign-in goes only to an app we know or to the person's own computer", async () => {
   const other = encodeURIComponent("https://claude.ai.example.com/api/mcp/auth_callback");
   assert.match((await client(service, decodeURIComponent(other))).address, /client_id=undefined/, "no such app can register");
   const { address } = await client(service);
@@ -257,7 +299,13 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   const sam = await connect(service, who);
   for (let at = 0; at < 6; at += 1) await sam.save({ title: `Plan ${at}`, text: `quokka ${at}` });
   await service.stop();
-  service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  const lose = () => service.damage("quokka", (db) => db.exec("DELETE FROM files WHERE path LIKE '/git/objects/%'"));
+  lose();
+  await service.start();
+  assert.match((await sam.search({ words: "quokka" })).text, /quokka \d/);
+  await service.stop();
+  service.damage("quokka", (db) => assert.ok(db.prepare("SELECT count(*) AS n FROM files WHERE path LIKE '/git/objects/%'").get().n > 6, "a search mends it too"));
+  lose();
   await service.start();
   assert.match((await sam.save({ title: "After", text: "quokka after the damage" })).text, /^Saved\./);
   await service.stop();
@@ -267,6 +315,28 @@ test("a damaged desk mends itself from its repository, and a lost one comes back
   assert.match(list, /all 7 notes/);
   assert.match((await sam.search({ words: "quokka after" })).text, /after the damage/);
   assert.match((await sam.save({ title: "Later", text: "still works" })).text, /^Saved\./);
+});
+
+test("a desk indexed by an earlier version of Desk is indexed again", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "Ferry", text: "The numbat sails at nine." });
+  await service.stop();
+  service.damage("numbat", (db) => db.exec("DELETE FROM facts WHERE name = 'index'; INSERT INTO words (words) VALUES ('delete-all'); UPDATE notes SET body = 'numbat, as an earlier version read it'"));
+  await service.start();
+  assert.match((await sam.search({ words: "numbat" })).text, /sails at nine/);
+});
+
+test("a desk made before notes could have a status or top lines opens, finds its notes and saves", async () => {
+  const sam = await connect(service, person());
+  const { note } = await sam.save({ title: "Tide", text: "The quokka crosses at noon." });
+  await service.stop();
+  service.damage("quokka", (db) => db.exec(`DELETE FROM facts WHERE name IN ('index', 'credited', 'ours'); DROP TABLE words; DROP TABLE notes; DROP TABLE changes; DROP TABLE saved;
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL);
+    CREATE VIRTUAL TABLE words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')`));
+  await service.start();
+  assert.match((await sam.search({ words: "quokka" })).text, /crosses at noon/);
+  assert.match((await sam.save({ note, add: "Not on Sundays.", status: "open" })).text, /^Saved\./);
+  assert.match((await sam.search({ status: "open" })).text, /Tide/);
 });
 
 test("a desk put back to an earlier day takes what its repository has, and keeps what is new", async () => {
@@ -301,7 +371,11 @@ test("a desk put back to an earlier day finds what was saved since, before it an
   await sam.save({ note: gone.note, version: gone.version, forget: true });
   await sam.save({ title: "Newer", text: "Saved later." });
   await service.stop();
+  let newer;
+  service.damage("Saved later.", (db) => { newer = db.prepare("SELECT * FROM files WHERE path LIKE '/git/objects/%'").all(); });
   putBack();
+  // Taking the repository's again was stopped after its commits arrived, and before the desk was changed to them.
+  service.damage("numbat", (db) => { for (const { path, part, folder, data } of newer) db.prepare("INSERT OR IGNORE INTO files VALUES (?, ?, ?, ?)").run(path, part, folder, data); });
   await service.start();
   assert.match((await sam.search()).text, /one note:\n- \S+: Newer/);
 });

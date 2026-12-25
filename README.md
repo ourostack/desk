@@ -14,7 +14,7 @@
 
 [desk.ouroboros.bot](https://desk.ouroboros.bot) · [ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
 
-**Status:** alpha. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
+**Status:** the plugin, with your desk in a Git repository, is stable and in daily use. The hosted connector for Claude ([hosted/open](hosted/open/README.md)) is in beta and not open for sign-ups yet. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
 
 **To set up, give your agent the link to [SETUP.md](SETUP.md) and say "set this up".**
 
@@ -61,12 +61,13 @@ Treat your desk (or your team's Crew workspace) as your **home repo**: start eve
 
 ## Plugins
 
-The `ourostack` marketplace in this repository ships four plugins:
+The `ourostack` marketplace in this repository ships five plugins:
 
 - **[Desk](plugins/desk/README.md)** (`desk@ourostack`): durable desk state, authority and approved delivery boundaries, with the `desk:worker` agent and the Desk MCP server.
 - **Superpowers** (`superpowers@ourostack`): the engineering method, vendored from upstream. Installing Desk pulls it in.
 - **Plain Language** (`plain-language@ourostack`): the prose policy for human-readable agent output. Installing Desk pulls it in.
 - **[Crew](plugins/crew/README.md)** (`crew@ourostack`): the multi-person shared-workspace layer on top of Desk.
+- **People Skills** (`people-skills@ourostack`): two skills for dealing with people, after Rob Fitzpatrick's *The Mom Test* and Dale Carnegie's *How to Win Friends and Influence People*. It works without Desk, and Desk doesn't install it: `claude plugin marketplace add ourostack/desk`, then `claude plugin install people-skills@ourostack`.
 
 Hosts that resolve plugins directly from Git use these coordinates:
 
@@ -75,7 +76,7 @@ github:ourostack/desk:plugins/desk@release
 github:ourostack/desk:plugins/<name>@main
 ```
 
-Desk itself tracks `release`; Superpowers, Plain Language and Crew track `main`, where their merges deliver them.
+Desk itself tracks `release`; Superpowers, Plain Language, Crew and People Skills track `main`, where their merges deliver them.
 
 ## Repository layout
 
@@ -85,6 +86,7 @@ plugins/desk/                     # Desk plugin, MCP server, activation and brow
 plugins/superpowers/              # Vendored Superpowers and its upstream lock
 plugins/plain-language/           # Plain Language plugin
 plugins/crew/                     # Crew plugin
+plugins/people-skills/            # People Skills plugin
 tests/desk/                       # Desk tests, kept out of the installed plugin
 evals/                            # Offline evaluation contracts
 scripts/                          # Validation and release checks run in CI
@@ -120,7 +122,9 @@ If publication is blocked, the save stays local or on its contribution branch, n
 
 Hosts pick up changes differently: Agency re-resolves the branch, while Claude Code updates only when a plugin's version string changes. Every change to a plugin's files therefore ships as a new version, named the same in every manifest and in the marketplace entry. CI enforces this with `node scripts/check-release-integrity.cjs`, and `node scripts/check-dependency-channels.cjs` keeps plugin dependencies on release channels instead of exact commits: Desk itself on `release`, every other plugin on `main`.
 
-Desk releases from `main`. A pull request that changes Desk adds a changelog fragment under [`plugins/desk/changelog.d/`](plugins/desk/changelog.d/README.md) and does not touch Desk's version or the head of its changelog, so parallel pull requests do not conflict. After the merge, the [Desk release workflow](.github/workflows/desk-release.yml) takes the next version on every release surface, folds the fragments into `plugins/desk/CHANGELOG.md` and commits the release to `main`; a stable release moves the `release` branch to that same commit in the same push, so Agency installs of `plugins/desk@release` never run a merged change before its release. It checks that release commit before pushing it (release integrity, skill, docs, host-manifest, generated-artifact and contract validation, and the release, activation, artifact, docs and script tests), because a push made with the workflow token starts no CI. The job that installs dependencies and runs those checks holds only a read token; a separate job, which runs no npm or repository script, verifies that the checked commit changes only release surfaces and fragments and pushes that exact commit with Git hooks disabled. After a release is pushed, a fourth job comments `Released in Desk <version>` on every pull request the release carries and adds a `released` label; Desk's done-gate refuses to close a task on a pull request whose changes [`.desk/delivery.json`](.desk/delivery.json) says are delivered by a release until that label is there. The other plugins still bump their own version in the pull request that changes them, which is how Claude Code receives them, so a merge delivers them and the policy does not gate them.
+Desk releases from `main`. A pull request that changes Desk adds a changelog fragment under [`plugins/desk/changelog.d/`](plugins/desk/changelog.d/README.md) and leaves Desk’s version and changelog alone so parallel pull requests do not conflict. The [Desk release workflow](.github/workflows/desk-release.yml) builds the newest [verified commit](docs/ci.md), bumps the version on every release surface and folds its fragments into `plugins/desk/CHANGELOG.md`. A stable release moves `release` to that checked commit. In the same push, `main` either advances to it or records it as a second parent, keeping newer changes and their fragments pending. In the latter case the marketplace version on `main` catches up on the next release from the tip.
+
+The job that installs dependencies and checks the release holds only a read token. A separate job runs no npm or repository script, verifies that the checked commit changes only release surfaces and fragments and pushes it with Git hooks disabled. After publication, the workflow comments `Released in Desk <version>` on every pull request the release carries and adds a `released` label. Desk's done-gate requires that label for pull requests [delivered by a release](.desk/delivery.json). Other plugins bump their version in the pull request and ship on merge.
 
 </details>
 

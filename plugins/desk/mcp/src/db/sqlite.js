@@ -95,7 +95,7 @@ class Statement {
   }
 }
 
-export class Database {
+export default class Database {
   constructor(file, options = {}) {
     const { DatabaseSync } = loadNodeSqlite()
     this.name = file
@@ -151,4 +151,3 @@ export class Database {
   }
 }
 
-export default Database

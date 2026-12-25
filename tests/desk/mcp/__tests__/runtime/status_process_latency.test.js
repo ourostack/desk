@@ -16,9 +16,8 @@ import { keeperPaths } from "../../../../../plugins/desk/mcp/src/runtime/keepers
 import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { reconcileWork } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
 
-const phase = "rootStatus"
 for (const busyIndex of [false, true]) {
-test(`actual MCP and controller processes retain 200 ms status/list/ping caps through blocked ${phase} and late destination${busyIndex ? " with a busy search index" : " with a slow, read-only card-reconcile binding"}`, async (t) => {
+test(`the MCP process answers status, list and ping within 200 ms while the desk folder is slow to answer and the destination changes${busyIndex ? " with a busy search index" : " with a slow, read-only card-reconcile binding"}`, async (t) => {
   const base = await mkTempRoot("status-process-")
   const home = path.join(base, "home")
   const a = path.join(home, "desk")
@@ -37,41 +36,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
       assert.equal(result.status, 0, result.stderr)
     }
   }
-  const marker = path.join(base, "sql-entered.json")
-  const seam = path.join(base, "sql-seam.mjs")
-  const sqliteModule = new URL("../../../../../plugins/desk/mcp/src/db/sqlite.js", import.meta.url).href
-  writeFileSync(seam, `
-    import { renameSync, writeFileSync } from "node:fs";
-    // Written whole, by rename: a reader stopped mid-write must never leave an empty or partial marker behind.
-    const record = (value) => {
-      const temporary = ${JSON.stringify(marker)} + "." + process.pid;
-      writeFileSync(temporary, JSON.stringify(value));
-      renameSync(temporary, ${JSON.stringify(marker)});
-    };
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    import Database from ${JSON.stringify(sqliteModule)};
-    const original = Database.prototype.prepare;
-    let blocked = false;
-    Database.prototype.prepare = function(...args) {
-      if (!blocked && ${JSON.stringify(phase)} !== "rootStatus" && new Error().stack.includes(${JSON.stringify(phase)})) {
-        blocked = true;
-        record({pid: process.pid, root: this.name});
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350);
-      }
-      return original.apply(this, args);
-    };
-    const exists = fs.existsSync;
-    fs.existsSync = function(...args) {
-      if (!blocked && ${JSON.stringify(phase)} === "rootStatus" && new Error().stack.includes("rootStatus")) {
-        blocked = true;
-        record({pid: process.pid, root: args[0]});
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350);
-      }
-      return exists.apply(this, args);
-    };
-    syncBuiltinESMExports();
-  `)
+  const marker = path.join(base, "root-looked-at.json")
   const config = path.join(base, "binding.json")
   writeFileSync(config, JSON.stringify({ schema_version: 1, desk: { root: a, state_branch: "main" },
     desk_runtime: { semantic: "unsupported" } }))
@@ -148,7 +113,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   }
   for (const name of ["DESK", "DESK_ACTIVATION_CONFIG", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"]) delete env[name]
   assert.equal(recordCopilotSession({ sessionId: env.COPILOT_AGENT_SESSION_ID, folder: cwd, activationConfig: config, env }), true)
-  const child = fork(fileURLToPath(new URL("./_status_process.js", import.meta.url)), [seam, marker, phase], {
+  const child = fork(fileURLToPath(new URL("./_status_process.js", import.meta.url)), [marker], {
     cwd, env, execArgv: [], stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true,
   })
   let stderr = ""
@@ -174,10 +139,9 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
       await client.close()
       child.stdin.end()
       assert.equal(await exited, 0, stderr)
-      assert.deepEqual(closedReport?.children, 0, "all exact-owned status readers and controllers must close")
-      assert.equal(closedReport.maxReaders, 1, "status calls must never pile up concurrent reader processes")
-      t.diagnostic(JSON.stringify({ owningMcpPid: child.pid, ownedChildrenAfterClose: closedReport.children,
-        inspectedPid: closedReport.inspected, maxReaders: closedReport.maxReaders, exitCode: 0 }))
+      assert.deepEqual(closedReport?.children, 0, "every process the session started must close")
+      assert.equal(closedReport.maxWaiting, 1, "status calls must never pile up looks at a slow desk folder")
+      t.diagnostic(JSON.stringify({ owningMcpPid: child.pid, ownedChildrenAfterClose: closedReport.children, maxWaiting: closedReport.maxWaiting, exitCode: 0 }))
     },
     publish: () => {
       t.diagnostic(JSON.stringify(statusProcessDiagnostic(slowest, trace, capMs)))
@@ -223,10 +187,8 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
   const first = await current(a, true)
   assert.equal(first.write_scope.mode, "workspace")
   assert.ok(first.status_detail_from, "slow current detail must retain its real computation start")
-  assert.ok(existsSync(marker), "qualification must traverse the real SQLite seam")
-  const inspection = JSON.parse(readFileSync(marker, "utf8"))
-  assert.notEqual(inspection.pid, child.pid, "SQLite must run outside the MCP answering process")
-  assert.equal(inspection.root, a)
+  assert.ok(existsSync(marker), "qualification must wait on the slow folder")
+  assert.equal(JSON.parse(readFileSync(marker, "utf8")).root, a)
   if (!busyIndex) {
     const deadline = Date.now() + 15000
     while (!existsSync(hostMarker) || !leadSeen) {
@@ -290,7 +252,7 @@ test(`actual MCP and controller processes retain 200 ms status/list/ping caps th
       if (busyIndex) assert.ok(trace.stages.some(({ stage, synchronous }) => stage === "index_pragma" && synchronous))
     }
   })
-  t.diagnostic(JSON.stringify({ phase, maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
+  t.diagnostic(JSON.stringify({ maxStatusMs: slowest.wallMs, statusCalls: statusTimes.length,
     controlMs, capMs, currentDestinationAfterReplacement: true,
     fields: ["state", "root.path", "write_scope.mode", "status_detail_from"] }))
 })

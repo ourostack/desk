@@ -7,7 +7,7 @@
 
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { findCard } from "./task-focus.js"
+import { beforeHandover, findCard } from "./task-focus.js"
 import { readMarkdown } from "../util/fm.js"
 import { fileRevision } from "../util/revision.js"
 import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
@@ -15,6 +15,7 @@ import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { settledLinks } from "./settled-links.js"
 
 export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
@@ -168,7 +169,7 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
-export async function desk_context({ deskRoot, input = {}, person = null }) {
+export async function desk_context({ deskRoot, input = {}, person = null, env, gh }) {
   const track = validateFolderSegment("track", input.track)
   const slug = validateFolderSegment("slug", input.slug)
   const tokenBudget = validateBudget(input.token_budget)
@@ -180,6 +181,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
+  const whole = { ...beforeHandover({ found, card }), ...await settledLinks({ card, env, gh }) }
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -188,7 +190,9 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  let remaining = charBudget
+  // The handover reminder and what GitHub says about the card's links are always returned whole, so the rest is fitted around them.
+  const wholeUsed = JSON.stringify(whole).length
+  let remaining = Math.max(0, charBudget - wholeUsed)
 
   // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
@@ -229,7 +233,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = Math.min(charBudget, cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
     budgetedBody.truncated ||
     trackContext?.truncated ||
@@ -256,6 +260,7 @@ export async function desk_context({ deskRoot, input = {}, person = null }) {
       status,
       updated,
       next_step: nextStep,
+      ...whole,
       frontmatter: card.data,
       content: budgetedBody.text,
       truncated: budgetedBody.truncated,

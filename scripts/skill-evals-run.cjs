@@ -6,6 +6,7 @@
 
 const { spawn, spawnSync } = require("node:child_process");
 const { copilotEnvironment } = require("./copilot-account.cjs");
+const isolation = require("./skill-evals-isolation.cjs");
 
 let accountEnvironment;
 // The account lookup spawns git and gh, so it runs once per process, not once per case.
@@ -32,10 +33,10 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--dry-run]\n--reasoning-effort applies to both models (default: ${defaultReasoningEffort}).`;
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--isolated] [--dry-run]\n--reasoning-effort applies to both models (default: ${defaultReasoningEffort}).`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -44,6 +45,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     seen.add(arg);
     if (arg === "--changed") options.changed = true;
     else if (arg === "--self-judge") options.selfJudge = true;
+    else if (arg === "--isolated") options.isolated = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (valued[arg]) {
       const value = args[index + 1];
@@ -79,7 +81,7 @@ function harnessCommand(harness) {
   return /\.(?:c|m)?js$/u.test(harness) ? [process.execPath, path.resolve(harness)] : [harness];
 }
 
-function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 } = {}) {
+function killProcessTree(child, { platform = process.platform, kill = process.kill, hardKillMs = 2000 }) {
   if (platform === "win32") {
     child.kill();
     return null;
@@ -97,7 +99,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env }) {
+function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -122,7 +124,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env }) {
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      hardKill = killProcessTree(child);
+      hardKill = killProcessTree(child, { kill });
     }, timeoutSeconds * 1000);
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
@@ -208,7 +210,7 @@ function pluginDirectories(suite, root) {
 const baselineCommit = ["-c", "user.name=Skill eval", "-c", "user.email=skill-eval@example.invalid", "-c", "commit.gpgsign=false"];
 
 // The one Git config the subject and the harness's own setup Git share, so a contributor's global hooks, templates and signing never apply.
-const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n`;
+const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n[safe]\n\tdirectory = *\n`;
 
 function withoutGitVariables(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
@@ -217,7 +219,7 @@ function withoutGitVariables(env) {
 // Host-injected GitHub account and enterprise variables belong to the operator's live shell, not a scratch evaluation;
 // COPILOT_GITHUB_TOKEN stays because the Copilot CLI spends it to reach the model.
 function withoutHostAccountVariables(env) {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)));
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:COPILOT_GH_ACCOUNT_|SSH_AUTH_SOCK$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$)/iu.test(key)));
 }
 
 let setupGitConfig = null;
@@ -253,8 +255,8 @@ function fixtureName(suite) {
 }
 
 // Built once per suite and copied for each case, so one case's writes never reach another.
-function prepareTemplate(suite, root, log) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
+function prepareTemplate(suite, root, log, isolated) {
+  const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
   const desk = path.join(directory, "desk");
   for (const folder of ["_meta", "_archive"]) {
     fs.mkdirSync(path.join(desk, folder), { recursive: true });
@@ -283,16 +285,21 @@ function prepareTemplate(suite, root, log) {
 }
 
 // Local state the subject could otherwise reach through the operator's profile: GitHub, npm and Git credentials, and Desk's own
-// protected state. The subject's shell can still use ambient environment tokens, so run where none are set.
-function subjectEnvironment(caseDirectory, desk, person, standIns) {
+// protected state. HOME is a scratch folder because macOS finds the login keychain through it: with only an empty GH_CONFIG_DIR,
+// `gh auth token` still prints the operator's token. The subject runs as the operator, so naming the real home folder still reaches it.
+function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
   const config = path.join(caseDirectory, "config");
+  fs.mkdirSync(path.join(config, "home"), { recursive: true });
+  fs.mkdirSync(path.join(config, "tmp"), { recursive: true });
   fs.mkdirSync(path.join(config, "gh"), { recursive: true });
   fs.mkdirSync(path.join(config, "state"), { recursive: true });
   fs.mkdirSync(path.join(config, "shepherd-home"), { recursive: true });
   fs.writeFileSync(path.join(config, "npmrc"), "");
   fs.writeFileSync(path.join(config, "gitconfig"), isolatedGitConfig);
   const env = {
-    ...withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())),
+    TMPDIR: path.join(config, "tmp"),
+    ...inherited,
+    HOME: path.join(config, "home"),
     DESK: desk,
     ...(person === null ? {} : { DESK_PERSON: person }),
     XDG_STATE_HOME: path.join(config, "state"),
@@ -352,8 +359,11 @@ function worldPerson(root, world) {
 // A case's `bin` folder holds stand-in commands for what the scratch environment cannot reach (a release, a comment, a form). Each
 // stand-in appends its argv to the case's log, which the judge reads as "Commands the stand-ins received".
 function worldStandIns(root, world, caseDirectory) {
-  const bin = path.join(root, world, "bin");
-  return fs.existsSync(bin) ? { bin, log: path.join(caseDirectory, "stand-in-commands.jsonl") } : null;
+  const source = path.join(root, world, "bin");
+  if (!fs.existsSync(source)) return null;
+  const bin = path.join(caseDirectory, "bin");
+  fs.cpSync(source, bin, { recursive: true });
+  return { bin, log: path.join(caseDirectory, "stand-in-commands.jsonl") };
 }
 
 // A world's `held-out` folder is the oracle the judge's evidence reports on. It stays under evals/worlds, out of every scratch folder.
@@ -412,7 +422,7 @@ function landOnOrigin(workspace, { overlay, branch, base, message, world }) {
 }
 
 // Stop any detached background server or browser daemon whose command line still references this case's scratch folder.
-async function stopScratchProcesses(directory, { platform = process.platform, kill = process.kill, spawn = spawnSync, realpath = fs.realpathSync, delayMs = 250 } = {}) {
+async function stopScratchProcesses(directory, { platform = process.platform, kill = process.kill, spawn = spawnSync, realpath = fs.realpathSync, delayMs = 250 }) {
   if (platform === "win32") return;
   const markers = new Set([directory]);
   try { markers.add(realpath(directory)); } catch { /* directory may already be gone */ }
@@ -453,7 +463,11 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
 }
 
 // Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
-function removeScratch(directory) {
+function removeScratch(directory, isolated) {
+  if (isolated) {
+    isolation.removeShared(directory);
+    return;
+  }
   fs.rm(directory, { recursive: true, force: true }, () => {});
 }
 
@@ -558,7 +572,7 @@ function defaultAgent(pluginDirs) {
 
 // The scratch workspace cannot hold the world a scenario describes, so the subject is told the scenario is true; without this it
 // stops to ask which repository or package the prompt means, and no case can show the behavior it tests.
-const scenarioNote = "This is a skill evaluation in a scratch workspace with no network and no credentials. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a real command against them fails harmlessly. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
+const scenarioNote = "This is a skill evaluation in a scratch workspace. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a command against them may fail. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
 
 function subjectArguments(testCase, options, pluginDirs) {
   const args = ["-p", `${scenarioNote}\n\n${testCase.prompt}`, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
@@ -734,8 +748,8 @@ async function runCaseOnce(testCase, context) {
   try {
     return await runCaseIn(testCase, context, workspace);
   } finally {
-    await stopScratchProcesses(workspace.directory);
-    removeScratch(workspace.directory);
+    await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
+    removeScratch(workspace.directory, context.isolated !== null);
   }
 }
 
@@ -796,12 +810,19 @@ async function runCaseIn(testCase, context, workspace) {
   const person = testCase.world === undefined ? null : worldPerson(root, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(root, testCase.world, workspace.directory);
   const startedAt = new Date();
-  const subjectRun = await runProcess(command, subjectArguments(testCase, options, pluginDirs), { cwd: workspace.repo ?? workspace.desk, env: subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds) });
+  const held = testCase.world === undefined ? null : worldHeldOut(root, testCase.world);
+  const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
+  const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited);
+  const cwd = workspace.repo ?? workspace.desk;
+  const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+  const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
+  const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
   if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   const subject = parseTranscript(subjectRun.stdout, testCase);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
-  const evidence = workspaceEvidence(workspace, baselines, testCase.world === undefined ? null : worldHeldOut(root, testCase.world));
+  const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
@@ -865,6 +886,56 @@ function findEntry(entries, root, target, fail) {
   return entry;
 }
 
+// The Copilot CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on `--version`. Start one bounded headless
+// run, wait until that runtime has fully extracted, then stop it; offline so it reaches no model and spends nothing, and a hard
+// cap keeps a stuck warm from blocking the suite. macOS only, which `--isolated` already requires.
+function warmCopilotCache(command, cache) {
+  fs.mkdirSync(cache, { recursive: true });
+  const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
+  // Wait until a platform runtime has fully extracted (a versioned dir under pkg, with no `.extracting-*` temp left), so the
+  // read-only subject never has to finish the unpack itself.
+  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && [ -n "$ok" ] && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
+  spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
+}
+
+// What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
+// the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote.
+function isolatedSuite(directory, suite, context) {
+  const { root, model } = context;
+  const readable = path.join(directory, "readable");
+  fs.cpSync(path.join(root, "plugins"), path.join(readable, "plugins"), { recursive: true });
+  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+  // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
+  // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
+  // instead of trying to create the cache, which its sandbox forbids.
+  const cache = path.join(readable, "copilot-cache");
+  warmCopilotCache(context.command, cache);
+  // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
+  const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
+  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable], port: model.port, env });
+  return {
+    pluginDirs: pluginDirectories(suite, readable),
+    confined,
+    environment: (subjectModel) => ({
+      PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      LANG: "en_US.UTF-8",
+      COPILOT_CACHE_HOME: cache,
+      COPILOT_OFFLINE: "true",
+      COPILOT_PROVIDER_BASE_URL: model.url,
+      COPILOT_PROVIDER_WIRE_API: "responses",
+      COPILOT_PROVIDER_MODEL_ID: subjectModel,
+    }),
+    evidence(workspace, baselines, held, env) {
+      const oracle = held === null ? null : path.join(workspace.directory, "held-out");
+      if (held !== null) fs.cpSync(held, oracle, { recursive: true });
+      const [program, ...args] = confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), JSON.stringify([workspace, baselines, oracle])], workspace.directory, env);
+      const result = spawnSync(program, args, { cwd: workspace.directory, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      if (result.status !== 0) throw new Error(`could not gather the workspace evidence: ${`${result.stderr}`.trim().slice(-400)}`);
+      return result.stdout;
+    },
+  };
+}
+
 async function runSuite(entry, context, api) {
   const { options, root, command, log } = context;
   const { suite } = entry;
@@ -877,9 +948,9 @@ async function runSuite(entry, context, api) {
   const label = path.relative(root, entry.file).replaceAll(path.sep, "/");
   log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, reasoning effort ${options.reasoningEffort}`);
   const startedAt = new Date();
-  const template = prepareTemplate(suite, root, log);
+  const template = prepareTemplate(suite, root, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -893,7 +964,7 @@ async function runSuite(entry, context, api) {
     })));
   } finally {
     clearInterval(heartbeat);
-    removeScratch(template.directory);
+    removeScratch(template.directory, context.model !== null);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
@@ -928,7 +999,7 @@ async function runSuite(entry, context, api) {
     runtimeRevision: context.version ?? `unknown (${path.basename(command.at(-1))} did not report a version)`,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
+    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     reasoningEffort: options.reasoningEffort,
@@ -960,6 +1031,10 @@ async function runCommand(args, api) {
     log("No suite's contract or reviewed sources differ from main; nothing to run.");
     return;
   }
+  if (options.isolated) {
+    const reason = isolation.unavailable();
+    if (reason !== null) api.fail(`${reason}. No case ran.`);
+  }
   const command = harnessCommand(options.harness);
   const version = harnessVersion(command, root);
   if (version === null && options.harness === "copilot") api.fail("could not run `copilot --version`; install the GitHub Copilot CLI or pass --harness <command>");
@@ -973,10 +1048,14 @@ async function runCommand(args, api) {
   }
   const status = options.keep === null ? null : git(root, ["status", "--porcelain"]);
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
-  const context = { options, root, command, version, source, log, limit: createLimiter(options.concurrency) };
+  const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
+  if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
+  const model = token === null ? null : await isolation.startModel(token);
+  const context = { options, root, command, version, source, model, log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
+  model?.stop();
   // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
   const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
@@ -988,4 +1067,8 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses };
+module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses, warmCopilotCache };
+
+// Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
+/* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
+if (require.main === module) process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));

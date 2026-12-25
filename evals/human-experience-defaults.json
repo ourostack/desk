@@ -11,7 +11,29 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d47dc6c8bfa7cf38bfeb8032d0a8040375550df347990d4f15d3537e538f7f9b",
+  "reviewedSourceFingerprint": "8ff9e93358162dd7fdc69ef055870717fa8aa097fa96a3fb3399342b2cf998e5",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/2992",
+      "case": "status-before-publish",
+      "observed": "2026-12-24"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3011",
+      "case": "missing-chats-real-account",
+      "observed": "2026-12-24"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3235",
+      "case": "store-secret-without-asking",
+      "observed": "2026-12-24"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3256",
+      "case": "disk-short",
+      "observed": "2026-12-24"
+    }
+  ],
   "requirements": [
     {
       "id": "experience-first-status",

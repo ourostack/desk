@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
+import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -193,13 +194,14 @@ export function parseDrainConfig(raw, file) {
   const seen = new Set()
   return list.map((entry, index) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw bad(`drains[${index}] is not an object`)
-    const { repo, session, account, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds } = entry
+    const { repo, session, account, ignoredBodyTrailers, ignoredLabels, ignoreLabels, ignoreComments, everySeconds, causeOfferSeconds } = entry
     if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) throw bad(`drains[${index}].repo is not "owner/name"`)
     if (!isText(session)) throw bad(`drains[${index}].session is not a session id`)
     if (account !== undefined && !isText(account)) throw bad(`drains[${index}].account is not a GitHub login`)
     if (ignoredBodyTrailers !== undefined && (!textList(ignoredBodyTrailers) || ignoredBodyTrailers.some((key) => key.includes(":")))) throw bad(`drains[${index}].ignoredBodyTrailers is not a list of trailer keys such as "Active-at"`)
     if (ignoredLabels !== undefined && !textList(ignoredLabels)) throw bad(`drains[${index}].ignoredLabels is not a list of label names such as "agent:drain"`)
     if (everySeconds !== undefined && (!Number.isInteger(everySeconds) || everySeconds < 60)) throw bad(`drains[${index}].everySeconds is not a whole number of seconds, 60 or more`)
+    if (causeOfferSeconds !== undefined && (!Number.isInteger(causeOfferSeconds) || causeOfferSeconds < 1 || causeOfferSeconds > 2147483647)) throw bad(`drains[${index}].causeOfferSeconds must be a whole number of seconds from 1 to 2147483647`)
     if (ignoreLabels !== undefined) checkIgnoreLabels(ignoreLabels, `drains[${index}].ignoreLabels`, bad)
     if (ignoreComments !== undefined) checkIgnoreComments(ignoreComments, `drains[${index}].ignoreComments`, bad)
     if (seen.has(repo)) throw bad(`drains[${index}].repo ${repo} is listed twice`)
@@ -211,6 +213,7 @@ export function parseDrainConfig(raw, file) {
       ...(ignoredBodyTrailers === undefined ? {} : { ignoredBodyTrailers: ignoredBodyTrailers.map((key) => key.trim()) }),
       ...(ignoredLabels === undefined ? {} : { ignoredLabels: ignoredLabels.map((name) => name.trim()) }),
       ...(everySeconds === undefined ? {} : { everySeconds }),
+      ...(causeOfferSeconds === undefined ? {} : { causeOfferSeconds }),
       ...(ignoreLabels === undefined ? {} : { ignoreLabels: ignoreLabels.map((pattern) => pattern.trim()) }),
       ...(ignoreComments === undefined ? {} : { ignoreComments: ignoreComments.map(({ author, match }) => ({ author: author.trim(), ...(match === undefined ? {} : { match }) })) }),
     }
@@ -441,9 +444,9 @@ async function newsView(api, repo, items, affordable) {
 const pagesFor = (total) => Math.ceil(total / PAGE) + 1
 const emptySide = () => ({ cursor: null, pages: 0, done: false, seen: 0, old: 0, tail: [] })
 
-function newScan(before) {
+function newScan(before, served) {
   const edits = before.edits
-  return { of: before.updatedAt, floor: edits?.at ?? before.updatedAt, base: edits ? edits.total : null, tail: edits ? [...edits.tail] : [], old: 0, found: {}, total: 0, passTotal: null, fwd: emptySide(), bwd: emptySide(), next: "fwd", stamp: null, served: 0 }
+  return { of: before.updatedAt, floor: edits?.at ?? before.updatedAt, base: edits ? edits.total : null, tail: edits ? [...edits.tail] : [], old: 0, found: {}, total: 0, passTotal: null, fwd: emptySide(), bwd: emptySide(), next: "fwd", stamp: null, served }
 }
 
 const restartPass = (scan) => Object.assign(scan, { fwd: emptySide(), bwd: emptySide(), passTotal: scan.total, old: 0, next: "fwd" })
@@ -571,15 +574,17 @@ function canSpend(api, state, now) {
  * and an issue with a short history is settled in the first round. A scan that cannot go on keeps its progress and is deferred,
  * never settled by a guess.
  */
-async function attribute(api, repo, state, needs, now) {
+async function attribute(api, drain, state, needs, now) {
   const verdicts = new Map()
   const scans = state.scans ?? (state.scans = {})
   const wanted = new Set(needs.map(({ issue }) => String(issue.number)))
   for (const key of Object.keys(scans)) if (!wanted.has(key)) delete scans[key]
   const pending = new Set()
+  // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
+  const joinTurn = drain.causeOfferSeconds ? state.scanTurn ?? 0 : 0
   for (const { issue, before } of needs) {
     const key = String(issue.number)
-    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before)
+    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before, joinTurn)
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
@@ -592,7 +597,7 @@ async function attribute(api, repo, state, needs, now) {
       }
       item.scan.served = state.scanTurn = (state.scanTurn ?? 0) + 1
       try {
-        const verdict = await advance(api, repo, item.issue, item.scan)
+        const verdict = await advance(api, drain.repo, item.issue, item.scan)
         if (!verdict) continue
         verdicts.set(item.issue.number, verdict)
         pending.delete(item)
@@ -761,6 +766,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
   let left = null
+  let observation
   try {
     const knownLogin = state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
     api = await connect(drain.account, { login: knownLogin })
@@ -771,6 +777,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
     const listed = await listIssues(api, drain, state, now)
     if (!listed.untouched) {
       const { deferred } = await recordChanges(api, drain, state, listed, { now, desk })
+      if (drain.causeOfferSeconds) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
@@ -780,7 +787,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
         const specific = deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
-    }
+    } else if (drain.causeOfferSeconds) observation = { cycle: "unchanged" }
     state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -800,6 +807,7 @@ export async function pollDrain(drain, states, { connect, now, desk }) {
   state.calls = api?.calls?.() ?? { total: 0, notModified: 0 }
   delete state.hold
   state.lastPollAt = new Date(now).toISOString()
+  return observation
 }
 
 async function recordChanges(api, drain, state, { full, issues }, { now, desk }) {
@@ -835,7 +843,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk })
     const edited = bodyChanged && before.title !== issue.title ? "title or body edited" : null
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
-  const verdicts = await attribute(api, drain.repo, state, todo.filter((item) => item.scan), now)
+  const verdicts = await attribute(api, drain, state, todo.filter((item) => item.scan), now)
   const reads = todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before.updatedAt) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
@@ -907,19 +915,26 @@ export function quotaLines(drains, states, now) {
 }
 
 /** One line per drain: its last successful poll and how far behind that is, the last attempt, open issues, events waiting and for how long, last wake and last error. Quota lines come first. */
-export function drainStatusLines(drains, states, now) {
+export function drainStatusLines(drains, states, now, causeState = {}) {
   return [...quotaLines(drains, states, now), ...drains.map((drain) => {
     const state = states[drain.repo]
     const session = sessionOf(drain, state)
     const head = `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
-    if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}`
+    const causes = causeSummary(causeState[drain.repo])
+    if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
     const good = ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded"
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
-    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}`
+    return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}${causes}`
   })]
+}
+
+export function drainReport(paths, drains, states, now, poll) {
+  const enabled = drains.filter(drain => drain.causeOfferSeconds)
+  const causeState = enabled.length ? causeReport(paths.state, enabled, states, now, FULL_SYNC_MS, poll) : undefined
+  return { status: drainStatusLines(drains, states, now, causeState), ...(causeState && { causeState }) }
 }
 
 /**
@@ -927,21 +942,23 @@ export function drainStatusLines(drains, states, now) {
  * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
  * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [], desk, recover = recoverDrainTarget }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget }) {
   const drains = readDrainConfig(paths.config)
   for (const drain of drains) if (readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
   const stored = readDrainStates(paths.state)
   const polled = Object.fromEntries(drains.map((drain) => [drain.repo, structuredClone(stored[drain.repo]) ?? blank()]))
   const skipped = new Set()
+  const observations = new Map()
   for (const drain of drains) {
     const hold = quotaHold(accountQuota(drains, polled, drain.account, now), polled[drain.repo].lastPollAt, now)
     const last = polled[drain.repo].lastPollAt
     // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
     if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
     else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
-    else await pollDrain(drain, polled, { connect, now, desk })
+    else observations.set(drain.repo, await pollDrain(drain, polled, { connect, now, desk }) ?? { cycle: "failed" })
+    stampPoll(drain, polled[drain.repo], stored[drain.repo], now)
   }
-  const { states } = savePolled(paths.state, stored, polled)
+  const { states, moved } = savePolled(paths.state, stored, polled)
   const wakes = drains.filter((drain) => states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const state = states[drain.repo]
     const events = state.pending
@@ -950,11 +967,21 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
+    const done = [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
+    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done }
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
-  return { at: new Date(now).toISOString(), wakes, errors, calls, status: drainStatusLines(drains, states, now) }
+  const report = drainReport(paths, drains, states, now, { observations, moved, stored, wakes, configured: () => readDrainConfig(paths.config) })
+  for (const wake of wakes) {
+    const info = report.causeState?.[wake.repo]
+    if (info) {
+      const current = new Map(info.causes.map(cause => [cause.number, cause.updatedAt]))
+      const stale = info.lastCompleteAt && wake.events.some(event => current.get(event.number) !== event.updatedAt)
+      wake.causeState = { freshness: stale ? "stale" : info.freshness, lastCompleteAt: info.lastCompleteAt }
+    }
+  }
+  return { at: new Date(now).toISOString(), wakes, errors, calls, ...report }
 }
 
 /** Count one more `history_preserved` refusal by `session`, and say why the session is gone once the run of them is long enough, else null. */
@@ -969,13 +996,24 @@ function unresumableStreak(state, session, error, now) {
 }
 
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
-export function ackWake({ paths, repo, wake, error, now }) {
+export function ackWake({ paths, repo, session: expected, wake, error, now }) {
   const states = readDrainStates(paths.state)
   const state = states[repo]
-  if (state && error && (SESSION_GONE.test(error) || OVER_CAP.test(error) || UNRESUMABLE.test(error))) {
+  const terminal = error && (SESSION_GONE.test(error) || OVER_CAP.test(error))
+  const refused = terminal || (error && UNRESUMABLE.test(error))
+  let session
+  if (state && (expected || refused)) {
+    if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `--state alone does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-    const session = sessionOf(drain ?? {}, state)
-    const gone = SESSION_GONE.test(error) || OVER_CAP.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
+    session = drain && sessionOf(drain, state)
+    // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.
+    if ((expected && session !== expected) || (!session && !terminal)) {
+      const why = session ? `the session for ${repo} changed after this wake was made` : `${paths.config} has no drain for ${repo}`
+      throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
+    }
+  }
+  if (state && refused) {
+    const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
     if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
@@ -1055,7 +1093,7 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  * process gets there: `recoverAt`, saved before the first try, is when its key was made.
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
-  const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
+  const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
   let states = readDrainStates(paths.state)
   let state = states[repo]
   if (!drain || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
@@ -1117,6 +1155,8 @@ function retrySignals(headers, receivedAt) {
   const reset = Number(headers.get("x-ratelimit-reset"))
   return { receivedAt, exhausted: headers.get("x-ratelimit-remaining") === "0", ...(after !== null && after.trim() !== "" && Number.isFinite(Number(after)) ? { retryAfterMs: Number(after) * 1000 } : {}), ...(Number.isFinite(reset) && reset > 0 ? { resetAt: reset * 1000 } : {}) }
 }
+
+export const rateLimitMessage = (message) => /\brate limit exceeded\b|\bexceeded (?:a |the |your )?(?:secondary |api )?rate limit\b/iu.test(message)
 
 // A read held under the quota floor stops the poll the way the quota running out does, and the next poll tries again.
 function heldAsRateLimit(error) {
@@ -1244,7 +1284,10 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       signal: AbortSignal.timeout(30_000),
     })
     meter.total += 1
-    return { ok: response.ok, status: response.status, body: await response.json().catch(() => ({})) }
+    const body = await response.json().catch(() => ({}))
+    const throttled = response.status === 429 || (response.status === 403 && (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0" || rateLimitMessage(body?.message)))
+    const timing = throttled ? { rateLimited: true, ...retrySignals(response.headers, clock()) } : {}
+    return { ok: response.ok, status: response.status, body, ...timing }
   }
   // GraphQL has its own quota window: its headers are kept apart from the REST reading, and a failure names this API.
   const graphql = async (query, variables, { allowPartial = false } = {}) => {
