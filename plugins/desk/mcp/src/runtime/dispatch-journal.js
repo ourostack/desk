@@ -42,7 +42,7 @@ function advance(record, evidence, now) {
 }
 
 export function dispatchCard({ watch, fire }) {
-  const identity = [watch.repo.toLowerCase(), watch.workflow, watch.branch, fire.repo.toLowerCase(), fire.workflow, fire.event, fire.ref]
+  const identity = [watch.repo.toLowerCase(), watch.workflow, watch.branch, fire.repo.toLowerCase(), fire.workflow, fire.event, fire.workflow ? fire.ref : undefined]
   return `dispatch:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`
 }
 
@@ -148,7 +148,9 @@ export async function reconcileDispatch({ relay, state, ctx, runs, prepare, refu
       show(after, "unknown")
       if (after.pending?.claim === claim) after.pending = result
       const version = JSON.stringify(latest)
-      if (version === JSON.stringify(after) || await journal.swap(latest, after)) {
+      if (version === JSON.stringify(after) || await journal.swap(latest, after) === true) {
+        // A peer may replace our recorded refusal before this runner polls again.
+        if (result?.status === "refused" && after.pending === result) delete state.dispatchAttempt
         return show(after, status ?? after.pending?.status ?? (same(after.published, after.confirmed) ? "current" : "waiting"))
       }
       latest = await journal.read()

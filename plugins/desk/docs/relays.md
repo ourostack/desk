@@ -35,7 +35,7 @@ The first poll only records the runs that already succeeded. After that the rela
 
 #### Shared dispatch receipts
 
-Only opt in when every sender uses the same [journal](#running-a-relay-on-two-machines) and input mapping, and the receiver can confirm the exact publication. Add `dispatchJournal` to the dispatch entry in `relays.json` with the same `clone`, `origin`, `initialCommit` and `trustedCommit` settings as a merge relay, plus `evidence`, the absolute path to this host's publication and receipt file. Set `account` to the authorized writer.
+Only opt in when every sender uses the same [journal](#running-a-relay-on-two-machines) and input mapping, and the receiver can confirm the exact publication. A repository event ignores `fire.ref`, so changing it does not create a separate route. Add `dispatchJournal` to the dispatch entry in `relays.json` with the same `clone`, `origin`, `initialCommit` and `trustedCommit` settings as a merge relay, plus `evidence`, the absolute path to this host's publication and receipt file. Set `account` to the authorized writer.
 
 Have your publisher and receiver supply a fresh JSON file like this. Replace it atomically. Set an unavailable side to `null`. The relay reads both sides before claiming a request and again before sending.
 
@@ -50,7 +50,7 @@ Use a positive, increasing generation and an immutable artifact identifier (up t
 
 **Initialize a new route once, outside the poller**, when both sides agree and no request is outstanding. Use [dispatchCard](../mcp/src/runtime/dispatch-journal.js) on the parsed relay for the `card` passed to `createWorkJournal({ repo, card })`, where `repo` is the journal clone. For the agreed `{ generation, artifact }` pair, check that `await journal.swap(null, { card, published: pair, confirmed: pair, since: Date.now(), pending: null })` returned `true`. Record that commit as `initialCommit`. Never initialize to recover missing history.
 
-`relays status` and `why --relay <name>` show the published and last confirmed generations. `late` means a reading is older than the shared record. `accepted` means GitHub accepted the request and the receiver has yet to confirm. An uncertain send stays `unknown` across hosts and restarts. Check the receiver. No timeout allows a second send. A definite refusal allows a retry after five minutes.
+`relays status` and `why --relay <name>` show the published and last confirmed generations. `late` means a reading is older than the shared record. `accepted` means GitHub accepted the request and the receiver has yet to confirm. An uncertain send stays `unknown` across hosts and restarts. Check the receiver. No timeout allows a second send. Once the journal records a definite refusal, either runner can retry after five minutes.
 
 An embedded runner can instead supply `dispatchJournalOf({ relay, card })` on the client returned by `connect`. Return `{ ...journal, observe }`, where `observe()` returns the same readings, or `false` for unrelated local routes. The adapter must verify its destination and history. Only a new, reconciled route may return `initialize: true` on a single runner's first poll.
 

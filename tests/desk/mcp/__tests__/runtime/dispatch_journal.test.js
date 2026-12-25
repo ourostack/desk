@@ -137,6 +137,33 @@ test("dispatch journal: a definitive refusal allows one delayed retry, including
   assert.deepEqual(w.sent, [103, 104])
 })
 
+test("dispatch journal: an unrecorded refusal cannot release a local attempt after the journal rolls back", async () => {
+  for (const outcome of ["conflict", "lost reply", "unknown"]) {
+    const w = await fixture()
+    const [a] = w.hosts
+    await a.poll(0)
+    const journal = a.client.dispatchJournalOf({})
+    const baseline = await journal.read()
+    w.published = late
+    w.rows = [late]
+    w.respond = () => ({ ok: false, status: 422 })
+    a.client.dispatchJournalOf = () => ({ ...journal, swap: async (before, after) => {
+      if (after.pending?.status !== "refused") return journal.swap(before, after)
+      if (outcome === "lost reply") throw new Error("journal did not answer")
+      return outcome === "unknown" ? { confirmed: false } : false
+    } })
+    await a.poll(60)
+    const attempted = await journal.read()
+    assert.equal(attempted.pending.status, "unknown")
+    assert.equal(await journal.swap(attempted, baseline), true)
+    w.respond = () => ({ ok: true, status: 204 })
+    await a.poll(600)
+    await a.poll(660)
+    assert.equal(a.why().delivery.status, "unknown")
+    assert.deepEqual(w.sent, [102])
+  }
+})
+
 test("dispatch journal: missing authority, conflicting evidence or an unmatched success cannot trigger a send", async () => {
   const w = await fixture()
   const [a] = w.hosts

@@ -1997,19 +1997,59 @@ async function cliMergeFixture({ seed = { schema: "desk.merge-queue/1", pulls: {
   return { world, journal, entries, cli, git, env, originDir }
 }
 
-test("relays poll: configured dispatch observers keep an uncertain send until the receiver confirms it", async () => {
+async function cliDispatchFixture(route) {
   const { world, cli, entries, env, git, originDir } = await cliMergeFixture({ seed: null })
-  const card = dispatchCard(IMMEDIATE)
+  const card = dispatchCard(route)
   const evidence = path.join(path.dirname(originDir), "publications.json")
   const first = { generation: 1, artifact: "first" }
   const published = { generation: 2, artifact: "second", runId: 22, headSha: HEAD_B }
   const journal = createWorkJournal({ repo: entries[0].mergeJournal.clone, card, env })
   assert.equal(await journal.swap(null, { card, published: first, confirmed: first, since: NOW, pending: null }), true)
   const initialCommit = git(originDir, "rev-parse", journal.ref)
-  const routes = entries.map(({ account, mergeJournal }) => ({ ...IMMEDIATE, account, dispatchJournal: { ...mergeJournal, initialCommit, evidence } }))
+  const routes = entries.map(({ account, mergeJournal }) => ({ ...route, account, dispatchJournal: { ...mergeJournal, initialCommit, evidence } }))
   world.on("GET", runsRoute, () => ({ workflow_runs: [run(22, { head_sha: HEAD_B })] }))
-  world.on("POST", /\/dispatches$/u, () => { throw new Error("connection lost") })
   const poll = (host, minute) => cli(host, NOW + minute * MIN, [routes[host]])
+  writeFileSync(evidence, JSON.stringify({ published, confirmed: first }))
+  return { world, cli, routes, poll, journal, evidence, first, published, git, originDir }
+}
+
+test("relays poll: a repository event with an unused ref cannot bypass journal coordination", async () => {
+  const route = { ...IMMEDIATE, fire: { repo: "o/pages", event: "ready" } }
+  const { cli, routes, world, poll } = await cliDispatchFixture(route)
+  const other = { ...route, name: "other", fire: { ...route.fire, ref: "main" } }
+  let connections = 0
+  const connect = async () => { connections++; return world.connect() }
+  for (const host of [0, 1]) {
+    const result = await cli(host, NOW, [routes[host], other], { connect })
+    assert.equal(result.code, 1, result.err)
+    assert.match(result.err, /ambiguous/u)
+  }
+  assert.equal(connections, 0)
+  assert.deepEqual(world.writes, [])
+  await poll(0, 1)
+  routes[0].fire = other.fire
+  assert.equal((await poll(0, 2)).code, 0, "adding an unused ref preserves the configured pin")
+  routes[0].fire = { ...route.fire, event: "another-event" }
+  assert.equal((await poll(0, 3)).code, 1, "changing the destination event invalidates the pin")
+  assert.deepEqual(world.writes.map(write => write.body.event_type), ["ready"])
+})
+
+test("relays poll: alternating observers can retry the same generation after two recorded refusals", async () => {
+  const { world, poll, journal } = await cliDispatchFixture(IMMEDIATE)
+  world.on("POST", /\/dispatches$/u, () => world.writes.length <= 2 ? { ok: false, status: 422 } : { ok: true, status: 204 })
+  for (const [host, minute] of [[0, 40], [1, 46]]) {
+    assert.match((await poll(host, minute)).result.status.join("\n"), /refused for 2:second/u)
+    assert.equal((await journal.read()).pending.retryAt, NOW + (minute + 5) * MIN)
+  }
+  for (const [host, minute] of [[0, 52], [0, 58], [1, 64]]) {
+    assert.match((await poll(host, minute)).result.status.join("\n"), /accepted for 2:second/u)
+  }
+  assert.deepEqual(world.writes.map(write => write.body.inputs.delivery_id), ["relay-22", "relay-22", "relay-22"])
+})
+
+test("relays poll: configured dispatch observers keep an uncertain send until the receiver confirms it", async () => {
+  const { world, cli, routes, poll, journal, evidence, first, published, git, originDir } = await cliDispatchFixture(IMMEDIATE)
+  world.on("POST", /\/dispatches$/u, () => { throw new Error("connection lost") })
   writeFileSync(evidence, "private-invalid-data")
   const malformed = await poll(0, 0)
   assert.equal(malformed.result.errors[0].code, "relays_evidence_invalid")
@@ -2020,6 +2060,8 @@ test("relays poll: configured dispatch observers keep an uncertain send until th
   assert.equal(results.every(result => result.code === 0), true)
   assert.deepEqual(world.writes.map(write => write.body.inputs.delivery_id), ["relay-22"])
   assert.match((await poll(1, 20)).result.status.join("\n"), /published 2:second.*confirmed 1:first.*unconfirmed/u)
+  const changed = { ...routes[0], fire: { ...IMMEDIATE.fire, ref: "other" } }
+  assert.equal((await cli(0, NOW + 21 * MIN, [changed])).code, 1, "workflow refs still identify distinct routes")
   assert.equal((await cli(0, NOW + 21 * MIN, [IMMEDIATE])).code, 1)
   writeFileSync(evidence, JSON.stringify({ published, confirmed: published }))
   assert.match((await poll(0, 22)).result.status.join("\n"), /confirmed 2:second, current/u)
