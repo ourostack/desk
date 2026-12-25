@@ -13,7 +13,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
-import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
+import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
@@ -476,10 +476,7 @@ async function postToolHooks(ctx, world, call) {
   if (world.host !== "copilot") return
   const event = EVENTS.copilot.postTool
   const pluginRoot = world.plugins.desk
-  const status = async () => {
-    const result = await call("desk_status", { detail: true }, 2000)
-    return result.isError ? null : result.json?.search
-  }
+  const status = () => call("desk_status", { detail: true }, 2000)
   const launch = (entry, skill) => runHook(entry, {
     env: hookEnv(world, pluginRoot), cwd: world.desk,
     payload: payloadFor(world, event, {
@@ -503,8 +500,7 @@ async function postToolHooks(ctx, world, call) {
   await check(ctx, "hook.post_tool.skill_intake_idle", "hooks", async () => {
     try {
       const { search } = await waitFor(async () => {
-        const search = await status().catch(() => null)
-        const counts = searchCounts(search)
+        const { search, counts } = await observeIntakeStatus(status)
         return { done: counts && counts.ready === counts.total, search, detail: counts ?? "unknown" }
       }, { timeoutMs: 10000, label: "all synthetic sections ready" })
       await measureSkillIntake({ ...options, phase: "idle", initial: search })
