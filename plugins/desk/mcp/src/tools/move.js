@@ -823,7 +823,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     exclude: touched,
   })
 
-  for (const changed of [relPath(deskRoot, srcDir), ...updatedFiles]) search?.noteChange(changed)
+  search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+  for (const changed of updatedFiles) search?.noteChange(changed)
 
   const result = {
     from: shownRelPath(deskRoot, srcDir),
@@ -937,7 +938,8 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     exclude: new Set([path.join(destDir, "track.md"), ...taskFiles]),
   })
 
-  for (const changed of [relPath(deskRoot, srcDir), ...updatedFiles]) search?.noteChange(changed)
+  search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+  for (const changed of updatedFiles) search?.noteChange(changed)
 
   const result = {
     from: shownRelPath(deskRoot, srcDir),

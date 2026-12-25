@@ -206,12 +206,13 @@ async function search({ words, note, status, space: called }, context) {
     space && about(env, account, space),
     ...down.map(({ place }) => `Desk couldn't look in ${place.title} just now.`),
     ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, so these may have it too:\n${lines(place, long)}`),
+    ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"} from GitHub, so it didn't look in all of them. Search again in a minute.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
     ...forThem(answers),
   ];
   const say = (...parts) => [...parts, ...after].filter(Boolean).join("\n\n");
   const total = answers.reduce((sum, one) => sum + one.total, 0);
-  if (!total) return { text: say(status && !note ? `Nothing ${space ? `in ${space.title} ` : ""}is ${status}. Only notes saved with a status are looked at here, so search by words for anything else.` : `${theirs(places[0])} is empty.`) };
+  if (!total && !answers.some(({ filling }) => filling)) return { text: say(status && !note ? `Nothing ${space ? `in ${space.title} ` : ""}is ${status}. Only notes saved with a status are looked at here, so search by words for anything else.` : `${theirs(places[0])} is empty.`) };
   const found = answers.filter(({ state }) => state === "found");
   if (found.length) {
     // The best of each place first, then the second best, while they fit.
@@ -276,12 +277,18 @@ async function account(_args, { env }) {
 
 const offeredTo = ({ link }) => (link ? BY_LINK : generated.tools);
 
+// An app can hold a list of tools from before this one, whose tools had the same names and other inputs.
+function wrongInput({ name, inputSchema: { properties } }, args) {
+  const unknown = Object.keys(args).filter((one) => !Object.hasOwn(properties, one));
+  if (unknown.length) return `${name} has no input called ${unknown.join(" or ")}. It ${Object.keys(properties).length ? `has ${Object.keys(properties).join(", ")}` : "takes no inputs"}. If your list of tools says otherwise, that list is old, so go by this and call it again.`;
+}
+
 async function run({ name, arguments: args = {} }, context) {
   const offered = offeredTo(context.account);
   if (!offered.some((one) => one.name === name)) return refuse("unknown_door", `There is no tool called ${name}. Desk has ${offered.map((one) => one.name).join(", ")}.`);
   const tool = tools.get(name);
   const { valid, errorMessage } = tool.check(args);
-  if (!valid) return refuse("wrong_input", `Nothing was done, because an input wasn't right: ${errorMessage}`);
+  if (!valid) return refuse("wrong_input", `Nothing was done, because ${wrongInput(offered.find((one) => one.name === name), args) ?? `an input wasn't right: ${errorMessage}`}`);
   const began = Date.now();
   try {
     const result = await tool.run(args, context);

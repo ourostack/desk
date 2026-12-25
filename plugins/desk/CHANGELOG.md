@@ -1,5 +1,35 @@
 # desk plugin — changelog
 
+## 3.2.1519 — 2026-12-25
+
+If another change reaches `main` while `task_update` is saving a card in a linked worktree, Desk can send the same commit for review when the changes are unrelated. If Desk stops before pushing, the reply shows how to check `main` and publish the saved commit if it’s missing, without repeating the update. An unconfirmed write no longer prompts for signoff or archiving.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1518 — 2026-12-25
+
+[Shared pickup](docs/issue-drains.md#shared-pickup) lets several agents watch one repository without naming a session. One observer takes each issue change. After a lost reply, that observer can use `poll --resume owner/name#123` to recover its pickup. Desk checks the issue for the marked claim or answer before reporting it confirmed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1517 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1372, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1516 — 2026-12-25
+
+If a heartbeat push fails or times out, [the keeper](docs/keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) checks once whether the shared repo received that exact commit. A confirmed heartbeat lets peer alerts through. The keeper now judges each peer’s timestamp when it finishes reading the heartbeat, so a heartbeat signed during a slow check no longer looks like it came from the future.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1515 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1371, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1514 — 2026-12-25
 
 Desk's MCP server now vendors Ouro UI v1.3.1370, moved by Ouro Current.

@@ -20,13 +20,14 @@ Hosted Desk runs on Cloudflare with zero idle container floor:
 - **The gateway's code** travels with the Worker, as the asset `/code/<commit>.tgz`, and the Worker hands it to the container when it starts. After a deploy or a rollback, the next request stops a container that runs another version, which pushes its saves first, and starts it again.
 - **The container's image** supplies Node, Git and `gh`. After changing `hosted/Dockerfile`, or `containers` in `wrangler.jsonc`, publish it with `wrangler deploy --config hosted/cloudflare/wrangler.jsonc`, then run `deploy.sh` again.
 - **The token** is `CLOUDFLARE_API_TOKEN` in the `hosted-cloudflare` GitHub environment, which only `main` can use. It needs Workers Scripts Edit. A commit with a new D1 migration also needs D1 Edit, and publishing the image needs Containers Edit; without them those steps fail and nothing after them runs.
-- **Roll back** by hand with `wrangler versions deploy <version id>@100% --config hosted/cloudflare/wrangler.jsonc`; `wrangler versions list` names the ids. This and `deploy.sh`'s own rollback restore the code and the settings. The container's image and the D1 schema stay as they are, so after publishing an image check it with `deploy.sh`, and to undo one publish the old one.
+- **Roll back** by hand with `wrangler rollback <version id> --config hosted/cloudflare/wrangler.jsonc -y -m "<why>"`; `wrangler versions list` names the ids. (`wrangler versions deploy` refuses a version whose secrets had other values than now.) Each version keeps the secrets it was made with, `MOVED` too: `e41d6036-bc15-49bd-b520-7a791ac9d435` and older send the Crew `home` back to its container. This and `deploy.sh`'s own rollback restore the code and the settings. The container's image and the D1 schema stay as they are, so after publishing an image check it with `deploy.sh`, and to undo one publish the old one.
 
 Set secrets with `wrangler secret put --config hosted/cloudflare/wrangler.jsonc`:
 - `DESK_SIGNING_KEY` (required)
 - `DESK_CLIENT_KEY` (also set on `wrangler.hooks.jsonc`)
 - `DESK_APP_ID`, `DESK_APP_KEY_PEM`, `DESK_APP_CLIENT_ID`, `DESK_APP_CLIENT_SECRET` (for live GitHub App clone + push)
 - `CREWS` (small Crews reached by private link at `crew.ouro.bot`; see [`../README.md`](../README.md#a-small-shared-desk-by-private-link))
+- `MOVED` (the Crews in `CREWS` that the Worker without containers answers; none when it isn't set)
 - `CLOUDFLARE_API_TOKEN` (only when enabling D1-backed multi-account Entra sign-in inside the container)
 
 ## Custom domains

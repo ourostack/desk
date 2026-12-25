@@ -115,6 +115,21 @@ test("a pinned clone never moves its continuation backward when another reader o
   assert.equal((await writer.read()).revision, 2)
 })
 
+test("concurrent polls recording the same verified head can both read it", async (t) => {
+  const f = fixture(t)
+  const writer = f.journal(f.b)
+  assert.equal(await writer.swap(null, { revision: 1 }), true)
+  const initialCommit = git(f.origin, "rev-parse", writer.ref)
+  const observer = f.journal(f.a, { initialCommit })
+  await observer.read()
+  assert.equal(await writer.swap(await writer.read(), { revision: 2 }), true)
+  const delayed = f.journal(f.a, { initialCommit, spawn: async (command, args, options) => {
+    if (args.includes("update-ref")) assert.equal((await observer.read()).revision, 2)
+    return runWorkCommand(command, args, options)
+  } })
+  assert.equal((await delayed.read()).revision, 2)
+})
+
 test("a late continuation update cannot overwrite the newer revision another reader recorded in the same clone", async (t) => {
   const f = fixture(t)
   const writer = f.journal(f.b)

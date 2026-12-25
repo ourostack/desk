@@ -29,9 +29,10 @@ const BUSY_WAIT_MS = 3000
  * @param {string} [opts.dbPath] — override DB path (tests).
  * @param {object} [opts.tombstones] — `{ pluginRoot }` whose redaction ledger keeps documents out of the index.
  * @param {Iterable<string>} [opts.changed] — look at these desk-relative paths only, not the whole desk.
+ * @param {boolean} [opts.activeOnly] — leave the archive and its indexed rows alone.
  * @param {boolean} [opts.reread] — read every document, even one whose size and time match the index.
  * @param {boolean} [opts.strict] — reject when a file cannot be read, instead of leaving it out.
- * @param {() => void} [opts.onActive] — called once every document outside the archive is in; those are read first.
+ * @param {(listed: Set<string>) => void} [opts.onActive] — called with the listed paths once every document outside the archive is in.
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{ docs_indexed: number, docs_skipped: number,
  *                     docs_removed: number, docs_tombstoned: number,
@@ -53,8 +54,9 @@ export async function rebuildIndex(deskRoot, opts = {}) {
     throwIfAborted(opts.signal)
     const read = { signal: opts.signal, strict: opts.strict === true }
     const tombstones = await loadTombstoneLedger({ pluginRoot: opts.tombstones?.pluginRoot })
-    const known = new Map(db.prepare("SELECT path, hash, mtime, size, updated_at FROM docs").all().map((row) => [row.path, row]))
-    const files = await listFiles(deskRoot, { ...read, changed: opts.changed })
+    const scope = opts.activeOnly ? " WHERE is_archived = 0" : ""
+    const known = new Map(db.prepare(`SELECT path, hash, mtime, size, updated_at FROM docs${scope}`).all().map((row) => [row.path, row]))
+    const files = await listFiles(deskRoot, { ...read, changed: opts.changed, activeOnly: opts.activeOnly })
     const found = new Set(files.map((file) => file.path))
     const gone = [...(opts.changed ?? known.keys())].filter((rel) => !found.has(rel))
     const stale = []
@@ -117,7 +119,7 @@ export async function rebuildIndex(deskRoot, opts = {}) {
           await new Promise((resolve) => setImmediate(resolve))
         } while (batch.length > 0)
       }
-      done?.()
+      done?.(found)
     }
     await populateFileUpdatedAt(deskRoot, undated, opts.signal)
     const dated = undated.filter((doc) => doc.updated_at !== known.get(doc.path).updated_at)
