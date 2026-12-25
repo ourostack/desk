@@ -234,11 +234,25 @@ test("a changed Markdown file is reread on its own; a folder, a vanished folder 
   assert.deepEqual(await hits("flowers"), [])
 })
 
-test("warm reads the desk into the index before the first search", async (t) => {
+test("warm commits a new index off the answering thread before the first search", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+  const file = indexDbPath(path.join(deskRoot, ".state"))
+  const exec = Database.prototype.exec
+  let foregroundCommits = 0
+  t.mock.method(Database.prototype, "exec", function (sql) {
+    if (this.name === file && sql === "COMMIT") foregroundCommits++
+    return exec.call(this, sql)
+  })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
   assert.equal(engine.warm(), undefined)
   await engine.settled()
+  const reader = new Database(file, { readonly: true })
+  try {
+    assert.deepEqual(reader.prepare("SELECT path FROM docs").pluck().all(), ["cars/task-a/task.md"])
+  } finally {
+    reader.close()
+  }
+  assert.equal(foregroundCommits, 0, "a slow background commit would hold up a pending status reply")
   assert.equal(engine.searchStatus().state, "exact_words_only")
   assert.deepEqual((await engine.lexical({ query: "car" })).results.map((result) => result.path), ["cars/task-a/task.md"])
 })
@@ -737,16 +751,19 @@ test("Git already ignores .state/ when the index file appears in it", async (t) 
   await searching
 })
 
-test("on a desk read for the first time, a search outside the archive answers before the archive is in", async (t) => {
+for (const warm of [false, true]) {
+test(`on a desk read for the first time${warm ? " in the background" : ""}, a search outside the archive answers before the archive is in`, async (t) => {
   const files = { "food/task-a/task.md": SOUP }
   for (let i = 0; i < 120; i++) files[`food/_archive/old-${i}/task.md`] = SOUP
   const engine = engineFor(t, await desk(files), { semantic: "unsupported" })
+  if (warm) engine.warm()
   const answered = []
   const search = (scope) => engine.lexical({ query: "soup", scope, limit: 50 }).then(({ results }) => { answered.push([scope, results.length]) })
   await Promise.all([search("all"), search("active"), search(undefined)])
   // The two outside the archive may answer in either order.
   assert.deepEqual(answered.map(([, found]) => found), [1, 1, 50])
 })
+}
 
 test("a search finds what was saved while the desk is still being read for the first time, without waiting for the archive", async (t) => {
   const files = { "food/task-a/task.md": SOUP }

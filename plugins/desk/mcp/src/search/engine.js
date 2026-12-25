@@ -48,27 +48,38 @@ function tidyRepository(root) {
   })
 }
 
-// The first schema writes can stall the answering thread even after the switch to WAL.
+// The schema and the first document commit can both stall the answering thread, even in WAL mode.
 // Keep the worker's connection open through handoff so the last close also checkpoints off-thread.
 const JOURNAL_SOURCE = `
-  const { parentPort, workerData: { sqlite, init, file, deskRoot, identity } } = require("node:worker_threads")
+  const { parentPort, workerData: { sqlite, init, indexer, file, deskRoot, identity } } = require("node:worker_threads")
   const opening = deskRoot !== undefined
-  const stillOurs = () => {
+  const fileId = () => {
     const stat = require("node:fs").statSync(file, { bigint: true, throwIfNoEntry: false })
-    return stat && [stat.dev, stat.ino].join(":") === identity
+    return stat && [stat.dev, stat.ino].join(":")
   }
   import(opening ? init : sqlite).then(({ openDb, default: Database }) => {
-    if (!opening && !stillOurs()) return
+    if (!opening && fileId() !== identity) return
     const db = opening
       ? openDb(deskRoot, { dbPath: file, failFast: true })
       : new Database(require("node:url").pathToFileURL(file).href + "?mode=rw")
     try {
       if (!opening) {
-        if (!stillOurs()) return db.close()
+        if (fileId() !== identity) return db.close()
         db.prepare("PRAGMA schema_version").get()
       }
-      parentPort.once("message", () => db.close())
-      parentPort.postMessage("ready")
+      // Keep the port referenced until the last batch finishes, even across a read with no active handles.
+      parentPort.on("message", async (build) => {
+        try {
+          if (build) {
+            const { rebuildIndex } = await import(indexer)
+            await rebuildIndex(deskRoot, { ...build, db, onActive: () => parentPort.postMessage("active") })
+          }
+        } finally {
+          parentPort.close()
+          db.close()
+        }
+      })
+      parentPort.postMessage(opening ? fileId() : null)
     } catch (error) {
       db.close()
       throw error
@@ -76,28 +87,38 @@ const JOURNAL_SOURCE = `
   })
 `
 
-async function withIndexJournal(file, operation, { deskRoot, identity }) {
+async function withIndexJournal(file, operation, { deskRoot, identity, warm, onActive }) {
   let workerExited
-  const release = await new Promise((resolve, reject) => {
+  let failure
+  const journal = await new Promise((resolve, reject) => {
     const worker = new Worker(JOURNAL_SOURCE, {
       eval: true,
       workerData: {
         file, deskRoot, identity,
         init: new URL("../db/init.js", import.meta.url).href,
+        indexer: new URL("../indexer/index.js", import.meta.url).href,
         sqlite: new URL("../db/sqlite.js", import.meta.url).href,
       },
     })
     workerExited = new Promise(done => worker.once("exit", done))
-    worker.once("error", reject)
+    worker.once("error", error => { failure = error; reject(error) })
     worker.once("exit", reject)
-    worker.once("message", () => resolve(() => worker.postMessage("close")))
+    worker.once("message", id => resolve({ worker, id }))
   }).catch(() => null)
   // The ordinary open still owns busy, read-only and damaged-index recovery. A failed handoff must never skip close.
-  try { return operation() }
-  finally {
-    release?.()
+  let build
+  try {
+    const opened = operation()
+    if (warm && opened && opened === journal?.id) {
+      journal.worker.once("message", onActive)
+      build = warm
+    }
+  } finally {
+    journal?.worker.postMessage(build)
     await workerExited
   }
+  if (build && failure) throw failure
+  return Boolean(build)
 }
 
 // Reciprocal rank fusion (Cormack et al., 2009) with its usual constant.
@@ -309,7 +330,7 @@ export function createSearchEngine(options) {
     return false
   }
 
-  function refresh() {
+  function refresh(background = false) {
     refreshing ??= (async () => {
       ++recoveryGeneration
       directFiles = false
@@ -330,10 +351,12 @@ export function createSearchEngine(options) {
         const generation = recoveryGeneration
         // A busy index or a full disk leaves what is stored sound; after any other failure every file is read again.
         const reread = rereadAll || (restoring && !/^SQLITE_(?:BUSY|LOCKED|FULL)/u.test(indexFailure))
-        const index = db === null && !inMemory && !existsSync(indexFile) ? await withIndexJournal(indexFile, ensureDb, { deskRoot }) : ensureDb()
-        await rebuildIndex(deskRoot, {
-          db: index, tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, onActive, ...(scanAll || reread ? {} : { changed: files }),
-        })
+        const scan = { tombstones: { pluginRoot: deskPluginRoot() }, reread, strict: restoring, ...(scanAll || reread ? {} : { changed: files }) }
+        const warmed = db === null && !inMemory && !existsSync(indexFile) && await withIndexJournal(indexFile, () => {
+          ensureDb()
+          return openedFile
+        }, { deskRoot, warm: background && onActive && scan, onActive })
+        if (!warmed) await rebuildIndex(deskRoot, { ...scan, db: ensureDb(), onActive })
         rereadAll = false
         built = true
         if (generation === recoveryGeneration) {
@@ -596,7 +619,7 @@ export function createSearchEngine(options) {
 
   return {
     // Reads the desk into the index in the background, so the first search does not wait for it. A failed read is tried again at the next search.
-    warm() { refresh().catch(() => {}) },
+    warm() { refresh(true).catch(() => {}) },
     // What a Desk write calls with each desk-relative path it changed, so the next search reads it again.
     noteChange,
     // What the search tools call.
