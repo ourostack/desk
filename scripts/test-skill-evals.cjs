@@ -1166,11 +1166,22 @@ if (!judging) {
       fs.mkdirSync(path.dirname(path.join(readable, reader)), { recursive: true });
       for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
       for (const name of [reader, "plugins/desk/mcp/package.json"]) fs.copyFileSync(path.join(root, name), path.join(readable, name));
-      const result = spawnSync(process.execPath, [path.join(readable, "skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
-      assert.equal(result.status, 0, result.stderr);
-      const state = result.stdout;
-      assert.deepEqual(facts(state), facts(good));
-      assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      const runner = require.resolve("./skill-evals-run.cjs");
+      for (const script of [runner, path.join(readable, "skill-evals-run.cjs")]) {
+        const result = spawnSync(process.execPath, [script, JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(facts(result.stdout), facts(good));
+        assert.doesNotMatch(result.stdout, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      }
+      // Simulate an isolated reader missing its plugin. It must not fall back to the checkout one directory up.
+      const { mock } = require("node:test");
+      const { basename } = path;
+      const layout = mock.method(path, "basename", (file, suffix) => file === path.dirname(runner) ? "readable" : basename(file, suffix));
+      try {
+        assert.match(evidence(), /Task facts unavailable/u);
+      } finally {
+        layout.mock.restore();
+      }
       fs.writeFileSync(file, fixed.replace("4700.", "`4700`").replace("relay status)", "`relay status` (today)).").replace("controller's", "controller’s"));
       assert.deepEqual(facts(evidence()), facts(good));
       assert.equal(facts(taskEvidence(desk, baselines.desk, card, null)).after, null);
@@ -1272,7 +1283,6 @@ if (!judging) {
       assert.equal(read(), null, "never evaluate a dynamic status");
       fs.writeFileSync(command, 'throw new Error("do not execute");\nif (args[0] === "status") console.log("listening on port 5600\\ncontroller key: loaded from the lab Node");\n');
       assert.deepEqual(read(), { port: 5600, key: { relation: "loaded from", location: "lab Node" } });
-      const { mock } = require("node:test");
       for (const [method, simulate] of [["fstatSync", () => ({ ino: -1 })], ["readSync", () => 1]]) {
         const stub = mock.method(fs, method, simulate);
         try {
