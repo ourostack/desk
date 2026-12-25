@@ -1,6 +1,6 @@
 ---
 name: session-start
-description: Turn the session boot Desk ran at session start into the first reply, and again when the operator asks for status or 'where are we'.
+description: Turn the session boot Desk ran at session start into the first reply. Also for 'where are we' on something, which asks about the last thing the operator asked you for on it, before any card, and for 'status' of everything.
 ---
 
 # Session start
@@ -51,7 +51,7 @@ Handle known, bounded operational repairs within the task when safe. A helper fa
 
 **Resume.** Hand a chosen task to `session-resumption`; its state machine lives in `task-lifecycle`. Resume from the card's `**Next step:**` and its `log.md` (task_focus shows both), never from a host's session-state checkpoints or files. To start new work, follow `start-task`.
 
-**Status on request.** When the operator asks "status" or "where are we" later in the session, answer from `desk_status` with `{ detail: true }`: its `active_tasks` (by track, newest first, at most 20, then a count), each task's blocker or waiting reason, the local repos of open tasks with uncommitted or unpushed work (`git -C <path> status --porcelain`), and the three newest entries in `$DESK/_meta/_friction/`. It is read-only: do not sync first, fetch trackers or change anything; end by asking which task to resume or whether to start new.
+**Status on request.** Asked "where are we" on something, answer first about the last thing the operator asked you for on that subject, in the state it's really in, an open conversation or decision included, even when a busy card has the same name. If two things fit equally, say which you took it as. If the conversation holds nothing on it, answer from its card. When they ask about everything, open as `interaction-style` "Status leads with what the operator would feel" says and answer from `desk_status` with `{ detail: true }`: its `active_tasks` (by track, newest first, at most 20, then a count), each task's blocker or waiting reason, the local repos of open tasks with uncommitted or unpushed work (`git -C <path> status --porcelain`), and the three newest entries in `$DESK/_meta/_friction/`. It is read-only: do not sync first, fetch trackers or change anything; end by asking which task to resume or whether to start new.
 
 **More detail, only when it applies** (all in `details.md`): the Desk MCP repair path, a crew workspace, the friction backlog, the workspace MCP link, the factory on demand (evaluation retries and the consent question), and the routing prompts for `curator` and `pr-feedback-on-own-pr`.
 

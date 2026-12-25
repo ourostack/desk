@@ -482,9 +482,9 @@ async function checkStartupComposition({ repoRoot, mcpRoot, errors, checked }) {
       errors.push(`startup-composition ${host} must carry one Desk RFC line naming the installed RFC that exists; found ${JSON.stringify(rfcLines)}`);
     }
     for (const phrase of [
-      "The human supplies intent",
-      "The agent owns execution",
-      "must not be silently confused",
+      "Within the human's intent",
+      "the agent owns execution",
+      "Never be silently confused",
     ]) {
       const count = countOccurrences(startup, phrase);
       if (count !== 1) {

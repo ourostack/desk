@@ -257,8 +257,8 @@ function checkStartupHooks(skill) {
 
 function main() {
   assert.match(
-    section(read(skillPath), "Engineering work"),
-    /REQUIRED: Use `desk:draining-issues`/u,
+    section(read(skillPath), "Engineering"),
+    /Issue drains: `desk:draining-issues`/u,
     "assigned issue drains must receive the shared method through the startup foundation",
   );
   const drain = read(path.join(pluginRoot, "skills", "draining-issues", "SKILL.md"));
@@ -313,52 +313,48 @@ function main() {
 
   const expectedSections = [
     "Human and agent",
-    "Alignment, then ownership",
-    "Delivery and sign-off",
+    "Alignment",
+    "Delivery",
     "Authority",
-    "Cite every factual claim",
+    "Claims",
     "Own the stack",
-    "Engineering work",
-    "Source and channels",
+    "Engineering",
     "Durable context",
     "Child agents",
   ];
   const headings = [...skill.matchAll(/^## (.+)$/gmu)].map((match) => match[1]);
-  assert.deepEqual(headings, expectedSections, "using-desk must carry exactly the ten foundation sections, in order");
+  assert.deepEqual(headings, expectedSections, "using-desk must carry exactly the nine foundation sections, in order");
   for (const title of expectedSections) {
     assertSinglePhysicalLine(section(skill, title), `using-desk ${title}`);
   }
 
   // The foundation says done is a delivery, tells the agent what to do at delivery, and tells a child never to record the answer.
   // Principle 2 agreed with Ari on 2026-11-10: after go, silence except "ready" (usable, here's where, I'm continuing) and "done".
-  assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation names the ready signal", [
+  assertSectionPhrases(section(skill, "Delivery"), "using-desk the foundation names the ready signal", [
     "After go say only \"ready\" and \"done\"",
     "`Ready: <what>, at <where>. I'm continuing.`",
     "primary-source screenshot",
     "never hold it for CI",
   ]);
-  assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation says done is a delivery and names task_signoff", [
+  assertSectionPhrases(section(skill, "Delivery"), "using-desk the foundation says done is a delivery and names task_signoff", [
     "Done is a delivery, not an acceptance",
     "Record the answer later with task_signoff, never in this turn.",
   ]);
-  assertSectionPhrases(section(skill, "Delivery and sign-off"), "using-desk the foundation tells a child agent never to call task_signoff", [
-    "A child agent never asks for acceptance or calls task_signoff.",
+  assertSectionPhrases(section(skill, "Child agents"), "using-desk the foundation tells a child agent never to call task_signoff", [
+    "a child never asks for acceptance or calls task_focus or task_signoff.",
   ]);
-  assert.match(section(skill, "Delivery and sign-off"), /```text\nAsked: <outcome>\nDelivered: <result and proof>\nAccept or send back\?\n```/u);
+  assert.match(section(skill, "Delivery"), /```text\nAsked: <outcome>\nDelivered: <result and proof>\nAccept or send back\?\n```/u);
 
   const owned = (name) => fs.readFileSync(path.join(pluginRoot, "skills", name, "SKILL.md"), "utf8");
   // Raising older unsigned deliveries moved to interaction-style, which owns it, to make room for the RFC reading trigger (SessionStart size budget).
   assert.doesNotMatch(skill, /older unsigned deliveries/iu, "raising older unsigned deliveries belongs to interaction-style");
   assert.ok(owned("interaction-style").includes("Older unsigned deliveries are raised once, together, after you have done what the operator asked"), "interaction-style must carry the rule for older unsigned deliveries");
   assertSectionConcepts(section(skill, "Human and agent"), [
-    /The human supplies intent.*authority.*endpoint/u,
-    /the agent owns execution, verification and recovery within authority/iu,
+    /Within the human's intent, constraints, authority and endpoint, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
-    /never hands the human a chore, sign-in, merge or deploy \(`interaction-style` "Fix the tooling"\)/u,
-    /Never settle early: try many ways before a fallback or ask/u,
+    /never hands them a chore, sign-in, merge or deploy \(`interaction-style`\)/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
-    /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
-    /Never improve one by shifting avoidable work onto the other/u,
+    /HX \(human experience\).*attention.*understanding.*control.*trust\./u,
     // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
     // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
     /Given hours, work called finished, yours or one you check on, isn't while something it rests on is untried: try it for real, fix what fails, then stop\./u,
@@ -367,8 +363,7 @@ function main() {
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
-    "Status' first sentence says how it feels to use today, then the broken things in numbers against their bars",
-    "\"on track\" means they'll enjoy it, not that it ships",
+    "Status: how it feels to use today, then what's broken, in numbers.",
     "Test on synthetic data shaped like theirs, never their real data or account",
     "ship counts-only telemetry",
     "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
@@ -391,7 +386,7 @@ function main() {
 
   // The Alignment section keeps its protocol and gates; the how-to-ask rules it used to repeat live in interaction-style §6
   // (pressure-tested 2026-11-12).
-  assertSectionConcepts(section(skill, "Alignment, then ownership"), [
+  assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
@@ -403,7 +398,6 @@ function main() {
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
     /Grants lift only named gates/u,
-    /`interaction-style` §6/u,
   ]);
   for (const phrase of [
     "the last message's first sentence is \"I need nothing from you for this.\" or the list of everything you need",
@@ -469,14 +463,13 @@ function main() {
     /"No waste" never means dropping proof/u,
   ]);
 
-  assertSectionConcepts(section(skill, "Engineering work"), [
+  assertSectionConcepts(section(skill, "Engineering"), [
     /`desk:using-superpowers-with-desk`/u,
   ]);
 
-  // Source and channels keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
+  // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
-  assertSectionPhrases(section(skill, "Source and channels"), "using-desk Source and channels", [
-    "Before writing, verify the checkout matches the task's recorded source.",
+  assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
     "Ship through a branch in a worktree and a pull request",
     "never pin a commit",
     "`git-hygiene`",
@@ -512,7 +505,7 @@ function main() {
     assert.ok(read(path.join(pluginRoot, "skills", name, "SKILL.md")).includes(phrase), `${name} must carry the moved rule: ${phrase}`);
   }
 
-  assertSectionPhrases(section(skill, "Cite every factual claim"), "using-desk Cite every factual claim", [
+  assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
     "Every factual claim, drafts included,",
     "inline link to its primary source and the why behind any number",
     "labeled inference or unverified",
@@ -522,10 +515,16 @@ function main() {
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
     "work around them, never past a safeguard",
     "never past a safeguard or permission denial",
-    "That same turn, unasked, start a lane to fix it for every agent, in code if possible",
-    "Any limit on agents' work needs evidence of harm prevented and another agent's review",
+    // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
+    // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
+    "**fix the line** that should have shipped it",
+    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that",
+    "it turning the real red case green is the proof",
+    "If it's harming someone, stop the harm by hand first and say so. A typo: just fix it.",
+    "That turn, unasked, start a lane to fix it for everyone",
+    "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
-    "file it with evidence (`friction_add`)",
+    "file it (`friction_add`)",
     "unless someone has it",
     "a child tells its parent",
     "others' agents file it and ping Ari",
@@ -586,26 +585,25 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack instruction coherence", [
-    "get in your way",
+    "When tools or rules block you",
   ]);
 
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
     "A child agent with a bounded brief follows the brief, not this text",
     "skips session-start, host probes, sync and any boot",
-    "a child never calls task_focus",
   ]);
 
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["You're in **Desk**", "`Desk RFC:` line"]) {
+  for (const phrase of ["# Using Desk", "`Desk RFC:` line", "we build the line that builds it"]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");
   assert.doesNotMatch(intro, /plugins\/desk\/docs/u, "using-desk must point at the installed RFC path the hooks append, not a repository-relative path");
 
-  assert.doesNotMatch(section(skill, "Source and channels"), /Work on the channel/u, "the foundation must not read as permission to commit straight to the channel");
+  assert.doesNotMatch(section(skill, "Engineering"), /Work on the channel/u, "the foundation must not read as permission to commit straight to the channel");
   assert.doesNotMatch(skill, /froz|freez/iu, "using-desk must not describe frozen candidates or freezing: work tracks channels");
   assert.doesNotMatch(skill, /durable naming/iu, "the agent owns naming; it is not a human gate");
   // Procedure lives in the owning skill: the frontloading checklist in interaction-style, the estimate and own-action
