@@ -2595,7 +2595,8 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
   page.removeAllListeners("request")
   page.on("request", (request, response) => {
     response.setHeader("content-type", "text/html")
-    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Meet</button>` : request.url === "/app" ? `<title>Join</title><button>Join from browser</button><script>location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"</script>` : "<title>Other</title>")
+    const link = `location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"`
+    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/soon')">Meet</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
   })
   const opened = []
   const openerSpawn = (file, args) => {
@@ -2621,13 +2622,13 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
 
     notInFiles(tmp, env)
 
-    // A tab the page itself opens is watched too.
+    // A tab the page itself opens is watched too. It launches a moment after it loads: Chrome on Linux had no second tab when it launched at once.
     await run("goto", `${url}/opener`)
     const opener = await run("snapshot")
     assert.match(opener, /button "Meet" \[ref=\w+\]/u)
     let popup = await run("click", /button "Meet" \[ref=(\w+)\]/u.exec(opener)[1])
     popup += await run("tab-list")
-    for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1")
+    for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1") + await run("tab-list")
     assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\./u)
     assert.match(await run("open-app"), /handed the zoomus: link/u)
     assert.equal(opened.length, 2)
