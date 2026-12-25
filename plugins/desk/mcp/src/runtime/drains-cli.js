@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
+import { withCallbackReceipt } from "../../scripts/drains-launcher.mjs"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
@@ -86,10 +87,11 @@ const HOOK_PRESETS = ["standard", "svix", "resend", "clerk", "stripe", "github",
 const ACCOUNT = { type: "string", placeholder: "<login>", description: "The GitHub login whose token signs in; defaults to the one account hooks.json names, else the GitHub CLI's active account." }
 const SERVER = { type: "string", placeholder: "<https origin>", description: "The hooks receiver, when hooks.json has no \"server\" yet." }
 
-function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
+function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
-  const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def, run })
+  const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def,
+    run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args)) })
   const runKeeper = async (input, run) => {
     const home = drainsHome({ env })
     const paths = pathsOf(keeperPaths({ env }), input)
@@ -274,5 +276,5 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
 export async function runDrainsCli({ argv, script, env = process.env, io = process, now = Date.now, connect, listProcesses = psList, signedIn, fetchHooks = fetch, hookToken = ghToken, lanes = hostLanes({ ...ghCliEnv(env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }) }) {
   const connectWithEnv = connect ?? ((account, options) => connectGithub(account, { env, ...options }))
   const signedInWithEnv = signedIn ?? (() => ghSignedIn(env))
-  return runCli(drainsCli({ script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
+  return runCli(drainsCli({ argv, script, env, now, connect: connectWithEnv, listProcesses, signedIn: signedInWithEnv, fetchHooks, hookToken, lanes }), argv, { stdout: io.stdout, stderr: io.stderr, stdin: io.stdin })
 }
