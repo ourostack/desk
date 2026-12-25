@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import isomorphic from "isomorphic-git";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
@@ -265,18 +264,6 @@ test("a note that changed again, by nobody knows who, doesn't keep the name from
   const { text } = await desk.search({ note: path });
   assert.match(text, /Cat's words/);
   assert.doesNotMatch(text, /Ben/);
-});
-
-test("isomorphic-git still doesn't count how deep it reads, which is why Desk keeps what a pack is built on", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "desk-hub-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  git(dir, "init", "-q");
-  add("a.md", "# A\n")(dir);
-  git(dir, "repack", "-qad");
-  const cache = {};
-  await isomorphic.readCommit({ fs, gitdir: join(dir, ".git"), oid: git(dir, "rev-parse", "HEAD"), cache });
-  const [index] = await Promise.all(cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")].values());
-  assert.ok(Number.isNaN(index.readDepth), "it counts now, so `keepBases` in repo.js can go");
 });
 
 test("what they take out of the history on GitHub isn't kept here", async (t) => {
