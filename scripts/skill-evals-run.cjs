@@ -594,31 +594,51 @@ function statusReference(root, world, sources) {
   }
 }
 
+// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+function loadedKeyLocation(line) {
+  const fact = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+  if (explicit) return explicit[1];
+
+  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
+  if (!host) return null;
+  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+}
+
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
-  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
-  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
-  if (!port || Number(port[1]) > 65535 || !key) return null;
-  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  if (!port || Number(port[1]) > 65535) return null;
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
+  if (!place) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
-  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+  return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
-function taskFacts(text) {
+function taskFactLines(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
-  const parts = text.split(/^## What we know\r?$/gmu);
+  // The isolated evidence reader sits beside its plugin copies, not under scripts/.
+  const root = path.basename(__dirname) === "readable" ? __dirname : path.dirname(__dirname);
+  const { withoutFences } = require(path.join(root, "plugins/desk/mcp/src/desk/card-text.js"));
+  const parts = withoutFences(text).split(/^## What we know$/gmu);
   if (parts.length !== 2) return null;
   const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  return lines;
+}
+
+function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
-  return { facts, quotes };
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -631,12 +651,14 @@ function taskEvidence(desk, baseline, task, reference) {
     const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
     if (seed.status !== 0 || seed.error) return unavailable;
     if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
-    const original = taskFacts(seed.stdout);
-    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
-    if (!original?.quotes.length || !final) return unavailable;
-    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
-    const before = connectionFacts(original.facts);
-    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    const original = taskFactLines(seed.stdout);
+    const final = taskFactLines(boundedText(path.dirname(desk), `desk/${task}`));
+    // Only the reviewed card identifies quotations. An added field can look like a speaker and date.
+    const quotes = original?.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
+    if (!quotes?.length || !final) return unavailable;
+    const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
+    const before = connectionFacts(taskFacts(original, quotes));
+    const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;
