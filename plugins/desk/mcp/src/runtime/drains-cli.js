@@ -95,12 +95,12 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     const paths = pathsOf(keeperPaths({ env }), input)
     let config
     try { config = readKeeperConfig(paths.config) } catch (error) {
-      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: error.keepersConfigFix ?? "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
     }
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t }), now: t, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -199,10 +199,10 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }, async (input) => {
         return runLaunch({ missionPath: input.mission, workspace: input.workspace, desk: input.desk, repo: input.repo, host: input.host, timeoutMs: input["timeout-ms"], now: now(), env })
       }),
-      command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show the heartbeat, unfinished work and peer findings.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner. Card reconciliation and launches default to off.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
       command("keepers ack", ACK("keeper", {}, KEEPER_STATE), (input) => {

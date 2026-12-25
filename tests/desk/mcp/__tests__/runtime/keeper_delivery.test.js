@@ -135,6 +135,7 @@ test("R2046-1: disconnect keeps shared peer diagnoses off both delivery paths wi
   const paths = { state: path.join(w.root, "poll.json") }
   const desk = path.join(w.root, "team")
   snapshot(desk, "", "a")
+  snapshot(desk, "", "b")
   const inputs = readKeeperInputs({ desks: [desk], deskIds: ["team"], now })
   const args = {
     identity: identity("watcher"), now, paths, inputs, heartbeatDir: w.root, ackCommand: ["drains"],
@@ -142,10 +143,10 @@ test("R2046-1: disconnect keeps shared peer diagnoses off both delivery paths wi
   }
   const run = (disconnected, target) => pollKeepers({
     ...args, config: { host: "watcher", peers, ...target, ...(disconnected ? { repo: path.join(w.root, "disconnected") } : {}) },
-    endings: disconnected ? [{ card: "work/a", at: "2026-12-24T10:00:00Z", ending: { kind: "waiting", on: "review", expires: "2026-12-24T12:00:00Z" } }] : [],
-    reconcileImpl: async () => disconnected ? { mode: "act", managed: [], counts: { human_gate: 1 }, entries: [
-      { card: "work/b", result: "human_gate", gate: { kind: "mfa", attempt: { command: ["fixture"], error: "confirmation required" } } },
-    ] } : null,
+    endings: disconnected ? [
+      { card: "work/a", at: "2026-12-24T10:00:00Z", ending: { kind: "waiting", on: "review", expires: "2026-12-24T12:00:00Z" } },
+      { card: "work/b", at: "2026-12-24T11:00:00Z", ending: { kind: "unverified", why: "no wake" } },
+    ] : [],
   })
   const session = { session: "owner" }
   const shared = { desks: [desk], delivery: { queue: w.queue, receivers: [w.route("reply")], deskIds: ["team"] } }
@@ -156,7 +157,7 @@ test("R2046-1: disconnect keeps shared peer diagnoses off both delivery paths wi
   assert.equal(w.actions(), 4)
   assert.match(first.wakes[0].message, /4 findings/u)
   assert.doesNotMatch(first.wakes[0].message, /peer_unverifiable/u)
-  for (const term of ["wait_expired", "human_gate", "own_heartbeat_unpublished", "peer_silent"]) assert.ok(first.wakes[0].message.includes(term))
+  for (const term of ["wait_expired", "unverified_end", "own_heartbeat_unpublished", "peer_silent"]) assert.ok(first.wakes[0].message.includes(term))
   for (const [i, disconnected] of [false, true, false].entries()) {
     const legacy = await run(disconnected, session)
     if (legacy.wakes.length) ackKeepers({ paths, wake: legacy.wakes[0].id, now })
@@ -575,18 +576,15 @@ test("a missing, malformed or linked queue cannot act or silently start over", {
   assert.equal(actions(), 0)
 })
 
-test("a partial card in a reconciliation preview reports the unreadable work without queuing or dispatching", { timeout: 30_000 }, async t => {
+test("keepers check reports a partial card without queuing or dispatching", { timeout: 30_000 }, async t => {
   const { queue, empty, host, actions } = await world(t)
   const h = host("preview")
   h.card("oversize", "x".repeat(65 * 1024))
   h.configure("reply")
-  const file = path.join(h.home, "keepers.json")
-  const config = JSON.parse(readFileSync(file))
-  config.reconcile = { mode: "observe", routes: [["unused"]] }
-  writeFileSync(file, JSON.stringify(config))
   const preview = await h.run("check")
-  assert.match(preview.status.join("\n"), /reconciliation cannot bind its full revision/u)
-  assert.equal(preview.reconciliation.counts.card_unverified, 1)
+  assert.match(preview.status.join("\n"), /longer than 64 KiB, so it was not judged/u)
+  assert.equal(preview.findings.filter(f => f.kind === "card_unverified").length, 1)
+  assert.ok(preview.findings.some(f => f.kind === "input_partial"))
   assert.equal(readFileSync(queue, "utf8"), empty)
   assert.equal(actions(), 0)
 })

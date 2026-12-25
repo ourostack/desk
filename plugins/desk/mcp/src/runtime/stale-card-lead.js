@@ -5,15 +5,11 @@
 // history that can run to hundreds of MB.
 import * as path from "node:path"
 import { personPrefix } from "../util/paths.js"
-import { findFocusedCard, staleCardLead } from "./focused-card.js"
+import { staleCardLead } from "./focused-card.js"
 import { findFocus, sessionStateDir } from "./session-activity.js"
-import { keeperPaths, readKeeperConfig } from "./keepers.js"
-import { readKeeperInputs } from "./keeper-inputs.js"
-import { reconcileKeeperWork } from "./keeper-reconcile.js"
-import { redactCredentialLikeText } from "../util/redact.js"
 
 /** `{ lead() }`: the nudge text the first time a finished check had one, else null. `context` is the session's (`context.root.root` is its desk, `context.person` who it writes as). */
-export function createStaleCardLead({ env, focus, context, now = Date.now, reconcileImpl = reconcileKeeperWork }) {
+export function createStaleCardLead({ env, focus, context, now = Date.now }) {
   let running = false
   let delivered = false
   let text = null
@@ -32,26 +28,10 @@ export function createStaleCardLead({ env, focus, context, now = Date.now, recon
     if (task === null) return null
     const desk = context.root.root
     const bases = [...new Set([personPrefix(desk, context.person), desk])]
-    const at = now()
-    const candidate = staleCardLead({ bases, focus: task, now: at })
+    const candidate = staleCardLead({ bases, focus: task, now: now() })
     if (candidate === null) return null
     checked = { desk, person: context.person, task, bases }
-    try {
-      const keeper = readKeeperConfig(keeperPaths({ env }).config)
-      if (keeper.reconcile?.mode !== "act") return candidate
-      const card = findFocusedCard(bases, task)
-      if (card === null) return null
-      const reconciliation = await reconcileImpl({
-        config: keeper, inputs: readKeeperInputs({ desks: keeper.desks ?? [], now: at, includeReconcile: true, files: new Set([card.file]) }),
-        now: at, env, inspectionOnly: true,
-      })
-      const managed = reconciliation?.mode === "act" && reconciliation.managed.some((entry) => path.resolve(entry.root, entry.card, "task.md") === path.resolve(card.file))
-      const errors = (reconciliation?.entries ?? []).filter((entry) => entry.error).map((entry) =>
-        `Run drains keepers check to repair card reconciliation: ${redactCredentialLikeText(entry.error)}`)
-      return [...(managed ? [] : [candidate]), ...errors].join("\n") || null
-    } catch (error) {
-      return `${candidate}\nRun drains keepers check after repairing the keeper config or host binding: ${redactCredentialLikeText(error.keepersConfigInvalid ?? error.message)}`
-    }
+    return candidate
   }
   return {
     lead() {

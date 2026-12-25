@@ -18,44 +18,22 @@ const newId = () => { const dir = path.join(scratch("kid-"), "id"); ensureIdenti
 const at = (min) => new Date(NOW + min * 60_000).toISOString()
 const wait = (card, min, on = "Ari", t = -60) => ({ card, at: at(t), ending: { kind: "waiting", on, wake: "w", expires: at(min), blocks: "x" } })
 
-test("R4: only active reconciliation retires the matching idle-work coordinator wake", async () => {
-  const root = scratch("keeper-reconcile-")
+test("keeper checks report unattended work and reject obsolete settings passed directly", async () => {
+  const root = scratch("keeper-work-")
   const inputs = {
     inputs: "read", at: NOW, sources: [{ root, state: "ok", cards: 1 }],
     cards: [{ desk: "desk", root, card: "work/x", status: "processing", work: "next_step", ready: [], rest: null }],
   }
-  let observed
   const options = {
     config: { host: null, peers: [] }, endings: [], inputs, now: NOW,
     heartbeatDir: path.join(root, "heartbeats"),
-    reconcileImpl: async (options) => {
-      observed = options.observe
-      return { mode: "observe", counts: { would_launch: 1 }, entries: [{ card: "scope#work/x", result: "would_launch" }], managed: [{ root, card: "work/x" }] }
-    },
   }
   const checked = await keepersCheck(options)
-  assert.equal(observed, true)
   assert.equal(checked.findings.filter((finding) => finding.kind === "unattended_work").length, 1)
-  assert.equal(checked.reconciliation.counts.would_launch, 1)
-  const active = await keepersCheck({ ...options, observe: false, reconcileImpl: async () => ({
-    mode: "act", counts: { progress_observed: 1 }, entries: [], managed: [{ root, card: "work/x" }],
-  }) })
-  assert.equal(active.findings.filter((finding) => finding.kind === "unattended_work").length, 0)
-})
-
-test("only a proved human-only gate becomes a keeper finding, retaining the exact attempted command/error", async () => {
-  const root = scratch("keeper-gate-")
-  const attempt = { command: ["agent", "login"], error: "MFA approval required", at: at(0) }
-  const result = await keepersCheck({
-    config: { host: null, peers: [] }, heartbeatDir: root, endings: [], now: NOW,
-    reconcileImpl: async () => ({
-      mode: "act", managed: [], counts: { human_gate: 1 },
-      entries: [{ card: "scope#work/x", result: "human_gate", gate: { kind: "mfa", attempt } }],
-    }),
-  })
-  const gate = result.findings.find((finding) => finding.kind === "human_gate")
-  assert.deepEqual(gate.attempt, attempt)
-  assert.match(gate.why, /agent.*login.*MFA approval required/u)
+  for (const mode of ["observe", "act"]) {
+    const config = { ...options.config, reconcile: { mode } }
+    await assert.rejects(keepersCheck({ ...options, config }), error => /card restarter.*removed/iu.test(error.keepersConfigInvalid))
+  }
 })
 
 test("an expired wait becomes a finding; a live one, a done card and a blocked one do not", () => {
@@ -441,15 +419,11 @@ test("a disconnected keeper reports uncertainty about a stale shared copy, but k
   const peers = Object.entries(ids).map(([host, id]) => ({ host, publicKey: id.publicKey, ...(host === "direct" ? { ssh: "direct" } : {}) }))
   const result = await keepersCheck({
     config: { host: "observer", repo: path.join(dir, "offline"), peers }, heartbeatDir: dir, now: NOW, identity: newId(),
-    endings: [wait("work/a", -10)],
+    endings: [wait("work/a", -10), { card: "work/b", at: at(-5), ending: { kind: "unverified", why: "no wake" } }],
     read: (_, host) => host === "missing" ? null : signHeartbeat({ identity: ids[host], host, now: host === "fresh" ? NOW : NOW - 3_600_000 }),
-    reconcileImpl: async () => ({
-      mode: "act", managed: [], counts: { human_gate: 1 },
-      entries: [{ card: "work/b", result: "human_gate", gate: { kind: "mfa", attempt: { command: ["fixture"], error: "confirmation required" } } }],
-    }),
   })
   assert.deepEqual(result.findings.map(f => [f.kind, f.peer]), [
-    ["wait_expired", undefined], ["human_gate", undefined], ["own_heartbeat_unpublished", "observer"],
+    ["wait_expired", undefined], ["unverified_end", undefined], ["own_heartbeat_unpublished", "observer"],
     ["peer_unverifiable", "shared"], ["peer_silent", "direct"], ["peer_unverifiable", "missing"],
   ])
   assert.match(result.findings[3].why, /shared.*last signed heartbeat.*independent/iu)

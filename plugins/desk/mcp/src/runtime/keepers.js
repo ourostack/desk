@@ -12,7 +12,6 @@ import { drainsHome } from "./drains.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
 import { readStates, writeStates } from "./poll-state.js"
-import { reconcileConfig, reconcileKeeperWork } from "./keeper-reconcile.js"
 import { checkDeliveryConfig, deliverFindings, waitIdentity } from "./keeper-delivery.js"
 
 const PEER_QUIET_MS = 30 * 60_000
@@ -378,6 +377,20 @@ export function keeperPaths(options) {
   return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
 }
 
+function checkLegacyReconcile(setting) {
+  if (setting === undefined) return
+  if (setting?.mode === "observe" || setting?.mode === "act") {
+    throw {
+      keepersConfigInvalid: `reconcile.mode is ${setting.mode}, but the card restarter was removed`,
+      keepersConfigFix: "Remove the reconcile section from keepers.json, then run drains keepers check again.",
+    }
+  }
+  if (setting?.mode !== "off") throw { keepersConfigInvalid: "Remove the reconcile section or set reconcile.mode to off" }
+  for (const key of ["launch", "restart"]) {
+    if (setting[key] !== undefined && typeof setting[key] !== "boolean") throw { keepersConfigInvalid: `Set reconcile.${key} to true or false` }
+  }
+}
+
 /** `keepers.json` can name one session or a shared delivery queue. A peer with an `ssh` alias is read over ssh instead of Git. */
 export function readKeeperConfig(file) {
   try {
@@ -388,18 +401,20 @@ export function readKeeperConfig(file) {
     if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
     if (raw.session !== undefined && (typeof raw.session !== "string" || raw.session.trim() === "")) throw { keepersConfigInvalid: "session must be a non-empty session id" }
     if (raw.delivery !== undefined) checkDeliveryConfig({ ...raw, host })
-    reconcileConfig(raw.reconcile)
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.delivery === undefined ? {} : { delivery: raw.delivery }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}), ...(raw.reconcile === undefined ? {} : { reconcile: raw.reconcile }) }
+    checkLegacyReconcile(raw.reconcile)
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.delivery === undefined ? {} : { delivery: raw.delivery }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
-    throw { keepersConfigInvalid: error.keepersConfigInvalid ?? error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
+    if (error.keepersConfigInvalid) throw error
+    throw { keepersConfigInvalid: error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
   }
 }
 
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork, observedBeats }) {
+export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup, observedBeats }) {
+  checkLegacyReconcile(config.reconcile)
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
@@ -412,17 +427,9 @@ export async function keepersCheck({ config, heartbeatDir, endings, inputs = nul
       : `this host has no keeper identity, so its heartbeat is unsigned and its peer cannot verify ${host}; run drains keepers identity`
     own.push({ kind: "own_heartbeat_unpublished", card: null, peer: host, why, ...(failure ? { publicationFailure: failure } : {}) })
   }
-  const reconciliation = await reconcileImpl({ config, inputs, now, observe })
-  const notices = findings({ endings, inputs, now, lookup, conditionLookup, scoped: Boolean(config.delivery) }).filter((finding) =>
-    !["unattended_work", "ready_work_open"].includes(finding.kind) ||
-    reconciliation?.mode !== "act" || !reconciliation.managed.some(({ root, card }) => finding.id?.endsWith(`|${root}|${card}`)))
-  const gates = (reconciliation?.entries ?? []).filter((entry) => entry.result === "human_gate").map((entry) => ({
-    id: `human_gate|${entry.card}|${entry.gate.kind}|${JSON.stringify(entry.gate.attempt.command)}|${entry.gate.attempt.error}`, kind: "human_gate", card: entry.card,
-    why: `${entry.gate.kind}: ${JSON.stringify(entry.gate.attempt.command)}: ${entry.gate.attempt.error}`,
-    attempt: entry.gate.attempt,
-  }))
-  const all = [...notices, ...gates, ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context, shared, observedBeats })]
-  return { host, findings: all, ...(reconciliation === null ? {} : { reconciliation }), status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, ...(reconciliation === null ? [] : [`card reconciliation (${reconciliation.mode}): ${JSON.stringify(reconciliation.counts)}`, ...reconciliation.entries.map((entry) => `${entry.card ?? "card input"}: ${entry.result}${entry.error ? `: ${entry.error}` : ""}`)]), `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
+  const notices = findings({ endings, inputs, now, lookup, conditionLookup, scoped: Boolean(config.delivery) })
+  const all = [...notices, ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context, shared, observedBeats })]
+  return { host, findings: all, status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
 }
 
 const findingKey = (f) => f.id ?? [f.kind, f.desk ?? "", f.card ?? "", f.peer ?? "", f.on ?? "", f.condition?.id ?? ""].join("|")
@@ -444,9 +451,9 @@ function wakeMessage({ host, findings: list }) {
  * when actionable findings are present and not yet acknowledged. Failed or unacknowledged wakes keep their wake id and
  * are retried on subsequent polls until `ackKeepers` records delivery.
  */
-export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup, reconcileImpl = reconcileKeeperWork }) {
+export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup }) {
   const observedBeats = new Map()
-  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup, observe: false, reconcileImpl, observedBeats })
+  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup, observedBeats })
   if (config.delivery) {
     const result = await deliverFindings({ config, findings: checked.findings, inputs, observedBeats, limit: MAX_FINDINGS_PER_WAKE })
     return { at: new Date(now).toISOString(), ...checked, wakes: [], ...result, status: [...checked.status, ...result.status] }
@@ -491,7 +498,7 @@ export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs
   }
   writeStates(paths.state, state)
   const errors = state.lastError ? [{ error: state.lastError }] : []
-  return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, ...(checked.reconciliation === undefined ? {} : { reconciliation: checked.reconciliation }), wakes, errors, status }
+  return { at: new Date(now).toISOString(), host: checked.host, findings: checked.findings, wakes, errors, status }
 }
 
 /** Record how a keeper wake went. Delivery suppresses unchanged findings until they clear or change; failure keeps the wake offered for retry. */

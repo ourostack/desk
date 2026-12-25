@@ -90,7 +90,7 @@ function describe(f, config, observedBeats) {
   const kind = work ? "card_work" : f.kind
   const condition = f.condition?.verified ? f.condition.id : null
   // Waiting counts, local paths and the ledger's current attribution are presentation, not new work.
-  const detail = local ? f.id : ["human_gate", "unverified_end"].includes(kind) ? f.why : null
+  const detail = local ? f.id : kind === "unverified_end" ? f.why : null
   const signedAt = observedBeats.get(f.peer)
   const scope = scopeOf(config.context, kind, f.peer, subject, f.card)
   const id = hash([scope, waitIdentity(f), f.work, f.ledgerEvent, signedAt, detail])

@@ -7,10 +7,9 @@ import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { removeTree } from "../_remove_tree.js"
 import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
-import { reconcileWork } from "../../../../../plugins/desk/mcp/src/factory/work-reconcile.js"
 
 const journalUrl = new URL("../../../../../plugins/desk/mcp/src/factory/work-journal.js", import.meta.url).href
-const card = { id: "github.com/example/desk#work/repair", revision: "a", status: "processing", nudge: true, rest: null }
+const card = { id: "github.com/example/desk#work/repair" }
 function git(repo, ...args) {
   const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" })
   assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`)
@@ -135,26 +134,18 @@ test("a late continuation update cannot overwrite the newer revision another rea
   assert.equal(git(f.a, "for-each-ref", "--format=%(objectname)", "refs/desk-journal-seen"), git(f.origin, "rev-parse", writer.ref))
 })
 
-test("a second clone helps an interrupted pending effect with the original key and then verifies activity", async (t) => {
+test("a second clone can settle an interrupted operation with its original key", async (t) => {
   const f = fixture(t)
-  const now = Date.parse("2026-12-22T12:00:00Z")
-  let actual = { observed_at: new Date(now).toISOString(), card: { ...card, status: "processing" }, lanes: [] }
-  const keys = []
-  const options = {
-    card, now, mode: "act", launch: true, inspect: async () => actual,
-    routes: [async (operation) => { keys.push(operation.key); throw new Error("simulated host disconnect") }],
-  }
-  assert.equal((await reconcileWork({ ...options, ...f.journal(f.a) })).result, "effect_unknown")
-  const second = await reconcileWork({
-    ...options, ...f.journal(f.b), inspect: async ({ key }) => ({ ...actual, effect: actual.effect ?? { key, state: "absent" } }), routes: [async (operation) => {
-      keys.push(operation.key)
-      actual = { ...actual, lanes: [{ id: "lane", card_revision: "a", last_tool_at: new Date(now).toISOString(), writer: "active", open_work: false, phase: "working" }], effect: { key: operation.key, state: "present", lane: "lane" } }
-      return { state: "applied", key: operation.key }
-    }],
-  })
-  assert.equal(second.result, "progress_observed")
-  assert.equal(new Set(keys).size, 1)
-  assert.equal((await f.journal(f.a).read()).result, "covered")
+  const first = f.journal(f.a)
+  const second = f.journal(f.b)
+  const pending = { key: "repair-1", state: "pending" }
+  assert.equal(await first.swap(null, pending), true)
+  const stale = await first.read()
+  const interrupted = await second.read()
+  assert.deepEqual(interrupted, pending)
+  assert.equal(await second.swap(interrupted, { key: interrupted.key, state: "confirmed" }), true)
+  assert.equal(await first.swap(stale, { key: "repair-2", state: "pending" }), false)
+  assert.deepEqual(await first.read(), { key: "repair-1", state: "confirmed" })
 })
 
 test("reading an existing journal never overwrites the caller's FETCH_HEAD", async (t) => {
