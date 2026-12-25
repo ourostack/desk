@@ -736,7 +736,7 @@
       "effect": "read",
       "errors": [
         { "code": "same-outcome-exists", "means": "desk_search finds a live or archived task with the same outcome, so this is another iteration, not a new task.", "fix": "Add the iteration under the live task, or bring the archived one back with task_update unarchive: true and set it to processing." },
-        { "code": "name-rejected", "means": "task_create rejects the name: a greeting or request word, sensitive text, or outside 2 to 6 kebab-case words and 48 characters.", "fix": "Name the outcome again from what the work achieves rather than trimming the rejected text." },
+        { "code": "name-rejected", "means": "task_create can't use the name as a folder, or shows once that it looks like it holds a secret's value.", "fix": "Name the outcome from what the work achieves, in letters, digits and hyphens. If the name holds no secret, make the same call again." },
         { "code": "no-track-fits", "means": "No active track's scope line clearly fits the work; the nearest track is not good enough.", "fix": "Create a track with track_create, giving it an outcome name and a scope line, then create the task in it." },
         { "code": "track-missing-scope", "means": "An existing track has no scope: line to route against.", "fix": "Write one from its tasks with track_update before routing work against it." },
         { "code": "capability-existed", "means": "Repo history (git log -S, closed PRs and issues) shows the capability existed before, so the work is a regression.", "fix": "Find the change that broke it and restore it instead of designing it again." }

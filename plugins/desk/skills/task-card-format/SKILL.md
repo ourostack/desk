@@ -53,7 +53,7 @@ repos:
     local_path: ~/code/OrderService     # tilde paths only — never absolute /Users/<alias>/...
     mode: local                         # local (cloned) | remote (read-only via API)
     url: https://github.com/<org>/OrderService.git  # optional: where to clone it from; boot's missing-clone instruction runs `git clone <url> <local_path>`
-    # local_only: true                  # written by Desk, never by you: set when task_create or boot first sees the clone with no remote and the entry has no url; task_update refuses to set or change it
+    # local_only: true                  # written by Desk, never by you: set when task_create or boot first sees the clone with no remote and the entry has no url; task_update leaves it as it is
   - name: OrderAdminPortal
     local_path: ""
     mode: remote

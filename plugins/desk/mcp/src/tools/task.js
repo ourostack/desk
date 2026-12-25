@@ -879,10 +879,11 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   let proposal
   let proposalNote
   if (Object.hasOwn(values, "intake_proposal")) {
-    const p = values.intake_proposal
-    if (!isPlainObject(p)) {
+    const given = values.intake_proposal
+    if (!isPlainObject(given)) {
       throw Object.assign(new Error("task_create: Pass `intake_proposal` as an object of strings: outcome, assumptions, recommended_decisions and completion_checks, or leave it out; nothing was created."), { code: "task_create_intake_proposal_needs_exactly_four" })
     }
+    const p = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, Array.isArray(value) && value.every((part) => typeof part === "string") ? value.map((part) => `- ${part}`).join("\n") : value]))
     const written = Object.keys(PROPOSAL_LABELS).filter((key) => typeof p[key] === "string" && p[key].trim() !== "")
     const missing = Object.keys(PROPOSAL_LABELS).filter((key) => !written.includes(key))
     const unread = Object.keys(p).filter((key) => !Object.hasOwn(PROPOSAL_LABELS, key))

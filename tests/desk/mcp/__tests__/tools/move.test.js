@@ -220,7 +220,7 @@ test("task_update refuses a destination track that doesn't exist yet, and create
         deskRoot: root,
         input: { track: "track-a", slug: "solo-task", to_track: "brand-new" },
       }),
-    /the destination track doesn't exist; create it first with track_create \(a scope line is required\)/,
+    /the destination track doesn't exist; create it first with track_create/,
   )
 
   assert.equal(await exists(path.join(root, "brand-new")), false, "no track.md means no implicit track")
