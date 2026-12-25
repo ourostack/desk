@@ -202,7 +202,14 @@ test("a change made elsewhere is all that is downloaded, and a save gets through
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((line) => line === "From my computer").length, 6);
   assert.match((await desk.search({ words: "theirs 5" })).text, /# Theirs 5/);
   assert.match((await desk.search({ note: "7.md" })).text, /# Page 7/);
-  assert.equal(git(repository.at, "fsck", "--full"), "");
+  // Someone who worked from an older copy and pulled: Desk's commit is the second parent of theirs.
+  state.taken = [];
+  edit(t, repository, (copy) => { git(copy, "checkout", "-q", "-b", "mine", "main~3"); add("merged.md", "# Merged\n")(copy); git(copy, "merge", "-q", "--no-edit", "main"); git(copy, "branch", "-M", "mine", "main"); });
+  assert.ok(!(await desk.save({ note, add: "- [ ] jam" })).isError);
+  assert.equal(state.taken.length, 1);
+  assert.ok(state.taken[0] < 5000, `${state.taken}`);
+  assert.match((await desk.search({ words: "merged" })).text, /# Merged/);
+  assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
 });
 
 test("what they take out of the history on GitHub isn't kept here", async (t) => {

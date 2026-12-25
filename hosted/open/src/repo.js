@@ -62,10 +62,13 @@ export function openRepo(sql) {
   async function reaches(oid, commit) {
     const read = (one) => git.readCommit({ ...at, oid: one }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
     if (!(await read(commit))) return false;
-    while (oid) {
-      const found = await read(oid);
-      if (!found || oid === commit) return Boolean(found);
-      oid = found.commit.parent[0];
+    // Every parent, because someone who pulls before they push can have ours as the second. The set grows while it is read.
+    const seen = new Set([oid].filter(Boolean));
+    for (const one of seen) {
+      if (one === commit) return true;
+      const found = await read(one);
+      if (!found) return false;
+      for (const parent of found.commit.parent) seen.add(parent);
     }
     return false;
   }
