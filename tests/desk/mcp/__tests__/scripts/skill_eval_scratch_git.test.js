@@ -54,7 +54,8 @@ async function hookFixture(t) {
   const readers = []
   t.mock.method(isolation, "confined", (command, options) => {
     readers.push(options)
-    const invocation = original(command, options)
+    // Fix the synthetic preview port so building the command never probes a live socket.
+    const invocation = original(command, { ...options, previewPort: options.port })
     // Keep the profile on macOS. Never change account or source an environment file in this test.
     if (process.platform !== "darwin") return command
     const sandbox = invocation.indexOf("/usr/bin/sandbox-exec")
@@ -182,7 +183,7 @@ test("a foreign session, a missing hook result or an unsafe event log is unknown
   renameSync(path.join(state, sessionId), path.join(state, "foreign"))
   assert.equal(inspect().reason, "foreign")
   mkdirSync(path.join(state, sessionId))
-  assert.equal(inspect().reason, "ambiguous")
+  assert.deepEqual(inspect(), { status: "unknown", reason: "ambiguous", ambiguity: "multiple_state_entries" })
   renameSync(state, `${state}-other`)
   mkdirSync(state)
   assert.equal(inspect().reason, "missing")
@@ -224,7 +225,32 @@ test("hook evidence distinguishes failed, unlabelled and child calls from succes
   assert.deepEqual(result.hooks.slice(1), [{ hook: "postToolUse", call: null, skill: "start-task", skillSuccess: false, success: false, context: null }])
 })
 
-test("hook evidence refuses broken pairs, reused identities, unexpected inputs and over-budget traces", async t => {
+test("ambiguous hook evidence reports only the first failing check, without partial rows or event identifiers", async t => {
+  const { inspect, events, start, end, event, skill, state } = await hookFixture(t)
+  const execution = id => event("tool.execution_start", { toolName: "skill", toolCallId: id, arguments: { skill: "start-task" } })
+  const repeated = execution("private call")
+  const conflict = start("private hook", "postToolUse", { ...skill, toolArgs: { skill: "private skill" } })
+  const shutdown = events.at(-1)
+  const resume = event("session.resume", {})
+  for (const [ambiguity, extra] of [
+    ["session_resume", [resume]],
+    ["session_resume", [shutdown, resume]],
+    ["event_after_shutdown", [shutdown, events[0]]],
+    ["duplicate_session_start", [events[0]]],
+    ["missing_skill_call_id", [execution(undefined)]],
+    ["duplicate_skill_call_id", [repeated, repeated]],
+    ["duplicate_hook_start", [events[1]]],
+    ["duplicate_hook_end", [events[2]]],
+    ["mismatched_hook_type", [events[3], end("a", "sessionStart", {})]],
+    ["conflicting_skill_for_call", [events[3], conflict]],
+  ]) {
+    assert.deepEqual(inspect([...events.slice(0, 3), ...extra, resume]), { status: "unknown", reason: "ambiguous", ambiguity })
+  }
+  writeFileSync(path.join(state, "private sidecar"), "")
+  assert.deepEqual(inspect(events), { status: "unknown", reason: "ambiguous", ambiguity: "multiple_state_entries" })
+})
+
+test("hook evidence refuses broken pairs, unexpected inputs and over-budget traces", async t => {
   const { inspect, events, start, end, event, skill, root } = await hookFixture(t)
   const execution = id => event("tool.execution_start", { toolName: "skill", toolCallId: id, arguments: { skill: "start-task" } })
   const post = changes => start("extra", "postToolUse", { ...skill, ...changes })
@@ -234,15 +260,9 @@ test("hook evidence refuses broken pairs, reused identities, unexpected inputs a
   rejects("incomplete", events.slice(1))
   rejects("incomplete", events.slice(0, -1))
   rejects("incomplete", [events[0], events.at(-1)])
-  rejects("ambiguous", [...events, events[0]])
   for (const [reason, extra] of [
     ["malformed", [{}]],
-    ["ambiguous", [events[0]]],
-    ["ambiguous", [event("session.resume", {})]],
     ["incomplete", [execution("missing")]],
-    ["ambiguous", [execution("same"), execution("same")]],
-    ["ambiguous", [events[1]]],
-    ["ambiguous", [events[2]]],
     ["incomplete", [events[3]]],
     ["incomplete", [events[5]]],
     ["malformed", [start("", "postToolUse", skill)]],
@@ -251,7 +271,6 @@ test("hook evidence refuses broken pairs, reused identities, unexpected inputs a
     ["foreign", [post({ cwd: root })]],
     ["malformed", [post({ toolArgs: null })]],
     ["malformed", [post({ toolCallId: " " })]],
-    ["ambiguous", [events[3], post({ toolArgs: { skill: "another" } })]],
     ["malformed", [post({}), event("hook.end", { hookInvocationId: "extra", hookType: "postToolUse" })]],
     ["oversized", Array.from({ length: 65 }, (_, i) => execution(`tool-${i}`))],
     ["oversized", Array.from({ length: 64 }, (_, i) => start(`skill-${i}`, "postToolUse", skill))],

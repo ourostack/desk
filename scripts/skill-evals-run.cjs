@@ -951,6 +951,8 @@ function hookResult(row, success, output, authority) {
 // The boot-acceptance transcript keeps content and tolerates missing lines. Here either would invalidate the observation.
 function hookEvents({ directory, cwd, authority }, readable) {
   const unknown = reason => ({ status: "unknown", reason });
+  // Only a fixed code from the first failing check leaves the reader, never the conflicting values or partial rows.
+  const ambiguous = ambiguity => ({ ...unknown("ambiguous"), ambiguity });
   try {
     if (path.basename(readable) !== "readable" || path.dirname(directory) !== path.dirname(readable) ||
         !path.basename(directory).startsWith("case-") || !["desk", "repo"].some(name => path.join(directory, name) === cwd)) return unknown("foreign");
@@ -965,7 +967,7 @@ function hookEvents({ directory, cwd, authority }, readable) {
     try {
       id = sessions.readSync()?.name;
       if (!id) return unknown("missing");
-      if (sessions.readSync()) return unknown("ambiguous");
+      if (sessions.readSync()) return ambiguous("multiple_state_entries");
     } finally {
       sessions.closeSync();
     }
@@ -979,9 +981,10 @@ function hookEvents({ directory, cwd, authority }, readable) {
     for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
       const { type, data, agentId } = JSON.parse(line);
       if (typeof type !== "string" || !data || typeof data !== "object" || Array.isArray(data)) return unknown("malformed");
-      if (closed || type === "session.resume") return unknown("ambiguous");
+      if (type === "session.resume") return ambiguous("session_resume");
+      if (closed) return ambiguous("event_after_shutdown");
       if (type === "session.start") {
-        if (opened) return unknown("ambiguous");
+        if (opened) return ambiguous("duplicate_session_start");
         if (data.sessionId !== id || data.context?.cwd !== cwd) return unknown("foreign");
         opened = true;
       }
@@ -989,7 +992,8 @@ function hookEvents({ directory, cwd, authority }, readable) {
       if (type === "session.shutdown") closed = true;
       if (agentId !== undefined || data.parentToolCallId !== undefined) continue;
       if (type === "tool.execution_start" && data.toolName === "skill") {
-        if (!data.toolCallId || executions.has(data.toolCallId)) return unknown("ambiguous");
+        if (!data.toolCallId) return ambiguous("missing_skill_call_id");
+        if (executions.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
         if (executions.size >= 64) return unknown("oversized");
         const args = typeof data.arguments === "string" ? JSON.parse(data.arguments) : data.arguments;
         executions.set(data.toolCallId, args?.skill);
@@ -998,7 +1002,7 @@ function hookEvents({ directory, cwd, authority }, readable) {
       const { hookInvocationId: key, hookType: hook, input, output, success } = data;
       if (typeof key !== "string" || !key || typeof hook !== "string") return unknown("malformed");
       if (type === "hook.start") {
-        if (starts.has(key)) return unknown("ambiguous");
+        if (starts.has(key)) return ambiguous("duplicate_hook_start");
         if (starts.size >= 4096) return unknown("oversized");
         const pair = { hook };
         starts.set(key, pair);
@@ -1017,7 +1021,7 @@ function hookEvents({ directory, cwd, authority }, readable) {
           if (callId !== undefined) {
             if (typeof callId !== "string" || !callId.trim()) return unknown("malformed");
             if (!calls.has(callId)) calls.set(callId, { number: calls.size + 1, name: args.skill });
-            if (calls.get(callId).name !== args.skill) return unknown("ambiguous");
+            if (calls.get(callId).name !== args.skill) return ambiguous("conflicting_skill_for_call");
           }
           row.call = calls.get(callId)?.number ?? null;
           row.skill = skills.has(args.skill) ? args.skill : null;
@@ -1031,7 +1035,8 @@ function hookEvents({ directory, cwd, authority }, readable) {
       } else {
         if (!starts.has(key)) return unknown("incomplete");
         const pair = starts.get(key);
-        if (!pair || pair.hook !== hook) return unknown("ambiguous");
+        if (!pair) return ambiguous("duplicate_hook_end");
+        if (pair.hook !== hook) return ambiguous("mismatched_hook_type");
         starts.set(key, null);
         if (!pair.row) continue;
         if (typeof success !== "boolean") return unknown("malformed");
