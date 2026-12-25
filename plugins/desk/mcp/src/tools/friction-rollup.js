@@ -54,14 +54,14 @@ export async function friction_rollup({
   if (values.archive_cluster !== undefined && (typeof values.archive_cluster !== "string" || values.archive_cluster.trim() === "")) {
     throw Object.assign(new Error("friction_rollup: Pass `archive_cluster` as a cluster_id string from friction_rollup"), { code: "friction_rollup_invalid_archive_cluster" })
   }
-  if (values.resolution !== undefined && (typeof values.resolution !== "string" || values.resolution.trim() === "")) {
-    throw Object.assign(new Error("friction_rollup: Pass `resolution` as a non-empty string with a PR URL or one-line disposition"), { code: "friction_rollup_invalid_resolution" })
+  if (values.resolution !== undefined && typeof values.resolution !== "string") {
+    throw Object.assign(new Error("friction_rollup: Pass `resolution` as a string with a PR URL or one-line disposition"), { code: "friction_rollup_invalid_resolution" })
   }
   if (values.archive_cluster !== undefined && values.apply !== true) {
     return {
       status: "refused",
       code: "archive_requires_apply",
-      message: "Call friction_rollup with apply: true, archive_cluster and resolution to archive an entry-only cluster.",
+      message: "Call friction_rollup with apply: true, archive_cluster and resolution to archive a cluster's friction entries.",
     }
   }
   const prefix = prefixOf(deskRoot, person)

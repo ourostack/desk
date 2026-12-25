@@ -290,11 +290,6 @@
           "fix": "Pass scope as personal, desk or team."
         },
         {
-          "code": "lesson-add-must-be-one-line-a",
-          "means": "topic, body, repo or source spans more than one line; a lesson is one rule.",
-          "fix": "Rewrite the lesson as one line and call again."
-        },
-        {
           "code": "lesson-add-a-team-lesson-needs-repo",
           "means": "A team lesson came without repo, outside a Crew shared workspace.",
           "fix": "Pass repo, the path of your local clone of the team's repository."
@@ -653,16 +648,6 @@
           "code": "cluster-not-found",
           "means": "No current open cluster matches archive_cluster.",
           "fix": "Call friction_rollup without archive_cluster first, then pass an existing cluster_id."
-        },
-        {
-          "code": "cluster-has-cards",
-          "means": "archive_cluster targeted a cluster that still holds open improvement cards.",
-          "fix": "Claim the cluster with improvement_next and finish it with improvement_update using card_keys and archive_friction: true."
-        },
-        {
-          "code": "missing-resolution",
-          "means": "archive_cluster was passed without a resolution line.",
-          "fix": "Pass resolution with a PR URL or one-line disposition."
         },
         {
           "code": "dirty-friction-file",
