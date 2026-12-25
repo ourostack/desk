@@ -122,6 +122,16 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
   assert.match(tiny.task.before_handover, /isn't what they asked for yet\.$/u)
   assert.equal(tiny.task.before_handover, focused.before_handover)
 
+  // With room for some of the log, the newest entries come back whole and the older ones are left out.
+  const some = await desk_context({
+    deskRoot: root,
+    input: { track: "interop", slug: "huge-card", token_budget: 1000 },
+  })
+  assert.ok(some.log_tail.included_entries > 0 && some.log_tail.included_entries < 15)
+  assert.equal(some.log_tail.truncated, true)
+  assert.match(some.log_tail.entries.at(-1).text, /^Entry 15: /u)
+  assert.ok(some.log_tail.entries.every((entry) => !entry.text.includes("truncated to fit")))
+
   await assert.rejects(
     () => desk_context({ deskRoot: root, input: { track: "interop", slug: "missing-task" } }),
     (err) => err.code === "desk_context_card_not_found",
