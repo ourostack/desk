@@ -92,3 +92,11 @@ The preview's feedback storage, installation, and rollback have separate runtime
 ## Fixed offline alpha tooling
 
 The [offline tooling](offline/README.md) adds versioned generic fixtures, role-separated materialization, bounded sealed evidence, pure report admission, committed artifact inventories and an executable `offline validate` / `offline compare` interface. Those static commands remain SDK-free and do not claim a scored evaluation. The native subject/judge producer is not yet admitted: `offline run` returns an explicit unavailable qualification result rather than using a mock or arbitrary shell runner. Historical preview receipts and the legacy CLI/library contracts remain unchanged.
+
+## Hook evidence for isolated attempts
+
+With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.
+
+Each `sessionStart` or `postToolUse` skill row pairs one hook start and end. `success` describes the hook, `skillSuccess` the skill load, and `context` whether the hook returned context. `call` groups hooks for one skill call. `deskIntake` identifies the intake marker in returned context. `standingAuthority` checks for the complete standing grant from the fixture in Desk’s startup context. No grant text is saved.
+
+`null` means unknown or unavailable, including when no grant was seeded. A missing, unsafe, ambiguous or incomplete session log gives `status: unknown`. These observations do not prove what the model saw or affect grading. Keep the other raw files private.

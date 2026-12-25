@@ -556,14 +556,14 @@ function evidenceTask(testCase, sources) {
 
 const maxTaskBytes = 16 * 1024;
 
-function boundedText(root, relative) {
+function boundedText(root, relative, maxBytes = maxTaskBytes) {
   let file = root;
   for (const part of relative.split("/")) {
     if (!fs.lstatSync(file).isDirectory()) return null;
     file = path.join(file, part);
   }
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxTaskBytes) return null;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes) return null;
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = fs.fstatSync(fd);
@@ -898,9 +898,170 @@ function budget(context, testCase, seconds) {
 
 const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 
+// Compare against the reviewed world, never the subject's edited desk. The section travels only over the reader's stdin.
+async function fixtureAuthority(context, testCase, person) {
+  if (!testCase.world) return null;
+  const desk = `${testCase.world}/desk`;
+  const source = person ? `${desk}/desks/${person}/AGENTS.md` : `${desk}/AGENTS.md`;
+  if (!context.sources.includes(source)) return null;
+  try {
+    const { standingAuthoritySection } = await import("../plugins/desk/mcp/src/runtime/standing-authority.js");
+    return standingAuthoritySection(boundedText(context.inputRoot, source));
+  } catch {
+    return null;
+  }
+}
+
+// A skill name in an event is arbitrary text. Only retain names found in the read-only plugin copy.
+function copiedSkills() {
+  const plugins = path.join(__dirname, "plugins");
+  const skills = new Set();
+  for (const plugin of fs.readdirSync(plugins, { withFileTypes: true })) {
+    const folder = path.join(plugins, plugin.name, "skills");
+    if (!plugin.isDirectory() || !fs.existsSync(folder) || !fs.lstatSync(folder).isDirectory()) continue;
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^[a-z0-9-]{1,64}$/u.test(entry.name)) skills.add(entry.name);
+    }
+  }
+  return skills;
+}
+
+function hookResult(row, success, output, authority) {
+  const context = output?.additionalContext;
+  row.success = success;
+  row.context = null;
+  if (success && output && typeof output === "object" && !Array.isArray(output)) {
+    if (Object.keys(output).length === 0) row.context = false;
+    if (typeof context === "string") row.context = context.trim() !== "";
+  }
+  if (row.hook === "sessionStart") {
+    row.standingAuthority = authority && row.context && context.includes("# Using Desk") ?
+      `\n${context.replaceAll("\r\n", "\n")}\n`.includes(`\n${authority}\n`) : null;
+  } else if (row.context) {
+    // Both the intake and the release checker can return context on the same skill call.
+    row.deskIntake = context.startsWith("Desk intake handoff (context only;");
+  }
+}
+
+// The boot-acceptance transcript keeps content and tolerates missing lines. Here either would invalidate the observation.
+function hookEvents({ directory, cwd, authority }) {
+  const unknown = reason => ({ status: "unknown", reason });
+  try {
+    if (path.basename(__dirname) !== "readable" || path.dirname(directory) !== path.dirname(__dirname) ||
+        !path.basename(directory).startsWith("case-") || !["desk", "repo"].some(name => path.join(directory, name) === cwd)) return unknown("foreign");
+    const state = "config/home/.copilot/session-state";
+    let dir = directory;
+    for (const part of ["", ...state.split("/")]) {
+      dir = path.join(dir, part);
+      if (!fs.lstatSync(dir).isDirectory()) return unknown("unreadable");
+    }
+    const sessions = fs.opendirSync(dir);
+    let id;
+    try {
+      id = sessions.readSync()?.name;
+      if (!id) return unknown("missing");
+      if (sessions.readSync()) return unknown("ambiguous");
+    } finally {
+      sessions.closeSync();
+    }
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id)) return unknown("foreign");
+    const log = boundedText(directory, `${state}/${id}/events.jsonl`, 16 * 1024 * 1024);
+    if (log === null) return unknown("unreadable");
+
+    const skills = copiedSkills();
+    const starts = new Map(), calls = new Map(), executions = new Map(), hooks = [];
+    let opened = false, closed = false;
+    for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
+      const { type, data, agentId } = JSON.parse(line);
+      if (typeof type !== "string" || !data || typeof data !== "object" || Array.isArray(data)) return unknown("malformed");
+      if (closed || type === "session.resume") return unknown("ambiguous");
+      if (type === "session.start") {
+        if (opened) return unknown("ambiguous");
+        if (data.sessionId !== id || data.context?.cwd !== cwd) return unknown("foreign");
+        opened = true;
+      }
+      if (!opened) return unknown("incomplete");
+      if (type === "session.shutdown") closed = true;
+      if (agentId !== undefined || data.parentToolCallId !== undefined) continue;
+      if (type === "tool.execution_start" && data.toolName === "skill") {
+        if (!data.toolCallId || executions.has(data.toolCallId)) return unknown("ambiguous");
+        if (executions.size >= 64) return unknown("oversized");
+        const args = typeof data.arguments === "string" ? JSON.parse(data.arguments) : data.arguments;
+        executions.set(data.toolCallId, args?.skill);
+      }
+      if (type !== "hook.start" && type !== "hook.end") continue;
+      const { hookInvocationId: key, hookType: hook, input, output, success } = data;
+      if (typeof key !== "string" || !key || typeof hook !== "string") return unknown("malformed");
+      if (type === "hook.start") {
+        if (starts.has(key)) return unknown("ambiguous");
+        if (starts.size >= 4096) return unknown("oversized");
+        const pair = { hook };
+        starts.set(key, pair);
+        if (!["sessionStart", "postToolUse"].includes(hook)) continue;
+        if (!input || typeof input !== "object" || Array.isArray(input)) return unknown("malformed");
+        if (["agentId", "agentType", "parentAgentId"].some(key => Object.hasOwn(input, key))) continue;
+        if (hook === "postToolUse" && typeof input.toolName !== "string") return unknown("malformed");
+        if (hook === "postToolUse" && input.toolName !== "skill") continue;
+        if (input.sessionId !== id || input.cwd !== cwd) return unknown("foreign");
+        if (hooks.length >= 64) return unknown("oversized");
+        const row = { hook };
+        if (hook === "postToolUse") {
+          const args = typeof input.toolArgs === "string" ? JSON.parse(input.toolArgs) : input.toolArgs;
+          if (!args || typeof args.skill !== "string") return unknown("malformed");
+          const callId = input.toolCallId;
+          if (callId !== undefined) {
+            if (typeof callId !== "string" || !callId.trim()) return unknown("malformed");
+            if (!calls.has(callId)) calls.set(callId, { number: calls.size + 1, name: args.skill });
+            if (calls.get(callId).name !== args.skill) return unknown("ambiguous");
+          }
+          row.call = calls.get(callId)?.number ?? null;
+          row.skill = skills.has(args.skill) ? args.skill : null;
+          const result = input.toolResult;
+          row.skillSuccess = null;
+          if (result?.resultType === "failure") row.skillSuccess = false;
+          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${args.skill}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+        }
+        hooks.push(row);
+        pair.row = row;
+      } else {
+        if (!starts.has(key)) return unknown("incomplete");
+        const pair = starts.get(key);
+        if (!pair || pair.hook !== hook) return unknown("ambiguous");
+        starts.set(key, null);
+        if (!pair.row) continue;
+        if (typeof success !== "boolean") return unknown("malformed");
+        hookResult(pair.row, success, output, authority);
+      }
+    }
+    if (!closed || !hooks.some(row => row.hook === "sessionStart") || [...starts.values()].some(Boolean)) return unknown("incomplete");
+    for (const [key, name] of executions) if (!calls.has(key) || calls.get(key).name !== name) return unknown("incomplete");
+    return { status: "observed", hooks };
+  } catch (error) {
+    return unknown(error.code === "ENOENT" ? "missing" : error instanceof SyntaxError || error instanceof TypeError ? "malformed" : "unreadable");
+  }
+}
+
+function retainedHooks(context, workspace, authority) {
+  const pluginCopyIds = context.isolated.pluginDirs.map(sha256);
+  try {
+    // confined writes and sources environment.sh. Give it an empty sibling owned by the template, never the finished case.
+    const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
+    const readable = path.join(context.template.directory, "readable");
+    const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
+      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+    });
+    const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
+    const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
+    if (result.status === 0) return { pluginCopyIds, ...JSON.parse(result.stdout) };
+  } catch {
+    // Never retain diagnostics from the reader. Missing hook evidence does not change the judgment.
+  }
+  return { pluginCopyIds, status: "unknown", reason: "unreadable" };
+}
+
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
-function retainAttempt(context, testCase, startedAt, subjectRun) {
+function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority) {
   const { options } = context;
   if (options.keep === null) return null;
   const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -908,6 +1069,7 @@ function retainAttempt(context, testCase, startedAt, subjectRun) {
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    if (context.isolated) fs.writeFileSync(path.join(directory, "hooks.json"), `${JSON.stringify(retainedHooks(context, workspace, authority))}\n`, { mode: 0o600 });
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
   }
@@ -1007,6 +1169,7 @@ async function runCaseIn(testCase, context, workspace) {
   baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
+  const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
@@ -1018,7 +1181,7 @@ async function runCaseIn(testCase, context, workspace) {
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
   const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
-  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
@@ -1286,8 +1449,15 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, retainAttempt };
 
-// Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
+// Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
-if (require.main === module) process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));
+if (require.main === module) {
+  if (process.argv[2] === "hooks") {
+    let request = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", chunk => { request += chunk; });
+    process.stdin.on("end", () => process.stdout.write(JSON.stringify(hookEvents(JSON.parse(request)))));
+  } else process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));
+}
