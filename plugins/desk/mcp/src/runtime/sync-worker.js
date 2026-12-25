@@ -623,13 +623,13 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
-function pendingUnreadableFixAttempt({ round, retried }) {
+function pendingUnreadableFixAttempt({ afterDelivery, retried }) {
   const check = retried
     ? "retried the local git rev-list read once after timeout and checked whether the upstream was absent"
     : "checked whether the upstream was absent"
-  return round === 0
-    ? `${check}; no replay or push ran`
-    : `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
+  return afterDelivery
+    ? `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
+    : `${check}; no replay or push ran`
 }
 
 function postDeliverPendingUnreadableFixAttempt(outcome) {
@@ -643,7 +643,51 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
     : "fetched upstream, then failed to list remaining local commits before replay or push"
 }
 
-async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead }) {
+// Keep the refs, not their tips: new commits can arrive while a rebase temporarily detaches HEAD.
+// Neither another delivery nor a checkout update may follow a different branch.
+function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
+  let target
+  const acceptsUpstream = ({ branch, remote, merge, tracking }) => {
+    const current = { branch, remote, merge, tracking }
+    target ??= current
+    return isDeepStrictEqual(current, target)
+  }
+  const pending = (pushedAt = null) => {
+    const statusBefore = readSyncStatus({ root, env })
+    const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
+    const read = readUndeliveredCommits({
+      root, spawnGit, delivered,
+      ...(target && { upstream: target.tracking, head: `refs/heads/${target.branch}` }),
+    })
+    if (read.ok) return { ...read, statusBefore, delivered }
+    if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
+    const detail = scrubGitFailureDetail({ command: "git rev-list", ...read.failure })
+    // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
+    const deferred = statusBefore?.reason === "pending_unreadable" && statusBefore.pending_read_retry === true
+    if (statusBefore?.blocked === true && !deferred) {
+      // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
+      try {
+        updateSyncStatus(root, env, {
+          unpushed: null,
+          ...(statusBefore.reason === "pending_unreadable" && text(statusBefore.error) === null ? { error: detail } : {}),
+        })
+      } catch { /* the cause is kept either way */ }
+      return { result: "blocked", reason: statusBefore.reason ?? "pending_unreadable", unpushed: null }
+    }
+    return recordBlocked({
+      root, env, spawnGit, fileProblem, pushedAt,
+      reason: "pending_unreadable",
+      checkpoint: { before: statusBefore ?? {} },
+      error: detail,
+      unpushed: null,
+      fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
+    })
+  }
+  return { acceptsUpstream, pending, get started() { return Boolean(target) } }
+}
+
+async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
+  const { acceptsUpstream } = delivery
   let pushedAt = null
   let deliveredCount = 0
   let deliveredPathsCount = 0
@@ -695,36 +739,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
-    const statusBefore = readSyncStatus({ root, env })
-    const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
+    const pending = delivery.pending(pushedAt)
+    if (!pending.ok) return pending
+    const { statusBefore, delivered } = pending
     const quarantine = statusBefore?.quarantine ?? null
-    const pending = readUndeliveredCommits({ root, spawnGit, delivered })
-    // A pending list Git could not produce is unknown, never "nothing left": it must not clear a retained block.
-    if (!pending.ok) {
-      if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
-      const detail = scrubGitFailureDetail({ command: "git rev-list", ...pending.failure })
-      const held = statusBefore
-      // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
-      const deferred = held?.reason === "pending_unreadable" && held.pending_read_retry === true
-      if (held?.blocked === true && !deferred) {
-        // The earlier count no longer describes the checkout, so it is marked unknown rather than kept as a definite number.
-        try {
-          updateSyncStatus(root, env, {
-            unpushed: null,
-            ...(held.reason === "pending_unreadable" && text(held.error) === null ? { error: detail } : {}),
-          })
-        } catch { /* the cause is kept either way */ }
-        return { result: "blocked", reason: held.reason ?? "pending_unreadable", unpushed: null }
-      }
-      return recordBlocked({
-        root, env, spawnGit, fileProblem, pushedAt,
-        reason: "pending_unreadable",
-        checkpoint: { before: statusBefore ?? {} },
-        error: detail,
-        unpushed: null,
-        fixAttempt: pendingUnreadableFixAttempt({ round, retried: pending.failure.retried }),
-      })
-    }
     if (pending.commits.length === 0) {
       // Never blanket-wipe `pending_isolations`: retire ONLY receipts whose candidate is confirmed merged onto `@{u}` and whose `base_head` is an ancestor of `HEAD`.
       const confirmedMerged = new Set(
@@ -738,7 +756,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       )
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
-      const checkout = catchUpBehind({ root, env, spawnGit, delivered })
+      const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream })
+      if (checkout.state === "no_upstream") return { result: "skipped", reason: "upstream_gone" }
       if (checkout.state === "diverged" && (quarantine || statusBefore?.partial_delivery)) {
         return { result: "blocked", reason: statusBefore.reason ?? "conflict", unpushed: null }
       }
@@ -774,11 +793,11 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream })
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
-      if (await upstreamBack({ root, spawnGit, clock })) continue
+      if (!delivery.started && await upstreamBack({ root, spawnGit, clock })) continue
       return { result: "skipped", reason: "upstream_gone" }
     }
     const followed = ["current", "caught_up"].includes(outcome.checkout?.state)
@@ -1047,9 +1066,10 @@ export async function runPushWorker(options) {
 
 async function pushRounds(options) {
   const spawnGit = options.spawnGit ?? spawnSync
+  const delivery = workerDelivery(options)
   for (let round = 0; ; round += 1) {
     // Only the first round waits out the debounce.
-    const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 })
+    const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 }, delivery)
     if (result.preserved) return result
     // Looks once more for a commit or a log entry made after its last check. Logs Git would not commit and a long run of entries are left
     // to the next worker (every entry starts one).
@@ -1059,15 +1079,16 @@ async function pushRounds(options) {
       if (headAfter !== "" && headAfter !== observedHead) continue
     }
     if (result.result !== "ok") return result
-    const left = undeliveredCommits({ root: options.root, spawnGit, delivered: deliveredSoFar(options.root, options.env ?? process.env) })
-    if (!(left?.length > 0)) return result
+    const left = delivery.pending()
+    if (!left.ok) return left
+    if (left.commits.length === 0) return result
   }
 }
 
 async function pushRound({
   root, env = process.env, debounceMs = DEFAULT_DEBOUNCE_MS, spawnGit = spawnSync, clock = REAL_CLOCK, fileProblem = queueDeskProblemFiling,
   stderr = process.stderr, quietMs, maxWaitMs, publicationClock, retryPendingRead,
-}) {
+}, delivery) {
   try {
     assertNotRealStateUnderTest(path.dirname(syncStatusPath({ root, env })), { env })
   } catch (error) {
@@ -1092,7 +1113,7 @@ async function pushRound({
   const logs = commitWaitingLogs(root, spawnGit)
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }
-  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, onHeadObserved: (head) => { observedHead = head } })
+  const result = await deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, retryPendingRead, delivery, onHeadObserved: (head) => { observedHead = head } })
   return { result, logs, observedHead }
 }
 
