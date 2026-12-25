@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1516 — 2026-12-25
+
+If a heartbeat push fails or times out, [the keeper](docs/keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) checks once whether the shared repo received that exact commit. A confirmed heartbeat lets peer alerts through. The keeper now judges each peer’s timestamp when it finishes reading the heartbeat, so a heartbeat signed during a slow check no longer looks like it came from the future.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1515 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1371, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1514 — 2026-12-25
 
 Desk's MCP server now vendors Ouro UI v1.3.1370, moved by Ouro Current.
