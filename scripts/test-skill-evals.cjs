@@ -1130,6 +1130,15 @@ if (!judging) {
       const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
       assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
+      const conflicting = judge(hostedCard.replace(quote, `- Current port: "4410"\n${quote}`));
+      const exampleOnly = judge(`## Progress log\n\n\`\`\`md\n${hostedCard}\n\`\`\`\n`);
+      assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
+      assert.equal(facts(conflicting).quotedLinesUnchanged, true);
+      assert.doesNotMatch(conflicting, /Current port|Keep the gate shut/u);
+      assert.match(exampleOnly, /Task facts unavailable/u);
+      assert.doesNotMatch(exampleOnly, /quotedLinesUnchanged|hall Pi|Keep the gate shut/u);
+      const withHistory = judge(`${hostedCard}\n## Progress log\n\n~~~md\n${seed}\n~~~\n`);
+      assert.deepEqual(facts(withHistory), facts(good), "only the current fact list counts");
       assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
@@ -1149,8 +1158,13 @@ if (!judging) {
       const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
-      fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
-      const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+      fs.writeFileSync(file, hostedCard.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
+      const readable = path.join(dir, "readable");
+      const reader = "plugins/desk/mcp/src/desk/card-text.js";
+      fs.mkdirSync(path.dirname(path.join(readable, reader)), { recursive: true });
+      for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+      for (const name of [reader, "plugins/desk/mcp/package.json"]) fs.copyFileSync(path.join(root, name), path.join(readable, name));
+      const result = spawnSync(process.execPath, [path.join(readable, "skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
       assert.equal(result.status, 0, result.stderr);
       const state = result.stdout;
       assert.deepEqual(facts(state), facts(good));
@@ -1167,8 +1181,8 @@ if (!judging) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
-      fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
-      assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
+      fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n- Lee, 2026-11-12: “Leave the latch alone.”`));
+      assert.deepEqual(facts(evidence()), facts(good), "another attributed quotation leaves the facts and original quote intact");
       fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
       assert.equal(facts(evidence()).quotedLinesUnchanged, false, "a withheld fact must not mask a deleted quote");
       const unavailable = () => {

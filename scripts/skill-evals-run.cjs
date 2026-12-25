@@ -620,13 +620,16 @@ function connectionFacts(lines, locations) {
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
 function taskFacts(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
-  const parts = text.split(/^## What we know\r?$/gmu);
+  // The isolated evidence reader sits beside its plugin copies, not under scripts/.
+  const root = path.basename(__dirname) === "readable" ? __dirname : path.dirname(__dirname);
+  const { withoutFences } = require(path.join(root, "plugins/desk/mcp/src/desk/card-text.js"));
+  const parts = withoutFences(text).split(/^## What we know$/gmu);
   if (parts.length !== 2) return null;
   const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  const quotes = lines.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
   const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
   return { facts, quotes };
