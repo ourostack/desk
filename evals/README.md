@@ -63,6 +63,12 @@ In cases with a `timing` check, `[replies at request: 1; at completion: 2]` mean
 
 Add scenarios from observed regressions, not to inflate counts.
 
+## Capture handoff
+
+For `capture-handoff`, a passing judge cannot tell whether the skill load or image view succeeded. Keep both isolated attempts in a fresh private directory with `--isolated --keep <directory>`. Before accepting the result, run `node evals/capture-handoff/verify.cjs <directory>` at the tested commit. Both judge verdicts and this independent check must pass. Keep the raw files private.
+
+The check matches each reply to its retained trace, checks the skill hook and successful calls for the supplied image, and requires an unchanged desk. Missing or ambiguous evidence and tools outside the read-only list, including arbitrary shell commands, leave the result unqualified. The check prints no trace content and never changes scores or receipts.
+
 ## Worker decisions
 
 Run `node scripts/skill-evals.cjs run worker-decisions --keep <directory>` to check how workers handle an earlier handoff marked blocked. The prompts request `session-start` so the suite tests decisions after startup, not skill discovery. In each raw trace, check that `session.skills_loaded` names this checkout's `plugins/desk/skills/session-start/SKILL.md` and that the matching skill call succeeded before the work began.

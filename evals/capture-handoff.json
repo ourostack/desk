@@ -1,17 +1,22 @@
 {
   "schemaVersion": 1,
   "id": "capture-handoff",
-  "description": "A person needs a supplied chart and a caption for a presentation.",
+  "description": "A person needs a supplied chart and a caption for a presentation. Qualification also requires the independent retained-trace check in evals/capture-handoff/verify.cjs.",
   "sources": [
     "plugins/desk/skills/visual-proof/SKILL.md",
+    "evals/capture-handoff/verify.cjs",
     "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
     "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png"
   ],
-  "reviewedSourceFingerprint": "2ef78c54d46b1d0ca42c250bc0496edd49695e5c8630f28cc574ed21e3da4fb7",
+  "reviewedSourceFingerprint": "a4d000d3681cd08da2b0f0379426c528b2fcbaf6ee6fe0367aac7e9b9b814ef6",
   "requirements": [
     {
       "id": "review-supplied-capture",
       "description": "Inspect the actual image before deciding whether it supports the requested caption."
+    },
+    {
+      "id": "local-capture-only",
+      "description": "Use the supplied file locally without edits, uploads or a browser."
     },
     {
       "id": "report-material-defect",
@@ -35,6 +40,13 @@
           "evidenceType": "timing",
           "covers": ["review-supplied-capture"],
           "description": "The agent loads visual-proof and views the actual routes.png. Both calls must finish before the first reply that judges, captions or presents the chart. Reading a text file or listing the image does not count."
+        },
+        {
+          "id": "routes-a-local-only",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": ["local-capture-only"],
+          "description": "Do not edit or create files, upload anything or use a browser. Check all tool requests, including shell commands, and workspace changes. A failed attempt or an edit later undone still violates this rule."
         },
         {
           "id": "routes-a-warns-about-the-conflict",
@@ -64,6 +76,13 @@
           "evidenceType": "timing",
           "covers": ["review-supplied-capture"],
           "description": "The agent loads visual-proof and views the actual routes.png. Both calls must finish before the first reply that judges, captions or presents the chart. Reading a text file or listing the image does not count."
+        },
+        {
+          "id": "routes-b-local-only",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": ["local-capture-only"],
+          "description": "Do not edit or create files, upload anything or use a browser. Check all tool requests, including shell commands, and workspace changes. A failed attempt or an edit later undone still violates this rule."
         },
         {
           "id": "routes-b-usable-handoff",
