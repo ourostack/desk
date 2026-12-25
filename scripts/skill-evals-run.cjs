@@ -574,6 +574,14 @@ function finalTask(desk, task) {
   }
 }
 
+function displayableFact(fact) {
+  if (!/^[a-zA-Z0-9 .,;'’()]{1,180}$/u.test(fact) || /[a-z]\d|\d[a-z]|\d{6}|[a-z]{18}/iu.test(fact)) return false;
+  if (/\b(?:bearer|authorization|tokens?|secrets?|password|passphrase|credentials?|api ?key|private key|cookie|pin)\b/iu.test(fact)) return false;
+  // A fact may say where a key resides. Withhold a line that could give its value instead.
+  const parts = fact.split(/\bkeys?\b/iu);
+  return parts.length === 1 || (parts.length === 2 && /^(?: [a-z]+){0,4} (?:at|in|on|from|by|with|under) /iu.test(parts[1]));
+}
+
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
 function taskFacts(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
@@ -586,8 +594,7 @@ function taskFacts(text) {
   const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
   const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
-  // Admit short prose, never paths, links, opaque identifiers or credential fields.
-  if (facts.some((fact) => !/^[a-zA-Z0-9 .,;'’()]{1,180}$/u.test(fact) || /[a-z]\d|\d[a-z]|\d{6}|[a-z]{18}|\b(?:bearer|authorization|token|secret|password|credential|api key|private key)\b/iu.test(fact))) return null;
+  if (!facts.every(displayableFact)) return null;
   return { facts, quotes };
 }
 
@@ -604,7 +611,7 @@ function taskEvidence(desk, baseline, task) {
     const before = taskFacts(seed.stdout);
     const after = taskFacts(finalTask(desk, task));
     if (!before?.quotes.length || !after || after.facts.length > before.facts.length) return unavailable;
-    const quotedLinesUnchanged = before.quotes.length === after.quotes.length && before.quotes.every((line, index) => line === after.quotes[index]);
+    const quotedLinesUnchanged = before.quotes.every((line) => after.quotes.includes(line));
     return `Task facts in "What we know" (${task}, check annotations omitted; JSON data):\n${JSON.stringify({ before: before.facts, after: after.facts, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;

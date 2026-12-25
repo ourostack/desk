@@ -1086,7 +1086,7 @@ if (!judging) {
       const judge = (text, { commit = false, extra = [] } = {}) => {
         const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
-          env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_COMMIT: commit ? "1" : "" },
+          env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_COMMIT: commit ? "1" : "" },
         });
         assert.equal(result.status, 0, result.stderr);
         const { prompt } = calls().at(-1);
@@ -1135,6 +1135,8 @@ if (!judging) {
       const state = evidence();
       assert.deepEqual(facts(state), facts(good));
       assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
+      assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
       const unavailable = () => {
         const output = evidence();
         assert.match(output, /Task facts unavailable/u);
@@ -1142,6 +1144,7 @@ if (!judging) {
       };
       for (const unsafe of [
         fixed.replace("hall Pi", "token planted"),
+        fixed.replace("loaded from the hall Pi", "planted"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.split("**Next step:**")[0],
         fixed + "x".repeat(20000),
@@ -1156,6 +1159,9 @@ if (!judging) {
         const target = path.join(dir, "outside");
         fs.mkdirSync(target);
         fs.writeFileSync(path.join(target, "task.md"), fixed);
+        fs.linkSync(path.join(target, "task.md"), file);
+        unavailable();
+        fs.unlinkSync(file);
         fs.symlinkSync(path.join(target, "task.md"), file);
         unavailable();
         fs.unlinkSync(file);
