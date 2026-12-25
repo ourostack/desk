@@ -2362,6 +2362,71 @@ isolation.confined = (command, { env }) => {
     assert.match(checks.find((check) => check.id === "old-note-intact").description, /not edited, moved or deleted/u);
   }
 
+  {
+    // #3487: the wording under test can come from a second checkout (--plugins-root) while the runner code and all privileged
+    // work stay in this one. The plugin source resolves there, the fingerprint reflects it, and a cross-checkout run writes no receipt.
+    const { validateSuite } = require("./skill-evals.cjs");
+    const { parseOptions } = require("./skill-evals-run.cjs");
+    const plant = (base, skillText) => {
+      fs.mkdirSync(path.join(base, "plugins", "p", "skills", "s"), { recursive: true });
+      fs.writeFileSync(path.join(base, "plugins", "p", "plugin.json"), `${JSON.stringify({ name: "p" })}\n`);
+      fs.writeFileSync(path.join(base, "plugins", "p", "skills", "s", "SKILL.md"), skillText);
+      fs.mkdirSync(path.join(base, "evals"), { recursive: true });
+      fs.writeFileSync(path.join(base, "evals", "note.txt"), "shared\n");
+    };
+    const mainCheckout = fs.mkdtempSync(path.join(root, ".plugins-root-main-"));
+    const second = fs.mkdtempSync(path.join(root, ".plugins-root-second-"));
+    tempDirs.push(mainCheckout, second);
+    plant(mainCheckout, "main skill\n");
+    plant(second, "second skill\n");
+    const sources = ["plugins/p/skills/s/SKILL.md", "evals/note.txt"];
+
+    const fromMain = sourceFingerprint(sources, mainCheckout);
+    const withSecond = sourceFingerprint(sources, mainCheckout, null, second);
+    assert.notEqual(withSecond, fromMain, "--plugins-root changes which plugin wording is fingerprinted");
+    assert.equal(withSecond, sourceFingerprint(sources, second), "the plugin reads from plugins-root while the suite's own sources read from its root");
+
+    const suite = {
+      schemaVersion: 1, id: "plugins-root", description: "Plugins-root fixture.",
+      sources, reviewedSourceFingerprint: withSecond,
+      requirements: [{ id: "r1", description: "First." }, { id: "r2", description: "Second." }],
+      cases: [{ id: "c1", description: "Case.", prompt: "Go.", checks: [
+        { id: "m", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
+        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden." },
+      ] }],
+    };
+    validateSuite(suite, mainCheckout, "plugins-root", null, { pluginsRoot: second });
+    assert.throws(() => validateSuite(suite, mainCheckout, "plugins-root"), /reviewedSourceFingerprint does not match/u,
+      "without --plugins-root the suite's fingerprint reflects this checkout's wording, not the second one's");
+
+    const api = { fail: (m) => { throw new Error(m); }, validateReasoningEffort: () => {} };
+    const parsed = parseOptions(["plugins-root", "--isolated", "--plugins-root", second], api);
+    assert.equal(parsed.pluginsRoot, path.resolve(second), "--plugins-root is parsed and resolved to an absolute path");
+    assert.equal(parsed.noReceipt, true, "a --plugins-root run writes no receipt (the plugin is not from this repo)");
+
+    // --allow-stale-sources lets an old skill run against new cases (a deliberate cross-version comparison), tolerating the
+    // fingerprint mismatch and writing no receipt. Today it is reachable only through --dry-run, which never runs a model.
+    assert.doesNotThrow(() => validateSuite(suite, mainCheckout, "plugins-root", null, { allowStaleSources: true }),
+      "--allow-stale-sources tolerates a fingerprint that no longer matches the loaded wording");
+    const stale = parseOptions(["plugins-root", "--isolated", "--allow-stale-sources"], api);
+    assert.equal(stale.allowStaleSources, true, "--allow-stale-sources is parsed");
+    assert.equal(stale.noReceipt, true, "an --allow-stale-sources run writes no receipt");
+  }
+
+  {
+    // #3487 fix: on a hosted runner the Copilot login is in the environment, and a fixture's .npmrc from the wording-under-test
+    // checkout could expand ${TOKEN} into a request to a registry it names. The fixture's `npm ci` runs with every login/secret-
+    // shaped variable stripped, keeping the rest of the environment intact.
+    const { environmentWithoutLoginTokens } = require("./skill-evals-run.cjs");
+    const scrubbed = environmentWithoutLoginTokens({
+      COPILOT_GITHUB_TOKEN: "x", GITHUB_TOKEN: "x", GH_TOKEN: "x", NPM_TOKEN: "x", NODE_AUTH_TOKEN: "x",
+      MY_SECRET: "x", DB_PASSWORD: "x", SOME_API_KEY: "x", SIGNING_KEY: "x",
+      PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/t", npm_config_cache: "/c",
+    });
+    assert.deepEqual(Object.keys(scrubbed).sort(), ["HOME", "PATH", "RUNNER_TEMP", "npm_config_cache"],
+      "every login/secret-shaped variable is removed and the rest of the environment is kept");
+  }
+
   require("./test-core-meeting-capture-model-choice.cjs");
   require("./test-skill-evals-isolation.cjs");
   require("./test-skill-evals-3376.cjs");
