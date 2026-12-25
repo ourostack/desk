@@ -166,6 +166,7 @@ const DONE_EVIDENCE_REF_CHECKS = {
 // Returns `{ evidence, gaps, delivery }`; `evidence` is what the card records, or null when nothing was given.
 async function doneEvidence(given, deskRoot, card) {
   const gaps = []
+  if (card.reposUnexplained) gaps.push({ gap: REPOS_UNEXPLAINED, fix: "Call task_update with `repos_removed_reason`." })
   if (card.steps?.unreadable !== undefined) gaps.push({ gap: `Desk can't read the \`## Steps\` table, because ${card.steps.unreadable}`, fix: "Fix the table so its steps can be checked." })
   // A card with a readable `## Steps` table closes on its steps, refreshed just before this check.
   if (card.steps?.rows !== undefined) {
@@ -191,7 +192,6 @@ async function doneEvidence(given, deskRoot, card) {
     const shot = await screenshotGap(evidence.screenshot, deskRoot)
     if (shot !== null) gaps.push(shot)
   }
-  if (card.reposUnexplained) gaps.push({ gap: REPOS_UNEXPLAINED, fix: "Call task_update with `repos_removed_reason`." })
   const code = codeEvidenceGap({ evidence, repos, deskRoot, spawnGit: card.spawnGit, homeDir: card.homeDir, existingRepos: card.existingRepos, created: card.created })
   if (code !== null) gaps.push(code)
   // A pull request whose repo ships through a release is delivered only once the release has carried it (`delivery-gate.js`).
@@ -203,7 +203,7 @@ async function doneEvidence(given, deskRoot, card) {
 // Repos taken off a card with no reason leave this gap until one is given.
 const NO_REMOVAL_REASON = "no reason given"
 const REPOS_UNEXPLAINED = "the card's code repos were removed with no reason given"
-const reposUnexplained = (data) => asList(data.repos).length === 0 && asList(data.repos_removed).some((entry) => entry?.reason === NO_REMOVAL_REASON)
+const reposUnexplained = (data) => recordedRepos(data.repos).length === 0 && asList(data.repos_removed).some((entry) => entry?.reason === NO_REMOVAL_REASON)
 
 // A bare reference is taken as it is meant: a pull request's address, or something a person has to check.
 function evidenceInput(value, options) {
@@ -212,8 +212,19 @@ function evidenceInput(value, options) {
   return ref === "" ? undefined : { kind: PR_REF.test(ref) ? "pr" : "other", ref }
 }
 
-// Whether a card says done only because its file was edited. Desk's own move to done also leaves `flow` at done, and can be ahead of the last commit when that commit failed or went to another branch.
-const doneByHand = (data, committed) => data.status === "done" && committed.onGit && committed.status !== "done" && readRecord(data).flow?.reached !== "done"
+// Whether a card says done only because its file was edited. Desk's own move to done records a delivery the last commit doesn't have, and can be ahead of that commit when it failed or went to another branch.
+function doneByHand(data, committed) {
+  if (data.status !== "done" || !committed.onGit || committed.status === "done") return false
+  const { flow } = readRecord(data)
+  return flow?.reached !== "done" || flow.delivered_at === readRecord(committed.data).flow?.delivered_at
+}
+
+// The evidence a card already holds, which counts when a move to done brings none. Evidence recorded before the newest return from done is the proof that was sent back, so it doesn't.
+function ownEvidence(data) {
+  if (!isPlainObject(data.evidence)) return undefined
+  const sentBack = readRecord(data).returns.map(parseReturn).filter((entry) => entry?.from === "done").at(-1)
+  return sentBack === undefined || Date.parse(data.evidence.recorded_at) > Date.parse(sentBack.at) ? data.evidence : undefined
+}
 
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 
@@ -418,10 +429,10 @@ function readReturnReason(data, { to, returnReason, track, slug }) {
 
 const PAUSE_NOT_USED = "Pass `status: \"paused\"` with `pause_reason` to pause a task: this one isn't paused, so the reason was not recorded."
 
-// Where a paused task carries on. Leaving done already counted as sending it back, so it carries on at processing; otherwise at the status it was at, or the furthest it reached.
-function resumeStatus(data, committed) {
+// Where a paused task carries on: at the status it was at, or the furthest it reached. Leaving done already counted as sending it back, and a cancelled or blocked task is picked up again, so those carry on at processing.
+export function resumeStatus(data, committed) {
   const before = [data.status, committed.status].find((status) => STATUSES.includes(status) && status !== "paused")
-  if (before !== undefined) return before === "done" ? "processing" : before
+  if (before !== undefined) return ["done", "cancelled", "blocked"].includes(before) ? "processing" : before
   const reached = readRecord(data).flow?.reached
   return reached === "validating" ? reached : "processing"
 }
@@ -1263,10 +1274,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const seenRepos = recordedRepos({ ...seen.data, ...(frontmatter ?? {}) }.repos).map((repo) => repo.name)
   const refresh = await refreshSteps(step === undefined ? seen.content : applyStep(seen.content, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body, { deskRoot, person, env, fetchFn, ghApi, mode: frontmatter?.status === "done" ? "close" : "ordinary" })
   // The delivery of a pull request given as done evidence is checked in this same phase, so nothing slow happens after the card is read again.
-  const given = evidence ?? (isPlainObject(frontmatter?.evidence) ? frontmatter.evidence : undefined)
-  // Evidence already on the card counts only when a hand edit put the card at done with it. After a task was sent back, it is the proof that was refused.
-  const evidenceFor = (data, byHand) => given ?? (byHand && isPlainObject(data.evidence) ? data.evidence : undefined)
-  const seenEvidence = (frontmatter?.status ?? seen.data.status) === "done" ? evidenceFor(seen.data, seen.data.status === "done" && doneByHand(seen.data, readCommittedCard(filePath, spawnGit))) : undefined
+  const inFrontmatter = typeof frontmatter?.evidence === "string" ? evidenceInput(frontmatter.evidence, { tool: "task_update", field: "frontmatter.evidence" }) : frontmatter?.evidence
+  const given = evidence ?? (isPlainObject(inFrontmatter) ? inFrontmatter : undefined)
+  const closing = frontmatter?.status === "done" || (seen.data.status === "done" && doneByHand(seen.data, readCommittedCard(filePath, spawnGit)))
+  const seenEvidence = (frontmatter?.status ?? seen.data.status) === "done" ? given ?? (closing ? ownEvidence(seen.data) : undefined) : undefined
   const delivery = seenEvidence?.kind === "pr" && typeof seenEvidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ evidence: seenEvidence, env, fetchFn, ghApi }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
@@ -1314,13 +1325,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const priorRepos = recordedRepos(existing.data.repos)
   const reposRemoved = priorRepos.length > 0 && recordedRepos(merged.repos).length === 0 && merged.status !== "cancelled"
   const removedReason = typeof values.repos_removed_reason === "string" ? values.repos_removed_reason.trim() : ""
-  if (reposRemoved) merged.repos_removed = [...asList(existing.data.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason: removedReason === "" ? NO_REMOVAL_REASON : removedReason, at: merged.updated }))]
-  else if (removedReason !== "" && reposUnexplained(merged)) {
-    merged.repos_removed = merged.repos_removed.map((entry) => (entry?.reason === NO_REMOVAL_REASON ? { ...entry, reason: removedReason } : entry))
+  if (removedReason !== "" && (reposRemoved || reposUnexplained(merged))) {
+    merged.repos_removed = asList(merged.repos_removed).map((entry) => (entry?.reason === NO_REMOVAL_REASON ? { ...entry, reason: removedReason } : entry))
     const left = asList(merged.evidence_gaps).filter((gap) => gap !== REPOS_UNEXPLAINED)
     if (left.length > 0) merged.evidence_gaps = left
     else delete merged.evidence_gaps
   }
+  if (reposRemoved) merged.repos_removed = [...asList(merged.repos_removed), ...priorRepos.map((repo) => ({ name: repo.name, reason: removedReason === "" ? NO_REMOVAL_REASON : removedReason, at: merged.updated }))]
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` is still checked (#2680).
   const uncommittedDoneOnDisk = doneByHand(existing.data, committed)
   const uncommittedPause = existing.data.status === "paused" && committed.onGit && committed.status !== "paused"
@@ -1367,7 +1378,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
   // A card already done takes evidence too, which is how a gap is filled later.
   if (movingToDone || (merged.status === "done" && given !== undefined)) {
-    const checked = await doneEvidence(evidenceFor(existing.data, uncommittedDoneOnDisk), deskRoot, {
+    const checked = await doneEvidence(given ?? ownEvidence(existing.data), deskRoot, {
       steps: stepsNow,
       reposUnexplained: reposUnexplained(merged),
       delivery,
@@ -1408,7 +1419,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
     // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. The next `done` records its own.
-    if (existing.data.status === "done" && merged.status !== "done") {
+    if ((existing.data.status === "done" || recordBaseline.status === "done") && merged.status !== "done") {
       delete merged.evidence
       delete merged.evidence_gaps
     }
@@ -1558,7 +1569,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (proposal.code !== "missing_safe_label") result.session_label = proposal
   }
   // A card with gaps is archived once they are filled or told to the person, so the answer has one next step.
-  if (doneGaps.length === 0) Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedBlock: () => committedArchiveBlock(filePath, spawnGit) }))
+  if (asList(merged.evidence_gaps).length === 0) Object.assign(result, archiveDueAnswer({ track, slug, data: merged, committedBlock: () => committedArchiveBlock(filePath, spawnGit) }))
   // The note is the second field, right after `status`, so it is read before the rest of the response (in boot round H a Copilot run ran `git push` on the desk after this response, with the note as the last of several fields).
   const answer = deskCommit !== null ? { status: result.status, desk_note: result.desk_note, ...result } : result
   // A commit that did not finish says what to do first, as the answer's first key: the route is easy to read past in a long answer (#623).
@@ -1829,7 +1840,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghApi, mode: "close" })
         const live = await readMarkdown(srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
-        const checked = await doneEvidence(evidence ?? (uncommittedDoneOnDisk && isPlainObject(live.data.evidence) ? live.data.evidence : undefined), deskRoot, {
+        const checked = await doneEvidence(evidence ?? ownEvidence(live.data), deskRoot, {
           reposUnexplained: reposUnexplained(live.data),
           repos: withCommittedRepos(committed.data?.repos, live.data.repos),
           existingRepos: committed.state === "present" ? committed.data.repos : live.data.repos,
