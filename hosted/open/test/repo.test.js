@@ -124,6 +124,21 @@ test("an undo together with an older branch costs what they change, and both are
   assert.ok(!whole && bytes < desk.first.bytes / 10, `whole ${whole}, ${bytes} of ${desk.first.bytes} bytes`);
 });
 
+test("work that was undone and is put back, commit by commit, is asked for together", async (t) => {
+  const desk = begin(t, true);
+  const start = desk.commit("Old", [], Object.fromEntries(Array.from({ length: 60 }, (_, n) => [`a${n % 6}/b${n % 10}/n${n}.md`, `${n}\n`])), null);
+  const work = (on) => Array.from({ length: 120 }).reduce((last, _, n) => desk.commit(["Ann", "Ben", "Cat"][n % 3], [last], { [`a${n % 6}/b${n % 10}/n${n % 60}.md`]: `better ${n}\n` }), on);
+  const undone = desk.commit("Dan", [work(start)], {}, start);
+  desk.push(undone);
+  await desk.look();
+  desk.push(work(undone));
+  desk.git("repack", "-qadb");
+  const { names, right, whole, asked } = await desk.look();
+  assert.equal(Object.keys(right).length, 60);
+  assert.deepEqual(names, right);
+  assert.ok(!whole && asked <= 8, `whole ${whole}, ${asked} downloads`);
+});
+
 for (const part of [true, false]) test(`someone who pulls before they push isn't said to have made what others saved, on a desk held ${part ? "in part" : "whole"}`, async (t) => {
   const desk = begin(t, part);
   const start = desk.commit("Dan", [], { "start.md": "one\n" }, null);

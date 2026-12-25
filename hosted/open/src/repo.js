@@ -23,6 +23,8 @@ const EACH = 900;
 const MOST = 1_000_000;
 // How many commits are read to find who changed what.
 const FAR = 2000;
+// How often GitHub is asked for what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
+const ASKS = 40;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -95,9 +97,15 @@ export function openRepo(sql, away = async () => null) {
     return path;
   };
   // A repository held in part has none of the history before it began, but GitHub takes it to have that. So what an undo brings back isn't sent, nor is the commit that an older branch began at. These are asked for by name, when they are needed.
+  let asks = Infinity;
+  // What else to ask for the first time that something is missing.
+  let more = null;
   const bring = async (oids) => {
     const remote = await away();
-    if (remote) while (oids.length) await unpack(() => packOf(remote, oids.splice(0, BATCH), { alone: true }), keep);
+    while (remote && oids.length) {
+      if ((asks -= 1) < 0) throw Object.assign(new Error("Too much is missing"), { code: "TooMuch" });
+      await unpack(() => packOf(remote, oids.splice(0, BATCH), { alone: true }), keep);
+    }
   };
   // What is in each of the folders `trees`, by its name. `known` has some of them already.
   async function lists(trees, known = new Map()) {
@@ -105,9 +113,33 @@ export function openRepo(sql, away = async () => null) {
     const found = new Map([[null, []]]);
     for (const oid of trees) if (!found.has(oid)) found.set(oid, known.get(oid) ?? (await read(oid).catch(missing)));
     const gone = [...found.keys()].filter((oid) => !found.get(oid));
-    if (gone.length) await bring([...gone]);
+    if (gone.length) {
+      const all = more;
+      more = null;
+      if (all) await all();
+      const still = [];
+      for (const oid of gone) if (!(await read(oid).catch(missing))) still.push(oid);
+      await bring(still);
+    }
     for (const oid of gone) found.set(oid, await read(oid));
     return found;
+  }
+  // Brings the folders that aren't here of every pair of trees that `walk` would compare, all of one level together. Only one pair is in memory at a time.
+  async function complete(pairs) {
+    const inside = (one) => (one?.type === "tree" ? one.oid : null);
+    for (let level = pairs; level.length; ) {
+      const gone = new Set();
+      for (const oid of new Set(level.flat())) if (oid && !(await git.readTree({ ...at, oid }).catch(missing))) gone.add(oid);
+      await bring([...gone]);
+      const next = new Map();
+      for (const [a, b] of level) {
+        const found = await lists([a, b]);
+        const [before, after] = [a, b].map((oid) => new Map(found.get(oid).map((entry) => [entry.path, inside(entry)])));
+        for (const [path, is] of after) if (is && before.get(path) !== is) next.set(`${before.get(path)} ${is}`, [before.get(path) ?? null, is]);
+        for (const [path, was] of before) if (was && !after.get(path)) next.set(`${was} `, [was, null]);
+      }
+      level = [...next.values()];
+    }
   }
   const entries = async (tree = null) => (await lists([tree])).get(tree);
 
@@ -293,16 +325,33 @@ export function openRepo(sql, away = async () => null) {
 
     /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
+      try {
+        await this.names(until, each);
+      } catch (error) {
+        if (error.code !== "TooMuch") throw error;
+      } finally {
+        asks = Infinity;
+        more = null;
+      }
+    },
+    /** As `changes`, but fails when too much is missing. */
+    async names(until, each) {
       const head = await last();
       const news = await since(head, until);
       // Without the commit it was at before, a desk held in part begins here, and what came before isn't asked for.
       const began = until && (await commitAt(until).catch(missing));
-      const parentOf = async (oid) => {
-        const here = await commitAt(oid).catch(missing);
-        if (here || !began) return here;
-        await bring([oid]);
-        return commitAt(oid).catch(missing);
-      };
+      const parentOf = (oid) => commitAt(oid).catch(missing);
+      asks = ASKS;
+      if (began) {
+        const older = [];
+        for (const oid of new Set([...news.values()].flatMap(({ parent }) => parent))) if (!news.has(oid) && !(await parentOf(oid))) older.push(oid);
+        await bring(older);
+        more = async () => {
+          const pairs = [];
+          for (const { tree, parent } of news.values()) if (parent.length) pairs.push([(await parentOf(parent[0]))?.tree ?? null, tree]);
+          await complete(pairs);
+        };
+      }
       const known = new Map();
       const waits = new Map();
       for (const { parent } of news.values()) for (const one of parent) waits.set(one, (waits.get(one) ?? 0) + 1);
