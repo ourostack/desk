@@ -63,8 +63,6 @@ Before any fan-out, the root identifies dependencies, write sets, exclusive reso
 
 Every child brief carries the outcome, scope, authority, source, write set, dependencies, success evidence, prohibited actions, cleanup and return contract, because children are not assumed to rerun startup hooks. A child gains no new authority and no new durable task identity. A child's early-return framing is input, not authority; re-dispatch it or finish in the root, which retains final accountability.
 
-Compare the brief's checks with the person's own words, including later changes. Could the child follow the steps, pass every check and still miss something they asked for? Add the missing check or say in the brief what this child leaves out and why. Quoting the request above narrower steps doesn't cover it.
-
 Every brief for a change that builds or fixes something asks: "How would a person first notice this broke? Add the check that notices first." A fix's pull request names that check on its `Caught by:` line, which `gh ouro-pr` requires. When it touches something people or agents use, the brief carries what "Every seat" settled and asks for the walk's evidence back.
 
 Every child brief carries one line `Desk-Task: <track>/<slug>` naming the task the child's work serves, or `Desk-Task: none` when it serves none: the factory credits a child's work to a task only through that line or the task the parent held when it spawned the child. No hook adds or checks the line on any host: the line in the brief is the whole mechanism, so copy it into every brief. A child that dispatches its own child copies the line from its own brief.

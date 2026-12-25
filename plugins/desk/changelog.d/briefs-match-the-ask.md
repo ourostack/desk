@@ -1,1 +1,0 @@
-When an agent [starts a task](skills/start-task/SKILL.md) or [briefs another agent](skills/work-orchestration/SKILL.md), Desk asks it to write a check for each part of the person's request. The card or brief should name anything left out and explain why.
