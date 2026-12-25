@@ -430,7 +430,8 @@ export class Desk extends DurableObject {
         this.#fact("sent", null);
         if (await this.repo.head()) await this.ctx.storage.setAlarm(Date.now() + RETRY);
       } else if (there !== this.#fact("sent")) await this.#rejoin();
-      if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
+      // Not in the same request as a long catch-up.
+      else if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
       return true;
     } catch (error) {
       console.error(error);
@@ -519,8 +520,11 @@ export class Desk extends DurableObject {
     const { head, take, whole } = await this.repo.restore({ ...remote, part }, from);
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
+    // With only its newest commit here, the repository itself says which of ours it has.
+    const landed = part && whole && head ? await this.repo.landed(remote, head, this.sql.exec("SELECT DISTINCT oid FROM again WHERE oid IS NOT NULL").toArray().map(({ oid }) => oid)) : [];
     this.ctx.storage.transactionSync(() => {
       take();
+      for (const oid of landed) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
       this.#fact("taking", null);
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));

@@ -12,8 +12,10 @@ const ASIDE = "/new";
 export const FULL = 50_000_000;
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
-// Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since.
-const NEWS = 3_000_000;
+// Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,500 commits: Desk doesn't say who made the ones it left out.
+const NEWS = 700_000;
+// Bytes. A pack with nothing in it is only its own name.
+const EMPTY = 32;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -42,12 +44,13 @@ async function packOf(remote, wants, { from, part } = {}) {
   const asked = ["no-progress", "ofs-delta", part && "filter blob:none", part && !from && "deepen 1", ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
   const pack = [];
   let began = false;
+  let refused;
   for await (const one of lines(await ask(remote, "upload-pack", 120, `${line("command=fetch")}${line("object-format=sha1")}0001${asked.filter(Boolean).map(line).join("")}0000`), part && from ? NEWS : FULL)) {
-    if (!began) began = plainText(one).startsWith("packfile");
+    if (!began) began = (refused = plainText(one)).startsWith("packfile");
     else if (one[0] === 1) pack.push(one.subarray(1));
     else if (one[0] === 3) throw new Error(plainText(one.subarray(1)));
   }
-  if (!began) throw new Error("The repository sent nothing");
+  if (!began) throw new Error(refused ?? "The repository sent nothing");
   return joined(pack);
 }
 async function* upTo(most, body) {
@@ -139,11 +142,14 @@ export function openRepo(sql) {
     try {
       await at.fs.promises.writeFile(`${dir}/new.pack`, await get());
       await written();
-      // An empty one is only its own name.
-      if ((await at.fs.promises.stat(`${dir}/new.pack`)).size <= 32) return;
+      if ((await at.fs.promises.stat(`${dir}/new.pack`)).size <= EMPTY) return;
       const { oids } = await git.indexPack({ ...aside, dir, filepath: "new.pack" });
+      // Nothing in there changes from here on, and isomorphic-git asks about the same few files again for every object.
+      const known = new Map();
+      const stat = (path) => known.get(path) ?? known.set(path, at.fs.promises.stat(path)).get(path);
+      const still = { ...aside, fs: { promises: { ...at.fs.promises, stat } } };
       for (const [i, oid] of oids.entries()) {
-        const { type, object } = await git.readObject({ ...aside, oid, format: "content" });
+        const { type, object } = await git.readObject({ ...still, oid, format: "content" });
         await each(oid, type, object);
         if (i % 200 === 0) await written();
       }
@@ -245,6 +251,12 @@ export function openRepo(sql) {
         there = next;
       }
       return to;
+    },
+
+    /** Which of our commits `oids` are in the history of `remote`'s commit `there`, when that history isn't here. It then has nothing to send for one. That it knows one isn't enough: a push it refused can leave one behind. */
+    async landed(remote, there, oids) {
+      const news = await Promise.all(oids.map((oid) => packOf(remote, [oid], { from: there, part: true }).catch((error) => { if (!/not our ref/.test(error.message)) throw error; })));
+      return oids.filter((_, i) => news[i]?.length <= EMPTY);
     },
 
     /** What `remote` has: each branch and tag, and its commit. */
