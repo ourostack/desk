@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import path from "node:path"
 import { createRequire } from "node:module"
@@ -3267,7 +3268,7 @@ test("type sends each key only while its target holds the focus: focus taken at 
 
 // ---- links that open a desktop app first ----
 
-test("an aborted app launch, for any scheme, is named as the cause; the hint offers the web path and an explicit app route, never a fresh browser", async () => {
+test("an aborted app launch, for any scheme, is named as the cause; the hint offers the web path and open-app, never a fresh browser", async () => {
   for (const [launch, scheme] of [["msteams:/l/chat/0/0?x=SECRET_QUERY", "msteams"], ["zoommtg://zoom.us/join?confno=SECRET_QUERY", "zoommtg"], ["mailto:someone@example.test", "mailto"]]) {
     const native = fakeDriver()
     const adapter = adapterFor(native, await mkTempRoot("auth-app-launch-"), WAIT_OUT_MS)
@@ -3279,8 +3280,8 @@ test("an aborted app launch, for any scheme, is named as the cause; the hint off
       const missing = await adapter.call(["wait", "never shows"])
       assert.equal(missing.diagnosis.externalScheme, scheme)
       assert.deepEqual(missing.diagnosis.network.failed, [{ host: scheme, type: "document", code: "aborted" }])
-      assert.match(missing.hint, new RegExp(`Probably the page tried to open an app through its ${scheme}: link; desk-web refused it`, "u"))
-      assert.match(missing.hint, /"Join from browser".*opening an app needs its own explicit route/u)
+      assert.match(missing.hint, new RegExp(`Probably the page tried to open an app through its ${scheme}: link; desk-web held it back`, "u"))
+      assert.match(missing.hint, /"Join from browser".*open the app on the person's screen, in their account, with \["open-app"\]/u)
       assert.doesNotMatch(missing.hint, /fresh|desktop app|network requests/u)
       assert.equal(JSON.stringify([missing.diagnosis, missing.hint]).includes("SECRET_QUERY"), false)
     } finally { await adapter.close() }
@@ -3564,7 +3565,7 @@ test("a page that moves on by itself after the launch is not clicked; one that s
   try {
     const reply = await third.call(["goto", "https://figma.example.test/file/x"])
     assert.deepEqual([reply.appLaunch.how, reply.appLaunch.refused, reply.appLaunch.webOption], ["none", ["figma"], undefined])
-    assert.deepEqual(reply.appLaunch.next, [["wait", "<text you expect>"], ["snapshot", "--interactive"]])
+    assert.deepEqual(reply.appLaunch.next, [["wait", "<text you expect>"], ["snapshot", "--interactive"], ["open-app"]])
   } finally { await third.close() }
 })
 
@@ -3576,8 +3577,8 @@ test("a web option whose click does not complete is named with the click to try,
   try {
     const reply = await adapter.call(["goto", "https://teams.example.test/l/chat/0/0"])
     assert.equal(reply.appLaunch.how, "none")
-    assert.match(reply.appLaunch.note, /following it did not work: its click did not complete\. Click it with \["click","e\d+"\]/u)
-    assert.deepEqual(reply.appLaunch.next, [["click", reply.appLaunch.webOption.ref]])
+    assert.match(reply.appLaunch.note, /following it did not work: its click did not complete\. To stay in the browser, click it with \["click","e\d+"\]/u)
+    assert.deepEqual(reply.appLaunch.next, [["click", reply.appLaunch.webOption.ref], ["open-app"]])
   } finally { await adapter.close() }
 
   const reads = fakeDriver({ packet: buttonSnapshot("Continue on this browser") })
@@ -3619,23 +3620,263 @@ test("a web option is found by what it says, whichever site it is on, and downlo
   assert.equal(launchOption.webOptionInText("- generic [ref=e1]"), null)
 })
 
-test("every app-launch report says which app was refused and what happened, and names the explicit route that does not exist yet", () => {
+test("every app-launch report says which app was refused and what happened, and names open-app while there is a link to open", () => {
   const option = { ref: "e5", role: "button", name: "Join from browser" }
   const reports = [
-    launchOption.report({ schemes: ["zoomus"], host: "zoom.us", how: "followed", option, url: "https://zoom.us/wc" }),
+    launchOption.report({ schemes: ["zoomus"], host: "zoom.us", how: "followed", option, url: "https://zoom.us/wc", opens: { scheme: "zoomus", host: "zoom.us", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" } }),
     launchOption.report({ schemes: ["msteams", "web+msteams"], host: "teams.microsoft.com", how: "page", url: "https://teams.microsoft.com/v2/" }),
     launchOption.report({ schemes: ["slack"], host: "app.slack.com", how: "none", option, problem: "its click did not complete" }),
     launchOption.report({ schemes: ["figma"], host: "unknown", how: "none" })
   ]
   assert.deepEqual(reports.map((report) => report.how), ["followed", "page", "none", "none"])
   assert.deepEqual(reports[2].next, [["click", "e5"]])
-  assert.match(reports[0].note, /refused zoom\.us's attempt to open an app \(zoomus:\).*followed the page's own web option, the button "Join from browser"/u)
+  assert.match(reports[0].note, /held back an attempt by zoom\.us to open an app \(zoomus:\).*followed the page's own web option, the button "Join from browser"/u)
   assert.match(reports[1].note, /\(msteams:, web\+msteams:\)/u)
-  assert.match(reports[3].note, /refused the page's attempt/u)
+  assert.match(reports[3].note, /held back an attempt by a page with no site of its own to open an app/u)
   for (const report of reports) {
-    assert.match(report.note, /never opens desktop apps/u)
-    assert.match(report.note, /Opening the app itself needs its own explicit route, which desk-web does not offer yet\./u)
     assert.equal(vagueFailuresIn(report.note).length, 0, report.note)
+  }
+  assert.match(reports[0].note, /To open the app instead, run \["open-app"\]: the zoomus: link from zoom\.us then opens on the person's screen, in their account\.$/u)
+  assert.deepEqual(reports[0].next, [["open-app"]])
+  assert.equal(JSON.stringify(reports).includes("SECRET_QUERY"), false)
+  for (const gone of reports.slice(1)) assert.doesNotMatch(JSON.stringify(gone), /open-app/u, "a link that is gone is not offered")
+})
+
+// ---- open-app ----
+
+// The system's opener, faked: nothing on this computer is ever launched. `ends` is how the opener ends.
+function fakeOpener({ platform = "darwin", env = {}, waitMs = 5000, ends = (child) => child.emit("exit", 0) } = {}) {
+  const runs = []
+  const spawn = (file, args, options) => {
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    runs.push({ file, args, options })
+    setImmediate(() => ends(child))
+    return child
+  }
+  return { runs, opener: { platform, env, spawn, waitMs } }
+}
+
+const openerAdapter = (native, root, opener) => auth.create(native.context, root, 8000, { ...ONCE, opener })
+
+test("open-app opens the link the last reply reported, once an agent asks, and no reply shows the link", async () => {
+  const native = fakeDriver({ packet: buttonSnapshot("Join from browser") })
+  const { runs, opener } = fakeOpener()
+  const adapter = openerAdapter(native, await mkTempRoot("auth-open-app-"), opener)
+  try {
+    await adapter.call(["snapshot"])
+    tryLaunch(native)
+    const untold = await adapter.call(["open-app"])
+    assert.equal(untold.openApp.handedOver, false)
+    assert.match(untold.openApp.note, /^Nothing was opened: .*If this reply reports one, run \["open-app"\] again/u)
+    assert.match(untold.appLaunch.note, /held back an attempt by app\.example\.test to open an app \(zoomus:\).*run \["open-app"\]: the zoomus: link from app\.example\.test/u, "the app and its site are named before anything opens")
+    assert.ok(untold.text, "the page's state comes with it")
+    assert.deepEqual(runs, [], "a page's launch opens nothing by itself")
+
+    native.page.emit("console", { type: () => "error", text: () => "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler." })
+    const said = await adapter.call(["console"])
+    assert.equal(said.result[0].text, "Failed to launch 'zoomus:[held back]' because the scheme does not have a registered handler.")
+
+    // Another app the page tries now is not the one the agent was told about.
+    tryLaunch(native, "ms-other:SECRET_QUERY")
+    const opened = await adapter.call(["open-app"])
+    assert.deepEqual(opened, { openApp: { scheme: "zoomus", by: "app.example.test", handedOver: true,
+      note: "desk-web handed the zoomus: link from app.example.test to macOS to open. It cannot see whether the app opened; if it did, it is on the person's screen, in their account. The page in this browser has not changed." },
+    page: { url: "https://app.example.test/work" } })
+    assert.deepEqual(runs.map((run) => [run.file, run.args, run.options.shell]), [["/usr/bin/open", ["zoomus://zoom.us/join?confno=SECRET_QUERY"], false]])
+    const next = await adapter.call(["snapshot"])
+    assert.deepEqual(next.appLaunch.refused, ["ms-other"])
+    assert.equal(JSON.stringify([untold, opened, next]).includes("SECRET_QUERY"), false)
+  } finally { await adapter.close() }
+})
+
+test("a launch a new tab tried before it was announced is told once that tab is in front", async () => {
+  const native = fakeDriver()
+  const { runs, opener } = fakeOpener()
+  const adapter = openerAdapter(native, await mkTempRoot("auth-open-app-popup-"), opener)
+  try {
+    await adapter.call(["snapshot"])
+    const attempt = requestOn(native, "zoomus://zoom.us/join?confno=SECRET_QUERY", { type: "document", main: true, errorText: "net::ERR_ABORTED" })
+    const frame = attempt.frame()
+    let announced = false
+    attempt.frame = () => { if (!announced) throw new Error("not announced"); return frame }
+    frame.page = () => native.page
+    native.context.emit("request", attempt)
+    native.context.emit("requestfailed", attempt)
+    announced = true
+    native.context.emit("page", native.page)
+    assert.match((await adapter.call(["snapshot"])).appLaunch.note, /to open an app \(zoomus:\)/u)
+    assert.equal(runs.length, 0)
+  } finally { await adapter.close() }
+})
+
+test("a held link goes when its tab loads another page or the agent navigates, and stays through the page's own web path", async () => {
+  const native = fakeDriver()
+  const { runs, opener } = fakeOpener()
+  const adapter = openerAdapter(native, await mkTempRoot("auth-open-app-gone-"), opener)
+  const handedOver = async () => (await adapter.call(["open-app"])).openApp.handedOver
+  try {
+    native.page.goto = async () => { tryLaunch(native); movesOn(native) }
+    const page = await adapter.call(["goto", "https://app.example.test/start"])
+    assert.equal(page.appLaunch.how, "page")
+    assert.match(page.appLaunch.note, /run \["open-app"\]/u)
+    assert.equal(await handedOver(), true, "the web path the page took in the same command keeps it")
+    movesOn(native)
+    assert.equal(await handedOver(), false, "a later page load drops it")
+
+    tryLaunch(native)
+    assert.ok((await adapter.call(["snapshot"])).appLaunch)
+    native.page.goto = async () => {}
+    await adapter.call(["goto", "https://app.example.test/other"])
+    assert.equal(await handedOver(), false, "the agent's navigation drops it")
+
+    // Never reported, and the agent's click then left the page: it is told, but there is nothing left to open.
+    await adapter.call(["snapshot"])
+    tryLaunch(native)
+    native.page.keyboard.press = async () => { movesOn(native) }
+    const left = await adapter.call(["press", "Enter"])
+    assert.doesNotMatch(left.appLaunch.note, /open-app/u)
+    assert.equal(await handedOver(), false)
+    assert.equal(runs.length, 1)
+  } finally { await adapter.close() }
+})
+
+test("the site named is the one that asked: another site's frame, or none for a tab with no page", () => {
+  const top = {}
+  const page = { url: () => "https://app.example.test/work", mainFrame: () => top }
+  const from = (frame) => launchOption.siteUrl(page, { frame })?.hostname
+  assert.equal(from(() => top), "app.example.test")
+  assert.equal(from(() => ({ url: () => "https://ads.example.test/x" })), "ads.example.test")
+  assert.equal(from(() => ({ url: () => "about:blank" })), "app.example.test")
+  assert.equal(from(() => { throw new Error("gone") }), "app.example.test")
+  page.url = () => ""
+  assert.equal(from(() => top), undefined)
+})
+
+test("each system's own opener gets the link as one argument with no shell, and what it reports is told", async () => {
+  const held = { scheme: "msteams", host: "teams.example.test", address: "msteams:/l/meet\"up join?x=SECRET_QUERY" }
+  const open = async (given) => {
+    const { runs, opener } = fakeOpener(given)
+    const reply = await launchOption.openHeld(opener, held)
+    assert.equal(JSON.stringify(reply).includes("SECRET_QUERY"), false)
+    assert.deepEqual(vagueFailuresIn(reply.note), [])
+    return { run: runs[0], reply }
+  }
+  const link = "msteams:/l/meet%22up%20join?x=SECRET_QUERY"
+  const windows = await open({ platform: "win32", env: { SystemRoot: "D:\\Win" } })
+  assert.deepEqual([windows.run.file, windows.run.args], ["D:\\Win\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", link]])
+  assert.match(windows.reply.note, /to Windows to open\. It cannot see whether the app opened/u)
+  assert.equal((await open({ platform: "win32" })).run.file, "C:\\Windows\\System32\\rundll32.exe")
+  const lasting = await open({ platform: "linux", waitMs: 20, ends: () => {} })
+  assert.deepEqual([lasting.run.file, lasting.run.args, lasting.reply.handedOver], ["xdg-open", [link], true], "an opener that stays with its app is left running")
+
+  const refused = await open({ ends: (child) => child.emit("exit", 1) })
+  assert.equal(refused.reply.handedOver, false)
+  assert.match(refused.reply.note, /^The app did not open: macOS reported a failure \(exit code 1\) for the msteams: link from teams\.example\.test\. Most often no app on this computer opens msteams: links\. To stay in the browser/u)
+  const missing = await open({ platform: "linux", ends: (child) => child.emit("error", Object.assign(new Error(link), { code: "ENOENT" })) })
+  assert.match(missing.reply.note, /Linux reported a failure \(ENOENT\)/u)
+  const none = await open({ platform: "sunos" })
+  assert.equal(none.run, undefined)
+  assert.match(none.reply.note, /^Nothing was opened: desk-web knows no safe way to open the msteams: link from teams\.example\.test on sunos\./u)
+})
+
+test("in a fresh browser the tab keeps its own held link, marks each try, and drops it when it loads another page", async () => {
+  const folder = await mkTempRoot("launch-mark-")
+  const before = process.env.PWTEST_DAEMON_SESSION_DIR
+  const main = {}
+  const said = (line) => ({ text: () => line })
+  const failed = "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler."
+  class Page extends EventEmitter { async consoleMessages() { return [said(failed), said("page's own 'words'")] } }
+  const tabs = []
+  const sessions = new Map()
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => tabs,
+    newCDPSession: async (of) => {
+      if (of !== page) throw new Error("the tab has closed")
+      sessions.set(of, Object.assign(new EventEmitter(), { send: async () => ({}) }))
+      return sessions.get(of)
+    },
+  })
+  const tab = (url, opener = null) => {
+    const own = Object.assign(new Page(), { url: () => url, context: () => context, opener: async () => opener })
+    const frame = tabs.length ? { page: () => own } : Object.assign(main, { page: () => own })
+    tabs.push(own)
+    return Object.assign(own, { mainFrame: () => frame })
+  }
+  const page = tab("https://zoom.example.test/j/1")
+  const request = (url, frame = main) => ({ url: () => url, isNavigationRequest: () => true, frame: () => frame })
+  const ask = (code, of = page) => (0, eval)(`(${code})`)(of)
+  const marks = () => fs.statSync(path.join(folder, launchOption.MARK)).size
+  try {
+    process.env.PWTEST_DAEMON_SESSION_DIR = folder
+    assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null], "a tab that is not watched holds nothing")
+    await launchOption.default({ page })
+    await launchOption.default({ page })
+    const quiet = "Failed to launch 'zoomus:[held back]' because the scheme does not have a registered handler."
+    const lines = []
+    page.on("console", (message) => lines.push(message.text()))
+    page.emit("console", said(failed))
+    assert.deepEqual(lines, [quiet], "the driver's console log does not get the link")
+    assert.deepEqual((await page.consoleMessages()).map((message) => message.text()), [quiet, "page's own 'words'"])
+    const link = "zoomus://zoom.us/join?confno=SECRET_QUERY"
+    const attempt = () => { page.emit("request", request(link)); page.emit("requestfailed", request(link)) }
+    page.emit("requestfailed", request("https://cdn.example.test/app.js"))
+    attempt()
+    assert.equal(marks(), 1)
+    assert.equal(fs.readFileSync(path.join(folder, launchOption.MARK), "utf8"), ".", "the mark says nothing about the link")
+    assert.equal(ask(launchOption.TOLD), null, "an unreported link cannot be opened")
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TELL), null, "it is told once")
+    assert.equal(ask(launchOption.TOLD).address, link)
+    page.emit("request", request("https://zoom.example.test/part", {}))
+    assert.equal(ask(launchOption.TOLD).address, link, "a frame's load is not the tab's")
+    attempt()
+    page.emit("request", request("https://zoom.example.test/wc"))
+    assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null])
+
+    // A tab opened on the link itself is never announced: the tab that asked for it holds the launch.
+    sessions.get(page).emit("Page.windowOpen", { url: "https://zoom.example.test/help" })
+    assert.equal(ask(launchOption.TELL), null)
+    sessions.get(page).emit("Page.windowOpen", { url: link })
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TOLD).address, link)
+
+    // A new tab's first navigations reach only the context, until the driver announces the tab.
+    const opens = (url, tries) => {
+      const popup = tab(url, page)
+      const frame = popup.mainFrame()
+      let announced = false
+      for (const [name, address] of tries) context.emit(name, { url: () => address, isNavigationRequest: () => true, frame: () => { if (!announced) throw new Error("not announced"); return frame } })
+      context.emit("request", { isNavigationRequest: () => false, frame: () => { throw new Error("not announced") } })
+      announced = true
+      context.emit("page", popup)
+      return popup
+    }
+    const marked = marks()
+    const popup = opens("https://zoom.example.test/launch", [["request", "https://zoom.example.test/launch"], ["request", link], ["requestfailed", link]])
+    assert.equal(marks(), marked + 1, "a launch from before the tab was announced is marked")
+    await launchOption.default({ page: popup })
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: true }, "the tab in front says another tab holds one")
+    assert.deepEqual(ask(launchOption.TELL, popup), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TOLD, popup).address, link)
+    assert.equal(ask(launchOption.TELL), null, "a launch a reply has told about is not told again")
+    const moved = opens("https://zoom.example.test/wc", [["requestfailed", link], ["request", "https://zoom.example.test/wc"]])
+    assert.equal(ask(launchOption.TELL, moved), null, "a launch the new tab has already left is not waiting")
+
+    const bare = opens("about:blank", [["requestfailed", link]])
+    await new Promise(setImmediate)
+    assert.deepEqual(ask(launchOption.TELL, bare), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false }, "a blank tab pointed at the link names the page that opened it")
+
+    const last = marks()
+    page.url = () => "about:blank"
+    process.env.PWTEST_DAEMON_SESSION_DIR = path.join(folder, "gone")
+    attempt()
+    await new Promise(setImmediate)
+    process.env.PWTEST_DAEMON_SESSION_DIR = folder
+    assert.equal(marks(), last, "a mark that cannot be written stops nothing")
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "unknown", elsewhere: false })
+  } finally {
+    if (before === undefined) delete process.env.PWTEST_DAEMON_SESSION_DIR
+    else process.env.PWTEST_DAEMON_SESSION_DIR = before
   }
 })
 
@@ -3684,7 +3925,8 @@ test("a page that tries to open an app is refused, and its web path is taken whi
   const root = await mkTempRoot("auth-launcher-real-")
   const context = await launch(root)
   const site = `http://127.0.0.1:${server.address().port}`
-  const adapter = auth.create(context, root, 20000)
+  const handed = fakeOpener()
+  const adapter = auth.create(context, root, 20000, { opener: handed.opener })
   try {
     const timer = await adapter.call(["goto", site + "/timer"])
     assert.equal(timer.appLaunch.how, "page", "a timer fallback runs because the launch failed like an app that is not installed")
@@ -3710,10 +3952,13 @@ test("a page that tries to open an app is refused, and its web path is taken whi
     assert.equal(none.appLaunch.how, "none")
     assert.deepEqual(none.appLaunch.refused, ["figma"])
     assert.equal(none.appLaunch.webOption, undefined, "a download link is not a web option")
-    assert.deepEqual(none.appLaunch.next, [["wait", "<text you expect>"], ["snapshot", "--interactive"]])
-    assert.match(none.appLaunch.note, /never opens desktop apps.*explicit route/u)
+    assert.deepEqual(none.appLaunch.next, [["wait", "<text you expect>"], ["snapshot", "--interactive"], ["open-app"]])
+    assert.match(none.appLaunch.note, /run \["open-app"\]: the figma: link from 127\.0\.0\.1 then opens on the person's screen, in their account\.$/u)
     assert.equal(vagueFailuresIn(none.appLaunch.note).length, 0)
     for (const reply of [timer, button, onload, late, none]) assert.equal(JSON.stringify(reply.appLaunch).includes("SECRET_QUERY"), false)
+
+    assert.equal((await adapter.call(["open-app"])).openApp.handedOver, true)
+    assert.match(handed.runs[0].args.at(-1), /^figma:/u, "the real link is held in memory for the command")
 
     const plain = await adapter.call(["goto", site + "/plain"])
     assert.equal(plain.appLaunch, undefined, "a page that opens no app carries no report")

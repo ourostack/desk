@@ -157,6 +157,8 @@ function settings(o) {
     firstOpenMs: o.firstOpenMs || 90000,
     retryMinMs: o.retryMinMs || 30000,
     commandMs: o.commandMs || 120000,
+    // What ["open-app"] hands a held app link to.
+    opener: { platform: platform, env: env, spawn: o.openerSpawn || childProcess.spawn, waitMs: o.openerWaitMs || 5000 },
     authDriver: o.authDriver,
     runtimeStateReader: o.runtimeStateReader || function () {
       return { execArgv: process.execArgv, inspectorActive: Boolean(require("node:inspector").url()) };
@@ -551,7 +553,11 @@ function launchConfig(kind, browser, profileDir, profileName, outputDir, timeout
     launch.args.push("--profile-directory=" + profileName, "--disable-sync");
   }
   // The Playwright CLI refuses file: addresses, and file paths outside its folders, unless this is set. desk-web runs what the agent asks, so both are allowed.
-  return { browser: { browserName: "chromium", isolated: false, userDataDir: profileDir, launchOptions: launch }, outputDir: outputDir, allowUnrestrictedFileAccess: true };
+  var config = { browserName: "chromium", isolated: false, userDataDir: profileDir, launchOptions: launch };
+  // The CLI runs this module for each tab, where it keeps the app link a page last tried.
+  if (kind !== "mine") config.initPage = [require.resolve("./web-launch.cjs")];
+  // A session log, which the person's own Playwright settings can turn on, would write each answer a tab gives into a file.
+  return { browser: config, outputDir: outputDir, saveSession: false, allowUnrestrictedFileAccess: true };
 }
 
 // ---- the Playwright CLI ----
@@ -765,7 +771,7 @@ async function openAuth(s, notes) {
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
     var unreadable = await carriedCookies(context, copied.encryptedCookies);
-    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github });
+    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github, opener: s.opener });
     var githubNote = copied.lockedCookies
       ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
       : (unreadable || copied.uninspectedCookies || copied.missingCookies
@@ -1194,6 +1200,7 @@ function command(s, id, args, turn) {
     throw plain("args must be a list of strings, for example [\"snapshot\"].");
   }
   var name = commandName(args, cliSwitches(s));
+  if (name === "open-app") return openApp(s, id, dir, turn);
   noteReach(record.notes, name, args, turn);
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
@@ -1206,16 +1213,50 @@ function command(s, id, args, turn) {
     if (name === "screenshot") return result.text + keepPictures(s, folders, known);
     // A browser started here is recorded like the context's first one, so closing the context ends it.
     return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
-      return result.text + webOptionHint(result.text) + afterCommand(name, args);
+      return heldLaunch(s, record, dir, name);
+    }).then(function (held) {
+      return result.text + (held || webOptionHint(result.text)) + afterCommand(name, args);
     });
   });
 }
 
-// A fresh browser's replies are the driver's own text, so a launch cannot be told from it; a page that shows a web option
-// (a launcher's "Join from browser") is pointed out, so an agent takes it instead of waiting for an app that never opens.
+// Asks a fresh browser's current tab about its held app link (see web-launch.cjs). The answer is read from the CLI's own output, in memory.
+function askTab(s, dir, code) {
+  return runCli(s, dir, ["run-code", code], s.commandMs).then(function (result) {
+    if (result.code !== 0) throw plain("Run [\"snapshot\"] to see what holds the page, then run [\"open-app\"] again: the page did not answer, and nothing was opened. " + result.text);
+    var answer = /^### Result\r?\n(\{.*\})\r?$/mu.exec(result.text);
+    return answer ? JSON.parse(answer[1]) : null;
+  });
+}
+
+// What a fresh browser's reply says about an app the page tried to open since the last one. Only a new launch in some tab,
+// or a change of tab once there was one, asks the tab.
+function heldLaunch(s, record, dir, name) {
+  var tried;
+  try { tried = fs.statSync(path.join(daemonDir(dir), launch.MARK)).size; } catch (error) { return ""; }
+  if (tried === record.launchesSeen && !/^tab-/.test(name)) return "";
+  return askTab(s, dir, launch.TELL).then(function (held) {
+    record.launchesSeen = tried;
+    if (!held) return "";
+    if (held.elsewhere) return "\ndesk-web: " + launch.reportElsewhere(held);
+    // Most replies carry no snapshot, so the page is read for its web option.
+    return runCli(s, dir, ["snapshot"], s.commandMs).then(function (page) {
+      return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(page.text), opens: held }).note;
+    });
+  }, function () { return ""; /* the next reply asks again */ });
+}
+
+function openApp(s, id, dir, turn) {
+  return askTab(s, dir, launch.TOLD).then(function (held) {
+    if (held) return launch.openHeld(s.opener, held).then(function (opened) { return "desk-web: " + opened.note; });
+    return command(s, id, ["snapshot"], turn).then(function (text) { return "desk-web: " + launch.NOTHING_HELD + "\n" + text; });
+  });
+}
+
+// A page that shows a web option (a launcher's "Join from browser") is pointed out, so an agent need not wait for an app.
 function webOptionHint(text) {
   var option = launch.webOptionInText(text);
-  return option ? "\ndesk-web: this page offers a web option, the " + option.role + " " + JSON.stringify(option.name) + " [ref=" + option.ref + "]; desk-web never opens desktop apps, so click it to continue in the browser." : "";
+  return option ? "\ndesk-web: this page offers a web option, the " + option.role + " " + JSON.stringify(option.name) + " [ref=" + option.ref + "]; click it to continue in the browser." : "";
 }
 
 // Copies each picture a screenshot command just wrote to the evidence folder; returns the line that says where, or "".
