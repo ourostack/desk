@@ -16,6 +16,8 @@ const taken = [];
 const { fetch } = globalThis;
 test.beforeEach(() => { globalThis.fetch = answer; });
 test.afterEach(() => { globalThis.fetch = fetch; });
+/** GitHub, but asked for a folder or commit by name it does `instead`. */
+const byName = (instead) => (globalThis.fetch = (url, options = {}) => (typeof options.body === "string" && options.body.includes("filter tree:0") ? instead(options.signal) : answer(url, options)));
 async function answer(url, { body, headers } = {}) {
   const [, at, first, second] = /^http:\/\/hub(.*?)\/(?:info\/refs\?service=git-([\w-]+)|git-([\w-]+))$/.exec(url);
   const service = first ?? second;
@@ -146,6 +148,70 @@ test("work that was undone and is put back, commit by commit, is asked for toget
   assert.equal(Object.keys(right).length, 60);
   assert.deepEqual(names, right);
   assert.ok(!whole && asked <= 8, `whole ${whole}, ${asked} downloads`);
+});
+
+const stopped = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+for (const [how, instead, most] of [
+  ["refuses", async () => new Response("Busy", { status: 503 }), 2000],
+  ["hangs up", async () => { throw new TypeError("fetch failed"); }, 2000],
+  ["never answers", stopped, 7000],
+  ["sends a little at a time", async (signal) => new Response(new ReadableStream({ start: (to) => signal.addEventListener("abort", () => to.error(signal.reason)), pull: async (to) => { await new Promise((next) => setTimeout(next, 200)); if (!signal.aborted) to.enqueue(Buffer.from("0005\x02")); } })), 7000],
+]) test(`when GitHub ${how} while Desk finds out who changed what, only the name is missing, and saves go on`, async (t) => {
+  const desk = await long(t);
+  const cat = desk.commit("Cat", [`${desk.main}~9`], { "a1/b1/new.md": "Cat's\n" });
+  desk.push(desk.commit("Dan", [desk.main, cat], { "a1/b1/new.md": "Cat's\n" }));
+  byName(instead);
+  const began = Date.now();
+  const { names, whole } = await desk.look();
+  assert.ok(!whole && Date.now() - began < most + 3000, `it took ${Date.now() - began} ms`);
+  assert.ok(!names["a1/b1/new.md"] || names["a1/b1/new.md"] === "Cat", "no name rather than a wrong one");
+  await desk.save("a1/b1/mine.md", "Mine\n");
+  assert.equal(desk.git("show", "main:a1/b1/mine.md"), "Mine");
+  // An undo needs folders that aren't here. Without them nothing changes, and it is taken in when GitHub answers again.
+  const before = await desk.repo.head();
+  desk.push(desk.commit("Eve", ["main"], {}, `${desk.main}~40`));
+  desk.git("repack", "-qadb");
+  if (most < 7000) {
+    await assert.rejects(desk.look());
+    assert.equal(await desk.repo.head(), before);
+    await desk.repo.files(before);
+  }
+  globalThis.fetch = answer;
+  const after = await desk.look();
+  assert.deepEqual(after.names, after.right);
+});
+
+test("a branch that was brought up to date many times before a desk held in part began is asked for together", async (t) => {
+  const desk = begin(t, true);
+  let main = desk.commit("Old", [], Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`t${n % 20}/k${n % 40}/n${n}.md`, `${n}\n`])), null);
+  const line = [main];
+  const change = (n) => ({ [`t${n % 20}/k${n % 40}/n${n}.md`]: `main ${n}\n` });
+  for (let n = 0; n < 130; n += 1) line.push((main = desk.commit("Old", [main], change(n))));
+  desk.push(main);
+  desk.git("repack", "-qadb");
+  await desk.look();
+  let pat = desk.commit("Pat", [line[1]], { "pat/first.md": "Pat's\n" });
+  for (let n = 0; n < 40; n += 1) {
+    const upto = 1 + (n + 1) * 3;
+    pat = desk.commit("Pat", [pat, line[upto]], Object.assign({}, ...[1, 2, 3].map((k) => change(upto - k))));
+    pat = desk.commit("Pat", [pat], { [`t${n % 20}/k${(n + 7) % 40}/pat-${n}.md`]: `Pat ${n}\n` });
+  }
+  desk.push(run(desk.git("rev-parse", "--absolute-git-dir"), "Pat", "", "commit-tree", desk.git("merge-tree", "--write-tree", pat, main), "-p", pat, "-p", main, "-m", "Merge"));
+  const { names, right, whole, asked } = await desk.look();
+  assert.equal(Object.keys(right).length, 41);
+  assert.deepEqual(names, right);
+  assert.ok(!whole && asked <= 20, `whole ${whole}, ${asked} downloads`);
+});
+
+for (const part of [true, false]) test(`a file where a folder must go stays, under another name, and saves reach GitHub from a desk held ${part ? "in part" : "whole"}`, async (t) => {
+  const desk = begin(t, part);
+  desk.push(desk.commit("Old", [], { notes: "a plain file\n", "x.md": "# X\n" }, null));
+  await desk.look();
+  await desk.save("notes/one.md", "One\n");
+  await desk.save("notes/two.md", "Two\n");
+  const [, moved] = /^(notes-\w+)$/m.exec(desk.git("ls-tree", "-r", "--name-only", "main"));
+  assert.deepEqual([desk.git("show", `main:${moved}`), desk.git("show", "main:notes/one.md"), desk.git("show", "main:notes/two.md")], ["a plain file", "One", "Two"]);
+  assert.equal(desk.git("fsck", "--full", "--no-dangling", "--no-progress"), "");
 });
 
 for (const part of [true, false]) test(`someone who pulls before they push isn't said to have made what others saved, on a desk held ${part ? "in part" : "whole"}`, async (t) => {

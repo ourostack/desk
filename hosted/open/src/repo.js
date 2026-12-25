@@ -23,8 +23,8 @@ const EACH = 900;
 const MOST = 1_000_000;
 // How many commits are read to find who changed what.
 const FAR = 2000;
-// How often GitHub is asked for what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
-const ASKS = 40;
+// Milliseconds in all that GitHub gets to send what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
+const WAIT = 5000;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -32,7 +32,7 @@ const text = new TextEncoder();
 const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
 async function ask({ url, authorization }, service, seconds, body) {
   const type = `application/x-git-${service}`;
-  const response = await fetch(`${url}/git-${service}`, { method: "POST", signal: AbortSignal.timeout(seconds * 1000), body, headers: { authorization, "content-type": `${type}-request`, accept: `${type}-result`, "user-agent": "git/desk", ...(service === "upload-pack" && { "git-protocol": "version=2" }) } });
+  const response = await fetch(`${url}/git-${service}`, { method: "POST", signal: AbortSignal.timeout(Math.ceil(seconds * 1000)), body, headers: { authorization, "content-type": `${type}-request`, accept: `${type}-result`, "user-agent": "git/desk", ...(service === "upload-pack" && { "git-protocol": "version=2" }) } });
   if (!response.ok) throw new Error(`The repository answered ${response.status}`);
   return response.body;
 }
@@ -49,12 +49,12 @@ async function* lines(body, most = FULL) {
 }
 const plainText = (bytes) => new TextDecoder().decode(bytes);
 // The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that. `alone` leaves out what they need.
-async function packOf(remote, wants, { from, part, alone } = {}) {
+async function packOf(remote, wants, { from, part, alone, seconds = 120 } = {}) {
   const asked = ["no-progress", "ofs-delta", part && "filter blob:none", alone && "filter tree:0", (alone || (part && !from)) && "deepen 1", ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
   const pack = [];
   let began = false;
   let refused;
-  for await (const one of lines(await ask(remote, "upload-pack", 120, `${line("command=fetch")}${line("object-format=sha1")}0001${asked.filter(Boolean).map(line).join("")}0000`), part && from ? NEWS : FULL)) {
+  for await (const one of lines(await ask(remote, "upload-pack", seconds, `${line("command=fetch")}${line("object-format=sha1")}0001${asked.filter(Boolean).map(line).join("")}0000`), part && from ? NEWS : FULL)) {
     if (!began) began = (refused = plainText(one)).startsWith("packfile");
     else if (one[0] === 1) pack.push(one.subarray(1));
     else if (one[0] === 3) throw new Error(plainText(one.subarray(1)));
@@ -97,14 +97,26 @@ export function openRepo(sql, away = async () => null) {
     return path;
   };
   // A repository held in part has none of the history before it began, but GitHub takes it to have that. So what an undo brings back isn't sent, nor is the commit that an older branch began at. These are asked for by name, when they are needed.
-  let asks = Infinity;
+  let left = Infinity;
   // What else to ask for the first time that something is missing.
   let more = null;
   const bring = async (oids) => {
-    const remote = await away();
-    while (remote && oids.length) {
-      if ((asks -= 1) < 0) throw Object.assign(new Error("Too much is missing"), { code: "TooMuch" });
-      await unpack(() => packOf(remote, oids.splice(0, BATCH), { alone: true }), keep);
+    if (!oids.length) return;
+    const began = Date.now();
+    const time = () => left - (Date.now() - began);
+    let timer;
+    const late = new Promise((_, reject) => { if (left < Infinity) timer = setTimeout(reject, Math.max(left, 0), new Error("Finding who changed what took too long")); });
+    late.catch(() => {});
+    try {
+      const remote = await Promise.race([away(), late]);
+      while (remote && oids.length) {
+        if (time() <= 0) await late;
+        const some = oids.splice(0, BATCH);
+        await unpack(() => packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }), keep);
+      }
+    } finally {
+      clearTimeout(timer);
+      left = time();
     }
   };
   // What is in each of the folders `trees`, by its name. `known` has some of them already.
@@ -124,13 +136,17 @@ export function openRepo(sql, away = async () => null) {
     for (const oid of gone) found.set(oid, await read(oid));
     return found;
   }
-  // Brings the folders that aren't here of every pair of trees that `walk` would compare, all of one level together. Only one pair is in memory at a time.
+  // Brings those of `trees` that aren't here, together.
+  async function here(trees) {
+    const gone = [];
+    for (const oid of new Set(trees)) if (oid && !(await git.readTree({ ...at, oid }).catch(missing))) gone.push(oid);
+    await bring(gone);
+  }
+  // Brings what `walk` would open for every one of `pairs` of trees, all of one level together. Only one pair is in memory at a time.
   async function complete(pairs) {
     const inside = (one) => (one?.type === "tree" ? one.oid : null);
     for (let level = pairs; level.length; ) {
-      const gone = new Set();
-      for (const oid of new Set(level.flat())) if (oid && !(await git.readTree({ ...at, oid }).catch(missing))) gone.add(oid);
-      await bring([...gone]);
+      await here(level.flat());
       const next = new Map();
       for (const [a, b] of level) {
         const found = await lists([a, b]);
@@ -139,6 +155,18 @@ export function openRepo(sql, away = async () => null) {
         for (const [path, was] of before) if (was && !after.get(path)) next.set(`${was} `, [was, null]);
       }
       level = [...next.values()];
+    }
+  }
+  // The same for what `blobAt` would open. Each of `asked` is a tree and paths in it, every path a list of names.
+  async function reach(asked) {
+    for (let level = asked; level.length; ) {
+      await here(level.map(([tree]) => tree));
+      const next = [];
+      for (const [tree, paths] of level) {
+        const inside = new Map((await entries(tree)).filter(({ type }) => type === "tree").map(({ path, oid }) => [path, oid]));
+        for (const [name, some] of Map.groupBy(paths.filter((path) => path.length > 1), ([name]) => name)) if (inside.has(name)) next.push([inside.get(name), some.map((path) => path.slice(1))]);
+      }
+      level = next;
     }
   }
   const entries = async (tree = null) => (await lists([tree])).get(tree);
@@ -325,25 +353,26 @@ export function openRepo(sql, away = async () => null) {
       return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
     },
 
-    /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
+    /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`, as far as it can find out in time: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
       try {
+        left = WAIT;
         await this.names(until, each);
       } catch (error) {
-        if (error.code !== "TooMuch") throw error;
+        // The notes are here, and only some of the names aren't.
+        console.error(error);
       } finally {
-        asks = Infinity;
+        left = Infinity;
         more = null;
       }
     },
-    /** As `changes`, but fails when too much is missing. */
+    /** As `changes`, but fails when what it needs doesn't come. */
     async names(until, each) {
       const head = await last();
       const news = await since(head, until);
       // Without the commit it was at before, a desk held in part begins here, and what came before isn't asked for.
       const began = until && (await commitAt(until).catch(missing));
       const parentOf = (oid) => commitAt(oid).catch(missing);
-      asks = ASKS;
       if (began) {
         const older = [];
         for (const oid of new Set([...news.values()].flatMap(({ parent }) => parent))) if (!news.has(oid) && !(await parentOf(oid))) older.push(oid);
@@ -352,6 +381,12 @@ export function openRepo(sql, away = async () => null) {
           const pairs = [];
           for (const { tree, parent } of news.values()) if (parent.length) pairs.push([(await parentOf(parent[0]))?.tree ?? null, tree]);
           await complete(pairs);
+          const others = [];
+          for (const { tree, parent: [first, ...rest] } of news.values()) if (rest.length) {
+            const paths = [...(await markdown((await parentOf(first))?.tree, tree)).keys()].map((path) => path.split("/"));
+            for (const one of rest) others.push([(await parentOf(one))?.tree, paths]);
+          }
+          await reach(others.filter(([tree, paths]) => tree && paths.length));
         };
       }
       const known = new Map();
@@ -378,10 +413,12 @@ export function openRepo(sql, away = async () => null) {
           const rest = new Set([...changed.keys()].filter((path) => all !== paths.has(path)));
           if (first) ask(first, all, all ? paths.union(rest) : paths.difference(rest));
           for (const other of others) {
-            const theirs = rest.size && (await parentOf(other));
-            if (!theirs) continue;
+            if (!rest.size) break;
+            const theirs = await parentOf(other);
+            // It can be from there, and then it isn't this one's.
+            if (!theirs) rest.clear();
             const same = new Set();
-            for (const path of rest) if ((await blobAt(theirs.tree, path)) === changed.get(path)[1]) same.add(path);
+            if (theirs) for (const path of rest) if ((await blobAt(theirs.tree, path)) === changed.get(path)[1]) same.add(path);
             ask(other, false, same);
             for (const path of same) rest.delete(path);
           }
@@ -419,7 +456,10 @@ export function openRepo(sql, away = async () => null) {
           objects.add(oid).add(tree);
           await walk(parent && (await commitAt(parent)).tree, tree, (_path, _was, is) => { if (is && is.type !== "commit") objects.add(is.oid); });
         }
-        const { packfile } = await git.packObjects({ ...at, oids: [...objects] });
+        // What isn't here came from there: a file that isn't a note, moved out of the way of a folder.
+        const ours = [];
+        for (const oid of objects) if (await git.readObject({ ...at, oid, format: "deflated" }).catch(missing)) ours.push(oid);
+        const { packfile } = await git.packObjects({ ...at, oids: ours });
         const answer = [];
         for await (const one of lines(await ask(remote, "receive-pack", 20, joined([text.encode(`${line(`${there ?? "0".repeat(40)} ${next} ${MAIN}\0report-status`)}0000`), packfile])))) answer.push(plainText(one).trim());
         if (!answer.includes(`ok ${MAIN}`)) throw refused(answer.join("; "));
@@ -478,6 +518,8 @@ export function openRepo(sql, away = async () => null) {
         this.rest();
         await download();
       }
+      // The folders that an undo brings back, before anything changes: without them the desk couldn't open.
+      else if (there && remote.part) await differ(from, there);
       return {
         head: there,
         whole,

@@ -243,6 +243,30 @@ test("each note says who changed it last, after hundreds of changes by several p
   }
 });
 
+test("a note that changed again, by nobody knows who, doesn't keep the name from before", async (t) => {
+  const { desk, repository } = await big(t, "sam/renamed", 60);
+  assert.ok(!(await desk.save({ title: "Mark", text: "pangolin" })).isError);
+  const path = "track-7/task-7/task.md";
+  await service.stop();
+  // It isn't in search yet, and Ben is known to have changed it.
+  service.damage("pangolin", (db) => {
+    db.prepare("DELETE FROM notes WHERE name = ?").run(path);
+    db.prepare("INSERT OR REPLACE INTO due VALUES (?, ?)").run(path, "0".repeat(40));
+    db.prepare("INSERT OR REPLACE INTO saved VALUES (?, 'Ben', 1798000000000)").run(path);
+  });
+  await service.start();
+  edit(t, repository, (copy) => {
+    // The history from before is gone, and only the last commit comes, which isn't the one that changed it.
+    git(copy, "checkout", "-q", "--orphan", "again");
+    add(path, "# Task 7\n\nCat's words\n")(copy);
+    add("other.md", "# Other\n")(copy);
+    git(copy, "branch", "-M", "main");
+  }, "--force");
+  const { text } = await desk.search({ note: path });
+  assert.match(text, /Cat's words/);
+  assert.doesNotMatch(text, /Ben/);
+});
+
 test("isomorphic-git still doesn't count how deep it reads, which is why Desk keeps what a pack is built on", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "desk-hub-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

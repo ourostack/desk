@@ -453,6 +453,7 @@ export class Desk extends DurableObject {
     const credits = new Map();
     await this.repo.changes(this.#fact("credited"), (path, name, at) => { if (!credits.has(path)) credits.set(path, [name === "Desk" ? null : name, at]); });
     this.ctx.storage.transactionSync(() => {
+      const due = new Map(this.sql.exec("SELECT path, oid FROM due").toArray().map(({ path, oid }) => [path, oid.slice(0, 12)]));
       if (!from) {
         this.sql.exec("DELETE FROM due");
         for (const { name } of this.sql.exec("SELECT name FROM notes").toArray()) if (!news.has(name)) news.set(name, []);
@@ -460,9 +461,9 @@ export class Desk extends DurableObject {
       for (const [path, [, oid]] of news) {
         const had = this.#note(path)?.version;
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
-        if (oid && had === oid.slice(0, 12)) continue;
         // Who changed it since isn't known when that commit isn't here.
-        if (had) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if ((due.get(path) ?? had) !== oid?.slice(0, 12)) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if (oid && had === oid.slice(0, 12)) continue;
         if (oid) this.sql.exec("INSERT INTO due VALUES (?, ?)", path, oid);
         else this.#index(path, null);
       }
