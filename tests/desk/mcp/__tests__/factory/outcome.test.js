@@ -859,6 +859,10 @@ test("a refusal without its reasons is held as unknown, left out of the snapshot
   const reworked = { ...refused, returns: [...refused.returns, `${T3} validating processing agent_error before_delivery`] }
   const later = explainRefusal(reworked, { reason: "defect", returnReason: "external" })
   assert.deepEqual([later.signoff.reason, later.returns], ["defect", [`${T2} done processing external after_delivery refused=defect`, reworked.returns[1]]])
+  const agentOnly = explainRefusal(refused, { reason: NO_RETURN_REASON, returnReason: "external" })
+  assert.deepEqual([agentOnly.signoff.reason, refusalGaps(agentOnly)], [null, { reason: true, returnReason: false }])
+  assert.equal(explainRefusal({ signoff: refused.signoff, returns: refused.returns }, { reason: "defect" }).flow.rev, 1, "a card with a refusal and no flow record")
+  assert.equal(refusalGaps({ signoff: refused.signoff }), null, "a refusal whose return line is gone")
   assert.equal(explainRefusal(delivered(), { reason: "defect", returnReason: "agent_error" }), null, "no refusal to explain")
 })
 

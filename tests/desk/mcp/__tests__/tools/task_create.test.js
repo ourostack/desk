@@ -127,6 +127,8 @@ test("an incomplete proposal is saved as given, says what is missing, and presen
     assert.equal(result.alignment_packet?.parts.outcome, value.outcome || undefined)
     if (Object.keys(value).length === 0) assert.equal(result.alignment_packet_unavailable, "proposal_not_supplied")
   }
+  const extra = await task_create({ deskRoot: root, input: { track: "tools", slug: "extra-part", title: "Proposal", intake_proposal: { ...proposal, risks: "none seen" } } })
+  assert.match(extra.proposal_note, /^Add these to the card with `body_append` if they matter.*: risks\.$/u)
   const listed = await task_create({ deskRoot: root, input: { track: "tools", slug: "listed-proposal", title: "Proposal", focus: true, intake_proposal: { ...proposal, assumptions: ["one", "two"] } } })
   assert.deepEqual([listed.proposal_note, listed.alignment_packet.parts.assumptions], [undefined, "- one\n- two"])
   for (const value of [null, []]) {
