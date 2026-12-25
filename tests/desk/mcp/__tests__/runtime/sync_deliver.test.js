@@ -1454,6 +1454,65 @@ test("a worker whose sibling moves the checkout to the same commit first finds i
   assert.equal(git(again.desk, ["rev-parse", "HEAD"]), bare(again.origin, ["rev-parse", "main"]))
 })
 
+test("both saves reach the remote once when a private pick times out with changes staged (#3454)", async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "tasks/more.md", "more\n", "second")
+  const local = git(desk, ["rev-parse", "HEAD"]).trim()
+  const before = await dirtyOtherWork(desk)
+  let attempts = 0
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) pushes++
+    if (args.includes("cherry-pick") && args.at(-1) === local && ++attempts === 1) {
+      // Leave Git's real index as it can be when the deadline falls between applying the patch and committing it.
+      const staged = spawnSync(cmd, [...args.slice(0, -1), "--no-commit", local], opts)
+      assert.equal(staged.status, 0, staged.stderr)
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const reports = []
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "ok" }, reports.join("\n"))
+  assert.deepEqual(reports, [])
+  assert.equal(attempts, 2)
+  assert.equal(pushes, 1)
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+  assert.equal(bare(origin, ["show", "main:tasks/mine.md"]), "mine\n")
+  assert.equal(bare(origin, ["show", "main:tasks/more.md"]), "more\n")
+  assert.equal(bare(origin, ["show", "main:notes/remote.md"]), "remote\n")
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.deepEqual(await snapshot(desk), before)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+})
+
+test("a second timeout anywhere in the same replay leaves the entire batch pending (#3454)", async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "notes/remote.md", "local\n", "second")
+  git(desk, ["commit", "-qm", "empty", "--allow-empty"])
+  const before = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  const reports = []
+  const steps = ["--continue", "--skip"]
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) assert.fail("no push from an interrupted replay")
+    const result = spawnSync(cmd, args, opts)
+    if (!args.includes("cherry-pick") || args.at(-1) !== steps[0]) return result
+    assert.equal(result.status, 0, result.stderr)
+    // Git may have advanced HEAD before losing its reply, or exited zero as the timer fired.
+    const step = steps.shift()
+    return { ...result, error: { code: "ETIMEDOUT" }, ...(step === "--continue" ? { status: null, signal: "SIGTERM" } : {}) }
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 3 })
+  assert.deepEqual(steps, [])
+  assert.equal(reports.length, 1)
+  assert.match(reports[0], /replay_failed: git cherry-pick .*ETIMEDOUT.*retried once/u)
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+})
+
 test("a private pick refused by Git runs again only after that index lock is gone", async (t) => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "tasks/more.md", "more\n", "second")

@@ -81,6 +81,8 @@ Desk checks a `step` against the card’s unfinished steps. It checks the form o
 
 **Background pushes.** A card write commits only its own files. The background worker also pushes earlier local commits. When both branches have advanced and Desk can push every local commit directly, it merges the original histories. That lets Git recognize an earlier edit even when unfinished work keeps the checkout behind. Desk replays changes instead when it must omit a commit, Git has replacement objects or the workspace requires a pull request. If the remote rejects the merge because it requires linear history, Desk fetches again and retries with a linear replay.
 
+If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending.
+
 After a push, Desk checks the same branch and upstream for new commits. If the checkout is still detached or points to a different branch or upstream when Desk needs to continue, it leaves the remaining commits local. Once you return to the original branch and upstream, the next sync can send them.
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
