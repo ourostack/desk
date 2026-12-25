@@ -1,0 +1,1 @@
+Finishing or archiving a task now keeps dated progress notes on the card even when they follow the next step without a blank line. Only the old step and its wait list come back in `replaced_next_step`.
