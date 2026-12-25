@@ -67,11 +67,6 @@
           "fix": "Pass frontmatter.live_readers as a list of nonempty, single-line names."
         },
         {
-          "code": "task-update-live-readers-changed",
-          "means": "An uncommitted edit changed the reader list.",
-          "fix": "Check who still needs the path and pass the full list in frontmatter.live_readers."
-        },
-        {
           "code": "task-update-moving-this-task-from-back",
           "means": "Moving the task to an earlier status is a return, and the call gave no return_reason.",
           "fix": "Repeat the call with return_reason set to one of the listed values."
@@ -109,21 +104,6 @@
       "when": "Filing a finished or cancelled task under its track archive, or moving one superseded sibling file into the task's _archive folder",
       "effect": "write",
       "errors": [
-        {
-          "code": "task-archive-live-readers",
-          "means": "Named readers still depend on paths in the task folder.",
-          "fix": "Skip this task. Redirect or retire all readers and verify the change before clearing live_readers with task_update."
-        },
-        {
-          "code": "task-archive-invalid-live-readers",
-          "means": "Desk cannot tell which readers depend on this folder.",
-          "fix": "Leave the folder in place. Use task_update to correct frontmatter.live_readers."
-        },
-        {
-          "code": "task-archive-unreadable-card",
-          "means": "Desk could not check the committed card for readers.",
-          "fix": "Check that Git can read the committed task.md and repair any YAML errors before retrying."
-        },
         {
           "code": "task-archive-task-does-not-exist-at",
           "means": "No task folder exists at that track and slug, live or archived.",
@@ -341,11 +321,6 @@
           "code": "desk-save-path-outside-prefix",
           "means": "A path in files is outside this session's write prefix.",
           "fix": "Pass paths inside the write prefix, such as desks/<alias>/ in a shared workspace."
-        },
-        {
-          "code": "desk-save-true",
-          "means": "paths included a task card, which only the task tools commit.",
-          "fix": "Remove the card from paths and change it with task_update, task_create or task_archive."
         },
         {
           "code": "desk-save-content-too-large",
