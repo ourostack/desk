@@ -39,7 +39,7 @@ function run(root, cache, extra = {}) {
     env: { XDG_STATE_HOME: path.join(root, "state"), AGENCY_PLUGIN_CACHE: cache, ...extra.env },
     home: root,
     git: Object.hasOwn(extra, "git") ? extra.git : offline,
-    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output, error: extra.error } },
+    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output ?? '{"wakes":[]}', error: extra.error } },
     stdout: { write: (text) => extra.printed?.(text) },
     stderr: { write: (text) => err.push(text) },
     execPath: "/node",
@@ -468,7 +468,7 @@ test("runners that find a new release together all run it, with no stray line an
   const first = commit("3.2.122")
   const dir = path.join(root, "state", "ouroboros-skills", "desk", "drains")
   const env = { ...process.env, XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: repo, AGENCY_PLUGIN_CACHE: path.join(root, "none") }
-  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }) }), 0)
+  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0, stdout: '{"wakes":[]}' }), stdout: { write() {} } }), 0)
   assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), first)
   const old = new Date(Date.now() - 120_000)
   utimesSync(path.join(dir, "last-fetch"), old, old)
@@ -500,7 +500,7 @@ test("runners that find a new release together all run it, with no stray line an
   assert.deepEqual(readdirSync(path.join(dir, "runners")), [])
   assert.equal(existsSync(path.join(dir, "resolve.log")), false)
   utimesSync(path.join(dir, "last-fetch"), old, old)
-  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0 }) }), 0)
+  assert.equal(launch({ argv: ["poll"], env, home: root, spawn: () => ({ status: 0, stdout: '{"wakes":[]}' }), stdout: { write() {} } }), 0)
   assert.deepEqual(readdirSync(dir).sort(), ["last-fetch", "releases", "runners"])
   assert.deepEqual(readdirSync(path.join(dir, "releases")), [release])
 })
@@ -517,7 +517,7 @@ test("a selected release stays intact until its runner exits, then the next refr
   let selected
   let second
   const status = launch({
-    argv: ["poll"], env, home: root,
+    argv: ["poll"], env, home: root, stdout: { write() {} },
     spawn: (_node, [script], options) => {
       selected = script
       assert.equal(options.env.DESK_DRAINS_RELEASE, first)
@@ -527,7 +527,7 @@ test("a selected release stays intact until its runner exits, then the next refr
       assert.equal(updated.status, 0, updated.err.join(""))
       assert.equal(updated.calls[0][2].env.DESK_DRAINS_RELEASE, second)
       assert.equal(readFileSync(script, "utf8"), "// 3.2.122\n", "a pending spawn must not see its sibling's checkout")
-      return { status: 0 }
+      return { status: 0, stdout: '{"wakes":[]}' }
     },
   })
   assert.equal(status, 0)
@@ -664,7 +664,7 @@ test("only explicit retirement frees each blocked schedule callback, never the o
   saveSlot(records, Object.assign(pin, acknowledged))
   const third = commit("3")
   refresh({ output: output(third) })
-  assert.equal(existsSync(script(first)), false)
+  assert.ok(existsSync(script(first)), "a schedule pin needs the confirmed receipt, not just an acked phase")
   assert.ok(existsSync(script(next)), "the second offer has not reached Shepherd yet")
   const blocked = { generation: 2, blocked: true, attempts: 0, lastError: "checking the original only" }
   const secondOffer = offerRecord(manifest, done(next), blocked)
@@ -676,13 +676,18 @@ test("only explicit retirement frees each blocked schedule callback, never the o
   const present = () => [next, third].map(sha => existsSync(script(sha)))
   assert.deepEqual(present(), [true, true])
   const settle = (retired, extra = {}) => {
-    const record = JSON.stringify({ ...slot, held: [], scheduleSettlement: { id, retired }, ...extra })
+    const record = JSON.stringify({ ...slot, held: [], scheduleReport: digest(JSON.stringify(pin.done)), scheduleSettlement: { id, retired }, ...extra })
     writeFileSync(file, record)
     const result = refresh()
     assert.equal(readFileSync(file, "utf8"), record)
     return result
   }
-  for (const bad of [{ blocked: false }, { attempts: 1 }, { attempts: undefined }, { dispatched: true }, { journal: null }, { claimed: false }, { phase: "landed" }, { digest: undefined }, { wakeId: randomUUID() }, { offerId: undefined }]) {
+  for (const bad of [
+    { blocked: false }, { attempts: 1 }, { attempts: undefined }, { dispatched: true }, { journal: null }, { claimed: false },
+    { phase: "landed" }, { digest: undefined }, { wakeId: randomUUID() }, { offerId: undefined },
+    { lastError: "the app took it (session_message_queued)" }, { lastError: "the app did not confirm it (unknown)" },
+    { lastError: "it was dispatched before but is not in the session's log; held, never sent twice" },
+  ]) {
     assert.match(settle([secondOffer, { ...thirdOffer, ...bad }]).err.join(""), /prune-held/u)
     assert.deepEqual(present(), [true, true], "damaged evidence cannot free even the first entry")
   }
@@ -698,6 +703,7 @@ test("only explicit retirement frees each blocked schedule callback, never the o
     assert.deepEqual(present(), [true, true], "a valid wire id cannot authorize an unrelated offer")
   }
   settle([secondOffer])
+  assert.equal(existsSync(script(first)), false)
   assert.deepEqual(present(), [false, true], "a matching UUID does not release the unlisted copy")
   settle([secondOffer, thirdOffer])
   assert.deepEqual(present(), [false, false])
@@ -717,10 +723,49 @@ test("a trailing --json in the original schedule must also be in the retired cal
   const slot = JSON.parse(readFileSync(file, "utf8"))
   for (const command of [done(next).slice(0, -1), done(next)]) {
     const retired = [offerRecord(manifest, command, { generation: 2, attempts: 0, blocked: true })]
-    writeFileSync(file, JSON.stringify({ ...slot, scheduleSettlement: { id: manifest.id, retired } }))
+    writeFileSync(file, JSON.stringify({ ...slot, scheduleReport: digest(JSON.stringify(command)), scheduleSettlement: { id: manifest.id, retired } }))
     refresh()
     assert.equal(existsSync(script(next)), !command.includes("--json"))
   }
+})
+
+test("an impossible schedule acknowledgement retains the original", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const manifest = { id: randomUUID(), receipt: "desk-schedule-v1", name: "fixture", occurrence: "one", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
+  const done = file => ["/node", file, "schedule", "ack", "--name", manifest.name, "--wake", manifest.id]
+  const pin = offerRecord(manifest, done(script(first)), acknowledged)
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done: pin.done }] }) })
+  const file = saveSlot(records, pin)
+  const original = JSON.parse(readFileSync(file, "utf8"))
+  const complete = { ...original, scheduleReport: digest(JSON.stringify(pin.done)), scheduleSettlement: { id: manifest.id, retired: [] } }
+  commit("2")
+  for (const fields of [
+    { claimed: undefined, scheduleSettlement: undefined, pin: { ...pin, attempts: 0 } },
+    { claimed: undefined }, { pin: { ...pin, attempts: 0 } }, { scheduleSettlement: undefined }, { scheduleReport: "incorrect" },
+  ]) {
+    writeFileSync(file, JSON.stringify({ ...complete, ...fields }))
+    assert.match(refresh().err.join(""), /prune-held/u)
+    assert.ok(existsSync(script(first)))
+  }
+  writeFileSync(file, JSON.stringify(complete))
+  assert.deepEqual(refresh().err, [])
+  assert.equal(existsSync(script(first)), false)
+})
+
+test("an unrelated checkout settlement with no retirements permits ordinary cleanup", async () => {
+  const { root, records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const manifest = { id: randomUUID(), receipt: "desk-schedule-v1", name: "fixture", occurrence: "other", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
+  const file = path.join(root, "checkout", "plugins", "desk", "mcp", "scripts", "drains.js")
+  const direct = offerRecord(manifest, ["/node", file, "schedule", "ack", "--name", manifest.name, "--wake", manifest.id], acknowledged)
+  const directFile = saveSlot(records, direct)
+  const slot = JSON.parse(readFileSync(directFile, "utf8"))
+  writeFileSync(directFile, JSON.stringify({ ...slot, scheduleReport: digest(JSON.stringify(direct.done)), scheduleSettlement: { id: direct.manifest.id, retired: [] } }))
+  commit("2")
+  assert.deepEqual(refresh().err, [])
+  assert.equal(existsSync(script(first)), false)
 })
 
 test("a generic callback never settles through a schedule retirement record", async () => {
@@ -868,12 +913,25 @@ test("the decoded poll limit admits multibyte output and never forwards a trunca
     git: () => ({ status: 0, stdout: first }), stdout: { write: text => stdout.push(text) } })
   assert.equal(status, 0)
   assert.equal(JSON.parse(String(stdout[0])).text.length, 3600000)
-  for (const options of [{ error: { code: "ENOBUFS" }, status: null, output: '{"wakes":[' }, { output: "a".repeat(10 * 1024 * 1024 + 1) }]) {
+  for (const options of [{ error: { code: "ENOBUFS" }, status: null, output: '{"wakes":[' }, { output: "a".repeat(10 * 1024 * 1024 + 1) }, { output: '{"wakes":[', status: 0 }, { output: '{"wakes":[', status: 1 }, { output: "" }]) {
     const result = refresh({ ...options, printed: () => assert.fail("forwarded an incomplete poll") })
     assert.equal(result.status, 1)
     assert.match(result.err.join(""), /poll-output/u)
   }
   assert.ok(existsSync(initial.log))
+})
+
+test("real poll help stays readable without treating it as a wake", async () => {
+  const { root, commit, refresh } = await copies()
+  commit("1")
+  const direct = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
+  for (const argv of [["poll", "--help"], ["help", "poll"], ["poll", "-h"]]) {
+    const help = spawnSync(process.execPath, [direct, ...argv], { env: { ...process.env, HOME: root }, encoding: "utf8" })
+    assert.equal(help.status, 0, help.stderr)
+    const printed = []
+    assert.equal(refresh({ argv, output: help.stdout, printed: text => printed.push(text) }).status, 0)
+    assert.deepEqual(printed, [help.stdout])
+  }
 })
 
 test("refreshing the launcher before its first run preserves an old copy and blocks a downgrade", async () => {

@@ -191,9 +191,7 @@ const commandKey = done => digest(JSON.stringify(done))
 const callbackKey = (manifest, done) => `${commandKey(done)}.${digest(JSON.stringify(manifest))}`
 
 // The runner can exit before Shepherd records its offer. Save only an opaque key, never the arguments or message.
-function protectOutput(dir, output) {
-  let result
-  try { result = JSON.parse(output) } catch { return } // Help and other non-JSON output cannot offer a wake.
+function protectOutput(dir, result) {
   for (const { done, ...manifest } of result?.wakes ?? []) {
     if (!done) continue
     const copy = callbackCopy(dir, done[1])
@@ -258,6 +256,11 @@ const acknowledged = (slot, offer) => offer?.offerId && offer === slot.pin && sl
   !offer.blocked && !offer.rejected && !offer.lastError && typeof offer.ackedAt === "string" && typeof offer.landedAt === "string" &&
   Date.parse(offer.ackedAt) >= Date.parse(offer.landedAt)
 
+// Older Shepherds recorded dispatch only in the first line of the response.
+const dispatchEvidence = reason => typeof reason === "string" && (
+  reason.startsWith("the app took it (session_message_") || reason.startsWith("the app did not confirm it (") ||
+  reason.startsWith("it was dispatched before but is not in the session's log; held, never sent twice"))
+
 // Shepherd can retire a blocked copy only with the original schedule's confirmed receipt. Each retired record
 // must prove its own identity. The receipt UUID by itself never establishes which copies Shepherd has seen.
 function readRetirements(dir, slot, settled) {
@@ -271,12 +274,16 @@ function readRetirements(dir, slot, settled) {
   if (args[0] === "--config" && args[1] && !args[1].startsWith("-")) args.splice(0, 2)
   if (args[4] === "--state" && args.length === 6 && !args[5].startsWith("-")) args.splice(4)
   if (pin.done.some(arg => !arg || arg.includes("\0")) || (node !== "node" && (!path.isAbsolute(node) || path.basename(node) !== "node")) ||
-      kind !== "schedule" || verb !== "ack" || !callbackCopy(dir, script) ||
+      kind !== "schedule" || verb !== "ack" || !path.isAbsolute(script) || path.normalize(script) !== script ||
+      !script.endsWith(path.join(path.sep, "plugins", "desk", "mcp", "scripts", "drains.js")) || (retired.length && !callbackCopy(dir, script)) ||
       args.length !== 4 || args[0] !== "--name" || args[1] !== pin.manifest.name || args[2] !== "--wake" || args[3] !== id) throw new Error("unknown schedule")
+  // The reporting poll may have printed a later release's command. It must be among the verified copies.
+  if (![pin, ...retired].some(offer => commandKey(offer.done) === slot.scheduleReport)) throw new Error("unknown report")
+  settled.add(callbackKey(pin.manifest, pin.done))
   const seen = new Set([pin.offerId, ...slot.held.map(offer => offer.offerId)])
   for (const copy of retired) {
     if (!validOffer(copy, slot, slot.occurrence) || !UUID4.test(copy.offerId) || seen.has(copy.offerId) || copy.blocked !== true || copy.phase !== "pending" ||
-        copy.name !== pin.name || copy.attempts !== 0 || (copy.dispatched !== undefined && copy.dispatched !== false) ||
+        copy.name !== pin.name || copy.attempts !== 0 || dispatchEvidence(copy.lastError) || (copy.dispatched !== undefined && copy.dispatched !== false) ||
         ["lastTriedAt", "landedAt", "ackedAt", "journal", "rejected", "claimed", "sendOwner", "reporting"].some(key => Object.hasOwn(copy, key)) ||
         copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery || JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) ||
         copy.done?.length !== pin.done.length || copy.done[1] === script || !callbackCopy(dir, copy.done[1]) ||
@@ -305,8 +312,11 @@ function callbackEvidence(dir, home) {
       if (offer.done === undefined && offer.offerId) continue
       if (!offer.done) throw new Error("unknown legacy callback")
       if (acknowledged(slot, offer)) {
-        settled.add(callbackKey(offer.manifest, offer.done))
-        continue
+        if (offer.manifest.receipt !== SCHEDULE_RECEIPT) {
+          settled.add(callbackKey(offer.manifest, offer.done))
+          continue
+        }
+        if (slot.scheduleSettlement !== undefined) continue // Verify the complete schedule receipt below.
       }
       for (const arg of offer.done) {
         for (const match of arg.matchAll(/(?:^|[\\/])releases[\\/]([0-9a-f]{40})(?:[\\/]|$)/giu)) held.add(match[1].toLowerCase())
@@ -486,7 +496,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
     }
   }
   if (!compatibleGuest(script, argv, complain)) return 1
-  const poll = release && argv.includes("poll")
+  const poll = argv.includes("poll")
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
   if (poll) {
@@ -495,7 +505,15 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("poll-output", "the poll failed or exceeded the output limit; no wakes were printed")
       return 1
     }
-    try { protectOutput(dir, output) } catch {
+    let parsed
+    try { parsed = JSON.parse(output) } catch {
+      const help = argv[0] === "help" || argv.includes("--help") || argv.includes("-h")
+      if (!help || !output.trim() || /^\s*[\[{]/u.test(output)) {
+        complain("poll-output", "the poll did not return complete JSON; no wakes were printed. Check the poll and retry")
+        return 1
+      }
+    }
+    try { if (release) protectOutput(dir, parsed) } catch {
       complain("callback-unrecorded", "could not protect this release for wake callbacks; check the drains release folder and retry the poll")
       return 1
     }
