@@ -4,6 +4,9 @@ var fs = require("fs");
 var path = require("path");
 var crypto = require("crypto");
 var launch = require("./web-launch.cjs");
+var addressOf = launch.addressOf;
+var externalScheme = launch.externalScheme;
+var isMainNavigation = launch.isMainNavigation;
 var sso = require("./web-sso.cjs");
 var githubSession = require("./web-github-session.cjs");
 var failures = new WeakMap();
@@ -21,7 +24,7 @@ var SNAPSHOT_SETTLE_MS = 250;
 var REF_READS = 3;
 var NAVIGATIONS = ["goto", "go-back", "go-forward", "reload"];
 // Commands that only look at the page: a GitHub request that runs meanwhile is the page's own, not something the agent asked for.
-var LOOKS = ["snapshot", "find", "wait", "screenshot", "tab-list", "console"];
+var LOOKS = ["snapshot", "find", "wait", "screenshot", "tab-list", "console", "open-app"];
 // wait: a bare wait pauses this long; no wait outlasts half the command time or a minute; text is looked for this often.
 var WAIT_DEFAULT_MS = 2000;
 var WAIT_MAX_MS = 60000;
@@ -52,8 +55,6 @@ var SIGN_IN_HOSTS = ["login.microsoftonline.com", "login.live.com", "login.windo
 var SIGN_IN_SUFFIXES = [".okta.com", ".auth0.com", ".onelogin.com", ".duosecurity.com"];
 var NON_IDP_LABEL = /^(?:www|docs|developer|developers|community|manage|support|status|help|admin(?:-|$))/iu;
 var SIGN_IN_PATH = /^\/(?:oauth2?\/authorize|saml2?\/(?:sso|login)|login|signin|sign-in|log-in)(?:\/|$)/iu;
-// Schemes a browser uses for its own pages: a failed request to one is not an app launch.
-var BROWSER_SCHEMES = ["about", "blob", "chrome", "chrome-error", "chrome-extension", "chrome-untrusted", "data", "devtools", "file", "javascript", "view-source"];
 // Mine is the person's own signed-in profile, so no hint here sends the agent to another profile, a fresh browser or a desktop app.
 var RELOAD_THEN_WAIT = "run [\"reload\"], then [\"wait\",\"<text you expect>\"]; if it fails the same way, work from another page of the same site, or report what you saw";
 // A ref's action shares one deadline of this long, or half the command time if less. Playwright then fails a stalled
@@ -97,7 +98,7 @@ var ARITY = {
   snapshot: [1, 2], find: [2, 2], goto: [2, 2], "go-back": [1, 1], "go-forward": [1, 1], reload: [1, 1],
   click: [2, 2], dblclick: [2, 2], fill: [3, 3], type: [3, 3], press: [2, 3], select: [3, 3], wait: [1, 3],
   check: [2, 2], uncheck: [2, 2], hover: [2, 2], "tab-list": [1, 1], "tab-new": [1, 1],
-  "tab-close": [1, 2], "tab-select": [2, 2], resize: [3, 3], mousewheel: [3, 3], screenshot: [1, 3],
+  "tab-close": [1, 2], "tab-select": [2, 2], resize: [3, 3], mousewheel: [3, 3], screenshot: [1, 3], "open-app": [1, 1],
   eval: [2, 3], "run-code": [2, 2], console: [1, 2], keydown: [2, 2], keyup: [2, 2], mousemove: [3, 3], mousedown: [1, 2], mouseup: [1, 2],
   upload: [3, 64], "dialog-accept": [1, 2], "dialog-dismiss": [1, 1],
   "localstorage-list": [1, 1], "localstorage-get": [2, 2], "localstorage-set": [3, 3], "localstorage-delete": [2, 2], "localstorage-clear": [1, 1],
@@ -910,10 +911,6 @@ function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve,
 // ---- Why a page never became ready: its requests and console, kept as counts, host names and codes only ----
 var recorders = new WeakMap();
 
-function addressOf(raw) {
-  try { return new URL(String(raw)); } catch (error) { return null; }
-}
-
 function isAboutUrl(raw) {
   var url = addressOf(raw);
   return Boolean(url && url.protocol === "about:");
@@ -943,13 +940,6 @@ function pageAddress(raw) {
   return url.protocol + "//" + hostOf(url) + (url.port ? ":" + url.port : "") + path;
 }
 
-// The scheme of an address that is not a web page or one of the browser's own, such as the msteams: of an app launch.
-function externalScheme(url) {
-  if (!url || /^(?:https?|wss?):$/u.test(url.protocol)) return undefined;
-  var scheme = url.protocol.replace(/:$/u, "");
-  return BROWSER_SCHEMES.indexOf(scheme) === -1 && /^[a-z][a-z0-9+.-]{0,29}$/u.test(scheme) ? scheme : undefined;
-}
-
 function identityProvider(url) {
   if (!url) return false;
   var host = url.hostname;
@@ -972,17 +962,13 @@ function resourceType(request) {
   return RESOURCE_TYPES.indexOf(type) !== -1 ? type : "other";
 }
 
-function isMainNavigation(page, request) {
-  try { return request.isNavigationRequest() && request.frame() === page.mainFrame(); } catch (error) { return false; }
-}
-
 // One recorder per page, attached when the page joins the context: its last RECENT requests (host, type and code), the
 // requests still pending, the main document's status and console counts. Diagnoses use only the counts; the console
 // command shows the last messages to the agent that asks for them.
 function recorderFor(page) {
   var known = recorders.get(page);
   if (known) return known;
-  var rec = { lastActivity: Date.now(), pending: new Map(), done: [], errors: 0, warnings: 0, pageErrors: 0, messages: [], mainStatus: null, mainFailed: undefined, mainIdentity: false, external: undefined, launches: [], launchCount: 0, moves: 0, reported: 0, lastGoto: null };
+  var rec = { lastActivity: Date.now(), pending: new Map(), done: [], errors: 0, warnings: 0, pageErrors: 0, messages: [], mainStatus: null, mainFailed: undefined, mainIdentity: false, external: undefined, launches: [], launchCount: 0, held: launch.holder(), moves: 0, reported: 0, lastGoto: null };
   function noteOrigin(raw) {
     if (!rec.lastGoto || !rec.lastGoto.origin) return;
     var seen = originOf(addressOf(raw));
@@ -1000,7 +986,9 @@ function recorderFor(page) {
     if (entry.main && code) rec.mainFailed = code;
     if (entry.scheme && code) {
       rec.external = entry.scheme;
-      rec.launches.push({ seq: ++rec.launchCount, scheme: entry.scheme, host: hostOf(addressOf(page.url())), moves: rec.moves });
+      var host = hostOf(launch.siteUrl(page, request));
+      rec.launches.push({ seq: ++rec.launchCount, scheme: entry.scheme, host: host, moves: rec.moves });
+      rec.held.tried({ scheme: entry.scheme, host: host, address: request.url() });
       if (rec.launches.length > RECENT) rec.launches.shift();
     }
   }
@@ -1010,7 +998,7 @@ function recorderFor(page) {
     var url = addressOf(request.url());
     var main = isMainNavigation(page, request);
     var scheme = externalScheme(url);
-    if (main) { rec.mainFailed = undefined; rec.mainIdentity = identityProvider(url); noteOrigin(request.url()); if (!scheme) { rec.external = undefined; rec.moves++; } }
+    if (main) { rec.mainFailed = undefined; rec.mainIdentity = identityProvider(url); noteOrigin(request.url()); if (!scheme) { rec.external = undefined; rec.moves++; rec.held.left(); } }
     rec.pending.set(request, { host: scheme || hostOf(url), type: resourceType(request), scheme: scheme, start: Date.now(), main: main });
   });
   page.on("response", function (response) {
@@ -1022,7 +1010,7 @@ function recorderFor(page) {
   page.on("requestfinished", function (request) { finish(request); });
   page.on("requestfailed", function (request) { finish(request, failureCode((request.failure() || {}).errorText)); });
   page.on("console", function (message) {
-    rec.messages.push({ type: message.type(), text: String(message.text()).slice(0, 1000) });
+    rec.messages.push({ type: message.type(), text: launch.withoutLink(message.text()).slice(0, 1000) });
     if (rec.messages.length > RECENT) rec.messages.shift();
     if (message.type() === "error") rec.errors++;
     else if (message.type() === "warning") rec.warnings++;
@@ -1093,8 +1081,8 @@ function signInReport(cookiesLocked) {
 function likelyCause(d, stuck, cookiesLocked) {
   if (d.externalScheme) {
     return {
-      probably: "the page tried to open an app through its " + d.externalScheme + ": link; desk-web refused it, so the page stayed on its app prompt",
-      keepWorking: "choose the page's own web option from [\"snapshot\",\"--interactive\"] (such as \"Join from browser\"); opening an app needs its own explicit route, which desk-web does not offer yet"
+      probably: "the page tried to open an app through its " + d.externalScheme + ": link; desk-web held it back, so the page stayed on its app prompt",
+      keepWorking: "choose the page's own web option from [\"snapshot\",\"--interactive\"] (such as \"Join from browser\"), or open the app on the person's screen, in their account, with [\"open-app\"]"
     };
   }
   if (d.blankAfterNavigation) return blankAfterCause(d.blankAfterNavigation);
@@ -1177,7 +1165,11 @@ function create(context, outputDir, timeoutMs, options) {
   var polled = new WeakMap();
   var selected = context.pages()[0];
   context.pages().forEach(recorderFor);
-  context.on("page", recorderFor);
+  var early = launch.earlyRequests(context);
+  context.on("page", function (page) {
+    recorderFor(page);
+    early(page).forEach(function (entry) { page.emit(entry.name, entry.request); });
+  });
   var queue = Promise.resolve();
   var pending = new Set();
   var stagings = new Set();
@@ -1825,7 +1817,7 @@ function create(context, outputDir, timeoutMs, options) {
     }
     if (how === "page") outcome = await settled(reader, false, true);
     rec.reported = rec.launchCount;
-    outcome.appLaunch = launch.report({ schemes: schemesOf(fresh), host: last.host, how: how, option: option, url: outcome.page.url, problem: problem });
+    outcome.appLaunch = launch.report({ schemes: schemesOf(fresh), host: last.host, how: how, option: option, url: outcome.page.url, problem: problem, opens: rec.held.tell() });
     return outcome;
   }
   // GitHub's enterprise SSO page: its Continue is pressed once and the reply says whether Entra renewed the session.
@@ -1852,7 +1844,7 @@ function create(context, outputDir, timeoutMs, options) {
     var last = fresh[fresh.length - 1];
     var moved = rec.moves > last.moves;
     rec.reported = rec.launchCount;
-    outcome.appLaunch = launch.report({ schemes: schemesOf(fresh), host: last.host, how: moved ? "page" : "none", option: moved ? null : launch.webOptionIn(outcome.snapshot), url: outcome.page.url });
+    outcome.appLaunch = launch.report({ schemes: schemesOf(fresh), host: last.host, how: moved ? "page" : "none", option: moved ? null : launch.webOptionIn(outcome.snapshot), url: outcome.page.url, opens: rec.held.tell() });
     return outcome;
   }
   // When a page lands on a sign-in host or shows a visible password/OTP input in a headless copy, tell the agent right away
@@ -1979,6 +1971,11 @@ function create(context, outputDir, timeoutMs, options) {
     catch (error) {
       throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_READER_SETUP_FAILED", command === "tab-new");
     }
+    if (command === "open-app") {
+      var held = recorderFor(page).held.told;
+      if (held) return { openApp: await launch.openHeld(options.opener, held), page: { url: pageAddress(page.url()) } };
+      return Object.assign(reportSignIn(reader, reportLaunch(reader, await settled(reader, false, false))), { openApp: { handedOver: false, note: launch.NOTHING_HELD } });
+    }
     if (command === "snapshot" && args[1] === "--interactive") return narrow(reportSignIn(reader, reportLaunch(reader, await settled(reader, false, false))), { interactive: true });
     if (command === "find") return narrow(reportSignIn(reader, reportLaunch(reader, await settled(reader, false, false))), { find: args[1] });
     if (command === "snapshot" || command === "tab-select" || command === "tab-new") return reportSignIn(reader, reportLaunch(reader, await settled(reader, args[1] === "--save", command === "tab-new")));
@@ -1994,6 +1991,7 @@ function create(context, outputDir, timeoutMs, options) {
     var seen = reader.last;
     var rec = recorderFor(reader.page);
     var mark = rec.launchCount;
+    if (!inner) rec.held.began(NAVIGATIONS.indexOf(command) !== -1);
     try {
       var arrival = { timeout: timeoutMs, waitUntil: "commit" };
       if (NAVIGATIONS.concat(["resize", "mousewheel"]).indexOf(command) !== -1) {
