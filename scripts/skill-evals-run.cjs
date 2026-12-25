@@ -1249,7 +1249,7 @@ async function prepareSubjectRuntime(context, testCase) {
     COPILOT_SEA_EXTRACT_ONLY: "1", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false",
   };
   const result = await runProcess(context.command, ["--no-auto-update", "--version"], { cwd: home, env, timeoutSeconds: budget(context, testCase, 60) });
-  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result)}`);
+  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result).replace(/: $/u, ".")}`);
 
   // Move only the published version. The launcher's staging entries can disappear at any time.
   const markers = fs.globSync("pkg/*/*/.extraction-complete", { cwd: cache });
@@ -1455,7 +1455,11 @@ async function runSuite(entry, context, api) {
   try {
     // A wrapper can forward Copilot's version banner without supporting its extraction mode.
     if (!suiteContext.isolated && options.harness === "copilot") {
-      await context.limit(() => prepareSubjectRuntime(suiteContext, selectedCases[0]));
+      try {
+        await context.limit(() => prepareSubjectRuntime(suiteContext, selectedCases[0]));
+      } catch (error) {
+        return { suite: suite.id, outcome: "harness-error", setupError: error.message };
+      }
     }
     settled = await Promise.allSettled(selectedCases.map((testCase) => context.limit(async () => {
       progress.started += 1;
@@ -1586,8 +1590,13 @@ async function runCommand(args, api) {
   })));
   model?.stop();
   if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
-  // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
-  const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
+  // Neither a setup failure nor a missing verdict says anything about the skill.
+  const harness = outcomes.flatMap((outcome) => {
+    if (outcome.setupError !== undefined) {
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\nCheck free space and write access in your temporary folder.`];
+    }
+    return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
+  });
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
   const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
   const messages = [

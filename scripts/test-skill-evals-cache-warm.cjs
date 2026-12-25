@@ -91,6 +91,7 @@ function testSubjectCache(root) {
       fs.writeFileSync(path.join(pending, "index.js"), "");
       sample();
       if (mode === "warm-failure") { console.error("fixture extraction failed"); process.exit(3); }
+      if (mode === "warm-timeout") pause(10000);
       fs.writeFileSync(path.join(pending, ".extraction-complete"), "");
       pause(1000);
       try {
@@ -173,17 +174,30 @@ function testSubjectCache(root) {
     fs.writeFileSync(path.join(root, "mode"), name);
     const env = { PATH: [root, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), HOME: root, TMPDIR: scratch, COPILOT_GITHUB_TOKEN: "synthetic", ...extra };
     const target = name === "normal" ? ["--changed", "--base", "HEAD"] : ["alpha"];
-    const args = [path.join(__dirname, "skill-evals.cjs"), "run", ...target, "--concurrency", "6", "--timeout-seconds", "30", "--suite-timeout-seconds", "75"];
+    const warmFailure = name === "warm-failure" || name === "warm-timeout";
+    const args = [path.join(__dirname, "skill-evals.cjs"), "run", ...target, "--concurrency", "6", "--timeout-seconds", "30", "--suite-timeout-seconds", name === "warm-timeout" ? "3" : "75"];
     if (extra.CUSTOM) args.push("--harness", fake);
     if (name === "vanishing") args.unshift("--require", vanish);
     const result = spawnSync(process.execPath, args, { cwd: root, env, encoding: "utf8", timeout: 120000 });
-    assert.equal(result.status, extra.FAIL || name === "warm-failure" ? 1 : 0, result.error?.message ?? result.stderr);
+    assert.equal(result.status, extra.FAIL || warmFailure ? 1 : 0, result.error?.message ?? result.stderr);
     if (extra.FAIL) assert.match(result.stderr, /fixture subject failed/u);
-    if (name === "warm-failure") assert.match(result.stderr, /fixture extraction failed/u);
+    if (warmFailure) {
+      assert.match(result.stderr, name === "warm-failure" ? /exited 3: fixture extraction failed/u : /extraction timed out/u);
+      assert.doesNotMatch(result.stderr, /Fix the behavior|the skill|knownFailure/iu);
+      assert.match(result.stderr, /harness error in alpha/u);
+      assert.match(result.stderr, /temporary folder/u);
+      assert.match(result.stderr, /No receipt written; rerun the suite/u);
+      assert.equal(fs.existsSync(path.join(root, "evals", "receipts", "alpha.json")), false);
+    }
     assert.deepEqual(fs.readdirSync(scratch), [], "the runner cleans up the suite cache and all cases");
     return fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   };
   const protectedCache = process.platform === "darwin" || (process.platform !== "win32" && process.getuid() !== 0);
+  if (protectedCache) {
+    for (const mode of ["warm-failure", "warm-timeout"]) {
+      assert.deepEqual(run(mode, {}).filter(call => call.role !== "disk").map(call => call.role), ["version", "extract"], "a setup error starts no subjects or judges");
+    }
+  }
   const host = path.join(root, "host");
   for (const mode of ["branded-wrapper", "custom"]) {
     const custom = run(mode, { CUSTOM: "1", COPILOT_CACHE_HOME: host });
@@ -210,8 +224,6 @@ function testSubjectCache(root) {
     const vanishing = run("vanishing", {});
     assert.equal(vanishing.filter(call => call.role === "judge").length, 3, "cleaning unrelated staging entries cannot reject a peer");
     assert.equal(vanishing.filter(call => call.role === "subject" && call.cold).length, 0, "staging cleanup cannot force a second unpack");
-    const warmFailure = run("warm-failure", {});
-    assert.equal(warmFailure.filter(call => ["subject", "judge"].includes(call.role)).length, 0);
   } else {
     assert.equal(new Set(subjects.map(call => call.runtime)).size, subjects.length, "never share writable packages");
   }
