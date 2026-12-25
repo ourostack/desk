@@ -165,13 +165,17 @@ async function watchPage(input) {
     quietConsole(Object.getPrototypeOf(page));
     context.on("page", watchTab);
   }
-  watchTab(page);
+  await watchTab(page);
 }
 function watchTab(page) {
-  if (page.deskLaunch) return;
+  if (page.deskLaunch) return page.deskWatched;
   var held = page.deskLaunch = holder();
   held.begun = Infinity;
   var opener = page.opener();
+  function keep(scheme, site, address) {
+    held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: address });
+    mark();
+  }
   var on = {
     request: function (request) {
       if (isMainNavigation(page, request) && !externalScheme(addressOf(request.url()))) held.left();
@@ -179,14 +183,10 @@ function watchTab(page) {
     requestfailed: function (request) {
       var scheme = externalScheme(addressOf(request.url()));
       if (!scheme) return;
-      var keep = function (site) {
-        held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: request.url() });
-        mark();
-      };
       var site = siteUrl(page, request);
-      // A tab opened on the link itself has no page of its own: the page that opened it asked.
-      if (site) keep(site);
-      else opener.then(function (from) { keep(from && siteUrl(from, request)); });
+      // A blank tab that another page points at the link has no site of its own: the page that opened it asked.
+      if (site) keep(scheme, site, request.url());
+      else opener.then(function (from) { keep(scheme, from && siteUrl(from, request), request.url()); });
     }
   };
   page.context().deskEarly(page).forEach(function (entry) { on[entry.name](entry.request); });
@@ -199,6 +199,15 @@ function watchTab(page) {
     from.deskLaunch.tried(held.latest);
     mark();
   });
+  // A tab opened on the link itself is never announced, so the browser is asked what this tab's page opens.
+  page.deskWatched = page.context().newCDPSession(page).then(function (session) {
+    session.on("Page.windowOpen", function (opened) {
+      var scheme = externalScheme(addressOf(opened.url));
+      if (scheme) keep(scheme, addressOf(page.url()), opened.url);
+    });
+    return session.send("Page.enable");
+  }).catch(function () { /* the tab has closed */ });
+  return page.deskWatched;
 }
 function mark() {
   try { fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, MARK), "."); } catch (error) { /* the launch is not reported, and nothing opens */ }

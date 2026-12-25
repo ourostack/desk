@@ -3787,7 +3787,15 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
   const failed = "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler."
   class Page extends EventEmitter { async consoleMessages() { return [said(failed), said("page's own 'words'")] } }
   const tabs = []
-  const context = Object.assign(new EventEmitter(), { pages: () => tabs })
+  const sessions = new Map()
+  const context = Object.assign(new EventEmitter(), {
+    pages: () => tabs,
+    newCDPSession: async (of) => {
+      if (of !== page) throw new Error("the tab has closed")
+      sessions.set(of, Object.assign(new EventEmitter(), { send: async () => ({}) }))
+      return sessions.get(of)
+    },
+  })
   const tab = (url, opener = null) => {
     const own = Object.assign(new Page(), { url: () => url, context: () => context, opener: async () => opener })
     const frame = tabs.length ? { page: () => own } : Object.assign(main, { page: () => own })
@@ -3825,6 +3833,13 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     page.emit("request", request("https://zoom.example.test/wc"))
     assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null])
 
+    // A tab opened on the link itself is never announced: the tab that asked for it holds the launch.
+    sessions.get(page).emit("Page.windowOpen", { url: "https://zoom.example.test/help" })
+    assert.equal(ask(launchOption.TELL), null)
+    sessions.get(page).emit("Page.windowOpen", { url: link })
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TOLD).address, link)
+
     // A new tab's first navigations reach only the context, until the driver announces the tab.
     const opens = (url, tries) => {
       const popup = tab(url, page)
@@ -3858,7 +3873,7 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     assert.equal(ask(launchOption.TOLD).address, link)
     const bare = opens("about:blank", [["requestfailed", link]])
     await new Promise(setImmediate)
-    assert.deepEqual(ask(launchOption.TELL, bare), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false }, "a tab opened on the link itself names the page that opened it")
+    assert.deepEqual(ask(launchOption.TELL, bare), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false }, "a blank tab pointed at the link names the page that opened it")
 
     const last = marks()
     page.url = () => "about:blank"
