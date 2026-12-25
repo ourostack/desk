@@ -147,6 +147,40 @@ test("a small context keeps both reminders and only whole link results that fit"
   check(await tiny())
 })
 
+test("a 200-token context counts the frontmatter it returns beside notices and flags an omitted object", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "new-pump", token_budget: 200 }
+  const file = path.join(deskRoot, input.track, input.slug, "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const merged = { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") }
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l0: merged, l1: merged, l2: merged } }) })
+  const read = async (length, next, tokens = 200) => {
+    const padding = "x".repeat(length - JSON.stringify({ status: "processing", padding: "" }).length)
+    await fs.writeFile(file, `---\nstatus: processing\npadding: ${padding}\n---\n**Next step:** ${next}\n\nsample/pumps#11 sample/pumps#12 sample/pumps#13\n`)
+    const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: tokens }, gh })
+    const { before_editing, before_handover, settled_links } = task
+    const actual = JSON.stringify({ before_editing, before_handover, settled_links }).length + JSON.stringify(task.frontmatter).length + task.content.length
+    assert.equal(budget.used_chars, actual)
+    assert.ok(actual <= tokens * 4)
+    assert.match(before_handover, /what they asked for yet\.$/u)
+    return { task, budget }
+  }
+  const assigned = "Handed off to the installation worker."
+  const small = await read(187, assigned)
+  assert.equal(JSON.stringify(small.task.frontmatter).length, 187)
+  assert.match(small.task.before_editing, /coordinate before editing/iu)
+  assert.equal(small.task.settled_links.truncated, true)
+  const oversized = await read(1200, assigned)
+  assert.equal(oversized.task.frontmatter_truncated, true)
+  assert.equal(oversized.budget.truncated, true)
+  assert.equal(oversized.task.before_editing, small.task.before_editing)
+  assert.equal((await read(1200, "Review the filter.")).task.before_editing, undefined)
+  const roomy = await read(1200, assigned, 4000)
+  assert.equal(JSON.stringify(roomy.task.frontmatter).length, 1200)
+  assert.equal(roomy.budget.truncated, false)
+  assert.equal(roomy.task.settled_links.links.length, 3)
+})
+
 test("an oversized open PR pointer still leaves room for handover and reports truncation", async () => {
   const deskRoot = await mkTempDeskRoot()
   const file = path.join(deskRoot, "water", "new-pump", "task.md")

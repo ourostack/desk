@@ -55,7 +55,7 @@ function truncateText(text, maxChars) {
 }
 
 // Preserve the handover check and the action to take. Never cut a status in half or imply an unchecked link was verified.
-function fitNotices(notices, limit) {
+function fitNotices(notices, limit, charBudget) {
   if (JSON.stringify(notices).length <= limit) return false
   const details = notices.settled_links
   if (details) {
@@ -65,7 +65,7 @@ function fitNotices(notices, limit) {
       ...(details.not_checked ? { not_checked: "Some links could not be verified." } : {}),
     }
   }
-  if (JSON.stringify(notices).length > limit) {
+  if (notices.before_editing && JSON.stringify(notices).length + JSON.stringify({}).length > charBudget) {
     notices.before_editing = "Possible overlap. Check this task and coordinate before editing."
   }
   const links = []
@@ -220,11 +220,15 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
 
   // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
-  const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  const noticesTruncated = fitNotices(whole, charBudget - frontmatterChars)
+  const metadataSize = JSON.stringify(card.data).length
+  const noticesTruncated = fitNotices(whole, Math.max(0, charBudget - metadataSize), charBudget)
   const wholeUsed = JSON.stringify(whole).length
   let remaining = charBudget - wholeUsed
-  const bodyCap = Math.min(remaining, cardCap) - frontmatterChars
+  // Return the complete object or explicitly omit it. A partial object could look like missing card data.
+  const omitFrontmatter = metadataSize > remaining
+  const frontmatter = omitFrontmatter ? {} : card.data
+  const frontmatterChars = omitFrontmatter ? JSON.stringify(frontmatter).length : metadataSize
+  const bodyCap = Math.max(0, Math.min(remaining, cardCap) - frontmatterChars)
   const budgetedBody = truncateText(cleanBody, bodyCap)
   const cardUsed = frontmatterChars + budgetedBody.text.length
   remaining = Math.max(0, remaining - cardUsed)
@@ -264,6 +268,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
   const usedChars = wholeUsed + cardUsed + (trackContext ? parentChars : 0) + logUsed + lessonsUsed + artifactUsed
   const anyTruncated = Boolean(
     noticesTruncated ||
+    omitFrontmatter ||
     budgetedBody.truncated ||
     parent !== trackContext ||
     trackContext?.truncated ||
@@ -291,9 +296,10 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
       updated,
       next_step: nextStep,
       ...whole,
-      frontmatter: card.data,
+      frontmatter,
+      ...(omitFrontmatter ? { frontmatter_truncated: true } : {}),
       content: budgetedBody.text,
-      truncated: budgetedBody.truncated,
+      truncated: omitFrontmatter || budgetedBody.truncated,
     },
     ...(trackContext ? { track_context: trackContext } : {}),
     ...(logRaw ? {
