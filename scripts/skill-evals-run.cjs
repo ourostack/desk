@@ -544,15 +544,6 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
   }
 }
 
-// Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
-function removeScratch(directory, isolated) {
-  if (isolated) {
-    isolation.removeShared(directory);
-    return;
-  }
-  fs.rm(directory, { recursive: true, force: true }, () => {});
-}
-
 function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
@@ -1190,13 +1181,19 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
 }
 
 async function runCaseOnce(testCase, context) {
-  budget(context, testCase, 1);
-  const workspace = cloneTemplate(context.template, testCase.id);
+  let workspace;
   try {
+    budget(context, testCase, 1);
+    workspace = cloneTemplate(context.template, testCase.id);
     return await runCaseIn(testCase, context, workspace);
   } finally {
-    await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
-    removeScratch(workspace.directory, context.isolated !== null);
+    // The last attempt to finish work sets the suite's completion time, before any teardown.
+    context.completedAt = Date.now();
+    if (workspace) {
+      await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
+      if (context.isolated) isolation.removeShared(workspace.directory);
+      else context.scratch.removeCase(workspace.directory);
+    }
   }
 }
 
@@ -1490,6 +1487,7 @@ async function runSuite(entry, context, api) {
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
   const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -1514,11 +1512,12 @@ async function runSuite(entry, context, api) {
     for (const fd of suiteContext.runtime?.directoryFds ?? []) {
       try { fs.fchmodSync(fd, 0o700); } catch { /* scratch cleanup is best effort */ } finally { fs.closeSync(fd); }
     }
-    removeScratch(template.directory, context.model !== null);
+    if (suiteContext.isolated) isolation.removeShared(template.directory);
+    else context.cleanup.push(suiteContext.scratch.removeSuite);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
-  const completedAt = new Date();
+  const completedAt = new Date(suiteContext.completedAt);
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
@@ -1532,7 +1531,7 @@ async function runSuite(entry, context, api) {
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
     const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
-    if (Date.now() >= suiteContext.deadline) {
+    if (suiteContext.completedAt >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
@@ -1623,12 +1622,14 @@ async function runCommand(args, api) {
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   model?.stop();
+  // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
+  for (const removeSuite of context.cleanup) removeSuite();
   if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {

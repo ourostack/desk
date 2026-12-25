@@ -613,7 +613,12 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
-  const wt = (args, timeout, env) => inTree(["-c", `core.hooksPath=${paths.hooks}`, "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
+  // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
+  // attempts at the same pick; Git can check this short-lived sparse worktree directly.
+  const wt = (args, timeout, env) => inTree([
+    "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
+    "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
+  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })

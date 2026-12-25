@@ -62,6 +62,11 @@
       "effect": "write",
       "errors": [
         {
+          "code": "browser-home-unsafe",
+          "means": "Desk can't verify the Mac Keychain folder under HOME. A fresh restart or an idle reopen of either fresh or mine can trigger a Keychain reset dialog.",
+          "fix": "Restart desk-web with the Mac account's normal HOME and use a fresh temporary browser profile."
+        },
+        {
           "code": "auth-snapshot-invalidated",
           "means": "In mine, the page replaced or navigated away from the element since its ref was read.",
           "fix": "Run [\"snapshot\"] again and act on a fresh ref; while a page loads, run [\"wait\",\"<text you expect>\"] first."

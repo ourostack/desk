@@ -175,8 +175,17 @@ test("starting stamps the attempt before it spawns, detached and unref'd; a seco
   assert.equal(calls[0].unref, true)
   const config = JSON.parse(calls[0].args[2])
   assert.equal(config.shown, "claude plugin update desk@ourostack")
-  assert.equal(config.timeoutMs, 8000)
+  assert.ok(config.timeoutMs < REFRESH_TTL_MS, "a hung update must stop before the next attempt")
   assert.equal(startStaleRefresh({ ...options, prepared: second, spawn: spawnFn, now: () => Date.now() + REFRESH_TTL_MS }).state, "started")
+})
+
+test("a direct Copilot install keeps its own command and deadline", async () => {
+  const { options } = await ctx({ agentHost: "copilot", finding: finding("copilot"), homeDir: "/h", pluginRoot: "/h/.copilot/installed-plugins/desk" })
+  const calls = []
+  const prepared = planStaleRefresh(options)
+  assert.equal(startStaleRefresh({ ...options, prepared, spawn: fakeSpawn(calls) }).state, "started")
+  const config = JSON.parse(calls[0].args[2])
+  assert.deepEqual([config.shown, config.timeoutMs], ["copilot plugin update desk", 8000])
 })
 
 test("a spawn that throws, or a state directory that cannot be made, is a failed start, logged, never a throw", async () => {
@@ -347,17 +356,49 @@ async function until(check, ms = 8000) {
   return check()
 }
 
-async function waitForRefreshLog(stateDir, ok) {
+async function waitForRefreshLog(stateDir, ok, ms) {
   const stamp = path.join(stateDir, REFRESH_STAMP_FILE)
   const log = path.join(stateDir, "repairs.log")
   let record = ""
   assert.equal(await until(() => {
-    if (!existsSync(stamp) || JSON.parse(readFileSync(stamp, "utf8")).ok !== ok || !existsSync(log)) return false
+    if (!existsSync(stamp) || JSON.parse(readFileSync(stamp, "utf8")).ok === null || !existsSync(log)) return false
     record = readFileSync(log, "utf8")
     return record.endsWith("\n")
-  }), true, "expected a terminal refresh stamp and a complete repairs.log record")
+  }, ms), true, "expected a terminal refresh stamp and a complete repairs.log record")
+  assert.equal(JSON.parse(readFileSync(stamp, "utf8")).ok, ok, record)
   return record
 }
+
+test("the next Claude session sees the new Desk even when the background update takes over eight seconds", { skip: !posix }, async (t) => {
+  const { stateDir } = await ctx()
+  t.after(() => reapProcessesUnder(stateDir))
+  const home = await mkTempRoot("desk-refresh-slow-")
+  const { running, latest } = finding()
+  const cache = path.join(home, "plugins/cache/ourostack/desk")
+  const pluginRoot = path.join(cache, running)
+  const updated = path.join(cache, latest)
+  const release = JSON.stringify({ name: "desk", version: latest })
+  await fs.mkdir(pluginRoot, { recursive: true })
+  await fs.writeFile(path.join(pluginRoot, "plugin.json"), JSON.stringify({ name: "desk", version: running }))
+  await fs.writeFile(path.join(home, "release.json"), release)
+  await fs.writeFile(path.join(home, "claude"), `#!/bin/sh
+set -e
+[ "$*" = "plugin update desk@ourostack" ]
+/bin/sleep 9
+/bin/mkdir "$UPDATED"
+/bin/cp "$HOME/release.json" "$UPDATED/plugin.json"
+`, { mode: 0o755 })
+  const env = { HOME: home, PATH: home, UPDATED: updated }
+  const check = (pluginRoot) => checkStaleDesk({ env, pluginRoot, stateDir, agentHost: "claude", fetchFn: async () => ({ ok: true, text: async () => release }) })
+  const bootFn = async () => ({ ...await stale("claude")(), stale_desk: await check(pluginRoot) })
+  const io = out()
+  await runBootCli({ argv: ["--json"], env, io, bootFn, refreshOptions: { stateDir, pluginRoot, allowInTest: true } })
+  assert.equal(JSON.parse(io.chunks[0]).stale_desk.auto_refresh, "started")
+  assert.equal(existsSync(updated), false, "boot returned before installation")
+  await waitForRefreshLog(stateDir, true, 20_000)
+  assert.equal(readFileSync(path.join(updated, "plugin.json"), "utf8"), release)
+  assert.equal(await check(updated), null, "the next session should no longer warn about an old version")
+})
 
 test("boot exits without waiting for a hung refresh; the runner kills the whole group at its own deadline and leaves no orphan", { skip: !posix }, async (t) => {
   const f = await shimmed("hang")
