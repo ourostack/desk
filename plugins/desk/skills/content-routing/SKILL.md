@@ -1,6 +1,6 @@
 ---
 name: content-routing
-description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, lessons, or new skills.
+description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, lessons, or new skills, and before building or changing a tool, hook or rule that other agents meet, including one to stop a mistake another agent made.
 ---
 
 # Content routing — where does this belong?
@@ -66,6 +66,13 @@ Fold new context into existing docs when possible.
 ## Design what agents use for the agent
 
 Tools for agents are designed by their user: the agent. When building anything agents use (Desk, its skills, hooks, tools and messages), ask "what would I want to use, and what would confuse me?" and decide from that. The human is the conversation partner, not the customer.
+
+**Show, and let them choose.** Ari: "no handcuffs, ever - shift left". A handcuff is a tool stopping an agent from something it could do and has decided to do. When an agent makes a mistake, or nearly does, find the moment before it where one fact would have changed the choice, and put that fact where the agent is already looking then:
+
+1. Best, in what it reads before it acts: the tool's description, or the reply to the step before.
+2. Otherwise, in a note at the action. Say what is in force, why, and what the agent may want instead, and let the action go ahead. A note can arrive after the action has run, so also say how to undo it.
+
+Two things still say no. A call that can't work, such as one missing a field, fails and says how to fix it. A switch that belongs to a person, such as their microphone, stays theirs. When you find a handcuff already there, look up what it was added for and show that instead.
 
 ## Each rule has one owner
 
