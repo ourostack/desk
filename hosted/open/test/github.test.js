@@ -268,6 +268,39 @@ test("why GitHub didn't get a save is counted, without its words", async (t) => 
   assert.deepEqual(await more("Coat"), ["key_503"]);
 });
 
+test("Slugger hears once when one of our own desks is cut off for over 20 minutes, and not when it's back sooner", async (t) => {
+  const [long, short] = [await moved("sam/cut-off", [{ title: "Key", text: "Long outage." }]), await moved("sam/held-up", [{ title: "Key", text: "Short outage." }])];
+  await service.rows("UPDATE accounts SET ours = 1 WHERE json_extract(github, '$.name') IN ('sam/cut-off', 'sam/held-up')");
+  t.after(() => (service.github.state.down = false));
+  const waits = async ({ desk }, title) => assert.match((await desk.save({ title, text: "Blue." })).text, /safely saved yet/);
+  const since = (words, minutes) => service.damage(words, (db) => db.prepare("INSERT OR REPLACE INTO facts VALUES ('cut_off', ?)").run(String(Date.now() - minutes * 60_000)));
+  const facts = async (words) => { let value; await service.stop(); service.damage(words, (db) => (value = db.prepare("SELECT value FROM facts WHERE name = 'cut_off'").get()?.value)); await service.start(); return value; };
+  const cutOff = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'cut_off' AND ours = 1"))[0].n;
+  for (const { desk } of [long, short]) assert.ok(!(await desk.save({ title: "Boat", text: "Nine o'clock." })).isError);
+  service.github.state.down = true;
+  await Promise.all([waits(long, "Hat"), waits(short, "Hat")]);
+  await service.stop();
+  since("Long outage", 21);
+  since("Short outage", 5);
+  await service.start();
+  // Nobody opens either desk: the next try by itself is enough.
+  await minuteLater();
+  assert.equal(await cutOff(), 1);
+  await service.tick();
+  const told = () => service.ouro.news.filter(({ what }) => what === "cut_off").map(({ event }) => event);
+  assert.deepEqual(told(), ["one of our own desks couldn't reach its repository for over 20 minutes today"]);
+  // The next try of the one already counted says nothing more.
+  await waits(long, "Coat");
+  await minuteLater();
+  assert.equal(await cutOff(), 1);
+  service.github.state.down = false;
+  for (const { desk } of [long, short]) assert.ok(!(await desk.save({ title: "Scarf", text: "Red." })).isError);
+  for (const words of ["Long outage", "Short outage"]) assert.equal(await facts(words), null, "it starts afresh next time");
+  await service.rows("UPDATE counts SET count = 2 WHERE name = 'cut_off'");
+  await service.tick();
+  assert.equal(told()[1], "our own desks couldn't reach their repositories for over 20 minutes, 2 times today", "a second time is told too");
+});
+
 test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
   const { desk, repository } = await moved("sam/list", [{ title: "List", text: "- [ ] milk\n- [ ] eggs" }, { title: "Bins", text: "Tuesday." }, { title: "Plan", text: "Leave at 9am." }]);
   const month = new Date().toISOString().slice(0, 7);

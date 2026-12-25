@@ -288,15 +288,21 @@ export class Desk extends DurableObject {
       if (this.#fact("erased")) return;
       // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
       await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
-      // What is due can be gone from the repository by now.
-      if (this.#due()) await this.#look();
-      await this.#ready();
-      if (this.#fact("left")) {
-        await this.#remote();
-        if (this.#fact("github")) await this.#drop();
-        this.#fact("left", null);
+      const began = Date.now();
+      let sent = false;
+      try {
+        // What is due can be gone from the repository by now.
+        if (this.#due()) await this.#look();
+        await this.#ready();
+        if (this.#fact("left")) {
+          await this.#remote();
+          if (this.#fact("github")) await this.#drop();
+          this.#fact("left", null);
+        }
+        sent = await this.#send();
+      } finally {
+        if (!sent) await this.#cutOff(began);
       }
-      await this.#send();
     });
   }
 
@@ -423,6 +429,16 @@ export class Desk extends DurableObject {
       if (!this.#fact("github") || (await this.repo.refs(await this.#remote())).get(MAIN) === this.#fact("sent")) throw error;
       await this.#rejoin();
     });
+  }
+
+  // Counts this desk once when its tries have failed for 20 minutes, until it has sent everything again. `cut_off` is when the first of them began, or 0 once it is counted.
+  async #cutOff(began) {
+    const since = Number(this.#fact("cut_off") ?? began);
+    const long = since && began - since >= 20 * RETRY;
+    this.#fact("cut_off", String(long ? 0 : since));
+    if (!long) return;
+    const known = await this.env.DB.prepare("SELECT ours FROM accounts WHERE id = ?").bind(this.#fact("name")).first();
+    await count(this.env, known?.ours, "cut_off");
   }
 
   // Why the repository didn't answer or take something is only counted, such as push_403, or key_403 when it gave no key to it: an error's own words can hold a name, and this Worker keeps no log.
@@ -677,6 +693,7 @@ export class Desk extends DurableObject {
       }
     }
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0");
+    this.#fact("cut_off", null);
     if (!this.#fact("left") && !this.#due()) await this.ctx.storage.deleteAlarm();
     return true;
   }
