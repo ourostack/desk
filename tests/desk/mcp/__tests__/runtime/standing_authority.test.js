@@ -55,6 +55,14 @@ test("the default reader takes the file from disk, and a missing file is no sect
   }
 })
 
+test("a standing go shows the desk push boundary before an agent writes a card", () => {
+  const grant = "When I ask, change opening hours locally. Never push anything."
+  const line = standingAuthorityLine({ root: "/d", read: () => `## Standing authority\n${grant}` })
+  assert.ok(line.endsWith(grant))
+  assert.match(line, /desk writes can push automatically/iu)
+  assert.match(line, /isolated checkout.*--publication deferred/u)
+})
+
 test("a long section with no line break is cut on a character boundary, never inside one", () => {
   const read = () => `## Standing authority\n- ${"é".repeat(200)}`
   const line = standingAuthorityLine({ root: "/d", cap: 101, read })

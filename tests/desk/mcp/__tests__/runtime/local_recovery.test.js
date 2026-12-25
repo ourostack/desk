@@ -8,6 +8,8 @@ import { realpathSync } from "node:fs"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { standingAuthorityLine } from "../../../../../plugins/desk/mcp/src/runtime/standing-authority.js"
 import { statusObservedSince } from "./_status_observation.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -169,11 +171,25 @@ test("a configured remote is pending, not blanket success", async () => {
   assert.match(readFileSync(path.join(root, "work/one/task.md"), "utf8"), /status: processing/u)
 })
 
-// The server runs on the real process environment, as it does under bootstrap.cjs, so the tools' own push scheduling
-// sees the mode. The run without the option is the control: it proves the real worker pushes here.
+// No text on a card decides publication. The launcher carries the agreed scope into the server.
 for (const deferred of [false, true]) {
   test(`${deferred ? "deferred publication commits and leaves the remote alone" : "without deferral the same write reaches the remote"}`, async () => {
     const root = fixture()
+    const project = fixture()
+    const projectRemote = `${project}-remote`
+    git(here, "init", "--bare", "-b", "main", projectRemote)
+    git(project, "remote", "add", "origin", projectRemote)
+    git(project, "push", "--quiet", "-u", "origin", "main")
+    const refs = () => git(projectRemote, "show-ref")
+    const initialRefs = refs()
+    git(project, "commit", "--allow-empty", "-m", "Local change")
+    const grant = `From now on, update the project when I ask and commit locally. Do not push ${deferred ? "anything, including this desk" : "the project"}.`
+    writeFileSync(path.join(root, "AGENTS.md"), `## Standing authority\n\n"${grant}" (operator, chat, 2026-10-01)\n`)
+    const card = path.join(root, "work", "one", "task.md")
+    writeFileSync(card, readFileSync(card, "utf8").replace("status: drafting", `status: drafting\nrepos:\n  - name: project\n    local_path: ../${path.basename(project)}`))
+    git(root, "add", "AGENTS.md", "work/one/task.md")
+    git(root, "commit", "-m", "Standing go for project changes")
+    assert.ok(standingAuthorityLine({ root }).includes(grant))
     const remote = `${root}-remote`
     git(here, "init", "--bare", "-b", "main", remote)
     git(root, "remote", "add", "origin", remote)
@@ -199,11 +215,44 @@ for (const deferred of [false, true]) {
         landed = git(root, "--git-dir", remote, "rev-parse", "refs/heads/main")
       }
       assert.equal(landed, deferred ? before : committed)
+      assert.equal(refs(), initialRefs, "a desk write never publishes the local project commit")
+      assert.equal(result.report.result.desk_pushed, false)
+      assert.equal(result.report.result.desk_commit, git(root, "rev-parse", "--short", committed))
+      assert.match(result.report.result.desk_note, deferred ? /publication is deferred/iu : /pushing it in the background/u)
     } finally {
       delete process.env.DESK_PUBLICATION
     }
   })
 }
+
+test("deferred publication keeps a feature checkout's card and next session's queued log off every remote ref", async () => {
+  const root = fixture()
+  const remote = `${root}-remote`
+  git(here, "init", "--bare", "-b", "main", remote)
+  git(root, "remote", "add", "origin", remote)
+  git(root, "push", "--quiet", "-u", "origin", "main")
+  git(root, "remote", "set-head", "origin", "main")
+  git(root, "switch", "-c", "work", "--track", "origin/main")
+  const before = git(remote, "show-ref")
+  let session
+  const result = await recover(root, { ...update, log: "Checked locally." }, ["--publication", "deferred"], options => {
+    session = options.env
+    return launch(options)
+  })
+  assert.equal(git(remote, "show-ref"), before, "a synchronous default-branch push bypassed deferral")
+  assert.equal(result.report.effects.commit, "observed", JSON.stringify(result.report))
+  assert.equal(result.report.effects.log, "queued")
+  assert.equal(result.report.effects.push, "deferred")
+  assert.equal(result.report.result.desk_pushed, false)
+  assert.match(result.report.result.desk_note, /publication is deferred/iu)
+  assert.match(result.report.result.log.desk_note, /no background commit/iu)
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  const sync = await syncWorkspace({ root, env: session, scheduleDelivery: () => assert.fail("started a background push") })
+  assert.equal(sync.unpushed.delivering, false)
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /Checked locally/u)
+  assert.equal(git(remote, "show-ref"), before)
+})
 
 test("an unknown publication mode refuses before launch", async () => {
   const root = fixture()
@@ -965,6 +1014,8 @@ test("deferred publication reports that no background commit is scheduled for a 
   assert.equal(result.report.effects.log, "queued")
   assert.equal(result.report.code, "commit_queued")
   assert.match(result.report.readback, /no background commit is scheduled/u)
+  assert.match(result.report.result.desk_note, /no background commit/iu)
+  assert.doesNotMatch(result.report.result.desk_note, /within a few seconds|pushes once/u)
   assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
 })
 

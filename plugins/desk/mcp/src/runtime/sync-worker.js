@@ -1526,11 +1526,21 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 
 /**
  * The note a write tool returns after Desk committed for it. `note` (which says Desk is pushing in the background) is
- * returned as it is unless the last push is recorded as blocked; then the reply says the work is only local, how many
- * commits are waiting and why, so no agent reports a push that is not happening. `{ desk_note, desk_unpushed?,
+ * replaced when publication was deferred or the last push was blocked. Keep the queue details even when this
+ * session will not publish. `{ desk_note, desk_unpushed?,
  * desk_push_blocked? }`. Local reads only; never throws.
  */
-export function deskPushNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
+export function deskPushNote(options) {
+  const result = pushStatusNote(options)
+  if (publicationDeferred(options.env ?? process.env)) {
+    result.desk_note = options.hasPendingLocal
+      ? "Desk wrote the log locally. Publication is deferred: no background commit or push is scheduled. The next Desk session start can commit it. Do not resend it."
+      : "Desk committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout."
+  }
+  return result
+}
+
+function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
     const unrecorded = unrecordedStartFailures.get(root)

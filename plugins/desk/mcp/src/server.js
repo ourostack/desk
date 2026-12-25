@@ -62,6 +62,7 @@ export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
+import { withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
 
@@ -349,7 +350,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : invoke()
     const binding = target.statusContext.root?.worktree
-    let result = binding && !NON_WRITE_TOOLS.has(name) ? await withWorktreePublication(deskRoot, binding, env, run) : await run()
+    let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
     if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
       result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }

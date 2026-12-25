@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { applyPublicationMode, publicationArgs, publicationDeferred, PUBLICATION_ENV } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { applyPublicationMode, publicationArgs, publicationDeferred, PUBLICATION_ENV, withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { parseArgs } from "../../../../../plugins/desk/mcp/index.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
@@ -28,6 +28,16 @@ test("a deferred server commits without starting the push worker; otherwise the 
   assert.deepEqual(spawned, [])
   schedulePush({ root: "/made-up/ordinary", env: {}, spawnWorker })
   assert.deepEqual(spawned, ["/made-up/ordinary"])
+})
+
+test("overlapping tool calls keep their own launch decisions across awaits", async () => {
+  const started = []
+  const write = (root, env) => withPublicationMode(env, async () => {
+    await Promise.resolve()
+    schedulePush({ root, spawnWorker: () => started.push(root) })
+  })
+  await Promise.all([write("/made-up/deferred", { [PUBLICATION_ENV]: "deferred" }), write("/made-up/ordinary", {})])
+  assert.deepEqual(started, ["/made-up/ordinary"])
 })
 
 test("a deferred server hands the mode to the children it starts; an ordinary one hands nothing", () => {

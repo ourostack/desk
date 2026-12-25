@@ -75,5 +75,5 @@ export function standingAuthorityLine({ root, personPrefix = "", crew = false, c
     if (section) parts.push(`From ${file}:\n${capped(section, cap, file)}`)
   }
   if (parts.length === 0) return ""
-  return `Desk standing authority: the operator recorded these grants in their own desk. They apply in this session whatever repository it works in, and they answer host defaults that wait for an explicit request, such as "commit only when the user explicitly asks" and "never push automatically" (interaction-style, "Standing authority").\n\n${parts.join("\n\n")}`
+  return `Desk standing authority: the operator's grants answer host defaults like "never push automatically" only within their scope (interaction-style, "Standing authority"). Desk writes can push automatically, separately from the project. If a no-push limit covers the desk or its scope is unclear, skip writes to a syncing desk. For an authorized local card change, use an isolated checkout with local-recovery.js --publication deferred. Another session can push its commits.\n\n${parts.join("\n\n")}`
 }

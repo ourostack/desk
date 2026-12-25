@@ -68,6 +68,7 @@ import { prepareCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
@@ -83,6 +84,7 @@ const DESK_PUBLISHED_NOTE = "Desk card only: Desk published this card to the rem
 const DESK_COMMIT_PENDING_NOTE = "desk_commit is left out: this desk is hosted, its push can rebase the commit, and the hash origin will hold is not known yet. Say the change is saved and its push is pending, quote no commit hash, and call desk_status to see when it has been pushed."
 // `hash` as the answer's `desk_commit` fields: the local sha on a machine, a pending note on a hosted desk, and always the remote tip once the card was published.
 function commitHashAnswer({ env, hash, published = false }) {
+  if (!published && publicationDeferred(env)) return { desk_commit: hash, desk_commit_note: "desk_commit identifies the local commit." }
   if (!published && isHosted(env)) return { desk_commit_pending: DESK_COMMIT_PENDING_NOTE }
   return { desk_commit: hash, desk_commit_note: published ? DESK_PUBLISHED_HASH_NOTE : DESK_COMMIT_HASH_NOTE }
 }
@@ -1474,6 +1476,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
+  if (logged?.commit === "queued" && publicationDeferred(env)) result.log.desk_note = logged.desk_note
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch
   if (commit) result.commit = commit
