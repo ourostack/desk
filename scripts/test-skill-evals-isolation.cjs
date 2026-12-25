@@ -29,8 +29,10 @@ async function listening(server) {
 async function forwarderKeepsTheLogin() {
   const asked = [];
   let answer;
+  let vision;
   const api = http.createServer((request, response) => {
     asked.push(`${request.method} ${request.url}`);
+    vision = request.headers["copilot-vision-request"];
     request.resume();
     answer(request.headers.authorization, response);
   });
@@ -90,6 +92,12 @@ async function forwarderKeepsTheLogin() {
     assert.equal((await send(port, { body: JSON.stringify({ tools: [{ type: "namespace", tools: [{ type: "custom" }] }] }) })).status, 200);
     assert.deepEqual(asked, ["POST /responses"], "a model call does");
     assert.match((await send(port, { body: JSON.stringify({ stream: true }) })).text, /text\/event-stream/u, "a streamed reply is labelled as one");
+    vision = undefined;
+    assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }] }) })).status, 200);
+    assert.equal(vision, "true", "a request that carries an image is marked as a vision request for the model API");
+    vision = undefined;
+    assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_text", text: "no image here" }] }) })).status, 200);
+    assert.equal(vision, undefined, "a text-only request is not marked as a vision request");
     answer = (_authorization, response) => response.destroy();
     assert.deepEqual(await send(port), { status: null, text: "" }, "a dropped upstream connection says nothing more");
   } finally {
