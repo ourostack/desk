@@ -869,17 +869,15 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
 
   // Curator updateCardsBatch validation guards
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [null], now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: ["bad"], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: [], patch: { state: "open" }, now: NOW })).result, "invalid_patch")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: cardKey("friction_candidate", FP5), claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: "wrong", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [], patch: { state: "shipped", countermeasure: "not-a-url" }, now: NOW })).result, "invalid_countermeasure")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [], patch: { state: "shipped" }, now: NOW })).result, "missing_countermeasure")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [cardKey("friction_candidate", FP5)], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: ["bad"], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: [], patch: { state: "open" }, now: NOW })).result, "invalid_patch")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: cardKey("friction_candidate", FP5), keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [], patch: { state: "shipped", countermeasure: "not-a-url" }, now: NOW })).result, "invalid_countermeasure")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [], patch: { state: "shipped" }, now: NOW })).result, "missing_countermeasure")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [cardKey("friction_candidate", FP5)], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
 
   // Curator batch close via improvement_update WITHOUT archive_friction (also skipping already closed k3!)
   const otherOpen = claim1.card.key === k1 ? k2 : k1
@@ -1351,13 +1349,6 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   await openImprovement({ deskRoot: impEdgeDesk, personPrefix: "", key: ke1, source: "friction_candidate", evidence: [`fingerprint:${FP1}`], plugin: "desk", signal: null, now: RECENT })
   await openImprovement({ deskRoot: impEdgeDesk, personPrefix: "", key: ke2, source: "friction_candidate", evidence: [`fingerprint:${FP2}`], plugin: "desk", signal: null, now: RECENT })
   const ce1 = await improvement_next({ deskRoot: impEdgeDesk, input: {}, env: impEnv, now: NOW, schedulePush: () => {} })
-  // Bad countermeasure in batch mode (without and with archive_friction) hits `result.key` falsy branch
-  const badUrlNoArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: "not-a-pr-url" }, now: NOW, schedulePush: () => {} })
-  assert.equal(badUrlNoArch.status, "refused")
-  assert.equal(badUrlNoArch.result, "invalid_countermeasure")
-  const badUrlArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: "not-a-pr-url", archive_friction: true }, now: NOW, schedulePush: () => {} })
-  assert.equal(badUrlArch.status, "refused")
-  assert.equal(badUrlArch.result, "invalid_countermeasure")
   // Batch ship without archive_friction where 0 cards skipped
   const cleanShipNoArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: PR_URL }, now: NOW, schedulePush: () => {} })
   assert.equal(cleanShipNoArch.status, "updated")

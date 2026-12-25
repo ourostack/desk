@@ -56,7 +56,7 @@ export { RECONCILE_REASONS, MEASURE_IDS }
 export const CLOSE_REASONS = Object.freeze([
   "confirmed", "thin_data_after_14_checks", "merged_without_signal", "version_unavailable", "andon_closed", "desk_problem_quiet",
   "reconcile_zero_twice", "store_build_closed", "condition_cleared", "wont_fix", "duplicate", "not_reproducible",
-  "source_recovered", "reconciled",
+  "source_recovered", "reconciled", "fixed_without_pr",
 ])
 export const CHECK_RESULTS = Object.freeze([
   "version_set", "confirmed", "not_confirmed", "thin_data", "version_unavailable", "countermeasure_not_merged", "recovered", "still_recurring", "waiting", "checks_not_green",
@@ -247,6 +247,9 @@ function isGithubUrl(kind) {
   }
 }
 
+/** Whether `value` is a pull request a card can hold as its `countermeasure`. */
+export const isPullRequestUrl = isGithubUrl("pull")
+
 function isFrictionTitle(value) {
   return typeof value === "string" && value.trim() !== "" && value.length <= MAX_TITLE && !CONTROL.test(value)
 }
@@ -268,7 +271,7 @@ function isClaimLogEntry(entry) {
 const PATCHABLE = {
   state: [oneOf(STATES)],
   evidence: [isEvidence, "invalid_patch", isEvidenceShape],
-  countermeasure: [nullable(isGithubUrl("pull")), "invalid_countermeasure"],
+  countermeasure: [nullable(isPullRequestUrl), "invalid_countermeasure"],
   kaizen_url: [nullable(isGithubUrl("issues")), "invalid_kaizen_url"],
   plugin: [(value) => typeof value === "string" && PATTERNS.pluginName.test(value)],
   signal: [nullable(oneOf(MEASURE_IDS)), "invalid_patch", nullable((value) => typeof value === "string" && MEASURE_SHAPE.test(value))],
@@ -485,23 +488,23 @@ const mergeEvidence = (old, added) => [...old, ...added.filter((pointer) => !old
 const unique = (list) => [...new Set(list)]
 
 /**
- * `openImprovement({ deskRoot, personPrefix, key, source, title?, lesson?, evidence, plugin, signal, now })
+ * `openImprovement({ deskRoot, personPrefix, key, source, lesson?, evidence, plugin, signal, now })
  * -> { result: "opened" | "duplicate" | "reopened", file } | { result: <refusal code> }`.
- * The library builds the title for every source (`cardTitle`) and a caller-supplied `title` is refused. A friction
+ * The library builds the title for every source (`cardTitle`), because titles are copied to GitHub. A friction
  * candidate opened for a lesson (`lesson: { owner, topic }`) is titled from it (`lessonTitle`), or with the fixed words
- * when that title would not pass; `lesson` on any other source is refused as a title. An open card with the key is a `duplicate` (no byte
+ * when that title would not pass; `lesson` on any other source is refused (`title_not_allowed`). An open card with the key is a `duplicate` (no byte
  * changes); a closed card is `reopened` (recurrences + 1, `last_opened_at` moves, evidence merged, countermeasure, version,
  * `kaizen_url` and check fields cleared). Refusals: `invalid_location`, `invalid_source`, `title_not_allowed`,
  * `invalid_evidence`, `invalid_plugin`, `invalid_signal`, `unreadable_folder`, `too_many_cards` (the card's own file
  * is bad and the folder is too large to have been repaired).
  */
-export async function openImprovement({ deskRoot, personPrefix, key, source, title, lesson, evidence, plugin, signal, now }) {
+export async function openImprovement({ deskRoot, personPrefix, key, source, lesson, evidence, plugin, signal, now }) {
   const at = toDate(now).toISOString()
   const refuse = (result) => ({ result })
   if (locationFolder(deskRoot, personPrefix) === null) return refuse("invalid_location")
   const parts = keyParts(key, true)
   if (parts === null || parts.source !== source) return refuse("invalid_source")
-  if (title !== undefined || (lesson !== undefined && source !== "friction_candidate")) return refuse("title_not_allowed")
+  if (lesson !== undefined && source !== "friction_candidate") return refuse("title_not_allowed")
   const named = lesson === undefined ? null : lessonTitle(lesson)
   const fixed = cardTitle(source, parts.id, { plugin, signal })
   const pointers = Array.isArray(evidence) ? unique(evidence) : null
@@ -588,8 +591,8 @@ export async function claimNext({ env, deskRoot, personPrefix, now, session, can
 }
 
 // What `updateCard` may do. `claimed` is made only by `claimNext` (it records who took the card) and a closed
-// card reopens only through `openImprovement` (it counts the recurrence).
-const updateMoves = (from) => MOVES[from].filter((to) => to !== "claimed" && !from.startsWith("closed_"))
+// card reopens only through `openImprovement` (it counts the recurrence). An open card ships too: whoever fixed it may never have taken it.
+const updateMoves = (from) => [...MOVES[from], ...(from === "open" ? ["shipped"] : [])].filter((to) => to !== "claimed" && !from.startsWith("closed_"))
 
 function checkPatch(patch, old) {
   if (patch === null || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).length === 0) return { result: "invalid_patch", field: "patch" }
@@ -606,7 +609,7 @@ function checkPatch(patch, old) {
 
 /**
  * `updateCard({ deskRoot, personPrefix, key, claim_id, patch, now })
- * -> { result: "updated", file, card } | { result: <refusal code>, ... }`.
+ * -> { result: "updated", file, card, before } | { result: <refusal code>, ... }`; `before` is the card this update replaced.
  * `patch` (not empty) may set `state`, `evidence` (replaces; de-duplicated; at most 10), `countermeasure`, `kaizen_url`, `plugin`,
  * `signal`, `shipped_version`, `checks_run` (only to the old value + 1, and only on a `shipped` or `verifying` card), `last_check_at`, `last_check_result` (from `CHECK_RESULTS`)
  * and `close_reason` (from `CLOSE_REASONS`, only on a closed card). `reopened` and `recurrences` cannot be patched. System
@@ -646,7 +649,7 @@ export async function updateCard({ deskRoot, personPrefix, key, claim_id: claimI
     const closed = card.state.startsWith("closed_")
     if (closed && card.close_reason === null) return { result: "missing_close_reason" }
     if (!closed && card.close_reason !== null) return { result: "invalid_patch", field: "close_reason" }
-    return { result: "updated", card }
+    return { result: "updated", card, before: old }
   }))
 }
 
@@ -654,9 +657,8 @@ export const MAX_BATCH_KEYS = 50
 const BATCH_STATES = new Set(["shipped", "closed_unverified"])
 
 // What shipping or closing `old` with `patch` as part of a batch gives: `{ result: "updated", card }`, `already_<state>`, or a refusal.
-function batchChange(old, { claimId, patch }, date, leadClaim) {
+function batchChange(old, { patch }, date, leadClaim) {
   if (old === null) return { result: "not_found" }
-  if (claimId !== undefined && (old.state !== "claimed" || old.claim.claim_id !== claimId)) return { result: "not_your_claim" }
   if (old.state !== "open" && old.state !== "claimed") return { result: `already_${old.state}` }
   const refused = checkPatch(patch, old)
   if (refused !== null) return refused
@@ -672,15 +674,15 @@ function batchChange(old, { claimId, patch }, date, leadClaim) {
   if (card.state.startsWith("closed_")) card.closed_at = date.toISOString()
   if (card.state === "shipped" && card.countermeasure === null) return { result: "missing_countermeasure" }
   if (card.state.startsWith("closed_") && card.close_reason === null) return { result: "missing_close_reason" }
-  return { result: "updated", card }
+  return { result: "updated", card, before: old }
 }
 
 /**
- * Ships or closes up to `MAX_BATCH_KEYS` cards: the lead card, which must hold `claim_id`, and `keys` with one `patch`; or, with
+ * Ships or closes up to `MAX_BATCH_KEYS` cards: the lead card and `keys` with one `patch`; or, with
  * `systemReconcile`, `entries` of `{ key, patch }`. Every card is checked before the first is written, so a refusal writes nothing. A
- * card already shipped or closed, by then or by the time it is written, is in `skipped`.
+ * card already shipped or closed, by then or by the time it is written, is in `skipped`. `before` holds each card as it was.
  */
-export async function updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_id: claimId, keys, patch, entries, systemReconcile = false, now }) {
+export async function updateCardsBatch({ deskRoot, personPrefix, leadKey, keys, patch, entries, systemReconcile = false, now }) {
   const date = toDate(now)
   if (locationFolder(deskRoot, personPrefix) === null) return { result: "invalid_location" }
   let items = entries
@@ -688,14 +690,13 @@ export async function updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_
     if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "entries" }
     if (entries.some((item) => item === null || typeof item !== "object")) return { result: "invalid_source" }
   } else {
-    if (typeof claimId !== "string" || claimId === "") return { result: typeof leadKey === "string" && keyParts(leadKey) !== null ? "not_your_claim" : "invalid_source" }
     if (!BATCH_STATES.has(patch.state)) return { result: "invalid_patch", field: "state" }
-    items = unique([leadKey, ...keys]).map((key) => ({ key, patch, ...(key === leadKey ? { claimId } : {}) }))
+    items = unique([leadKey, ...keys]).map((key) => ({ key, patch }))
     if (items.length > MAX_BATCH_KEYS) return { result: "invalid_patch", field: "card_keys" }
   }
   if (items.some(({ key }) => typeof key !== "string" || keyParts(key) === null)) return { result: "invalid_source" }
   return withCards({ deskRoot, personPrefix }, async ({ folder, cards }) => {
-    const leadClaim = systemReconcile ? null : cards.find((card) => card.key === leadKey)?.claim ?? null
+    const leadClaim = systemReconcile ? null : cards.find((card) => card.key === leadKey && card.state === "claimed")?.claim ?? null
     const skipped = []
     for (const write of [false, true]) {
       const left = []
@@ -712,6 +713,6 @@ export async function updateCardsBatch({ deskRoot, personPrefix, leadKey, claim_
       items = left
     }
     if (items.length === 0) return { result: "no_change", files: [], cards: [], updated_keys: [], skipped }
-    return { result: "updated", file: items[0].file, files: items.map((item) => item.file), cards: items.map((item) => item.card), updated_keys: items.map((item) => item.key), skipped }
+    return { result: "updated", file: items[0].file, files: items.map((item) => item.file), cards: items.map((item) => item.card), before: items.map((item) => item.before), updated_keys: items.map((item) => item.key), skipped }
   })
 }

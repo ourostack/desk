@@ -11,10 +11,11 @@ import { spawnSync } from "node:child_process"
 import { deskRelativePath, personPrefix } from "../util/paths.js"
 import { isNoninteractive } from "../runtime/boot.js"
 import { isHeadlessFactorySession } from "../factory/headless-flag.js"
-import { cardKey, openImprovement, claimNext, updateCard, updateCardsBatch, readCards, MAX_CARD_FILES, MAX_BATCH_KEYS } from "../desk/improvement-cards.js"
+import { cardKey, openImprovement, claimNext, updateCard, updateCardsBatch, isPullRequestUrl, MAX_BATCH_KEYS } from "../desk/improvement-cards.js"
 import { writeCardCommitted, cardCommitMessage, stageAndCommitFiles } from "./_card-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { redactCredentialLikeText } from "../util/redact.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { AUTHORITY, isAutonomousDrainAuthorized } from "../desk/improvement-authority.js"
 import { archiveFrictionEntries, cardGithubRefs, clusterOpenFriction, scanOpenFriction } from "../desk/friction-rollup.js"
@@ -61,7 +62,7 @@ function record(search, prefix, fileName) {
 /**
  * improvement_open({ source, id, title?, evidence?, plugin?, signal? }) -> { status, result, file_name?, commit?, set_aside? }
  * `status` is "ok" when the card is opened, reopened or already open, else "refused"; `result` is the library's code.
- * `title` is never accepted (refused `title_not_allowed`): the library builds every title.
+ * A given `title` is left out and `title_note` says so: the library builds every title.
  */
 export async function improvement_open({ deskRoot, input, person = null, search, now, spawnGit, schedulePush }) {
   const values = input ?? {}
@@ -79,13 +80,14 @@ export async function improvement_open({ deskRoot, input, person = null, search,
     spawnGit,
     schedulePush,
     write: () => openImprovement({
-      deskRoot, personPrefix: prefix, key, source: values.source, title: values.title,
+      deskRoot, personPrefix: prefix, key, source: values.source,
       evidence: values.evidence ?? [], plugin: values.plugin ?? "desk", signal: values.signal ?? null, now,
     }),
   })
   record(search, prefix, result.file_name)
   const answer = { status: OPENED.has(result.result) ? "ok" : "refused", result: result.result }
   if (result.file_name) answer.file_name = result.file_name
+  if (values.title !== undefined) answer.title_note = "Leave out `title`: Desk builds every card's title itself, because it copies titles to GitHub. Yours wasn't used."
   return withCommit(answer, commit, result.set_aside, leftAlone, routeAround)
 }
 
@@ -159,20 +161,44 @@ export async function improvement_next({ deskRoot, input, person = null, search,
   return withCommit(answer, commit, result.set_aside, leftAlone, routeAround)
 }
 
-// What the holder of a claim may do, as the library patch it means; null when the input asks for something else.
-function holderPatch(values) {
-  const { state, countermeasure, close_reason: reason } = values
+// The pull request a countermeasure names, without what a browser adds after its number (`/files`, `#discussion_r1`).
+function pullRequestIn(countermeasure) {
+  const url = String(countermeasure).trim().replace(/^(https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+)[/?#]\S*$/u, "$1")
+  return isPullRequestUrl(url) ? url : null
+}
+
+// What an update asks for, as the library patch it means; null when the input asks for something else.
+function patchFor(values) {
+  const { state, close_reason: reason } = values
+  const countermeasure = pullRequestIn(values.countermeasure) ?? values.countermeasure
+  // Only a pull request can be checked, and older versions set aside a card that holds anything else: another kind of fix closes the card.
+  if (typeof countermeasure === "string" && countermeasure.trim() !== "" && !isPullRequestUrl(countermeasure) && (state === undefined || state === "shipped" || state === "closed_unverified") && reason === undefined) {
+    return { state: "closed_unverified", close_reason: "fixed_without_pr" }
+  }
   if (countermeasure !== undefined && (state === undefined || state === "shipped") && reason === undefined) return { state: "shipped", countermeasure }
   if (state === "open" && countermeasure === undefined && reason === undefined) return { state: "open" }
   if (state === "closed_unverified" && countermeasure === undefined && AGENT_CLOSE_REASONS.includes(reason)) return { state, close_reason: reason }
   return null
 }
 
+// A fix that isn't a pull request, as one line with credentials taken out. A full commit hash looks like one and is kept.
+const fixText = (text) => text.trim().replace(/\s+/gu, " ").split(/(\b[0-9a-f]{40}\b)/u).map((part, index) => (index % 2 === 1 ? part : redactCredentialLikeText(part))).join("")
+
+const FIXED_WITHOUT_PR_NOTE = "Keep this fix's proof on your task card: Desk can check only a GitHub pull request, so it closed the card as fixed_without_pr. What you gave as `countermeasure` is in the desk commit's message."
+
+// Who else had taken the cards an update changed, and when; null when nobody but the caller had.
+function claimNote(before, claimId) {
+  const taken = before.filter((card) => card.claim !== null && card.claim.claim_id !== claimId)
+    .map(({ key, state, claim, countermeasure }) => `${key} (${claim.session === null ? `a session on machine ${claim.machine.slice(0, 8)}` : `session ${claim.session}`}, ${claim.claimed_at}${state === "claimed" ? "" : `, ${state} since`}${countermeasure === null ? "" : ` with ${countermeasure}`})`)
+  return taken.length === 0 ? null : `Leave word with whoever took this first, unless it was you. Desk made your update over their claim: ${taken.join("; ")}.`
+}
+
 /**
- * improvement_update({ key, claim_id, state?, countermeasure?, close_reason?, card_keys?, archive_friction? })
+ * improvement_update({ key, claim_id?, state?, countermeasure?, close_reason?, card_keys?, archive_friction? })
  * -> { status: "updated", state, ... } | { status: "refused", result }
- * Allowed for the holder of the card's claim: ship (`countermeasure`, with `state` "shipped" or omitted), release
+ * Ship (`countermeasure`, with `state` "shipped" or omitted; one that isn't a pull request closes the card as `fixed_without_pr`), release
  * (`state: "open"`) and close (`state: "closed_unverified"` with a `close_reason` from AGENT_CLOSE_REASONS).
+ * A claim stops nobody: `claim_note` names who else had taken the card, and when.
  * Pass `card_keys` to ship or close an entire cluster of related cards in ONE atomic desk commit alongside the claimed
  * lead `key`; pass `archive_friction: true` to also mark & archive matching open friction entries in the same commit.
  */
@@ -187,9 +213,17 @@ function commitCardsOnly({ deskRoot, cardRelPaths, commitMessage, spawnGit, sche
 export async function improvement_update({ deskRoot, input, person = null, search, now, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const prefix = prefixOf(deskRoot, person)
-  const patch = holderPatch(values)
+  const patch = patchFor(values)
   if (patch === null) return { status: "refused", result: "invalid_patch" }
-  if (typeof values.key !== "string" || typeof values.claim_id !== "string") return { status: "refused", result: "not_your_claim" }
+  if (typeof values.key !== "string") return { status: "refused", result: "not_found" }
+  const fix = patch.close_reason === "fixed_without_pr" ? fixText(values.countermeasure) : null
+  const withFix = (subject) => (fix === null ? subject : [subject, `Fixed by: ${fix}`].join("\n\n"))
+  const withNotes = (answer, before) => {
+    const note = claimNote(before, values.claim_id)
+    if (note !== null) answer.claim_note = note
+    if (fix !== null) answer.countermeasure_note = FIXED_WITHOUT_PR_NOTE
+    return answer
+  }
 
   const hasClusterKeys = values.card_keys !== undefined
   const archiveFriction = values.archive_friction === true
@@ -204,27 +238,21 @@ export async function improvement_update({ deskRoot, input, person = null, searc
   }
   if (archiveFriction && patch.state === "open") return { status: "refused", result: "invalid_patch" }
 
-  const held = await readCards({ deskRoot, personPrefix: prefix, limit: MAX_CARD_FILES })
-  if (held.unreadable) return { status: "refused", result: "unreadable_folder" }
-  const card = held.cards.find((candidate) => candidate.key === values.key)
-  if (!card) return { status: "refused", result: "not_found" }
-  if (card.state !== "claimed" || card.claim.claim_id !== values.claim_id) return { status: "refused", result: "not_your_claim" }
-
   // Ordinary single-card path without cluster batching or friction archiving (preserves exact existing response shape).
   if ((!hasClusterKeys || values.card_keys.length === 0) && !archiveFriction) {
     const { result, commit, left_alone: leftAlone, route_around: routeAround } = await writeCardCommitted({
       deskRoot,
       personPrefix: prefix,
-      message: messageFor("update"),
+      message: (written) => withFix(messageFor("update")(written)),
       spawnGit,
       schedulePush,
-      write: () => updateCard({ deskRoot, personPrefix: prefix, key: values.key, claim_id: values.claim_id, patch, now }),
+      write: () => updateCard({ deskRoot, personPrefix: prefix, key: values.key, patch, now }),
     })
     if (result.result !== "updated") {
-      return withCommit({ status: "refused", result: result.result }, commit, result.set_aside, leftAlone, routeAround)
+      return withCommit({ status: "refused", result: result.result, ...(result.result === "invalid_move" ? { next: "Call improvement_open with this card's source and id to reopen it if the problem is back; it is already settled." } : {}) }, commit, result.set_aside, leftAlone, routeAround)
     }
     record(search, prefix, result.file_name)
-    return withCommit({ status: "updated", state: result.card.state }, commit, result.set_aside, leftAlone, routeAround)
+    return withCommit(withNotes({ status: "updated", state: result.card.state }, [result.before]), commit, result.set_aside, leftAlone, routeAround)
   }
 
   // Cluster batch / friction-archiving path: update all target cards in one call.
@@ -234,24 +262,26 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     const { result, commit, left_alone: leftAlone, route_around: routeAround } = await writeCardCommitted({
       deskRoot,
       personPrefix: prefix,
-      message: (written) => `improvement: batch ${verb} ${written.updated_keys.length} card(s)`,
+      message: (written) => withFix(`improvement: batch ${verb} ${written.updated_keys.length} card(s)`),
       spawnGit,
       schedulePush,
-      write: () => updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, claim_id: values.claim_id, keys: batchKeys, patch, now }),
+      write: () => updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, keys: batchKeys, patch, now }),
     })
+    if (result.result === "no_change") return { status: "no_change", skipped_keys: result.skipped }
     if (result.result !== "updated") {
       const refused = { status: "refused", result: result.result }
       if (result.key) refused.key = result.key
       return withCommit(refused, commit, result.set_aside, leftAlone, routeAround)
     }
     for (const file of result.files) search?.noteChange(deskRelativePath(deskRoot, file))
-    const answer = { status: "updated", state: patch.state, updated_keys: result.updated_keys }
+    const answer = withNotes({ status: "updated", state: patch.state, updated_keys: result.updated_keys }, result.before)
     if (result.skipped.length > 0) answer.skipped_keys = result.skipped
     return withCommit(answer, commit, result.set_aside, leftAlone, routeAround)
   }
 
   // Cluster batch + single-motion friction archiving in ONE atomic git commit.
-  const written = await updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, claim_id: values.claim_id, keys: batchKeys, patch, now })
+  const written = await updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, keys: batchKeys, patch, now })
+  if (written.result === "no_change") return { status: "no_change", skipped_keys: written.skipped }
   if (written.result !== "updated") {
     const refused = { status: "refused", result: written.result }
     if (written.key) refused.key = written.key
@@ -273,10 +303,10 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     ))
     .map((entry) => ({ path: entry.path, index: entry.index, hash: entry.hash }))
 
-  const commitMsg = `improvement: ${verb} ${written.updated_keys.length} card(s)${matchingRefs.length > 0 ? ` and archive ${matchingRefs.length} friction entry/entries` : ""}`
+  const commitMsg = withFix(`improvement: ${verb} ${written.updated_keys.length} card(s)${matchingRefs.length > 0 ? ` and archive ${matchingRefs.length} friction entry/entries` : ""}`)
   const statusLine = patch.state === "shipped"
     ? `shipped in ${patch.countermeasure} (awaiting verification).`
-    : `closed (${patch.close_reason}).`
+    : `closed (${patch.close_reason})${fix === null ? "" : `: ${fix}`}.`
 
   let archivedCount = 0
   let commitOutcome = "committed"
@@ -301,7 +331,7 @@ export async function improvement_update({ deskRoot, input, person = null, searc
       ;({ commitOutcome, routeAround } = commitCardsOnly({
         deskRoot,
         cardRelPaths,
-        commitMessage: `improvement: ${verb} ${written.updated_keys.length} card(s)`,
+        commitMessage: withFix(`improvement: ${verb} ${written.updated_keys.length} card(s)`),
         spawnGit,
         schedulePush,
       }))
@@ -318,12 +348,12 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     ;({ commitOutcome, routeAround } = commitCardsOnly({ deskRoot, cardRelPaths, commitMessage: commitMsg, spawnGit, schedulePush }))
   }
 
-  const answer = {
+  const answer = withNotes({
     status: "updated",
     state: patch.state,
     updated_keys: written.updated_keys,
     archived_entries: archivedCount,
-  }
+  }, written.before)
   if (written.skipped.length > 0) answer.skipped_keys = written.skipped
   if (frictionArchiveNote !== null) answer.friction_archive = frictionArchiveNote
   return withCommit(answer, commitOutcome, written.set_aside, 0, routeAround)

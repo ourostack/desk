@@ -59,9 +59,9 @@ const HAND_WRITTEN_DESCRIPTIONS = {
   desk_save:
     "After you write a file with Write or Edit (a planning doc, a spec, a report), call this with its path to commit it. `paths` are relative to the desk root, inside this session's write prefix (desks/<alias>/ in a shared workspace). Stages and commits exactly `paths` with `message`. For a task card use the task tools; one saved here is committed as written, with a `card_note`. `tidy: true` commits a desk tidy or its undo. A client with no filesystem passes `files` ({ path, content } text) with or instead of `paths`.",
   improvement_open:
-    "Use when a case needs an improvement card: open one on the desk, find it already open, or reopen a closed one. `source` and `id` name the case (the card key is <source>:<id>). Desk builds every title, and a passed `title` is refused as `title_not_allowed`.",
+    "Use when a case needs an improvement card: open one on the desk, find it already open, or reopen a closed one. `source` and `id` name the case (the card key is <source>:<id>). Desk builds every title.",
   improvement_update:
-    "Use when you ship, release or close a card you hold the claim on, with its `key` and `claim_id`: ship it (`countermeasure` is the pull request URL; `state` \"shipped\" or omitted), release it (`state` \"open\") or close it (`state` \"closed_unverified\" with `close_reason`). Pass `card_keys` to ship or close a whole cluster in one commit, and `archive_friction: true` to archive matching friction entries together.",
+    "Use when you ship, release or close a card, with its `key` and the `claim_id` improvement_next gave you: ship it (`countermeasure` is the pull request URL, or a line saying what fixed it, which closes the card as `fixed_without_pr`; `state` \"shipped\" or omitted), release it (`state` \"open\") or close it (`state` \"closed_unverified\" with `close_reason`). Pass `card_keys` to ship or close a whole cluster in one commit, and `archive_friction: true` to archive matching friction entries together.",
 }
 
 export const TOOL_DESCRIPTIONS = Object.freeze({

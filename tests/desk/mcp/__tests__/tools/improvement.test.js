@@ -99,16 +99,14 @@ test("a closed card reopens through improvement_open", async () => {
   assert.equal(again.result, "reopened")
 })
 
-test("no source takes a caller title; every source gets a library title", async () => {
+test("a caller title is left out with a note; every source gets a library title", async () => {
   const w = await where()
   const supplied = await open(w, { source: "friction_candidate", id: FP, title: "Tool answers hide the failing step", evidence: [`fingerprint:${FP}`], plugin: "desk", signal: null })
-  assert.deepEqual(supplied, { status: "refused", result: "title_not_allowed" })
-  const friction = await open(w, { source: "friction_candidate", id: FP, evidence: [`fingerprint:${FP}`], plugin: "desk", signal: null })
-  assert.equal(friction.result, "opened")
-  const refused = await open(w, { ...ANDON, title: "my own words" })
-  assert.deepEqual(refused, { status: "refused", result: "title_not_allowed" })
+  assert.equal(supplied.result, "opened")
+  assert.match(supplied.title_note, /^Leave out `title`: Desk builds/u)
   const stored = (await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards
   assert.deepEqual(stored.map((card) => card.source), ["friction_candidate"])
+  assert.doesNotMatch(JSON.stringify(stored), /failing step/u)
 })
 
 test("improvement_open refuses a bad source, a bad id and bad evidence with a stable code", async () => {
@@ -156,8 +154,6 @@ test("something odd in the card folder is reported as a count, not committed", a
   assert.equal(held.left_alone, 1)
   const upd = await update(w, { key: held.card.key, claim_id: held.claim_id, state: "open" })
   assert.equal(upd.left_alone, 1)
-  const refused = await update(w, { key: held.card.key, claim_id: "bad", state: "open" })
-  assert.equal("left_alone" in refused, false)
 })
 
 test("a desk that is not a Git repository keeps the card file and says not_git", async () => {
@@ -319,17 +315,49 @@ test("improvement_update closing without a countermeasure or reason is refused, 
   assert.equal(w.git.commits().length, 3)
 })
 
-test("improvement_update refuses a card that is not yours, not found, not claimed, or a bad URL", async () => {
+test("improvement_update goes ahead over another claim and names it, and refuses only a card it cannot find or move", async () => {
   const w = await where()
   const held = await claimed(w)
-  assert.deepEqual(await update(w, { key: held.card.key, claim_id: "wrong", state: "open" }), { status: "refused", result: "not_your_claim" })
-  assert.deepEqual(await update(w, { key: held.card.key, state: "open" }), { status: "refused", result: "not_your_claim" })
-  assert.deepEqual(await update(w, { claim_id: held.claim_id, state: "open" }), { status: "refused", result: "not_your_claim" })
+  assert.deepEqual(await update(w, { claim_id: held.claim_id, state: "open" }), { status: "refused", result: "not_found" })
   assert.deepEqual(await update(w, { key: "andon:ourostack/factory#99", claim_id: held.claim_id, state: "open" }), { status: "refused", result: "not_found" })
-  assert.deepEqual(await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: "http://evil.example/x" }), { status: "refused", result: "invalid_countermeasure" })
-  await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: PR })
-  // shipped: the verify step owns it now; the old claim id does not reach it
-  assert.deepEqual(await update(w, { key: held.card.key, claim_id: held.claim_id, state: "closed_unverified", close_reason: "wont_fix" }), { status: "refused", result: "not_your_claim" })
+  const [{ claim }] = (await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards
+  const shipped = await update(w, { key: held.card.key, claim_id: "wrong", countermeasure: `${PR}/files` })
+  assert.deepEqual([shipped.status, shipped.state], ["updated", "shipped"])
+  assert.match(shipped.claim_note, /^Leave word with whoever took this first, unless it was you\./u)
+  for (const part of [held.card.key, claim.claimed_at, claim.session ?? claim.machine.slice(0, 8)]) assert.ok(shipped.claim_note.includes(part), part)
+  assert.equal((await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards[0].countermeasure, PR)
+  // the taker's own later update is not told about itself
+  assert.deepEqual(await update(w, { key: held.card.key, claim_id: held.claim_id, state: "closed_unverified", close_reason: "wont_fix" }), { status: "updated", state: "closed_unverified" })
+  const settled = await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: PR })
+  assert.deepEqual([settled.status, settled.result], ["refused", "invalid_move"])
+  assert.match(settled.next, /^Call improvement_open/u)
+})
+
+test("a card nobody took ships without a claim, and a batch of settled cards changes nothing", async () => {
+  const w = await where()
+  await open(w, { ...ANDON })
+  const key = cardKey(ANDON.source, ANDON.id)
+  assert.deepEqual(await update(w, { key, countermeasure: PR }), { status: "updated", state: "shipped" })
+  const again = await update(w, { key, card_keys: [key], countermeasure: PR })
+  assert.deepEqual(again, { status: "no_change", skipped_keys: [{ key, reason: "already_shipped" }] })
+  assert.deepEqual(await update(w, { key, archive_friction: true, countermeasure: PR }), again)
+})
+
+test("a fix that is not a pull request closes the card, keeps its words in the commit and never on the card", async () => {
+  for (const extra of [{}, { card_keys: [] , archive_friction: true }, { card_keys: ["andon:ourostack/factory#1"] }]) {
+    const w = await where()
+    const held = await claimed(w)
+    if (extra.card_keys?.length) extra.card_keys = [held.card.key]
+    const sha = "15abc72ca1234567890abcdef1234567890abcde"
+    const answer = await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: `Commit ${sha}\nwith token ghp_abcdefghijklmnopqrstuvwxyz0123456789`, ...extra })
+    assert.deepEqual([answer.status, answer.state], ["updated", "closed_unverified"])
+    assert.match(answer.countermeasure_note, /^Keep this fix's proof/u)
+    const [card] = (await readCards({ deskRoot: w.deskRoot, personPrefix: "" })).cards
+    assert.deepEqual([card.close_reason, card.countermeasure], ["fixed_without_pr", null])
+    const message = w.git.commits().at(-1)
+    assert.ok(JSON.stringify(message).includes(sha), JSON.stringify(message))
+    assert.doesNotMatch(JSON.stringify(message), /ghp_/u)
+  }
 })
 
 test("improvement_update refuses when the card folder cannot be read", async () => {
@@ -337,7 +365,7 @@ test("improvement_update refuses when the card folder cannot be read", async () 
   const held = await claimed(w)
   await removeTree(path.join(w.folder, "invalid"))
   await fs.writeFile(path.join(w.folder, "invalid"), "x")
-  assert.deepEqual(await update(w, { key: held.card.key, claim_id: held.claim_id, state: "open" }), { status: "refused", result: "unreadable_folder" })
+  assert.deepEqual(await update(w, { key: held.card.key, claim_id: held.claim_id, state: "open" }), { status: "refused", result: "unreadable_folder", left_alone: 1 })
 })
 
 test("improvement_update reports moved-aside files and a commit failure", async () => {
@@ -354,8 +382,8 @@ test("a refused update still reports a moved-aside file", async () => {
   const w = await where()
   const held = await claimed(w)
   await fs.writeFile(path.join(w.folder, "andon--000000000000.md"), "not a card")
-  const answer = await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: "nope" })
-  assert.deepEqual({ status: answer.status, result: answer.result, set_aside: answer.set_aside }, { status: "refused", result: "invalid_countermeasure", set_aside: 1 })
+  const answer = await update(w, { key: held.card.key, claim_id: held.claim_id, countermeasure: "https://github.com/a/b/pull/1" })
+  assert.equal(answer.set_aside, 1)
 })
 
 test("the three tools appear in the tool names, descriptions, schemas and server dispatch, and are refused under the headless flag", async () => {

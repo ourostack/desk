@@ -603,14 +603,9 @@
     {
       "id": "mcp:improvement_update",
       "group": "desk-mcp-improvement",
-      "when": "Finishing a claimed card or cluster: shipping with one countermeasure PR, releasing, closing, and optionally archiving matching friction",
+      "when": "Finishing a card or cluster: shipping with one countermeasure PR, recording another kind of fix, releasing, closing, and optionally archiving matching friction",
       "effect": "write",
       "errors": [
-        {
-          "code": "not-your-claim",
-          "means": "The key and claim_id do not match the card's current claim.",
-          "fix": "Pass the key and claim_id improvement_next returned."
-        },
         {
           "code": "invalid-patch",
           "means": "The fields do not form a valid ship, release, close or batch update.",

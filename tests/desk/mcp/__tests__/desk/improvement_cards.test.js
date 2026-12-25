@@ -278,16 +278,11 @@ test("a lesson topic the card file cannot carry on one line, or that holds priva
   assert.ok(emoji.length <= 120)
 })
 
-test("every source builds its own title; a supplied title is refused, a friction candidate's too", async () => {
+test("every source builds its own title and never stores a supplied one", async () => {
   const where = await desk()
   const key = `friction_candidate:${FP}`
-  for (const title of ["Fails: password=hunter2", "git push --force origin main fails", "Look in /Users/someone/work", "", undefined === 1 ? "" : "Anything"]) {
-    assert.equal((await open(where, { key, title })).result, "title_not_allowed", title)
-  }
-  assert.equal((await open(where, { key, signal: "tool_failures" })).result, "opened")
+  assert.equal((await open(where, { key, signal: "tool_failures", title: "Fails: password=hunter2" })).result, "opened")
   assert.equal((await read(where))[0].title, "System friction in the desk plugin moving tool_failures")
-  assert.equal((await open(where, { title: "Anything" })).result, "title_not_allowed")
-  assert.equal((await open(where, { title: "token is hunter2 for prod" })).result, "title_not_allowed")
   assert.equal((await open(where, { key: "loop_alarm:headless_blocked", evidence: [] })).result, "opened")
   assert.equal((await open(where, { key: "loop_alarm:step_stale:mirror", evidence: [] })).result, "opened")
   assert.deepEqual((await read(where)).map((card) => card.title).sort(), ["Loop step mirror is stale", "System friction in the desk plugin moving tool_failures", "The headless evaluator is blocked"])
@@ -810,8 +805,8 @@ test("updateCard accepts the edges it may make, refuses the others with invalid_
   assert.equal(await state(), "open")
   assert.equal((await read(where))[0].claim.expires_at, null)
   assert.equal((await read(where))[0].reopened, 0)
-  for (const next of ["shipped", "verifying", "closed_confirmed", "claimed"]) {
-    assert.deepEqual(await upd({ state: next, countermeasure: PR_URL, shipped_version: "1.0.0", close_reason: "wont_fix" }), { result: "invalid_move", allowed: ["closed_unverified"] })
+  for (const next of ["verifying", "closed_confirmed", "claimed"]) {
+    assert.deepEqual(await upd({ state: next, countermeasure: PR_URL, shipped_version: "1.0.0", close_reason: "wont_fix" }), { result: "invalid_move", allowed: ["closed_unverified", "shipped"] })
   }
   const c2 = await claim(where, { now: at(2, 4) })
   assert.deepEqual(await upd({ state: "shipped" }, c2.claim_id), { result: "missing_countermeasure" })
@@ -1146,7 +1141,6 @@ test("triage_alarm_strict_new_write_and_legacy_read", async () => {
   for (const bad of ["loop_alarm:step_stale:Triage", "loop_alarm:step_stale:triage ", "loop_alarm:step_stale:triage:x", "loop_alarm:step_stale:", "loop_alarm:step_stale:triages", "loop_alarm:triage", "loop_alarm:step_stale:triage\n"]) {
     assert.equal((await open(where, { key: bad, evidence: [] })).result, "invalid_source", bad)
   }
-  assert.equal((await open(where, { key: KEY, evidence: [], title: "A supplied title" })).result, "title_not_allowed")
   assert.equal((await open(where, { key: KEY, evidence: [] })).result, "opened")
   assert.equal((await open(where, { key: KEY, evidence: [] })).result, "duplicate")
   // Fields, states and claim limits are what they were: the new card has the same fields as an existing alarm's card.
@@ -1163,7 +1157,7 @@ test("triage_alarm_strict_new_write_and_legacy_read", async () => {
   assert.ok(!legacy.module.LOOP_ALARMS.includes("step_stale:triage"), "the baseline predates the code")
   assert.deepEqual(LOOP_ALARMS.filter((name) => !legacy.module.LOOP_ALARMS.includes(name)), ["held_sessions", "triage_engine_unpinned", "step_stale:triage"], "the three additions")
   assert.deepEqual(legacy.module.LOOP_ALARMS.filter((name) => !LOOP_ALARMS.includes(name)), [])
-  assert.deepEqual(CLOSE_REASONS.filter((name) => !legacy.module.CLOSE_REASONS.includes(name)), ["reconciled"], "the one close-reason addition")
+  assert.deepEqual(CLOSE_REASONS.filter((name) => !legacy.module.CLOSE_REASONS.includes(name)), ["reconciled", "fixed_without_pr"], "the two close-reason additions")
   assert.deepEqual(legacy.module.CLOSE_REASONS.filter((name) => !CLOSE_REASONS.includes(name)), [])
   for (const name of ["SOURCES", "STATES", "MOVES", "MAX_CARD_FILES", "CHECK_RESULTS"]) {
     assert.deepEqual({ SOURCES, STATES, MOVES, MAX_CARD_FILES, CHECK_RESULTS }[name], legacy.module[name], `${name} is unchanged`)
