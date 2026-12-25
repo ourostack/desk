@@ -645,32 +645,44 @@ const updateWaiting = (record, pr) => record.update.failed
 
 const unknownWriter = () => Object.assign(new Error("Verify the relay writer before polling: the account login is missing or does not match"), { code: "relays_writer_unknown" })
 
-async function findComment(ctx, repo, number, marker, writer) {
+const statusMarker = relay => `<!-- desk-relay-status:${relay.name} -->`
+const commentTarget = (relay, number, writer, id) => digest(JSON.stringify([mergeCard(relay.repo), number, relay.name, writer.toLowerCase(), id]))
+
+async function findComment(ctx, relay, number, expected) {
+  const marker = statusMarker(relay)
+  const writer = ctx.api.login
   for (let page = 1; page <= COMMENT_PAGES; page++) {
-    const { body, next } = await readerOf(ctx).get(`/repos/${repo}/issues/${number}/comments?per_page=100&page=${page}`)
-    const own = body.find((comment) => (ctx.admit ? comment.body?.split(/\r?\n/u, 1)[0] === marker : comment.body?.includes(marker))
-      && (!writer || comment.user?.login?.toLowerCase() === writer.toLowerCase()))
+    const { body, next } = await readerOf(ctx).get(`/repos/${relay.repo}/issues/${number}/comments?per_page=100&page=${page}`)
+    const own = body.find((comment) => (ctx.queue ? comment.body?.split(/\r?\n/u, 1)[0] === marker : comment.body?.includes(marker))
+      && (!writer || comment.user?.login?.toLowerCase() === writer.toLowerCase())
+      && (expected === undefined || (commentTarget(relay, number, writer, comment.id) === expected.target &&
+        digest(comment.body.replace(/\r\n/gu, "\n").slice(marker.length + 1)) === expected.digest)))
     if (own) return own.id
     if (!next) return null
   }
-  if (ctx.admit) throw Object.assign(new Error(`Check the relay writer's status comment. The relay searched ${COMMENT_PAGES} pages without a match and GitHub listed more.`), { code: "relays_status_missing" })
+  if (ctx.queue) throw Object.assign(new Error(`Check the relay writer's status comment. The relay searched ${COMMENT_PAGES} pages without a match and GitHub listed more.`), { code: "relays_status_missing" })
   return null
 }
 
 /** Keeps one marked comment per pull request and relay, edited in place; progress-only edits wait `COMMENT_MS`, a merge never does. */
 async function writeStatus(ctx, relay, number, record, text, { final }) {
-  if (record.commentText === text || (ctx.commentDigest && ctx.commentDigest === digest(text))) return
-  if (!final && (record.commentId || ctx.commentDigest) && ctx.now - Date.parse(record.commentAt) < COMMENT_MS) return
-  const marker = `<!-- desk-relay-status:${relay.name} -->`
-  const body = `${marker}\n${text}`
-  let id = record.commentId ?? await findComment(ctx, relay.repo, number, marker, ctx.api.login)
+  if (record.commentText === text || (ctx.comment && ctx.comment.digest === digest(text))) return
+  if (!final && (record.commentId || ctx.comment) && ctx.now - Date.parse(record.commentAt) < COMMENT_MS) return
+  const body = `${statusMarker(relay)}\n${text}`
+  let id = record.commentId
+  try {
+    id ??= await findComment(ctx, relay, number, ctx.comment)
+    if (!id && ctx.comment) throw Object.assign(new Error("Check the relay account and the existing status comment: the shared journal records a comment this reader cannot find"), { code: "relays_status_missing" })
+  } catch (error) {
+    if (final) ctx.finalEditUnsent = true
+    throw error
+  }
   if (id) {
     const response = await ctx.api.send("PATCH", `/repos/${relay.repo}/issues/comments/${id}`, { body })
     if (response.status === 404 && !ctx.admit) id = null
     else if (!response.ok) throw httpProblem("edit its status comment", relay.repo, response)
   }
   if (!id) {
-    if (ctx.commentDigest) throw Object.assign(new Error("Check the relay account and the existing status comment: the shared journal records a comment this reader cannot find"), { code: "relays_status_missing" })
     const response = await ctx.api.send("POST", `/repos/${relay.repo}/issues/${number}/comments`, { body })
     if (!response.ok) throw httpProblem("comment on the pull request", relay.repo, response)
     id = response.body.id
@@ -681,7 +693,8 @@ async function writeStatus(ctx, relay, number, record, text, { final }) {
 const short = (sha) => String(sha).slice(0, 7)
 const advisoryText = (warnings) => (warnings?.length > 0 ? `\n\nAdvisory, not judged: ${warnings.join("; ")}.` : "")
 const waitingText = (relay, pr, waiting, warnings) => `**${relay.label}** has not merged this yet (head \`${short(pr.headSha)}\`). Waiting on:\n${waiting.map((line) => `- ${line}`).join("\n")}${advisoryText(warnings)}\n\nThis comment is edited as that changes.`
-const mergedText = (relay, pr, sha, deleted, judged, warnings) => `**${relay.label}** merged this (${relay.method}, head \`${short(pr.headSha)}\`, now \`${short(sha)}\`). ${relay.strict ? `Every job of ${relay.strict.requiredWorkflows.join(", ")} on the head finished green${relay.strict.requireCurrentBase ? ` and the head contained ${pr.baseRef}` : ""}, and every other check and status was green` : "Every check and status on the head was green"}${judged ? (judged.healedBy ? ` and, although ${judged.branch}'s latest completed ${relay.requireMainWorkflowGreen} run ${judged.id} (${judged.url}) was red, the head held ${judged.branch} and was green on every job that failed there (${judged.healedBy.join(", ")})` : ` and ${judged.branch}'s latest completed ${relay.requireMainWorkflowGreen} run ${judged.id} (${judged.url}) was green`) : ""}${deleted ? "; the branch is deleted" : ""}.${advisoryText(warnings)}`
+const mergedSummary = (relay, pr, sha) => `**${relay.label}** merged this (${relay.method}, head \`${short(pr.headSha)}\`, now \`${short(sha)}\`).`
+const mergedText = (relay, pr, sha, deleted, judged, warnings) => `${mergedSummary(relay, pr, sha)} ${relay.strict ? `Every job of ${relay.strict.requiredWorkflows.join(", ")} on the head finished green${relay.strict.requireCurrentBase ? ` and the head contained ${pr.baseRef}` : ""}, and every other check and status was green` : "Every check and status on the head was green"}${judged ? (judged.healedBy ? ` and, although ${judged.branch}'s latest completed ${relay.requireMainWorkflowGreen} run ${judged.id} (${judged.url}) was red, the head held ${judged.branch} and was green on every job that failed there (${judged.healedBy.join(", ")})` : ` and ${judged.branch}'s latest completed ${relay.requireMainWorkflowGreen} run ${judged.id} (${judged.url}) was green`) : ""}${deleted ? "; the branch is deleted" : ""}.${advisoryText(warnings)}`
 
 async function deleteBranch(ctx, relay, pr) {
   if (!relay.deleteBranch || !pr.headRepo || pr.headRepo.toLowerCase() !== pr.baseRepo.toLowerCase() || pr.headRef === pr.baseRef) return false
@@ -754,7 +767,7 @@ async function mergeQueue(relay, state, ctx) {
     async verify(number, ticket) {
       use(await read())
       if (JSON.stringify(snapshot.pulls[number]) !== JSON.stringify(ticket)) throw unresolved(number)
-      if (snapshot.retryAt > ctx.now) throw throttled(snapshot.retryAt)
+      return snapshot.retryAt
     },
     // Only the owner may finish its ticket. A competing change to another pull can require a fresh CAS, never a second GitHub write.
     async save(number, receipt, { finish, update = false, retryAt }) {
@@ -797,21 +810,38 @@ async function currentPull(relay, state, ctx, number, pr, progress = false) {
   return latest
 }
 
+// Bind the deferred edit to the verified merge without storing the comment body, branch or commit IDs.
+const editProof = (relay, entry, sha) => digest(JSON.stringify([entry.attempt, entry.head, entry.comment.target, entry.comment.digest, relay.label, relay.method, sha]))
+
+async function finishStatus(relay, state, ctx, number, entry) {
+  const { body } = await readerOf(ctx).get(`/repos/${relay.repo}/pulls/${number}`)
+  if (body.number !== number || body.state !== "closed" || body.merged !== true ||
+      !isText(body.head?.sha) || digest(body.head.sha) !== entry.head || !isText(body.merge_commit_sha) ||
+      editProof(relay, entry, body.merge_commit_sha) !== entry.unsentEdit) throw finalPending(number)
+  const pr = { headSha: body.head.sha, baseRepo: body.base?.repo?.full_name }
+  // Avoid rewriting the journal on each invisible poll. The winner checks the target again after admission.
+  if (!await findComment(ctx, relay, number, entry.comment)) throw finalPending(number)
+  return observePull(relay, state, ctx, number, pr, body.merge_commit_sha)
+}
+
 /** Only a confirmed fast-forward admits a writer. Distinct attempts must never produce identical Git commits. */
-async function observePull(relay, state, ctx, number, pr) {
+async function observePull(relay, state, ctx, number, pr, finalSha) {
   if (!isText(pr.baseRepo) || !sameName(pr.baseRepo, relay.repo)) {
     delete state.cache[`/repos/${relay.repo}/pulls/${number}`]
     throw Object.assign(new Error("Check the pull request's canonical base repository and the merge relay configuration: the repository identity is missing or does not match"), { code: "relays_repository_mismatch" })
   }
   const before = ctx.queue.pulls[number]
   if (before && before.pending !== false) throw unresolved(number)
-  if (before?.merged) return
-  const record = (state.prs[number] ??= {})
+  if (before?.merged && !finalSha) return
+  const record = finalSha ? { status: "merged", sha: finalSha } : (state.prs[number] ??= {})
   // A local id can predate this writer or the journal. Rediscover the writer's marker on this pull before every edit.
   delete record.commentId
   delete record.commentText
-  if (before?.comment) {
-    if (!isText(before.comment.digest)) throw unresolved(number)
+  if (before?.comment !== undefined) {
+    if (!isText(before.comment?.digest)) throw unresolved(number)
+    if (!isText(before.comment.target) || !/^[0-9a-f]{64}$/u.test(before.comment.target)) {
+      throw Object.assign(new Error("Leave the comment in place and review the pull request and shared journal manually. The receipt lacks a verified comment ID; a matching marker and text cannot identify the original."), { code: "relays_status_unverified" })
+    }
     record.commentAt = before.comment.at
   }
   const head = digest(pr.headSha)
@@ -826,6 +856,8 @@ async function observePull(relay, state, ctx, number, pr) {
   const admit = async (update = false) => {
     if (ticket) return
     const next = { ...before, pending: true, attempt: randomUUID(), head }
+    // Consume the proof in the claim, before PATCH. A crash or ambiguous reply must never authorize another edit.
+    delete next.unsentEdit
     await ctx.queue.save(number, next, { update })
     ticket = next
   }
@@ -834,9 +866,14 @@ async function observePull(relay, state, ctx, number, pr) {
     if (retryAt) throw throttled(retryAt)
     const updating = method === "PUT" && route.endsWith("/update-branch")
     await admit(updating && relay.strict?.serial !== false)
-    const progress = state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
+    const progress = !finalSha && state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
     if ((updating || progress || route.endsWith("/dispatches")) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
-    await ctx.queue.verify(number, ticket)
+    const deadline = await ctx.queue.verify(number, ticket)
+    if (deadline > ctx.now) {
+      // This ticket still belongs to us, and GitHub has not seen this edit.
+      if (method === "PATCH" && !progress) writer.finalEditUnsent = true
+      throw throttled(deadline)
+    }
     uncertain = true
     const response = await ctx.api.send(method, route, body)
     // A disconnect, server error or incomplete success could have applied the write. No other observer may retry it.
@@ -854,20 +891,25 @@ async function observePull(relay, state, ctx, number, pr) {
     }
     return response
   }
+  const writer = { ...ctx, admit, comment: before?.comment, api: { ...ctx.api, send } }
   try {
-    await processPull(relay, state, { ...ctx, admit, commentDigest: before?.comment?.digest, api: { ...ctx.api, send } }, number, pr)
+    if (finalSha) {
+      await admit()
+      await writeStatus(writer, relay, number, record, mergedSummary(relay, pr, finalSha), { final: true })
+    } else await processPull(relay, state, writer, number, pr)
   } finally {
-    const current = state.prs[number] ?? record
+    const current = finalSha ? record : state.prs[number] ?? record
     if (uncertain && current.status !== "merged") throw unresolved(number)
     if (ticket) {
       const after = { ...ticket, pending: uncertain }
       if (current.status === "merged") {
         after.merged = true
-        after.mergedAt = ctx.now
+        after.mergedAt = before?.mergedAt ?? ctx.now
         after.finalPending = !current.commentText
+        if (writer.finalEditUnsent && before?.comment?.target && !uncertain && !retryAt) after.unsentEdit = editProof(relay, ticket, current.sha)
       }
       if (current.refused?.sha === pr.headSha) after.refused = { head, at: current.refused.at }
-      if (current.commentText) after.comment = { at: current.commentAt, digest: digest(current.commentText) }
+      if (current.commentText) after.comment = { at: current.commentAt, digest: digest(current.commentText), target: commentTarget(relay, number, ctx.api.login, current.commentId) }
       for (const field of ["dispatch", "update"]) {
         const action = record[field]
         if ((action?.sha ?? action?.from) === pr.headSha) after[field] = { ...before?.[field], [head]: { at: action.at, failed: Boolean(action.failed) } }
@@ -1005,19 +1047,24 @@ async function labelledPulls(relay, state, ctx) {
 /** A read can exhaust the shared quota before any pull has a ticket, including while listing the queue. */
 async function runMerge(relay, state, ctx) {
   const errors = []
+  const deferred = new Set()
   let errorCode
   ctx.line = {}
   if (ctx.mergeJournalOf !== undefined) {
     if (!isText(ctx.api.login) || (relay.mergeJournal && !sameName(ctx.api.login, relay.account))) throw unknownWriter()
     ctx.queue = await mergeQueue(relay, state, ctx)
-    for (const [number, entry] of Object.entries(ctx.queue.pulls)) {
-      if (!entry.pending && !entry.finalPending) continue
-      const issue = entry.pending ? unresolved(number, entry.finalPending) : finalPending(number)
-      errorCode ??= issue.code
-      errors.push(issue.message)
-    }
   }
   const until = Math.max(state.mergeRetryAt ?? 0, ctx.queue?.retryAt ?? 0)
+  for (const [number, entry] of Object.entries(ctx.queue?.pulls ?? {})) {
+    if (!entry.pending && !entry.finalPending) continue
+    if (until <= ctx.now && entry.pending === false && entry.merged === true && entry.finalPending === true && entry.unsentEdit && entry.comment?.target) {
+      deferred.add(Number(number))
+      continue
+    }
+    const issue = entry.pending ? unresolved(number, entry.finalPending) : finalPending(number)
+    errorCode ??= issue.code
+    errors.push(issue.message)
+  }
   if (until > ctx.now) {
     state.hold = `GitHub throttled the merge relay until ${new Date(until).toISOString()}`
     await ctx.queue?.defer(until)
@@ -1038,19 +1085,23 @@ async function runMerge(relay, state, ctx) {
     }
   } }
   await ctx.queue?.resumeSerial()
-  for (const number of await labelledPulls(relay, state, ctx)) {
+  const labelled = await labelledPulls(relay, state, ctx)
+  for (const number of new Set([...deferred, ...labelled])) {
     if (ctx.queue?.retryAt > ctx.now) {
       state.hold = `GitHub throttled writes until ${new Date(ctx.queue.retryAt).toISOString()}`
       break
     }
-    if (ctx.queue?.pulls[number]?.pending || ctx.queue?.pulls[number]?.finalPending) continue
+    const entry = ctx.queue?.pulls[number]
+    if (entry?.pending) continue
     try {
-      await handlePull(relay, state, ctx, number)
+      if (entry?.finalPending) {
+        if (deferred.has(number)) await finishStatus(relay, state, ctx, number, entry)
+      } else await handlePull(relay, state, ctx, number)
     } catch (error) {
       if (error === lostAdmission) continue
       if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch"].includes(error.code)) throw error
       if (ctx.mergeJournalOf) errorCode ??= error.code
-      errors.push(error.code === "relays_merge_unconfirmed" ? error.message : `#${number}: ${error.message}`)
+      errors.push(["relays_merge_unconfirmed", "relays_final_pending"].includes(error.code) ? error.message : `#${number}: ${error.message}`)
     }
   }
   if (errors.length > 0) throw Object.assign(new Error(errors.join("; ")), errorCode ? { code: errorCode } : {})
