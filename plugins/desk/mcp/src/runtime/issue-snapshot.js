@@ -18,7 +18,8 @@ export function validSnapshot(value) {
     unique(value.edits, hash) && value.edits.length <= 100
 }
 
-const issueKey = issue => [issue.id, issue.node_id, issue.number, issue.state, issue.updated_at, issue.title, issue.body ?? "", issue.comments]
+const issueKey = issue => [issue.id, issue.node_id, issue.number, issue.state, issue.updated_at, issue.title, issue.body ?? "", issue.comments,
+  issue.labels.map(label => label.name ?? label).sort(), issue.assignees.map(user => user.login).sort()]
 const commentKey = comment => fingerprint([comment.id, comment.updated_at, comment.user.login.toLowerCase(), comment.body])
 const referenceKey = event => fingerprint([event.node_id ?? event.id, event.source?.issue?.id, event.created_at])
 const tracked = new Set(["closed", "reopened", "assigned", "unassigned", "labeled", "unlabeled"])

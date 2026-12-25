@@ -671,18 +671,18 @@ const duringTurn = (event, login, turns) => {
 }
 
 /** What made a reopen or a label change news, or null: a label outside the drain's namespace, ignored list and ignored patterns, a reopen that is not the drain claiming the issue, or an assignment change (assigned or unassigned) outside the drain's turn (its own `drain:` label change within a minute). A label or assignee applied within a minute of the issue being opened was part of filing it, and the "new issue" wake shows it. A label, reopen or assignment change by the polling account during the drain's turn is its own work. Closes and mentions are not news. */
-function newsEvent(event, rules, claims, login, openedAt) {
+function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
   if (event.event === "reopened") {
     if (rules.pickups) return "reopened"
     const own = event.actor?.login?.toLowerCase() === login.toLowerCase() && claims.some((claim) => claim.actor?.login?.toLowerCase() === login.toLowerCase() && Math.abs(Date.parse(claim.created_at) - Date.parse(event.created_at)) <= CLAIM_SLACK_MS)
     return own || duringTurn(event, login, rules.turns) ? null : "reopened"
   }
   if (event.event === "assigned" || event.event === "unassigned") {
-    if (event.event === "assigned" && Date.parse(event.created_at) <= openedAt + OPENING_LABEL_MS) return null
+    if (!knownOpen && event.event === "assigned" && Date.parse(event.created_at) <= openedAt + OPENING_LABEL_MS) return null
     return duringTurn(event, login, rules.turns) ? null : `${event.event} ${event.assignee?.login ?? "nobody"}`
   }
   if (event.event !== "labeled" && event.event !== "unlabeled") return null
-  if (event.event === "labeled" && Date.parse(event.created_at) <= openedAt + OPENING_LABEL_MS) return null
+  if (!knownOpen && event.event === "labeled" && Date.parse(event.created_at) <= openedAt + OPENING_LABEL_MS) return null
   const name = (event.label?.name ?? "").toLowerCase()
   const ignored = name.startsWith(DRAIN_LABEL_PREFIX) || rules.labels.includes(name) || rules.patterns.some((pattern) => pattern.test(name))
   return ignored || duringTurn(event, login, rules.turns) ? null : `${event.event} ${name}`
@@ -763,16 +763,16 @@ function checkSeedListing(page, from) {
 /** The issues to look at this poll: all the open ones, or, between full syncs, only those updated since the last change (a 304 means none). */
 async function listIssues(api, drain, state, now) {
   if (drain.pickupJournal && !state.seeded) {
-    let initial
     if (!state.seedWindow) {
       const first = await api.seedListing(drain.repo)
       checkSeedListing(first)
+      state.seedRemaining = Object.fromEntries(first.issues.map(issue =>
+        [String(issue.number), seedRevision(issue, digestOf(issue, drain.ignoredBodyTrailers ?? []))]))
       state.seedWindow = { from: first.from, through: first.through }
-      initial = first.issues
     }
     const second = await api.seedListing(drain.repo, state.seedWindow.through)
     checkSeedListing(second, state.seedWindow.through)
-    return { full: true, initial, issues: second.issues }
+    return { full: true, issues: second.issues }
   }
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS
   if (!delta) return { full: true, issues: await api.openIssues(drain.repo) }
@@ -832,6 +832,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups }) 
       state.lastErrorCode = left.code
     }
   } catch (error) {
+    // A failed second pass must not replace a successful first listing with a later one.
+    if (pickups && !state.seeded && state.seedRemaining && state.seedWindow) observation = { cycle: "failed" }
     state.lastError = error.message
     if (typeof error.code === "string") state.lastErrorCode = error.code
     else delete state.lastErrorCode
@@ -867,7 +869,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
   }
   for (const event of evidence.newEvents) {
-    const why = newsEvent(event, rules, [], api.login, evidence.fieldChanges?.has(event.id) ? -Infinity : Date.parse(issue.created_at))
+    const why = newsEvent(event, rules, [], api.login, Date.parse(issue.created_at), evidence.fieldChanges?.has(event.id))
     if (why) changes.push([why, event.id])
   }
   for (const event of evidence.newReferences) {
@@ -884,21 +886,22 @@ const seedUnknown = proof => Object.assign(new Error("Check the issue history ag
 
 // A row's update time is not the time we saw it. Events in the server observation interval need independent evidence.
 function sinceSeed(seed, evidence, rules, current, window) {
-  const floor = Date.parse(seed.updatedAt)
-  const later = value => Date.parse(value) > floor
-  const tiedToRead = value => Date.parse(value) === floor && floor >= Date.parse(window.from) && floor <= Date.parse(window.through)
+  const from = Date.parse(window.from)
+  const through = Date.parse(window.through)
+  const later = value => Date.parse(value) > through
+  const tiedToRead = value => Date.parse(value) >= from && Date.parse(value) <= through
   const hold = () => seedUnknown(evidence.snapshot.proof)
   const added = evidence.added.filter(edit => later(edit.editedAt))
   if (added.length === PAGE) throw seedUnknown()
   if (seed.digest !== current.digest && seed.titleHash === current.titleHash &&
       (evidence.added.some(edit => tiedToRead(edit.editedAt) && !botEdit(edit)) || (!added.length && tiedToRead(seed.updatedAt)))) throw hold()
-  const earlier = evidence.comments.filter(comment => Date.parse(comment.created_at) < floor).length
-  const tied = evidence.comments.filter(comment => Date.parse(comment.created_at) === floor).length
-  if ((seed.comments !== earlier && seed.comments !== earlier + tied) ||
-      (seed.comments && evidence.comments.some(comment => !validTime(comment.created_at)))) throw seedUnknown()
+  const earlier = evidence.comments.filter(comment => Date.parse(comment.created_at) < from).length
+  const tied = evidence.comments.filter(comment => tiedToRead(comment.created_at)).length
+  if (seed.comments && evidence.comments.some(comment => !validTime(comment.created_at))) throw seedUnknown()
+  if (seed.comments > earlier && seed.comments < earlier + tied) throw hold()
+  if (seed.comments < earlier || seed.comments > earlier + tied) throw seedUnknown()
   const changes = evidence.comments.filter(comment => {
-    const created = Date.parse(comment.created_at)
-    if (!seed.comments || created > floor || (created === floor && seed.comments === earlier)) return true
+    if (!seed.comments || later(comment.created_at) || (tiedToRead(comment.created_at) && seed.comments === earlier)) return true
     if (ownStatus(comment, rules.account) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && comment.body.includes(DRAIN_STATUS_MARKER))) return false
     if (tiedToRead(comment.updated_at)) throw hold()
@@ -907,21 +910,31 @@ function sinceSeed(seed, evidence, rules, current, window) {
     return true
   })
   const fieldChanges = new Set()
+  const pending = new Set()
+  for (const field of ["labels", "assignees"]) {
+    for (const key of [...seed[field], ...current[field]]) {
+      if (seed[field].includes(key) !== current[field].includes(key)) pending.add(`${field}:${key}`)
+    }
+  }
   const newEvents = evidence.newEvents.filter(event => {
-    if (later(event.created_at)) return true
-    if (!tiedToRead(event.created_at)) return false
-    if (isDrainLabel(event)) return false
+    if (Date.parse(event.created_at) < from) return false
+    if (event.event === "reopened" || event.event === "closed") {
+      if (tiedToRead(event.created_at)) throw hold()
+      return true
+    }
     const label = event.event === "labeled" || event.event === "unlabeled"
     const value = label ? event.label?.name : event.assignee?.login
-    if (!value) throw hold()
+    if (!value) throw seedUnknown()
     const key = seedField(value)
     const field = label ? "labels" : "assignees"
     const present = current[field].includes(key)
-    if (present !== ["labeled", "assigned"].includes(event.event)) throw hold()
-    if (seed[field].includes(key) === present) return false
-    fieldChanges.add(event.id)
-    return true
+    const matches = present === ["labeled", "assigned"].includes(event.event)
+    if (matches && pending.delete(`${field}:${key}`)) fieldChanges.add(event.id)
+    if (later(event.created_at)) return true
+    if (!matches && !isDrainLabel(event)) throw hold()
+    return fieldChanges.has(event.id)
   })
+  if (pending.size) throw seedUnknown()
   if (evidence.newReferences.some(event => tiedToRead(event.created_at))) throw hold()
   return {
     ...evidence, changes, added, newEvents, fieldChanges,
@@ -964,10 +977,10 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
 }
 
 /** Freeze membership at the first listing. Only unread members can still be part of the baseline. */
-async function seedPickups(api, drain, state, issues, initial, rules, now) {
+async function seedPickups(api, drain, state, issues, rules, now) {
   const listed = new Map(issues.filter(issue => !issue.pull_request).map(issue => [String(issue.number), issue]))
   const project = issue => seedRevision(issue, digestOf(issue, drain.ignoredBodyTrailers ?? []))
-  const remaining = state.seedRemaining ?? Object.fromEntries(initial.map(issue => [String(issue.number), project(issue)]))
+  const remaining = state.seedRemaining
   const seen = { ...state.seen }
   for (const [key, issue] of listed) {
     if (seen[key] || remaining[key] || beforeTime(state.seedWindow.through, issue.created_at)) continue
@@ -1011,13 +1024,13 @@ async function seedPickups(api, drain, state, issues, initial, rules, now) {
   return { completed, deferred }
 }
 
-async function recordChanges(api, drain, state, { full, issues, initial }, { now, desk, pickups }) {
+async function recordChanges(api, drain, state, { full, issues }, { now, desk, pickups }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
   const rules = { pickups, account: api.login, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
-  const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, initial, rules, now) : null
+  const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now) : null
   if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }
   const recorded = []

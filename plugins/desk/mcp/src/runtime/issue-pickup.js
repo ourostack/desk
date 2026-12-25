@@ -43,7 +43,7 @@ function validRecord(record, card, policy) {
   if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
   if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
   if (record.seeded === false) {
-    if (Object.keys(record.issues).length || !isMap(record.seedRemaining) || !Object.keys(record.seedRemaining).length ||
+    if (Object.keys(record.issues).length || !isMap(record.seedRemaining) || (!Object.keys(record.seedRemaining).length && Object.keys(record.seen).length) ||
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && timestamp(value?.updatedAt) &&

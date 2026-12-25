@@ -243,6 +243,56 @@ test("a missing or backward server observation cannot seed work", async () => {
   }
 })
 
+test("an edit inside a multi-page observation interval is not proven later by the issue clock", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(1) }))
+  w.window = { from: at(1), through: at(3) }
+  w.commentsByIssue = { 2: [{ id: 21, user: { login: "reader" }, body: "Original", created_at: at(0), updated_at: at(0) }] }
+  meterWindow(w, 37, 60)
+  await w.poll(3)
+  w.issues[1].updated_at = at(2)
+  Object.assign(w.commentsByIssue[2][0], { updated_at: at(2), body: "During the listing" })
+  meterWindow(w, 5000, 121)
+  const result = await w.poll(61)
+  assert.equal(result.errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(result.pickups, [])
+  assert.equal(w.current.seeded, false)
+})
+
+test("a failed membership recheck keeps the first observation through restart", async () => {
+  const w = await localQueue()
+  w.set(0)
+  const read = w.api.seedListing
+  w.api.seedListing = async (repo, start) => {
+    if (start) throw new Error("Page two failed")
+    return read(repo)
+  }
+  const first = await w.poll(0)
+  assert.equal(first.errors.length, 1)
+  assert.equal(w.current.seeded, false)
+  w.api.seedListing = read
+  w.set(1)
+  w.issues[0].title = "Changed while waiting"
+  const next = await w.poll(1, { peer: true })
+  assert.deepEqual(next.pickups.map(item => item.why), ["title or body edited"])
+})
+
+test("a field change cannot become baseline before its event or while the final issue disagrees", async () => {
+  const w = await unreadAtBoundary()
+  w.issues[1].labels = [{ name: "priority" }]
+  assert.equal((await w.poll(61)).errors.length, 1)
+  w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 22, event: "labeled", label: { name: "priority" }, created_at: at(1) }] : []
+  const get = w.api.get
+  w.api.get = async route => {
+    const result = await get(route)
+    if (result.body.number === 2) result.body.labels = []
+    return result
+  }
+  assert.equal((await w.poll(62)).errors.length, 1)
+  w.api.get = get
+  assert.equal((await w.poll(63)).pickups[0]?.why, "labeled priority")
+})
+
 test("seed pagination brackets both membership passes with uncached server dates and rejects page clock regressions", async () => {
   const read = async dates => {
     let calls = 0
