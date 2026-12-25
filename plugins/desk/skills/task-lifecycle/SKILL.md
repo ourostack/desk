@@ -48,7 +48,7 @@ Which moves need a reason:
 - any move out of `done`;
 - any move to `drafting`, `processing` or `validating` that ranks below the furthest the task has reached since its last return (the order is `drafting`, `processing`, `validating`, `done`). Moves into `collaborating`, `paused`, `blocked` or `cancelled` are never returns unless the card is at `done`.
 
-`task_update` refuses such a move without `return_reason` and names the four values; it also refuses `return_reason` on a move that is not a return. When it records one, the answer carries `return_recorded`. The reason is one of:
+Give `task_update` a `return_reason` with such a move. Without one the task still goes back, and the card records the return as `unknown`; `return_note` in the answer says so, and calling `task_update` again with only `return_reason` fills it in. The answer carries `return_recorded`. The reason is one of:
 
 - **`agent_error`**: you got it wrong.
 - **`changed_ask`**: the operator changed what they want.
@@ -89,8 +89,8 @@ Each transition's checkpoint type says how the human takes part at that gate.
 | Any → `paused` | NOTIFY | Record the operator’s exact request or evidence of a verified blocker in `pause_reason` (see `task-card-format`). Leave a clear handoff. “Eventually” alone leaves work moving. |
 | Any → `blocked` | NOTIFY | External blocker; worker emits the blocker reason + escalation path |
 | Any → `cancelled` | CONFIRM | Operator confirms abandonment; rare; worker doesn't auto-cancel |
-| `done` → `processing` | NOTIFY | Reopen: another round of the same job (a follow-up, re-review or retry) continues the existing task; the agent records why in the card and says so in one line (`start-task`). Moving out of `done` is a return and needs `return_reason` (see Returns); a refusal recorded with `task_signoff` is this move, made by the tool. |
-| Any → `drafting`, `processing` or `validating`, below the furthest the task has reached | NOTIFY | A return: the move needs `return_reason`, one of four codes (see Returns); say in one line what went back and why |
+| `done` → `processing` | NOTIFY | Reopen: another round of the same job (a follow-up, re-review or retry) continues the existing task; the agent records why in the card and says so in one line (`start-task`). Moving out of `done` is a return: give `return_reason` (see Returns); a refusal recorded with `task_signoff` is this move, made by the tool. |
+| Any → `drafting`, `processing` or `validating`, below the furthest the task has reached | NOTIFY | A return: give `return_reason`, one of four codes (see Returns); say in one line what went back and why |
 | `cancelled` → (terminal) | (n/a) | Terminal; no further transitions. `done` is terminal too unless the same job is reopened |
 
 AUTO transitions proceed under the task's authorization; NOTIFY transitions explain a real pause. Do not manufacture a checkpoint because a planning document exists.

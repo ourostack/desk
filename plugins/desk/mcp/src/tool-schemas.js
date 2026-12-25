@@ -75,7 +75,7 @@ const REPOS_REMOVED_REASON = text("One line on why every repo is being removed f
 
 const PAUSE_REASON = {
   type: "object",
-  description: "Only with `status: paused`. Give one reason for this pause. Without an explicit request or verified blocker, keep working.",
+  description: "Why this pause: goes with `status: paused`. Give one. Without an explicit request or verified blocker, keep working instead; a pause without one goes ahead and the reply says so.",
   minProperties: 1,
   maxProperties: 1,
   additionalProperties: false,
@@ -100,7 +100,7 @@ const PAUSE_REASON = {
 const RETURN_REASON = {
   type: "string",
   enum: ["agent_error", "changed_ask", "new_information", "external"],
-  description: "Required when the task goes backwards (out of `done`, or below its furthest stage), refused otherwise: agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break.",
+  description: "Give it when the task goes backwards (out of `done`, or below its furthest stage); without it the return is recorded with no reason, and a later call with only this fills it in. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break.",
 }
 
 // Mirrors STEP_STATES in src/desk/steps.js (this file stays free of imports).

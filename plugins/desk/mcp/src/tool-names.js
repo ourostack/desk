@@ -39,9 +39,9 @@ export const TOOL_NAMES = [
 
 const HAND_WRITTEN_DESCRIPTIONS = {
   task_create:
-    "Use when new work needs its own card: create a task card at <track>/<slug>/task.md. `slug` must be an outcome name: 1-6 lowercase kebab-case words, at most 48 characters, not prompt-like or credential-like; a rejection says what to fix. Starting paused needs `pause_reason`.",
+    "Use when new work needs its own card: create a task card at <track>/<slug>/task.md. `slug` must be an outcome name: 1-6 lowercase kebab-case words, at most 48 characters, not prompt-like or credential-like; a rejection says what to fix. Starting paused, give `pause_reason`.",
   task_update:
-    "Use when an existing task card changes; a direct edit skips the commit and checks. Merge `frontmatter`, record progress with `note` and `next_step`, fix a wrong fact with `correct`, put rulings and evidence pointers in `log`, or change `step`, `resource` or a section. List tools that need this path in `frontmatter.live_readers` to prevent archiving. `paused` needs `pause_reason`; give `done` its `evidence`. On `archive_due` the owning main agent calls task_archive. To move or rename, pass `to_track`, `to_slug`, `unarchive` or `into_task` alone.",
+    "Use when an existing task card changes; a direct edit skips the commit and checks. Merge `frontmatter`, record progress with `note` and `next_step`, fix a wrong fact with `correct`, put rulings and evidence pointers in `log`, or change `step`, `resource` or a section. List tools that need this path in `frontmatter.live_readers` to prevent archiving. Give `paused` its `pause_reason` and `done` its `evidence`. On `archive_due` the owning main agent calls task_archive. To move or rename, pass `to_track`, `to_slug`, `unarchive` or `into_task` alone.",
   task_archive:
     "Use when a task is finished or cancelled (moves <track>/<slug>/ to <track>/_archive/<slug>/), or pass `file` to archive one superseded sibling file into <track>/<slug>/_archive/<file>. For an unfinished task give `evidence`, or `outcome: \"cancelled\"` if it was dropped. Both modes refuse folders with `live_readers`. In a batch, skip `task_archive_live_readers` and continue. Returns archive_pending with retained path and next_action when publication is unproven. Repeating is safe.",
   task_signoff:

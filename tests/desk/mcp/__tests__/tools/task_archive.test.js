@@ -675,7 +675,7 @@ const unarchive = (root, slug) => moveTask({ deskRoot: root, input: { track: "t"
 const back = (root, slug, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug, frontmatter: { status: "processing" }, ...extra }, finalize: async () => {} })
 
 for (const withFlow of [true, false]) {
-  test(`a validating card (${withFlow ? "with" : "without"} a flow record) cancelled by archive, brought back and moved to processing needs a reason`, async () => {
+  test(`a validating card (${withFlow ? "with" : "without"} a flow record) cancelled by archive, brought back and moved to processing records one return`, async () => {
     const root = await mkTempDeskRoot()
     const slug = `cancel-back-${withFlow}`
     await archivedValidating(root, slug, { withFlow })
@@ -683,42 +683,34 @@ for (const withFlow of [true, false]) {
     assert.equal((await readFront(path.join(root, "t", "_archive", slug, "task.md"))).data.flow.reached, "validating")
     await unarchive(root, slug)
     const file = path.join(root, "t", slug, "task.md")
-    const before = await fs.readFile(file, "utf8")
-    await assert.rejects(back(root, slug), /from cancelled back to processing is a return and needs a reason/)
-    assert.equal(await fs.readFile(file, "utf8"), before)
     const result = await back(root, slug, { return_reason: "changed_ask" })
     assert.equal(result.return_recorded, "cancelled to processing, changed_ask, caught at_review")
     assert.equal((await readFront(file)).data.returns.length, 1)
   })
 }
 
-test("a validating card delivered by archive, brought back and moved to processing needs a reason and records one return after delivery", async () => {
+test("a validating card delivered by archive, brought back and moved to processing records one return after delivery", async () => {
   const root = await mkTempDeskRoot()
   await archivedValidating(root, "deliver-back", { withFlow: true })
   await task_archive({ deskRoot: root, input: { track: "t", slug: "deliver-back", evidence: DONE_EVIDENCE } })
   await unarchive(root, "deliver-back")
   const file = path.join(root, "t", "deliver-back", "task.md")
-  const before = await fs.readFile(file, "utf8")
-  await assert.rejects(back(root, "deliver-back"), /from done back to processing is a return and needs a reason/)
-  assert.equal(await fs.readFile(file, "utf8"), before)
   const result = await back(root, "deliver-back", { return_reason: "new_information" })
   assert.equal(result.return_recorded, "done to processing, new_information, caught after_delivery")
   assert.equal((await readFront(file)).data.returns.length, 1)
 })
 
-test("task_archive refuses to cancel a hand-damaged card whose record cannot move, before the folder moves, in words an agent can act on", async () => {
+test("task_archive cancels a hand-damaged card, taking the last status in its record as where it moves from", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "damaged", title: "Damaged" } })
   const file = path.join(root, "t", "damaged", "task.md")
   await task_update({ deskRoot: root, input: { track: "t", slug: "damaged", frontmatter: { status: "done" }, evidence: DONE_EVIDENCE } })
-  // A hand edit past the card guard: the status is no longer one of the statuses, and the record says the task reached done.
+  // A hand edit: the status is no longer one of the statuses, and the record says the task reached done.
   await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: done$/mu, "status: weird"))
-  await assert.rejects(
-    task_archive({ deskRoot: root, input: { track: "t", slug: "damaged", outcome: "cancelled" } }),
-    /^Error: task_archive: Set the card's status with task_update first: nothing was moved\. This card's status is not one Desk knows, so Desk took the last status in the card's record as where the task moves from, and that move is refused \(this move sends work back and needs a return reason\)\. Set the card's status with task_update first/u,
-  )
-  assert.ok(await exists(file), "the live folder is where it was")
-  assert.equal(await exists(path.join(root, "t", "_archive", "damaged")), false)
+  assert.equal((await task_archive({ deskRoot: root, input: { track: "t", slug: "damaged", outcome: "cancelled" } })).status, "archived")
+  const { data } = await readFront(path.join(root, "t", "_archive", "damaged", "task.md"))
+  assert.equal(data.status, "cancelled")
+  assert.match(data.returns[0], / done cancelled unknown after_delivery$/u)
 })
 
 test("task_archive compares against committed HEAD status so a done written by hand is still checked, on the card's own evidence when the call gives none (#2680)", async () => {
@@ -729,10 +721,7 @@ test("task_archive compares against committed HEAD status so a done written by h
   await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
 
   // Archiving without evidence or outcome goes ahead and says what is missing, unless the card already names evidence.
-  for (const [slug, own] of [["bare-done", ""], ["own-evidence", "
-evidence:
-  kind: pr
-  ref: https://github.com/acme/widgets/pull/1"]]) {
+  for (const [slug, own] of [["bare-done", ""], ["own-evidence", "\nevidence:\n  kind: pr\n  ref: https://github.com/acme/widgets/pull/1"]]) {
     await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "processing" }, schedulePush: () => {} })
     const byHand = path.join(root, "t", slug, "task.md")
     await fs.writeFile(byHand, (await fs.readFile(byHand, "utf8")).replace(/^status: processing$/mu, `status: done${own}`), "utf8")

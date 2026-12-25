@@ -343,12 +343,12 @@ test("another session's frontmatter change during the GitHub wait survives the c
   assert.deepEqual(await rows(file), { a: "in review" })
 })
 
-test("a step delivered during refresh cannot justify a pause", async () => {
+test("a pause on a step delivered during refresh says the step is finished", async () => {
   const { root, file } = await newCard(`| a | — | widgets | in review | ${url(1)} |`)
-  const before = await fs.readFile(file, "utf8")
   const delivered = github({ 1: { merged: true, labels: ["released"] } })
-  await assert.rejects(update(root, { status: "paused", pause_reason: { blocker: { step: "a" } } }, delivered), { code: "task_pause_step_unavailable" })
-  assert.equal(await fs.readFile(file, "utf8"), before)
+  const result = await update(root, { status: "paused", pause_reason: { blocker: { step: "a" } } }, delivered)
+  assert.match(result.pause_note, /the step it waits on, a, is already delivered/u)
+  assert.equal((await readFront(file)).data.status, "paused")
 })
 
 test("a pause retry cannot overwrite a resume during step refresh", async () => {

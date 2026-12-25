@@ -27,7 +27,7 @@ import {
   pathExists,
   writeFileAtomic,
 } from "../util/fm.js"
-import { readRecord, toFrontmatter, move, needsReturnReason, parseReturn, RETURN_REASONS, STATUSES } from "../factory/outcome.js"
+import { explainReturn, move, needsReturnReason, NO_RETURN_REASON, parseReturn, readRecord, RETURN_REASONS, returnUnexplained, STATUSES, toFrontmatter } from "../factory/outcome.js"
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
 import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
@@ -38,7 +38,7 @@ import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory
 import { jobId } from "../factory/binding.js"
 import { readDeskRemote, resolveJobIdentity } from "../factory/desk-repo.js"
 import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
-import { checkCommittedPause, checkPauseStep, pauseReason, shownPauseReason } from "../desk/pause-reason.js"
+import { pauseNote, pauseReason, pauseStepGap, shownPauseReason } from "../desk/pause-reason.js"
 import { objectInput } from "../util/object-input.js"
 import { reportLink } from "./factory-context.js"
 import { codeEvidenceGap, prRepoVerdict, recordedRepos } from "./done-evidence.js"
@@ -97,8 +97,8 @@ const DONE_EVIDENCE_USAGE = "Give a pr or ci_run with its URL, a commit with its
 // "trust me" pass as evidence so long as it was non-blank. Each kind's
 // `test` only checks shape -- it cannot and does not confirm the PR, commit
 // or CI run actually exists -- but a shape that cannot possibly be a real
-// reference (no scheme, no hex, no URL at all) is refused up front rather
-// than recorded as if it proved something.
+// reference (no scheme, no hex, no URL at all) is recorded as a gap rather
+// than as if it proved something.
 const PR_REF = /^https:\/\/\S+\/pull(?:request)?\/\d+(?:[/?#]\S*)?$/iu
 const COMMIT_SHA_REF = /^[0-9a-f]{7,40}(?![0-9a-f])/iu
 const COMMIT_URL_REF = /^https:\/\/\S+\/commit\/[0-9a-f]{7,40}(?:[/?#]\S*)?$/iu
@@ -215,10 +215,13 @@ const gapsLine = (gaps) => gaps.map((item) => item.gap).join("; ")
 // What the answer says when a task closed with gaps, or nothing when it had none.
 function gapsAnswer(gaps, { track, slug, archived = false }) {
   if (gaps.length === 0) return {}
-  const back = archived ? `task_update ${JSON.stringify({ track, slug, unarchive: true })}` : `task_update ${JSON.stringify({ track, slug, status: "processing", return_reason: "agent_error" })}`
+  const call = `task_update ${JSON.stringify(archived ? { track, slug, unarchive: true } : { track, slug, status: "processing", return_reason: "agent_error" })}`
+  const add = archived
+    ? `To add it or carry on, bring the task back first with ${call}.`
+    : `To add it, call task_update again with \`status: "done"\` and \`evidence\`. If the work isn't finished, call ${call}.`
   return {
     done_gaps: gaps.map(({ gap, fix }) => `${gap}. ${fix}`),
-    done_gaps_note: `The task is done, and its card says what is missing. ${archived ? `To add it or carry on, bring the task back first with ${back}.` : `To add it, call task_update again with \`status: "done"\` and \`evidence\`. If the work isn't finished, call ${back}.`} Tell the person what is missing when you say it is done.`,
+    done_gaps_note: `The task is done, and its card says what is missing. ${add} Tell the person what is missing when you say it is done.`,
   }
 }
 
@@ -376,20 +379,25 @@ function refuseRecordKeys(tool, ...sources) {
 const movingFrom = (data) => (STATUSES.includes(data.status) ? data.status : (readRecord(data).flow?.reached ?? "drafting"))
 function applyMove(data, { to, at, returnReason }) {
   const record = readRecord(data)
-  const moved = move(record, { from: movingFrom(data), to, at, returnReason })
+  const from = movingFrom(data)
+  const needs = needsReturnReason({ from, to, reached: record.flow?.reached })
+  const moved = move(record, { from, to, at, returnReason: returnReason ?? (needs ? NO_RETURN_REASON : undefined) })
   return moved === record ? {} : toFrontmatter(moved)
 }
 
-// The reason a status change gives for going backwards, checked before anything is written: the reason when this change is a return, `undefined` when it is not. A refusal says what to do next, in words an agent can act on.
+// The reason a status change gives for going backwards. `reason` is set when this change is a return or fills in the newest return's missing reason (`fills`); `note` is what the answer says when the reason is missing or was not used.
 const REASON_LIST = "agent_error (you got it wrong), changed_ask (the operator changed what they want), new_information (something nobody knew), external (something outside the task broke)"
-function checkReturnReason(data, { to, returnReason }) {
-  const from = movingFrom(data)
-  const needs = needsReturnReason({ from, to, reached: readRecord(data).flow?.reached })
+function readReturnReason(data, { to, returnReason, track, slug }) {
   const given = returnReason !== undefined && returnReason !== null
-  if (given && !needs) throw Object.assign(new Error("task_update: Drop `return_reason`: `return_reason` is only for moving a task back; this call is not a return, so drop it."), { code: "task_update_return_reason_is_only_for" })
-  if (needs && !given) throw Object.assign(new Error(`task_update: Repeat the call with \`return_reason\`: moving this task from ${from} back to ${to} is a return and needs a reason. Repeat the call with \`return_reason\` set to one of ${REASON_LIST}.`), { code: "task_update_moving_this_task_from_back" })
-  if (needs && !RETURN_REASONS.includes(returnReason)) throw Object.assign(new Error(`task_update: Pass \`return_reason\` as one of the listed values: \`return_reason\` must be one of ${RETURN_REASONS.join(", ")}.`), { code: "task_update_return_reason_must_be_one" })
-  return needs ? returnReason : undefined
+  const listed = RETURN_REASONS.includes(returnReason)
+  if (needsReturnReason({ from: movingFrom(data), to, reached: readRecord(data).flow?.reached })) {
+    if (listed) return { reason: returnReason }
+    const missing = given ? "the reason given isn't a listed one" : "no reason was given"
+    return { reason: NO_RETURN_REASON, note: `Say why this task went back: ${missing}, so the card records the return without one. Call task_update ${JSON.stringify({ track, slug, return_reason: "<reason>" })} with one of ${REASON_LIST}.` }
+  }
+  if (!given) return {}
+  if (listed && returnUnexplained(data)) return { reason: returnReason, fills: true }
+  return { note: "Leave out `return_reason` unless a task goes back: this call moved nothing back, so the reason was not recorded." }
 }
 
 // The first non-blank line of the title, trimmed and cut to 120 characters, so the packet stays three one-line strings.
@@ -559,7 +567,7 @@ function withCommittedRepos(committedRepos, currentRepos) {
 
 function committedStatusLabel(committed) {
   if (committed.state === "present") {
-    return typeof committed.status === "string" && committed.status !== "" ? `\`${committed.status}\`` : "missing a status"
+    return typeof committed.status === "string" && committed.status !== "" ? `\`${committed.status}\`` : "missing"
   }
   return committed.state === "absent" ? "absent (not committed yet)" : "unreadable"
 }
@@ -825,7 +833,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_create: Pass `focus` as true or false: `focus` must be true or false"), { code: "task_create_focus_must_be_true_or" })
   }
   refuseRecordKeys("task_create", values, values.frontmatter)
-  const pause = pauseReason("task_create", values.status, values.pause_reason)
+  const { reason: pause, gap: pauseGap } = values.status === "paused" ? pauseReason(values.pause_reason) : {}
   // A proposal is the worker's actual content, not manufactured agreement or
   // a second record. It remains in this card's ordinary Markdown body.
   let proposal
@@ -850,7 +858,6 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
-  checkPauseStep("task_create", pause, body)
   const filePath = await resolveWriteTarget({
     deskRoot,
     person,
@@ -912,6 +919,8 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (pause) result.pause_reason = shownPauseReason(pause)
+  const missing = pauseGap ?? pauseStepGap(pause, body)
+  if (missing !== undefined) result.pause_note = pauseNote(missing, { track, slug, resume: "processing" })
   const scratch = scratchPathWarning([body, values.title], "This card")
   if (scratch !== undefined) result.scratch_paths = scratch
   result.work_context = { status: data.status, planning_complete: data.planning_complete === true }
@@ -1215,7 +1224,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
     throw Object.assign(new Error("task_update: Pass `pause_reason` at the top level with `status: \"paused\"`, not in `frontmatter`. Nothing was written."), { code: "task_update_pause_reason_in_frontmatter" })
   }
-  const pause = pauseReason("task_update", frontmatter?.status, values.pause_reason)
+  const pausing = frontmatter?.status === "paused"
+  const { reason: pause, gap: pauseGap } = pausing ? pauseReason(values.pause_reason) : {}
   if (pause) frontmatter = { ...frontmatter, pause_reason: pause }
   if (hasRevisionExpectation) {
     assertExpectedRevision({
@@ -1263,7 +1273,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error(`task_update: Read ${relPath(deskRoot, filePath)} again and retry: concurrent edit conflicted on frontmatter field(s) ${names}, so nothing was written.`), { code: "task_update_frontmatter_conflict", conflicts: mergeOutcome.conflicts })
   }
   const merged = { ...mergeOutcome.merged }
-  if (pause && (merged.status !== "paused" || !isDeepStrictEqual(merged.pause_reason, pause))) {
+  if (pausing && (merged.status !== "paused" || (pause && !isDeepStrictEqual(merged.pause_reason, pause)))) {
     throw Object.assign(new Error("task_update: Read the card again before pausing it. Another edit changed the status or pause reason. Nothing was written."), { code: "task_update_frontmatter_conflict" })
   }
 
@@ -1285,7 +1295,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // Compare against the committed (HEAD) status on Git desks so an uncommitted on-disk `status: done` is still checked (#2680).
   const uncommittedDoneOnDisk = existing.data.status === "done" && committed.onGit && committed.status !== "done"
   const uncommittedPause = existing.data.status === "paused" && committed.onGit && committed.status !== "paused"
-  if (!pause) checkCommittedPause(merged, committed)
   if (merged.status !== "paused" && (existing.data.status === "paused" || committed.status === "paused")) delete merged.pause_reason
   const readers = committed.data?.live_readers
   if (frontmatter?.live_readers === undefined && (committed.state === "unreadable" || (readers !== undefined && JSON.stringify(readers) !== JSON.stringify(merged.live_readers)))) {
@@ -1293,8 +1302,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   const uncommittedStatus = uncommittedDoneOnDisk || uncommittedPause
   const recordBaseline = uncommittedStatus ? (committed.data ?? { ...existing.data, status: "drafting" }) : existing.data
-  // A backwards move without a reason is refused here, before anything is written or requested.
-  const returnReason = checkReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason })
+  const { reason: returnReason, fills: fillsReturn, note: returnNote } = readReturnReason(recordBaseline, { to: merged.status, returnReason: values.return_reason, track, slug })
   let delivered = null
   let replacedNextStep = null
   let report = null
@@ -1342,7 +1350,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     })
     deliveryCheck = checked.delivery
     doneGaps = checked.gaps
-    if (uncommittedDoneOnDisk && frontmatter?.status !== "done") doneGaps.unshift({ gap: `the card was marked done by hand, and its last commit says ${committedStatusLabel(committed)}`, fix: "This update committed it as done. If it isn't, set the status it is really at." })
+    if (uncommittedDoneOnDisk && frontmatter?.status !== "done") doneGaps.unshift({ gap: `the card was marked done by hand, and its committed status is ${committedStatusLabel(committed)}`, fix: "This update committed it as done. If it isn't, set the status it is really at." })
     setDone(merged, { ...checked, gaps: doneGaps }, merged.updated)
     if (movingToDone) delivered = deliveryAnswer({ data: merged, slug, evidence: checked.evidence, gaps: doneGaps })
     report = await factoryReportFor({ deskRoot, person, track, slug, env })
@@ -1359,8 +1367,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
 
   // Every status change keeps the card's record (`flow`, and `returns` when work went backwards), not only a move to done.
   const statusChanged = merged.status !== existing.data.status || uncommittedStatus
+  const explained = fillsReturn ? toFrontmatter(explainReturn(readRecord(recordBaseline), returnReason)) : null
+  if (explained !== null) Object.assign(merged, explained)
   if (statusChanged) {
-    const kept = applyMove(recordBaseline, { to: merged.status, at: merged.updated, returnReason })
+    const kept = applyMove(explained === null ? recordBaseline : { ...recordBaseline, ...explained }, { to: merged.status, at: merged.updated, ...(!fillsReturn && { returnReason }) })
     Object.assign(merged, kept)
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
@@ -1399,7 +1409,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     newBody = `${newBody}${sep}${body_append}`
   }
 
-  checkPauseStep("task_update", pause, newBody)
+  const byHand = uncommittedPause && merged.status === "paused" && shownPauseReason(merged.pause_reason) === undefined ? "the pause was written by hand with no reason" : undefined
+  const pauseMissing = pauseGap ?? pauseStepGap(pause, newBody) ?? (pausing ? undefined : byHand)
   // task_update commits the card even when it already held uncommitted changes: the desk's pre-commit hook lets a card in only through Desk's tools and sends the agent here, so skipping the commit would leave the card with no way in. The answer says when the commit took such changes along.
   // The one exception is a card Git holds as a conflict: staging it would mark the conflict resolved and publish its markers.
   const onGit = isGitRepository(path.dirname(filePath), spawnGit)
@@ -1443,6 +1454,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
+  if (pauseMissing !== undefined) result.pause_note = pauseNote(pauseMissing, { track, slug, resume: [existing.data.status, committed.status].find((status) => STATUSES.includes(status) && status !== "paused") ?? "processing" })
+  if (returnNote !== undefined) result.return_note = returnNote
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
@@ -1804,14 +1817,9 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         })
         archiveBump = { status: "done", evidence: checked.evidence, gaps: checked.gaps, derived: refresh.derived }
       }
-      // The record the bump writes is worked out here, before the folder moves: a card whose record cannot be read refuses the archive
-      // with the folder untouched, never after a move it would leave unpatched and uncommitted.
+      // The record the bump writes is worked out here, before the folder moves.
       archiveBump.updated = nowIso()
-      try {
-        archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
-      } catch (error) {
-        throw Object.assign(new Error(`task_archive: Set the card's status with task_update first: nothing was moved. This card's status is not one Desk knows, so Desk took the last status in the card's record as where the task moves from, and that move is refused (${error.message}). Set the card's status with task_update first (a move back from done takes \`return_reason\`), then archive it.`), { code: "task_archive_nothing_was_moved_this_card" })
-      }
+      archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
     }
   }
 

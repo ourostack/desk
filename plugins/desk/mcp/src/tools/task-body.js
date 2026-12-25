@@ -2,7 +2,7 @@
 // Desk's tools: `note` appends a dated line to the card's `## Progress log`, and `next_step` replaces the card's
 // recorded `**Next step:**` paragraph. An agent that could edit the card freely once wrote "Push routing
 // confirmed ... scenario is handled" into it with no PR and no check (boot acceptance round A); the desk's
-// pre-commit hook (desk/card-commit-guard.js) now refuses a hand commit of a card.
+// pre-commit hook (desk/card-commit-guard.js) points a hand commit of a card here.
 //
 // Both edits read the body line by line and ignore fenced code blocks, so a marker or heading quoted inside a
 // fence is never mistaken for the card's own. Line endings are kept: a card written with CRLF stays CRLF.

@@ -17,12 +17,9 @@ import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
-import { checkCommittedPause } from "../desk/pause-reason.js"
-import { readCommittedCard } from "./committed-card.js"
 import {
   nowIso,
   readMarkdown,
-  parseMarkdownText,
   writeMarkdown,
   assertFrontmatterPatchable,
   patchMarkdownFrontmatter,
@@ -727,7 +724,6 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
-  if (srcCard.data.status === "paused") checkCommittedPause(srcCard.data, readCommittedCard(path.join(srcDir, "task.md"), spawnGit))
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
   else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   if (intoTask !== undefined) {
@@ -902,11 +898,6 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     } catch (error) {
       throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because a task card cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
     }
-    // A legacy card with unrelated malformed YAML may still be patchable, but has no readable status.
-    const raw = await fs.readFile(file, "utf8")
-    let card
-    try { card = parseMarkdownText(raw, file) } catch { continue }
-    if (card.data.status === "paused") checkCommittedPause(card.data, readCommittedCard(file, spawnGit))
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))

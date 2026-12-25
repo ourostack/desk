@@ -141,31 +141,28 @@ test("task_create refuses to overwrite an existing task", async () => {
   )
 })
 
-test("task_create refuses an unexplained pause before creating or focusing a card", async () => {
+test("task_create starts a task paused without a clear reason, and says what is missing", async () => {
   const root = await mkTempDeskRoot()
-  const input = { track: "ops", slug: "publish-guide", title: "Publish the guide", status: "paused", focus: true }
-  const statusContext = { focus: { set() { assert.fail("focused a refused card") } } }
-  for (const pause_reason of [
-    undefined, {}, { operator_words: "  " }, { operator_words: "we’ll get there eventually" },
-    { operator_words: "Don't pause, keep going." }, { blocker: {} }, { blocker: { url: "not a URL" } },
-    { operator_words: "Can you pause this video?" }, { operator_words: "Don't put this on hold" },
-    { operator_words: "Hold off on launching; keep going on the guide" },
-    { blocker: { explanation: "I'll wait" } }, { blocker: { error: "we'll get there eventually" } },
-    { operator_words: "Pause this.", blocker: { error: "Permission denied" } },
-  ]) {
-    await assert.rejects(task_create({ deskRoot: root, input: { ...input, pause_reason }, statusContext }), /pause_reason.*operator_words.*blocker/u)
-    assert.equal(await exists(path.join(root, "ops", "publish-guide")), false)
+  const input = { track: "ops", title: "Publish the guide", status: "paused" }
+  for (const [index, [pause_reason, kept]] of [
+    [undefined], [{}], [{ operator_words: "  " }], [{ blocker: {} }], [{ blocker: { explanation: "I'll wait" } }],
+    [{ operator_words: "Pause this.", blocker: { error: "Permission denied" } }],
+    ...[{ operator_words: "we’ll get there eventually" }, { operator_words: "Don't pause, keep going." }, { operator_words: "Can you pause this video?" },
+      { operator_words: "Hold off on launching; keep going on the guide" }, { blocker: { url: "not a URL" } }, { blocker: { error: "we'll get there eventually" } },
+      { blocker: { error: "No error" } }, { blocker: { error: "Waiting on API" } }, { blocker: { step: "review-copy" } }].map((reason) => [reason, reason]),
+  ].entries()) {
+    const slug = `publish-guide-${index}`
+    const result = await task_create({ deskRoot: root, input: { ...input, slug, pause_reason } })
+    assert.equal(result.status, "created")
+    assert.match(result.pause_note, /^Keep working unless the person asked to pause this task.*"status":"processing"/u)
+    assert.deepEqual(result.pause_reason, kept)
+    const { data } = await readFront(path.join(root, "ops", slug, "task.md"))
+    assert.equal(data.status, "paused")
+    assert.deepEqual(data.pause_reason, kept)
   }
-  await assert.rejects(task_create({ deskRoot: root, input: { ...input, status: "processing", pause_reason: { operator_words: "Pause." } } }), /Omit `pause_reason`/u)
-})
-
-test("task_create refuses a status report dressed up as an error or a nonexistent step", async () => {
-  const root = await mkTempDeskRoot()
-  const input = { track: "ops", slug: "publish-guide", title: "Publish the guide", status: "paused" }
-  for (const blocker of [{ error: "No error" }, { error: "Waiting on API" }, { step: "review-copy" }]) {
-    await assert.rejects(task_create({ deskRoot: root, input: { ...input, pause_reason: { blocker } } }), /pause_reason/u)
-    assert.equal(await exists(path.join(root, "ops", "publish-guide")), false)
-  }
+  const working = await task_create({ deskRoot: root, input: { ...input, slug: "keep-going", status: "processing", pause_reason: { operator_words: "Pause." } } })
+  assert.equal(working.pause_note, undefined)
+  assert.equal((await readFront(path.join(root, "ops", "keep-going", "task.md"))).data.pause_reason, undefined)
 })
 
 test("task_create accepts optional runtime fields and passes them through", async () => {
