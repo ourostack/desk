@@ -97,6 +97,22 @@ if (verb === "open" && mode === "open-trapped-pipe") {
 if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
 else if (verb === "snapshot") process.stdout.write("- generic [ref=e1]\\n")
 if (verb === "screenshot" && mode !== "no-picture") { fs.writeFileSync(path.join(process.cwd(), "files", "page-1.png"), "PNG"); process.stdout.write("### Result\\n- [Screenshot](files/page-1.png)\\n") }
+// "launcher" is a page on zoom.example.test/app that tries to open an app; any other address holds nothing. "launcher-stuck" is one a dialog holds.
+if (mode.startsWith("launcher")) {
+  const file = path.join(process.cwd(), "fake-tab.json")
+  if (verb === "goto" && args[2].endsWith("/app")) {
+    fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null }))
+    fs.mkdirSync(process.env.PWTEST_DAEMON_SESSION_DIR, { recursive: true })
+    fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, "app-launches"), ".")
+  } else if (verb === "goto") fs.writeFileSync(file, "{}")
+  if (verb === "run-code") {
+    if (mode === "launcher-stuck") { process.stderr.write("a dialog is open\\n"); process.exit(1) }
+    const tab = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+    const page = { deskLaunch: { told: tab.told || null, tell() { const entry = tab.latest; if (entry) { tab.told = entry; tab.latest = null } return entry } } }
+    process.stdout.write("### Result\\n" + JSON.stringify(eval("(" + args[2] + ")")(page)) + "\\n### Ran Playwright code\\n")
+    fs.writeFileSync(file, JSON.stringify(tab))
+  }
+}
 if (verb === "fail-quiet") process.exit(1)
 if (verb === "fail-loud") { process.stderr.write("boom\\n"); process.exit(1) }
 if (verb === "sleep") setTimeout(() => {}, 10000)
@@ -1723,8 +1739,75 @@ test("a fresh browser's reply points out a page's web option, and says nothing o
   const controller = web.createController(options)
   const { contextId } = json(await controller.call("browser_context", { action: "open" }))
   const withOption = text(await controller.call("browser_command", { contextId, args: ["snapshot"] }))
-  assert.match(withOption, /desk-web: this page offers a web option, the link "Join from browser" \[ref=e4\]; desk-web never opens desktop apps, so click it/u)
+  assert.match(withOption, /desk-web: this page offers a web option, the link "Join from browser" \[ref=e4\]; click it to continue in the browser\./u)
   assert.doesNotMatch(withOption, /Open app.*\n.*offers a web option, the button/u)
+})
+
+test("a fresh browser says when its page tried to open an app, and open-app opens it when asked, never showing the link", async () => {
+  const { options, calls, tmp } = await setup({ mode: "launcher" })
+  const opened = []
+  const openerSpawn = (file, args) => {
+    opened.push(args.at(-1))
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => child.emit("exit", 0))
+    return child
+  }
+  const controller = web.createController({ ...options, openerSpawn })
+  const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+  const replies = []
+  const run = async (...args) => {
+    const reply = await controller.call("browser_command", { contextId, args })
+    replies.push(text(reply))
+    return reply
+  }
+  const config = JSON.parse(fs.readFileSync(path.join(tmp, `desk-browser-${contextId}`, "config.json"), "utf8"))
+  assert.equal(typeof require(config.browser.initPage[0]).default, "function", "the driver watches each tab with Desk's own module")
+
+  const nothing = text(await run("open-app"))
+  assert.match(nothing, /^desk-web: Nothing was opened: .*\n- generic \[ref=e1\]/u, "the page's state comes with it")
+  const held = text(await run("goto", "https://zoom.example.test/app"))
+  assert.match(held, /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\)\..*To open the app instead, run \["open-app"\]: the zoomus: link from zoom\.example\.test then opens on the person's screen, in their account\.$/u)
+  assert.deepEqual(opened, [], "nothing opens by itself")
+  assert.doesNotMatch(text(await run("snapshot")), /held back/u, "a launch is reported once")
+  assert.match(text(await run("open-app")), /^desk-web: desk-web handed the zoomus: link from zoom\.example\.test to (?:macOS|Windows|Linux) to open\. It cannot see whether the app opened/u)
+  assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+  const asked = calls().length
+  await run("tab-select", "0")
+  assert.equal(calls().length - asked, 2, "a change of tab asks the tab that is now in front")
+
+  await run("goto", "https://zoom.example.test/other")
+  assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another page drops it")
+  options.env.FAKE_CLI_MODE = "launcher-stuck"
+  assert.doesNotMatch(text(await run("goto", "https://zoom.example.test/app")), /held back/u)
+  const stuck = await run("open-app")
+  assert.equal(stuck.isError, true)
+  assert.match(text(stuck), /^Run \["snapshot"\] to see what holds the page, .*nothing was opened\. a dialog is open/u)
+  options.env.FAKE_CLI_MODE = "launcher"
+  assert.match(text(await run("snapshot")), /held back an attempt by zoom\.example\.test/u, "a launch the tab could not answer about is told by the next reply")
+  assert.equal(opened.length, 1)
+  assert.equal(replies.join("\n").includes("SECRET_QUERY"), false)
+  await controller.closeAll()
+})
+
+test("mine's open-app uses the system's opener too", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const opened = []
+  const openerSpawn = (file, args) => { opened.push(args.at(-1)); throw Object.assign(new Error(args.at(-1)), { code: "E2BIG" }) }
+  const controller = web.createController({ ...options, authDriver: native.driver, openerSpawn })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  const run = async (...args) => json(await controller.call("browser_command", { contextId, args }))
+  await run("snapshot")
+  const attempt = { url: () => "zoomus://zoom.us/join?confno=SECRET_QUERY", resourceType: () => "document", isNavigationRequest: () => true, frame: () => native.page.mainFrame(), failure: () => ({ errorText: "net::ERR_ABORTED" }) }
+  native.page.emit("request", attempt)
+  native.page.emit("requestfailed", attempt)
+  assert.deepEqual((await run("snapshot")).appLaunch.next.at(-1), ["open-app"])
+  const reply = await run("open-app")
+  assert.match(reply.openApp.note, /reported a failure \(E2BIG\)/u)
+  assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+  assert.equal(JSON.stringify(reply).includes("SECRET_QUERY"), false)
+  await controller.closeAll()
 })
 
 test("browser_command runs whatever the CLI has, and reports failures plainly", async () => {
@@ -2482,6 +2565,41 @@ test("real: fresh goto opens a file: fixture and snapshot reads it", { skip: rea
     const snapshot = await controller.call("browser_command", { contextId, args: ["snapshot"] })
     assert.match(text(snapshot), /button "Local press" \[ref=e\d+\]/u)
     await controller.call("browser_context", { action: "close", contextId })
+  } finally {
+    await controller.closeAll()
+    page.closeAllConnections()
+    page.close()
+  }
+})
+
+test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async () => {
+  const { tmp, env, url, page } = await realSetup()
+  page.removeAllListeners("request")
+  page.on("request", (request, response) => {
+    response.setHeader("content-type", "text/html")
+    response.end(request.url === "/app" ? `<title>Join</title><button>Join from browser</button><script>location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"</script>` : "<title>Other</title>")
+  })
+  const opened = []
+  const openerSpawn = (file, args) => {
+    opened.push(args.at(-1))
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => child.emit("exit", 0))
+    return child
+  }
+  const controller = web.createController({ env, tmpDir: tmp, openerSpawn })
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    const run = async (...args) => text(await controller.call("browser_command", { contextId, args }))
+    let told = await run("goto", `${url}/app`)
+    for (let tries = 0; tries < 10 && !/held back/u.test(told); tries++) told += await run("snapshot")
+    assert.match(told, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\).*run \["open-app"\]/u)
+    assert.equal(told.includes("SECRET_QUERY"), false)
+    assert.deepEqual(opened, [])
+    assert.match(await run("open-app"), /handed the zoomus: link from 127\.0\.0\.1 to /u)
+    assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+    await run("goto", `${url}/other`)
+    assert.match(await run("open-app"), /Nothing was opened/u)
+    assert.equal(opened.length, 1)
   } finally {
     await controller.closeAll()
     page.closeAllConnections()
