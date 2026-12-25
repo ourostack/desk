@@ -942,7 +942,7 @@ export function drainReport(paths, drains, states, now, poll) {
  * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
  * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [], desk, recover = recoverDrainTarget }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget }) {
   const drains = readDrainConfig(paths.config)
   for (const drain of drains) if (readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
   const stored = readDrainStates(paths.state)
@@ -967,7 +967,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, ackFlags = [
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done: [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, ...ackFlags] }
+    const done = [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
+    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done }
   })
   const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls.total), 0)
@@ -995,13 +996,24 @@ function unresumableStreak(state, session, error, now) {
 }
 
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
-export function ackWake({ paths, repo, wake, error, now }) {
+export function ackWake({ paths, repo, session: expected, wake, error, now }) {
   const states = readDrainStates(paths.state)
   const state = states[repo]
-  if (state && error && (SESSION_GONE.test(error) || OVER_CAP.test(error) || UNRESUMABLE.test(error))) {
+  const terminal = error && (SESSION_GONE.test(error) || OVER_CAP.test(error))
+  const refused = terminal || (error && UNRESUMABLE.test(error))
+  let session
+  if (state && (expected || refused)) {
+    if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `--state alone does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-    const session = sessionOf(drain ?? {}, state)
-    const gone = SESSION_GONE.test(error) || OVER_CAP.test(error) ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
+    session = drain && sessionOf(drain, state)
+    // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.
+    if ((expected && session !== expected) || (!session && !terminal)) {
+      const why = session ? `the session for ${repo} changed after this wake was made` : `${paths.config} has no drain for ${repo}`
+      throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
+    }
+  }
+  if (state && refused) {
+    const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
     if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
@@ -1081,7 +1093,7 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  * process gets there: `recoverAt`, saved before the first try, is when its key was made.
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
-  const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
+  const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
   let states = readDrainStates(paths.state)
   let state = states[repo]
   if (!drain || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
@@ -1143,6 +1155,8 @@ function retrySignals(headers, receivedAt) {
   const reset = Number(headers.get("x-ratelimit-reset"))
   return { receivedAt, exhausted: headers.get("x-ratelimit-remaining") === "0", ...(after !== null && after.trim() !== "" && Number.isFinite(Number(after)) ? { retryAfterMs: Number(after) * 1000 } : {}), ...(Number.isFinite(reset) && reset > 0 ? { resetAt: reset * 1000 } : {}) }
 }
+
+export const rateLimitMessage = (message) => /\brate limit exceeded\b|\bexceeded (?:a |the |your )?(?:secondary |api )?rate limit\b/iu.test(message)
 
 // A read held under the quota floor stops the poll the way the quota running out does, and the next poll tries again.
 function heldAsRateLimit(error) {
@@ -1270,7 +1284,10 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       signal: AbortSignal.timeout(30_000),
     })
     meter.total += 1
-    return { ok: response.ok, status: response.status, body: await response.json().catch(() => ({})) }
+    const body = await response.json().catch(() => ({}))
+    const throttled = response.status === 429 || (response.status === 403 && (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0" || rateLimitMessage(body?.message)))
+    const timing = throttled ? { rateLimited: true, ...retrySignals(response.headers, clock()) } : {}
+    return { ok: response.ok, status: response.status, body, ...timing }
   }
   // GraphQL has its own quota window: its headers are kept apart from the REST reading, and a failure names this API.
   const graphql = async (query, variables, { allowPartial = false } = {}) => {

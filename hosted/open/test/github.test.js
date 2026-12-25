@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +185,61 @@ test("a download from GitHub that fails halfway loses nothing", async (t) => {
   assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
 });
 
+test("a change made elsewhere is all that is downloaded, and a save gets through while others keep changing things", async (t) => {
+  const { desk, repository } = await moved("sam/busy", [{ title: "List", text: "- [ ] milk" }]);
+  edit(t, repository, (copy) => { for (let n = 0; n < 40; n += 1) writeFileSync(join(copy, `${n}.md`), `# Page ${n}\n\n${randomBytes(3000).toString("hex")}\n`); add("40.md", "# Last\n")(copy); });
+  const { note } = await desk.search({ words: "milk" });
+  assert.ok(!(await desk.save({ note, add: "- [ ] eggs" })).isError);
+  const { state } = service.github;
+  assert.ok(state.taken.at(-1) > 100_000, "all forty pages came");
+  state.taken = [];
+  state.meanwhile = [1, 2, 3, 4, 5].map((n) => () => edit(t, repository, add(`theirs-${n}.md`, `# Theirs ${n}\n`)));
+  const saved = await desk.save({ note, add: "- [ ] tea" });
+  assert.ok(!saved.isError, saved.text);
+  assert.equal(state.taken.length, 5);
+  assert.ok(Math.max(...state.taken) < 5000, `${state.taken}`);
+  assert.match(git(repository.at, "show", `main:notes/${note}.md`), /milk\n- \[ \] eggs\n- \[ \] tea$/);
+  assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((line) => line === "From my computer").length, 6);
+  assert.match((await desk.search({ words: "theirs 5" })).text, /# Theirs 5/);
+  assert.match((await desk.search({ note: "7.md" })).text, /# Page 7/);
+  // Someone who worked from an older copy and pulled: Desk's commit is the second parent of theirs.
+  state.taken = [];
+  edit(t, repository, (copy) => { git(copy, "checkout", "-q", "-b", "mine", "main~3"); add("merged.md", "# Merged\n")(copy); git(copy, "merge", "-q", "--no-edit", "main"); git(copy, "branch", "-M", "mine", "main"); });
+  assert.ok(!(await desk.save({ note, add: "- [ ] jam" })).isError);
+  assert.equal(state.taken.length, 1);
+  assert.ok(state.taken[0] < 5000, `${state.taken}`);
+  const merged = (await desk.search({ words: "merged" })).text;
+  assert.match(merged, /# Merged/);
+  assert.match(merged, /^last changed: .* by Sam$/m);
+  // A repository that can't send only a part sends all of it.
+  state.wholeOnly = true;
+  t.after(() => (state.wholeOnly = false));
+  edit(t, repository, add("whole.md", "# Whole\n"));
+  assert.ok(!(await desk.save({ note, add: "- [ ] rice" })).isError);
+  assert.match((await desk.search({ words: "whole" })).text, /# Whole/);
+  assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("what they take out of the history on GitHub isn't kept here", async (t) => {
+  const { desk, repository } = await moved("sam/purged");
+  edit(t, repository, add("secret.md", "# Secret\n\nzebra\n"));
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue, with a quokka." })).isError);
+  const blob = git(repository.at, "rev-parse", "main:secret.md");
+  const held = async () => {
+    let found;
+    await service.stop();
+    service.damage("quokka", (db) => (found = db.prepare("SELECT count(*) AS n FROM files WHERE path = ? AND data IS NOT NULL").get(`/git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`).n));
+    await service.start();
+    return found;
+  };
+  assert.equal(await held(), 1);
+  edit(t, repository, (copy) => { git(copy, "checkout", "-q", "--orphan", "clean"); git(copy, "rm", "-q", "--cached", "secret.md"); rmSync(join(copy, "secret.md")); git(copy, "commit", "-qm", "Start again"); git(copy, "branch", "-M", "main"); }, "--force");
+  assert.ok(!(await desk.save({ title: "Pen", text: "Red." })).isError);
+  assert.equal(await held(), 0);
+  assert.match((await desk.search({ words: "pen" })).text, /Red/);
+  assert.match((await desk.search({ words: "blue" })).text, /# Hat/);
+});
+
 test("what was saved during a failed download goes to GitHub with what changed there", async (t) => {
   const { desk, repository } = await moved("sam/both");
   edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
@@ -213,7 +269,7 @@ test("small changes that waited while GitHub was out of reach are made to what i
   const show = (path) => git(repository.at, "show", `main:notes/${month}/${path}.md`);
   assert.equal(show("list"), "# List\n\n- [x] milk\n- [ ] eggs\n- [ ] tea\n- [ ] bread");
   assert.equal(show("bins"), "---\nstatus: done\n---\n\n# Bins\n\nWednesday.");
-  assert.match((await desk.search({ note })).text, /^last saved: /m);
+  assert.match((await desk.search({ note })).text, /^last changed: /m);
   // The piece it was to replace is gone, so both are kept.
   assert.match(show("plan"), /11am/);
   assert.match(show("plan-2"), /10am/);

@@ -74,7 +74,7 @@ async function askFirst(env, person, yes, headers) {
     "Delete your desk?",
     `<p>All its notes and their history are erased today. This can't be undone, so download a copy first if you might want them.</p><ul>` +
       (alone.length ? `<li>Erased too, because only you are in it: ${titles(alone)}.</li>` : "") +
-      (shared.length ? `<li>You leave ${titles(shared)}. What's there stays with the others.</li>` : "") +
+      (shared.length ? `<li>You leave ${titles(shared)}. What's there stays with the others, with your name on what you wrote.</li>` : "") +
       `<li>Your Ouro sign-in, which holds your email address, is deleted a few days later, unless you use it for something else from Ouro or we can't tell whether you do.</li>` +
       (person.github ? `<li>${escapeHtml(person.github.name)} stays on GitHub. If you don't want it, delete it there.</li>` : "") +
       `<li>Copies in our provider's backups go later.</li></ul>` +
