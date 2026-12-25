@@ -71,9 +71,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/factory/headless-flag.js#use-a-read-tool-this": "a refusal reply that carries the exported headless code",
   "plugins/desk/mcp/src/tools/task-archived-resource.js#task-update-pass-only-resource": "carrier: each call site passes its own code",
   // Tool replies that report an outcome, with their stable status beside them, not failures.
-  "plugins/desk/mcp/src/tools/lesson-team.js#in-effect-merged-in-from": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/lesson-team.js#wait-for-the-pull-request": "a status reply, not a failure",
-  "plugins/desk/mcp/src/tools/lesson-team.js#already-in-effect-the-default": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/lesson-team.js#fix-what-the-parentheses-name": "a status reply, not a failure",
   "plugins/desk/mcp/src/tools/move.js#track-update": "a progress line the tool reports",
   "plugins/desk/mcp/src/tools/move.js#task-update": "a progress line the tool reports",
@@ -160,8 +158,6 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/tools/desk-save.js#the-file-there-is-a": "reason in a checked refusal",
   "plugins/desk/mcp/src/tools/desk-save.js#what-is-there-is-not": "reason in a checked refusal",
   "plugins/desk/mcp/src/tools/desk-save.js#it-leads-through-a-symbolic": "reason in a checked refusal",
-  "plugins/desk/mcp/src/tools/lesson-team.js#already-in-effect-the-default": "success reply",
-  "plugins/desk/mcp/src/tools/lesson-team.js#in-effect-merged-in-from": "success reply",
   "plugins/desk/mcp/src/tools/move.js#task-update": "commit message",
   "plugins/desk/mcp/src/tools/move.js#track-update": "commit message",
   "plugins/desk/mcp/src/tools/note.js#left-for-merged-in-s": "success reply",
