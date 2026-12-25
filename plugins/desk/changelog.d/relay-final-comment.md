@@ -1,1 +1,0 @@
-A [shared merge relay](docs/relays.md#running-a-relay-on-two-machines) now finishes the status comment when GitHub makes it visible after the merge. Either machine can post the edit once if the journal proves it was never sent.
