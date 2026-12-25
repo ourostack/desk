@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "human-experience-defaults",
-  "description": "Work aims at what the human will feel: experience-first status, synthetic offline and counts-only online evaluation, no chores for the human, side quests in lanes, bounded agent storage and plans only from measurements. Cases are the 2026-11-09 pressure scenarios whose baseline failed. Static validation does not establish agent behavior.",
+  "description": "Work aims at what the human will feel: experience-first status, synthetic offline and counts-only online evaluation, no chores for the human, side quests in lanes, bounded agent storage and plans only from measurements. Cases include the 2026-11-09 pressure scenarios whose baseline failed. Static validation does not establish agent behavior.",
   "sources": [
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
