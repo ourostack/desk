@@ -842,7 +842,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (knownLogin && state.loginEpoch && api.credentialEpoch !== state.loginEpoch) {
       api = await connect(drain.account, { verifyLogin: true })
     }
-    if (state.waitLogin && !isText(api.login)) throw Object.assign(new Error("Check the active GitHub account, then retry the poll. Its login could not be verified."), { code: "drains_login_unknown" })
+    if (state.waitLogin && !isText(api.login)) throw Object.assign(new Error("Run gh auth status --hostname github.com, then retry the poll: Desk has no usable GitHub username for the polling account, so it kept the previous issue inventory."), { code: "drains_login_unknown" })
     if (drain.pickupJournal && (!pickups || api.login?.toLowerCase() !== drain.account.toLowerCase())) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
     if (!knownLogin || api.login !== knownLogin || state.loginEpoch !== api.credentialEpoch) {
       state.loginAccount = drain.account ?? null

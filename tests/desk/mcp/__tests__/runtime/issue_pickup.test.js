@@ -2003,6 +2003,57 @@ test("look-again pickup backfills an older journal and cannot wake a closed issu
   assert.deepEqual((await w.poll(3)).pickups, [])
 })
 
+test("a shared review outside the delta waits for quota and a matching issue before admission", async () => {
+  for (const problem of ["drains_rate_limited", "drains_pickup_stale"]) {
+    const w = await localQueue()
+    w.set(0)
+    w.issues[0].body = "Look again by: 2026-12-01T01:01Z"
+    await w.poll(0)
+    w.api.changedIssues = async () => ({ notModified: true })
+    const get = w.api.get
+    let reads = 0
+    w.api.get = async () => { reads++; return { body: { number: 8 } } }
+    if (problem === "drains_rate_limited") w.api.quota = () => ({ remaining: 25, limit: 5000, reset: Date.parse(at(2)) / 1000, at: at(1) })
+    const held = await w.poll(1)
+    assert.equal(held.errors[0]?.code, problem)
+    assert.equal(reads, problem === "drains_rate_limited" ? 0 : 1)
+    assert.deepEqual(held.pickups, [])
+    assert.equal(w.current.reviewed, undefined)
+    w.api.get = get
+    assert.equal((await w.poll(3)).pickups[0]?.why, "look-again time passed")
+  }
+})
+
+test("an older unconfirmed journal entry without a reason still carries ordinary work alongside a review", async () => {
+  const { w } = await pendingPickup()
+  delete w.current.issues[7].news
+  w.set(2)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:02Z\n<!-- ouro-drain-status -->", updated_at: at(2) }]
+  const [mixed] = (await w.poll(2, { ...receipts, peer: true })).pickups
+  assert.equal(mixed.why, "issue changed")
+  assert.deepEqual(mixed.lookAgain, ["2026-12-01T01:02Z"])
+  w.set(3)
+  w.comments = []
+  const [remaining] = (await w.poll(3, receipts)).pickups
+  assert.equal(remaining.why, "issue changed")
+  assert.equal(remaining.lookAgain, undefined)
+})
+
+test("a corrupt review receipt in a shared journal cannot suppress a due review", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  w.change(1)
+  w.issues[0].body = "Look again by: 2026-12-01T01:02Z"
+  await a.poll(1)
+  const original = await w.journal.read()
+  assert.equal(await w.journal.swap(original, { ...original, reviewed: { 7: ["2026-02-30T01:02Z"] } }), true)
+  const held = await a.poll(2)
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(held.pickups, [])
+  assert.equal(await w.journal.swap(await w.journal.read(), original), true)
+  assert.equal((await a.poll(3)).pickups[0]?.why, "look-again time passed")
+})
+
 test("a shared snapshot holds a disconnected edit window without advancing its last good marker", async () => {
   const w = await localQueue()
   w.set(0)
