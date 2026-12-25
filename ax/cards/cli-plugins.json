@@ -159,7 +159,9 @@
       "when": "After a runner delivers (or fails to deliver) an issue wake, to clear or keep that repository's waiting events",
       "effect": "write",
       "errors": [
-        { "code": "desk-drains-config-invalid", "means": "With --error, the drains config is read to start a successor session and it is malformed", "fix": "Fix the bad entry in the drains config, then rerun the done command with --error" }
+        { "code": "desk-drains-ack-target", "means": "The config is unknown, the drain is missing or its session changed, so the events stay pending", "fix": "Retry the done command with the original --config file, or repeat the original poll for the new session" },
+        { "code": "desk-drains-config-invalid", "means": "The drains config has a bad entry", "fix": "Fix the bad entry in the drains config, then rerun the done command" },
+        { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read", "fix": "Restore read permission on the config file and retry the done command" }
       ]
     },
     {
@@ -753,7 +755,8 @@
       "effect": "consequential",
       "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
       "errors": [
-        { "code": "sync-push-publication-blocked", "means": "The push worker could not publish; local commits are kept and nothing was forced.", "fix": "Call desk_status for the blocked reason, fix that cause, then run the recovery command the error names." },
+        { "code": "sync-push-publication-blocked", "means": "Some saves could not be published and remain on this machine.", "fix": "Call desk_status, resolve the cause and retry the push. Choose --recover-crew only to keep unpublished or unverified saves separately and switch to the fetched files." },
+        { "code": "sync-push-checkout-behind", "means": "The checkout could not follow the remote. The worker says when it verified publication.", "fix": "Retry sync. Desk keeps local edits in place and skips saves it verifies are already published." },
         { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },
         { "code": "sync-push-unexpected-result", "means": "The worker ended in a state this command does not know.", "fix": "Call desk_status for the sync state and unpushed count, then run the recovery command the error names." },
         { "code": "busy", "means": "A push worker is already running for this desk and pushes everything, so this run ends quietly with exit 0.", "fix": "Wait for it to finish, then read desk_status to confirm the push." }

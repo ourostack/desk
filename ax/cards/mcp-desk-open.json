@@ -45,6 +45,31 @@
           "fix": "Copy a piece from the reply that is there only once and call desk_save again."
         },
         {
+          "code": "wrong-folder",
+          "means": "The folder for a new note isn't plain names with / between them, so nothing was saved.",
+          "fix": "Give a folder such as trips/japan, or leave folder out."
+        },
+        {
+          "code": "wrong-day",
+          "means": "until isn't a real day written as 2027-03-31, so nothing was saved.",
+          "fix": "Give the day in that form, or leave until out."
+        },
+        {
+          "code": "needs-space",
+          "means": "for names someone to tell, but the note would be on the person's own desk, where nobody else looks, so nothing was saved.",
+          "fix": "If they want that person to know, call desk_save again with a space from the reply. Otherwise leave for out."
+        },
+        {
+          "code": "person-missing",
+          "means": "The space doesn't have exactly one person with the name in for, so nothing was saved; the reply lists who is in it.",
+          "fix": "Use a name from the reply, or leave for out."
+        },
+        {
+          "code": "likes-too-long",
+          "means": "The note of how the person likes things goes with every search and has reached its limit, so nothing changed; the reply has the note.",
+          "fix": "Shorten it and call desk_save with its version and the whole new text."
+        },
+        {
           "code": "wrong-input",
           "means": "An input failed the tool's schema, such as an unknown field or text that is too long.",
           "fix": "Correct the input the reply names, then call again."

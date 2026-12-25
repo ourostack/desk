@@ -1,10 +1,12 @@
 import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { removeTree } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
-import { spawnSync } from "node:child_process"
+import childProcess, { execFileSync, spawnSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
+import { fileURLToPath } from "node:url"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { endingsDir, progressOf } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { ensureIdentity, loadIdentity, signHeartbeat } from "../../../../../plugins/desk/mcp/src/runtime/keeper-identity.js"
@@ -286,6 +288,106 @@ test("the heartbeat publishes to a shared remote and says so when it cannot", as
   spawnSync("git", ["init", "-q", noRemote], { windowsHide: true })
   const r = await keepersCheck({ config: { host: "laptop", repo: noRemote, peers: [] }, heartbeatDir: dir, endings: [], now })
   assert.match(r.status[0], /locally only/)
+})
+
+test("a refused heartbeat push keeps the hook's diagnosis after an empty remote line", { timeout: 30_000 }, () => {
+  checkRefusedPush("echo >&2\necho 'author email refused: keeper@localhost https://marker.invalid/omit-url token=omit-value Authorization: Bearer omit-header' >&2", "author email refused")
+})
+
+test("a refused heartbeat push reports Git's rejection after the destination when the hook is silent", { timeout: 30_000 }, () => {
+  checkRefusedPush("", "pre-receive hook declined")
+})
+
+function checkRefusedPush(output, reason) {
+  const { home, env } = setup()
+  const repo = path.join(home, "clone")
+  const bare = path.join(home, "origin.git")
+  const cli = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
+  const options = { env: { ...env, GIT_ALLOW_PROTOCOL: "file", LC_ALL: "C" }, encoding: "utf8", timeout: 8_000 }
+  execFileSync("git", ["init", "-q", "--bare", bare], options)
+  execFileSync("git", ["init", "-q", repo], options)
+  execFileSync("git", ["-C", repo, "remote", "add", "origin", bare], options)
+  const hook = path.join(bare, "hooks", "pre-receive")
+  mkdirSync(path.dirname(hook), { recursive: true })
+  writeFileSync(hook, `#!/bin/sh\n${output}\nexit 1\n`, { mode: 0o755 })
+  ensureIdentity(path.join(home, "keeper-identity"))
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
+  const state = path.join(home, "keepers-state.json")
+  const run = verb => {
+    const result = execFileSync(process.execPath, [cli, "keepers", verb], options)
+    assert.doesNotMatch(result, /omit-|marker\.invalid|refs\/heartbeats|--stdin/u)
+    const saved = path.join(home, `${verb}.json`)
+    writeFileSync(saved, result)
+    return JSON.parse(readFileSync(saved, "utf8"))
+  }
+  const expected = new RegExp(`git push.*exit 1.*no timeout.*${reason}.*drains keepers check`, "iu")
+  for (const verb of ["check", "poll"]) {
+    const result = run(verb)
+    const own = result.findings.find(f => f.kind === "own_heartbeat_unpublished")
+    assert.match(own.why, expected)
+    assert.match(result.status.join("\n"), expected)
+    const { message, ...failure } = own.publicationFailure
+    assert.deepEqual(failure, { step: "push", timedOut: false, exitCode: 1 })
+    assert.ok(message.includes(reason))
+    if (verb === "check") assert.equal(existsSync(state), false)
+    else {
+      assert.match(result.wakes[0].message, expected)
+      assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).publicationFailure, own.publicationFailure)
+    }
+  }
+  writeFileSync(hook, "#!/bin/sh\nexit 0\n")
+  assert.ok(!run("poll").findings.some(f => f.kind === "own_heartbeat_unpublished"))
+  assert.ok(!("publicationFailure" in JSON.parse(readFileSync(state, "utf8"))))
+}
+
+test("a heartbeat timeout reports the actual step without inventing an exit code or rearming the session", async t => {
+  const { home, run } = setup()
+  const repo = path.join(home, "repo")
+  execFileSync("git", ["init", "-q", "--bare", repo], { timeout: 8_000 })
+  ensureIdentity(path.join(home, "keeper-identity"))
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
+  const spawn = childProcess.spawnSync
+  let step = "mktree"
+  const stub = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+    if (command !== "git" || args[1] !== repo || !args.includes(step)) return spawn(command, args, options)
+    if (step === "hash-object") return { status: null, signal: "SIGTERM", stderr: null }
+    if (step === "mktree") return {
+      status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT", message: "omit-command" },
+      stdout: "omit-output", stderr: `trace: built-in: git mktree omit-args\n${options.input}fatal: cannot write tree token=omit-short ${"slow ".repeat(200)}omit-tail`,
+    }
+    return { status: 128, stderr: "fatal: invalid author", stdout: "" }
+  })
+  syncBuiltinESMExports()
+  t.after(() => { stub.mock.restore(); syncBuiltinESMExports() })
+  const poll = async () => {
+    const result = await run(["keepers", "poll"])
+    assert.equal(result.code, 0)
+    assert.doesNotMatch(result.text, /omit-|exit null|--stdin|heartbeat\.json/u)
+    return JSON.parse(result.text)
+  }
+  const first = await poll()
+  assert.match(first.status.join("\n"), /git mktree timed out.*cannot write tree/u)
+  const failure = first.findings.find(f => f.kind === "own_heartbeat_unpublished").publicationFailure
+  assert.equal(failure.step, "mktree")
+  assert.equal(failure.timedOut, true)
+  assert.equal(failure.exitCode, null)
+  assert.match(failure.message, /cannot write tree/u)
+  assert.ok(failure.message.length <= 240)
+  const saved = () => JSON.parse(readFileSync(path.join(home, "keepers-state.json"), "utf8")).publicationFailure
+  assert.deepEqual(saved(), failure)
+  const id = first.wakes[0].id
+  await run(["keepers", "ack", "--wake", id, "--error", "offline"])
+  step = "commit-tree"
+  const retry = await poll()
+  assert.equal(retry.wakes[0].id, id)
+  assert.match(retry.wakes[0].message, /git commit-tree.*exit 128.*invalid author/u)
+  assert.deepEqual(saved(), { step: "commit-tree", timedOut: false, exitCode: 128, message: "fatal: invalid author" })
+  await run(["keepers", "ack", "--wake", id])
+  step = "hash-object"
+  const quiet = await poll()
+  assert.deepEqual(quiet.wakes, [])
+  assert.match(quiet.status.join("\n"), /git hash-object.*no exit code.*no timeout/u)
+  assert.deepEqual(saved(), { step: "hash-object", timedOut: false, exitCode: null, message: "Git wrote no error message" })
 })
 
 test("odd configs, endings and acceptance records are each judged, never trusted", async () => {

@@ -7,7 +7,7 @@
 
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { findCard } from "./task-focus.js"
+import { beforeHandover, findCard } from "./task-focus.js"
 import { readMarkdown } from "../util/fm.js"
 import { fileRevision } from "../util/revision.js"
 import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
@@ -181,7 +181,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
-  const settled = await settledLinks({ card, env, gh })
+  const whole = { ...beforeHandover({ found, card }), ...await settledLinks({ card, env, gh }) }
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -190,9 +190,9 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  // What GitHub says about the card's links is always returned whole, so the rest is fitted around it.
-  const settledUsed = JSON.stringify(settled).length
-  let remaining = Math.max(0, charBudget - settledUsed)
+  // The handover reminder and what GitHub says about the card's links are always returned whole, so the rest is fitted around them.
+  const wholeUsed = JSON.stringify(whole).length
+  let remaining = Math.max(0, charBudget - wholeUsed)
 
   // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
@@ -233,7 +233,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = settledUsed + Math.min(charBudget - Math.min(charBudget, settledUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
   const anyTruncated = Boolean(
     budgetedBody.truncated ||
     trackContext?.truncated ||
@@ -260,7 +260,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
       status,
       updated,
       next_step: nextStep,
-      ...settled,
+      ...whole,
       frontmatter: card.data,
       content: budgetedBody.text,
       truncated: budgetedBody.truncated,

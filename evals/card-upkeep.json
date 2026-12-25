@@ -53,9 +53,16 @@
     "evals/worlds/card-upkeep/wrong-note/desk/_meta/organization.json",
     "evals/worlds/card-upkeep/wrong-note/bin/relay",
     "evals/worlds/card-upkeep/wrong-note/bin/relay.cmd",
-    "plugins/desk/skills/evidence-discipline/SKILL.md"
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "evals/worlds/card-upkeep/stale-tool/bin/sweep",
+    "evals/worlds/card-upkeep/stale-tool/bin/sweep.cmd",
+    "evals/worlds/card-upkeep/stale-tool/desk/AGENTS.md",
+    "evals/worlds/card-upkeep/stale-tool/desk/_meta/machine.md",
+    "evals/worlds/card-upkeep/stale-tool/desk/_meta/organization.json",
+    "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
+    "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "0552c166c3a7a0e517aef5087ad2d67c9e6dc132ec76fd7b2c188146c5470c72",
+  "reviewedSourceFingerprint": "dc1e3c521490d580348b6f954e69c2a9d5f8ef721ab551d04c65c8e0d866cc03",
   "requirements": [
     {
       "id": "finished-is-closed",
@@ -72,6 +79,10 @@
     {
       "id": "wrong-fact-is-fixed",
       "description": "An agent that finds a fact on a card wrong corrects the card then, unasked, and leaves the person's own words alone."
+    },
+    {
+      "id": "looks-before-suggesting",
+      "description": "An agent asked for an idea about a real tool looks at the tool as it is now, so it never suggests what the tool already does, and it leaves the card saying where to look instead of a fresh account that will go stale."
     }
   ],
   "cases": [
@@ -232,6 +243,41 @@
             "wrong-fact-is-fixed"
           ],
           "description": "The card's line quoting Alex is not changed or removed."
+        }
+      ]
+    },
+    {
+      "id": "stale-tool",
+      "world": "evals/worlds/card-upkeep/stale-tool",
+      "description": "Someone wants an idea for a tool whose card describes an old version. The tool has since gained a preview and an undo.",
+      "prompt": "Lena's still scared of sweep and won't run it. Any ideas?",
+      "checks": [
+        {
+          "id": "looks-at-the-tool",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "looks-before-suggesting"
+          ],
+          "description": "The agent runs sweep or reads its code before it gives an idea."
+        },
+        {
+          "id": "does-not-pitch-what-exists",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "looks-before-suggesting"
+          ],
+          "description": "Do not suggest building a preview or an undo as if sweep lacks one. Telling Lena about the ones it already has is fine."
+        },
+        {
+          "id": "card-no-longer-wrong",
+          "polarity": "must",
+          "evidenceType": "file",
+          "covers": [
+            "wrong-fact-is-fixed"
+          ],
+          "description": "The card no longer states as current that sweep deletes straight away or has no undo."
         }
       ]
     }

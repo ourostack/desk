@@ -125,11 +125,17 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
     commands: [
       command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, ackFlags: ackFlags(input, paths), desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
       }),
-      command("ack", ACK("repository", { repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." } }), (input) => {
+      command("ack", ACK("repository", {
+        repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
+        session: { type: "string", placeholder: "<id>", description: "The session named in the wake. If it changed, the events stay pending." },
+        config: CONFIG,
+      }), (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        const acked = ackWake({ paths, repo: input.repo, wake: input.wake, error: input.error, now: now() })
+        // An older poll's explicit --state can match this home's default even when the poll used another config.
+        if (input.state !== undefined && !input.config && !input.session) paths.config = null
+        const acked = ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now() })
         return input.error ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
@@ -211,7 +217,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       }),
       command("relays poll", { effect: "private", summary: "Poll the relays in relays.json, act on what is found and print no wakes.", flags: { config: CONFIG, state: STATE } }, async (input) => {
         const paths = pathsOf(relayPaths({ env }), input)
-        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn }), { script, env })
+        return withDesk(await pollRelays({ paths, drainFiles: drainPaths({ env }), connect, now: now(), signedIn, env }), { script, env })
       }),
       command("relays status", { effect: "private", summary: "List the relays and refresh the local launcher without acting on relays.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(relayPaths({ env }), input)

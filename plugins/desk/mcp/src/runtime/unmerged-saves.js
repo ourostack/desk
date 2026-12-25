@@ -6,9 +6,10 @@
 // PR of the repository that conflicts is found and settled even when this machine never recorded it.
 
 import { spawnSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 
 import { localMember } from "../desk/crew-member.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
@@ -37,8 +38,8 @@ const failed = read => read.status !== 0 || read.error || read.signal || read.st
 
 // Compare whole changes (including the old bytes, modes and paths). Patch IDs
 // ignore whitespace and a single upstream patch can hide several local copies.
-function crewChanges(git, base, tip) {
-  const log = git(["log", "--first-parent", "--no-merges", "--no-show-signature", "--format=%H", "--raw",
+function crewChanges(git, base, tip, all = false) {
+  const log = git(["log", "--first-parent", all ? "--diff-merges=first-parent" : "--no-merges", "--no-show-signature", "--format=%H", "--raw",
     "--no-abbrev", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", `${base}..${tip}`], undefined, local)
   const fields = log.stdout.split("\0")
   if (failed(log) || fields.pop() !== "" || log.stdout.includes("\uFFFD")) return null
@@ -100,10 +101,156 @@ function uncertainChanges(ours, theirs, known, differences) {
   return { commits, files: [...uncertain], missingProof: unmatched.size > 0 }
 }
 
+function localChanges(git, base, head, commits) {
+  const ours = crewChanges(git, base, head)
+  const paths = batchPaths(git, base, head)
+  if (!ours || ours.size !== commits.size || [...commits].some(id => !ours.get(id)?.files.length) ||
+      !paths || paths.join("\0") !== [...ours.values()].flatMap(change => change.files.map(item => item.file)).join("\0")) return null
+  return { ours, paths }
+}
+
+const hold = detail => ({ state: "diverged", reason: "publication_unverified", detail })
+
+// Only the private replay can attest to a resolution. Bind its inputs and
+// actual tree changes to the Git object *before* it leaves the machine. A
+// commit message from another checkout never grants that authority.
+const replayRefs = "refs/desk/crew-replays/"
+const replayRef = ({ onto, head, commits, empty, files, reservation, direct }) => replayRefs +
+  createHash("sha256").update(JSON.stringify([onto, head, commits, empty, files, reservation, ...(direct ? ["direct"] : [])])).digest("hex")
+
+function replayPins(git) {
+  const read = git(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", replayRefs], undefined, local)
+  return new Set(failed(read) ? [] : read.stdout.split("\n"))
+}
+
+const pinned = (pins, batch) => pins.has(`${replayRef(batch)} ${batch.head} `)
+
+function batchFiles(picks) {
+  const files = new Map()
+  for (const pick of [...picks.values()].reverse()) {
+    for (const { file, before, after } of pick.files) {
+      files.set(file, { file, before: files.get(file)?.before ?? before, after })
+    }
+  }
+  return files
+}
+
+export function pinCrewReplay(git, onto, built, { commits = built.replayed, empty = built.empty, direct = false } = {}) {
+  const picks = crewChanges(git, onto, built.head)
+  const paths = batchPaths(git, onto, built.head)
+  if (!picks || !paths || picks.size + empty.length !== commits.length ||
+      paths.join("\0") !== [...picks.values()].flatMap(pick => pick.files.map(item => item.file)).join("\0")) return null
+  const files = batchFiles(picks)
+  const batch = { onto, head: built.head, commits, empty, files: [...files.values()], reservation: randomUUID(), ...(direct ? { direct } : {}) }
+  git(["update-ref", "--no-deref", replayRef(batch), built.head, "0".repeat(built.head.length)], undefined, local)
+  return pinned(replayPins(git), batch) ? batch : null
+}
+
+export function retireCrewReplays(git, batches) {
+  const refs = new Map(batches.map(batch => [replayRef(batch), batch.head]))
+  if (refs.size) git(["update-ref", "--no-deref", "--stdin"], undefined, local,
+    [...refs].map(([ref, id]) => `delete ${ref} ${id}\n`).join(""))
+}
+
+// A reservation or its merge can change without moving either Git tip.
+// Bind the count to the whole checkpoint without storing a second copy.
+export function crewCountSource(delivery, { head, target }, count) {
+  return createHash("sha256").update(JSON.stringify([head, target, count, delivery])).digest("hex")
+}
+
+function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known, proof }) {
+  const token = `${head}:${target}`
+  const batches = checkpoint ? checkpoint.batches : []
+  const invalid = hold("Git could not verify which local saves reached the published Crew branch")
+  if (!Array.isArray(batches) || (checkpoint && (checkpoint.commits || !changes.ours.has(checkpoint.head)))) return invalid
+  const candidate = checkpoint?.candidate
+  const proven = candidate && !countingOpen ? [...batches, candidate] : batches
+  // One bounded walk, including merge commits, for every prior batch.
+  const history = proven.length ? crewChanges(git, receipt.merge, target, true) : theirs
+  if (!history) return invalid
+  const pins = proven.length && replayPins(git)
+  const order = new Map([[receipt.merge, 0]])
+  for (const id of [...history.keys()].reverse()) order.set(id, order.size)
+  // A direct push can only advance the branch to this exact object. After a
+  // lost reply, verify it in fetched history, even if later edits replaced
+  // every byte. A missing log row alone cannot authorize another replay.
+  let retry
+  if (candidate?.direct && !candidate.merge) {
+    if (!pinned(pins, candidate) || !order.has(candidate.onto)) return invalid
+    if (order.has(candidate.head)) {
+      proven[proven.length - 1] = { ...candidate, merge: candidate.head }
+      proof.confirmed = candidate.head
+    } else {
+      const fork = git(["merge-base", candidate.head, target], undefined, local)
+      if (failed(fork) || fork.stdout.trim() !== candidate.onto) return invalid
+      retry = proven.pop()
+    }
+  }
+  const done = new Map()
+  const sources = [...changes.ours.keys()]
+  const covered = new Set(sources.slice(sources.indexOf(checkpoint?.head)))
+  let previous = receipt.merge
+  for (const batch of proven) {
+    if (!batch || !pinned(pins, batch) || !(order.get(previous) <= order.get(batch.onto)) ||
+        !(batch.head === batch.onto ? batch.merge === batch.onto : order.get(batch.onto) < order.get(batch.merge))) return invalid
+    if (batch.head !== batch.merge) {
+      if (batch.direct) return invalid
+      const merged = new Map(history.get(batch.merge)?.files.map(item => [item.file, item.after]))
+      if (!batch.files.length || batch.files.some(({ file, after }) => merged.get(file) !== after)) return invalid
+    }
+    for (const id of batch.commits) {
+      if (!covered.delete(id)) return invalid
+      done.set(id, batch.merge)
+    }
+    previous = batch.merge
+  }
+
+  // A hand-published change must follow the last publication already known
+  // for an older save. An earlier add/remove pair cannot prove a new add.
+  const matches = new Map()
+  for (const [id, { patch }] of theirs) {
+    matches.set(patch, matches.has(patch) ? null : id)
+  }
+  const pending = []
+  const files = new Set()
+  let lower = receipt.merge
+  let ambiguous = false
+  const overlaps = new Set()
+  for (const [id, { patch, files: touched }] of [...changes.ours].reverse()) {
+    const match = done.get(id) ?? matches.get(patch)
+    if (done.has(id) || order.get(match) > order.get(lower)) {
+      if (order.get(match) > order.get(lower)) lower = match
+      for (const { file } of touched) if (files.has(file)) overlaps.add(file)
+      continue
+    }
+    if (match !== undefined || !known.has(id)) ambiguous = true
+    pending.push(id)
+    for (const item of touched) files.add(item.file)
+  }
+  if (countingOpen) return { waiting: pending.length }
+  if (!pending.length) return "published"
+  const recovery = { commits: [...pending].reverse(), files: [...files], token: retry ? undefined : token }
+  const listed = git(["rev-list", "--right-only", "--cherry-pick", "--no-merges", `${target}...${head}`], undefined, local)
+  const waiting = new Set(listed.stdout.split("\n"))
+  if (ambiguous || failed(listed) || pending.some(id => !waiting.has(id)))
+    return { ...hold("Some later Crew saves lack a tool record or a unique publication order"), recovery }
+  const safe = pending.filter(id => {
+    const touched = changes.ours.get(id).files
+    if (!touched.some(({ file }) => overlaps.has(file))) return true
+    for (const { file } of touched) overlaps.add(file)
+    return false
+  })
+  if (!safe.length) return { ...hold("A later published edit overlaps an earlier save. Review the earlier save before retrying"), recovery }
+  if (retry?.onto === target) {
+    const eligible = new Set(safe)
+    if (retry.commits.some(id => !eligible.has(id) || !covered.has(id))) return invalid
+  }
+  return { state: "diverged", pending: safe, waiting: pending.length, prefix: receipt, batches: proven, checkpoint, retry, recovery: { ...recovery, unpublished: !overlaps.size } }
+}
+
 // A squash leaves all the original ids on this side of the fork. Walk the *whole* local
 // chain, including commits that cherry-pick would omit, before replacing that history.
-export function publishedCrewBatch({ root, env, git, head, target, branch, delivered }) {
-  const hold = detail => ({ state: "diverged", reason: "publication_unverified", detail })
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {} }) {
   const fork = git(["merge-base", head, target], undefined, local)
   const base = fork.stdout.trim()
   if (failed(fork) || !OBJECT_ID.test(base)) return hold("The Crew branches have no verified common ancestor; check their history with git merge-base HEAD '@{upstream}'")
@@ -111,8 +258,11 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const record = readCheckedObject(syncStatusPath({ root, env }))
   const status = record.value
   if (record.state === "unreadable") return hold("Desk could not read the Crew sync record")
+  const checkpoint = status?.crew_delivery
+  const countingOpen = inspectOnly && checkpoint?.candidate && !checkpoint.candidate.direct && Array.isArray(status.unmerged_saves) &&
+    status.unmerged_saves.length === 1 && status.unmerged_saves[0]?.head === checkpoint.candidate.head
   if (status?.partial_delivery || status?.quarantine ||
-      [status?.pending_isolations, status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
+      [status?.pending_isolations, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))
     return hold("Crew publication is partial or still pending")
   const range = git(["rev-list", "--parents", `${target}..${head}`], undefined, local)
   const invalid = hold("Git could not verify one continuous line of local saves back to the common ancestor")
@@ -126,10 +276,50 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
     expected = parent
   }
   if (expected !== base) return invalid
-  const receipt = status?.publication
-  // A receipt for a prefix cannot authorize moving or replaying the tail.
-  if ([receipt?.source_head, receipt?.head].some(id => id !== head && commits.has(id)))
-    return hold("The publication receipt ends before the last local save")
+  const receipt = checkpoint?.prefix ?? status?.publication
+  if (checkpoint != null && receipt == null) return hold("The Crew delivery record is missing its publication receipt")
+  const source = receipt?.source_head
+  if (source !== head && commits.has(source)) {
+    // Prove the prefix exactly as if the next save had not happened. Its
+    // receipt says nothing about delivery of any child of source_head.
+    if (receipt.base !== branch || receipt.pending_checks || !OBJECT_ID.test(receipt.merge) ||
+        !OBJECT_ID.test(receipt.head) || (receipt.head !== source && (commits.has(receipt.head) ||
+          failed(git(["cat-file", "-e", `${receipt.head}^{commit}`], undefined, local)))) ||
+        (!countingOpen && status.publication?.pending_checks)) return hold("Check the branch, merge and pending checks for the earlier Crew saves")
+    const ids = [...commits]
+    const cut = ids.indexOf(source)
+    const prefix = verifyCrewBatch({ root, env, git, base, head: source, target, branch, delivered, receipt, commits: new Set(ids.slice(cut)) })
+    if (prefix !== "published" && !prefix.recovery) return prefix
+    const tail = ids.slice(0, cut)
+    const changes = localChanges(git, source, head, new Set(tail))
+    const theirs = upstreamChanges(git, receipt.merge, target)
+    if (!changes || !theirs) return hold("Git could not list the changes after the earlier Crew publication")
+    const token = `${head}:${target}`
+    if (prefix.recovery) return { ...prefix, recovery: {
+      token, commits: [...tail, ...prefix.recovery.commits], files: [...new Set([...changes.paths, ...prefix.recovery.files])],
+    } }
+    const result = crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, head, target, known: readToolCommits(root, env), proof })
+    if (inspectOnly && result.retry) return hold("The previous push ended without confirmation. Run sync to check the fetched branch before retrying")
+    if (checkpoint && result === "published") {
+      // A direct push with a lost reply is confirmed in the same write as the count.
+      const delivery = proof.confirmed ? { ...checkpoint, candidate: { ...checkpoint.candidate, merge: proof.confirmed } } : checkpoint
+      proof.counted = crewCountSource(delivery, { head, target }, 0)
+    }
+    if (checkpoint && inspectOnly && result.waiting !== undefined) {
+      result.counted = crewCountSource(checkpoint, { head, target }, result.waiting)
+      result.countedTarget = target
+    }
+    proof.observed = status
+    if (checkpoint && (result === "published" || result.recovery))
+      proof.retire = [...checkpoint.batches, ...(checkpoint.candidate ? [checkpoint.candidate] : [])]
+    return result
+  }
+  if (receipt?.head !== head && commits.has(receipt?.head))
+    return hold("The publication receipt does not identify the local saves it covers")
+  return verifyCrewBatch({ root, env, git, base, head, target, branch, delivered, receipt, commits })
+}
+
+function verifyCrewBatch({ root, env, git, base, head, target, branch, delivered, receipt, commits }) {
   const legacy = receipt?.pending_checks || (receipt?.head === head && !receipt.merge)
   const covered = receipt?.source_head === head
   const recorded = covered && receipt.base === branch && !legacy && OBJECT_ID.test(receipt.head)
@@ -152,12 +342,10 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   for (const id of delivered) known.add(id)
   const missing = [...commits].some(id => !known.has(id))
   const tip = covered && !legacy ? receipt.merge : target
-  const ours = crewChanges(git, base, head)
+  const changes = localChanges(git, base, head, commits)
   const theirs = missing ? upstreamChanges(git, base, tip) : new Map()
-  const paths = batchPaths(git, base, head)
-  if (!ours || !theirs || ours.size !== commits.size || [...commits].some(id => !ours.get(id)?.files.length) ||
-      !paths || paths.join("\0") !== [...ours.values()].flatMap(change => change.files.map(item => item.file)).join("\0"))
-    return hold("Git could not list the full changes for each Crew save")
+  if (!changes || !theirs) return hold("Git could not list the full changes for each Crew save")
+  const { ours, paths } = changes
   const touched = new Set(paths)
   const differences = publicationDifferences(git, head, tip, touched)
   // A replayed PR can have a different candidate from its recorded local
@@ -176,17 +364,38 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
     const history = git(["log", "--first-parent", "--format=%T", "--no-show-signature", `${base}..${target}`], undefined, local)
     return !failed(tree) && OBJECT_ID.test(tree.stdout.trim()) && !failed(history) && history.stdout.split(/\r?\n/u).includes(tree.stdout.trim()) ? "settled" : pending
   }
-  if (!uncertain.files.length) return "published"
+  if (!uncertain.files.length) {
+    if (covered) return "published"
+    // Tool records prove authorship, not publication. A squash hides intermediate
+    // edits. Keep the older single-card rule only for records predating the field.
+    const history = missing ? theirs : upstreamChanges(git, base, target)
+    if (!history) return hold("Git could not list the full changes for each Crew save")
+    if (paths.length === touched.size || (receipt === undefined && touched.size === 1)) {
+      const batch = batchFiles(ours)
+      const squashes = [...history.values()].filter(({ files }) =>
+        files.length === batch.size && files.every(item => isDeepStrictEqual(batch.get(item.file), item)))
+      if (squashes.length === 1) return "published"
+    }
+    if (!uncertainChanges(ours, history, new Set(), []).missingProof) return "published"
+  }
   // Disjoint local saves still go through ordinary delivery.
   if (!covered && !delivered.some(id => commits.has(id))) {
     const upstream = batchPaths(git, base, target)
-    if (upstream && !upstream.some(file => touched.has(file))) return "local"
+    if (!upstream) return hold("Git could not list the files changed on the fetched Crew branch")
+    if (!upstream.some(file => touched.has(file))) return "local"
   }
   const detail = differences.length ? `Local files differ from the ${covered ? "recorded merge" : "fetched Crew files"}`
     : later.length ? "The receipt does not tie the newer upstream edits to this exact Crew tip and branch"
-    : missingProof ? missingDetail : "A local save restores earlier file contents"
+    : missingProof ? missingDetail : uncertain.files.length ? "A local save restores earlier file contents"
+    : "The files match, but the fetched history does not verify every local save"
   const result = hold(detail)
   if (recorded) result.recovery = { ...uncertain, token: `${head}:${target}` }
+  if (receipt == null) {
+    // Losing the receipt changes what needs review even when both tips stay put.
+    // A confirmation for a known batch must not set aside the whole local history.
+    result.detail += ". Without a publication receipt, Desk cannot tell which local saves reached the Crew"
+    result.recovery = { commits: [...commits], files: [...touched], token: `${head}:${target}:unverified` }
+  }
   return result
 }
 
@@ -244,6 +453,19 @@ export function savesFor({ root, env, now }) {
   return { record: (receipt) => recordUnmerged({ root, env, receipt, at: now() }), clear: (receipt) => clearUnmerged({ root, env, url: receipt.url, receipt }) }
 }
 
+// Reserve the exact replay before any push. A lost reply or process exit
+// must not turn a delivered change into permission to replay an old draft.
+export function bindCrewReplay(root, env, previous, next, observed) {
+  try {
+    const written = updateSyncStatus(root, env, current =>
+      (!observed || isDeepStrictEqual(current, observed)) && isDeepStrictEqual(current.crew_delivery, previous) && (previous || isDeepStrictEqual(current.publication, next.prefix))
+        ? { crew_delivery: next } : {})
+    return isDeepStrictEqual(written?.crew_delivery, next) && isDeepStrictEqual(readSyncStatus({ root, env })?.crew_delivery, next)
+  } catch {
+    return false
+  }
+}
+
 // A sync status writer can replace its entire snapshot. Keep mandatory
 // pre-push evidence in an exclusive per-head file that those writers never replace.
 const linkedRecord = (root, env, head) => `${syncStatusPath({ root, env })}.${head}.checkout`
@@ -299,14 +521,28 @@ function recordUnmerged({ root, env, receipt, at }) {
 }
 
 /** Forgets a PR that merged or was closed. Never throws. */
-function clearUnmerged({ root, env, url, receipt }) {
+function clearUnmerged({ root, env, url, receipt, closed, git }) {
   try {
-    return updateSyncStatus(root, env, (current) => ({
-      [KEY]: entries(current).filter((save) => save.url !== url),
-      ...(receipt && current?.publication?.url === url && current.publication.head === receipt.head && OBJECT_ID.test(receipt.merge)
-        ? { publication: { ...current.publication, pending_checks: false, merge: receipt.merge } }
-        : {}),
-    })) !== null
+    let retired
+    const saved = updateSyncStatus(root, env, current => {
+      retired = undefined
+      const patch = { [KEY]: entries(current).filter(save => save.url !== url) }
+      const delivery = current.crew_delivery
+      const candidate = delivery?.candidate
+      if (receipt && OBJECT_ID.test(receipt.merge)) {
+        if (current.publication?.url === url && current.publication.head === receipt.head)
+          patch.publication = { ...current.publication, pending_checks: false, merge: receipt.merge }
+        if (candidate && candidate.head === receipt.head)
+          patch.crew_delivery = { ...delivery, candidate: { ...candidate, merge: receipt.merge } }
+      } else if (closed && candidate?.head === closed && !candidate.merge) {
+        retired = candidate
+        patch.crew_delivery = { ...delivery, candidate: undefined }
+        if (current.publication?.head === closed) patch.publication = delivery.prefix
+      }
+      return patch
+    })
+    if (retired && OBJECT_ID.test(retired.head) && pinned(replayPins(git), retired)) retireCrewReplays(git, [retired])
+    return saved !== null
   } catch {
     // See recordUnmerged.
     return false
@@ -714,7 +950,7 @@ function ghRun(spawnGit, root, args) {
 /** Closes a publication PR with the comment saying why, drops its branch and forgets it. Returns whether GitHub closed it. */
 export function closeSaved({ spawnGit, root, env, url, comment }) {
   const closed = ghRun(spawnGit, root, ["pr", "close", url, "--delete-branch", "--comment", comment]).status === 0
-  if (closed) clearUnmerged({ root, env, url })
+  if (closed) clearUnmerged({ root, env, url, git: runner(spawnGit, root), closed: entries(readSyncStatus({ root, env })).find(save => save.url === url)?.head })
   return closed
 }
 
@@ -854,11 +1090,13 @@ function qualificationOnto(git, view, main) {
     : main
 }
 
-function qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, clearSave, outcome }) {
+function qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, finish, outcome }) {
   const tryOnce = (policyCommit, onto) => {
     const policy = publicationPolicy(git, policyCommit)
     if (policy === null) return "waiting"
     const published = publishPullRequest({ git, spawnGit, root, upstream, head: save.head, onto, policy, clock, track: savesFor({ root, env, now: Date.now }) })
+    const checkpoint = readSyncStatus({ root, env })?.crew_delivery
+    if (checkpoint?.candidate?.head === save.head) published.receipt.source_head = checkpoint.head
     outcome.merged.push(published.receipt)
     return "merged"
   }
@@ -872,11 +1110,11 @@ function qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clo
   }
   if (git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) return "waiting"
   const refreshedMain = git(["rev-parse", upstream.tracking]).stdout.trim()
-  const reviewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid"])
+  const reviewed = ghRun(spawnGit, root, ["pr", "view", save.url, "--json", "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,baseRefName,mergeCommit"])
   let refreshedView
   try { refreshedView = JSON.parse(reviewed.stdout) } catch { refreshedView = null }
   if (reviewed.status !== 0 || refreshedView === null) return "waiting"
-  if (refreshedView.state !== "OPEN") { clearSave(save.url); return "merged" }
+  if (refreshedView.state !== "OPEN") return finish(refreshedView) ? "merged" : "waiting"
   if (isConflictingPr(refreshedView)) return "conflicting"
   try {
     return tryOnce(refreshedMain, qualificationOnto(git, refreshedView, refreshedMain))
@@ -904,7 +1142,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     return outcome
   }
   let main = git(["rev-parse", upstream.tracking]).stdout.trim()
-  const clearSave = (url, receipt) => { if (clearUnmerged({ root, env, url, receipt })) resolved(url) }
+  const clearSave = (url, receipt, closed) => { if (clearUnmerged({ root, env, url, receipt, closed, git })) resolved(url) }
   for (const save of list) {
     const crew = scope.mode === "crew" && save.local === true
     const fields = "state,mergeable,mergeStateStatus,baseRefOid,headRefOid,author"
@@ -912,9 +1150,16 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     let view
     try { view = JSON.parse(viewed.stdout) } catch { view = null }
     if (viewed.status !== 0 || view === null) { recordSize({ root, env, url: save.url, size: { unverified: "pull_request_unreadable" }, outcome, previous: save.size }); outcome.waiting.push(save.url); continue }
+    const finish = observed => {
+      const exact = crew && observed.headRefOid === save.head && observed.baseRefName === save.base && upstream.merge === `refs/heads/${save.base}`
+      const merged = exact && observed.state === "MERGED" && OBJECT_ID.test(observed.mergeCommit?.oid)
+      const closed = exact && observed.state === "CLOSED"
+      if (crew && !merged && !closed) return false
+      clearSave(save.url, merged ? { head: save.head, merge: observed.mergeCommit.oid } : null, closed && save.head)
+      return true
+    }
     if (view.state !== "OPEN") {
-      const merged = crew && view.state === "MERGED" && view.headRefOid === save.head && view.baseRefName === save.base && upstream.merge === `refs/heads/${save.base}`
-      clearSave(save.url, merged ? { head: save.head, merge: view.mergeCommit?.oid } : null)
+      if (!finish(view)) outcome.waiting.push(save.url)
       continue
     }
     if (git(["cat-file", "-e", `${save.head}^{commit}`]).status !== 0) git(["fetch", "--quiet", "--no-tags", upstream.remote, `refs/heads/${save.branch}`], NETWORK_TIMEOUT_MS)
@@ -922,7 +1167,10 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     if (save.local !== true && !ownsPublication({ scope, pr: { ...view, headRefOid: save.head }, git, main })) { clearSave(save.url); continue }
     const size = sizeOf({ git, save, view, root })
     if (recordSize({ root, env, url: save.url, size, outcome, previous: save.size }) && Number.isInteger(size.commits)) resolved(save.url)
-    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) { clearSave(save.url); continue }
+    if (git(["merge-base", "--is-ancestor", save.head, main]).status === 0) {
+      clearSave(save.url, crew ? { head: save.head, merge: save.head } : null)
+      continue
+    }
     const evidence = supersession(git, save.head, main, (file) => `https://${repo?.full ?? ""}/blob/${main}/${file.split("/").map(encodeURIComponent).join("/")}`)
     if (evidence !== null) {
       if (closeSaved({ spawnGit, root, env, url: save.url, comment: supersededComment(main, evidence) })) { outcome.closed.push(save.url); resolved(save.url) }
@@ -931,7 +1179,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
     }
     if (!isConflictingPr(view)) {
       if (hasConflict(save)) clearConflict({ root, env, url: save.url })
-      const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, clearSave, outcome })
+      const qualified = qualifySave({ git, spawnGit, root, env, upstream, save, view, main, clock, finish, outcome })
       if (qualified === "merged") { main = git(["rev-parse", upstream.tracking]).stdout.trim(); continue }
       if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
       else { outcome.waiting.push(save.url); continue }
@@ -948,6 +1196,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
 // it again; the old PR is closed once the new one exists. A conflicting PR that cannot be rebased keeps an explicit conflict record.
 function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome }) {
   const mark = (files, reason) => markConflict({ root, env, url: save.url, files, reason })
+  const checkpoint = readSyncStatus({ root, env })?.crew_delivery
   let policy
   try { policy = publicationPolicy(git, main) } catch { mark([], "publication policy could not be read"); return "waiting" }
   if (policy === null) { mark([], "repository has no publication policy"); return "waiting" }
@@ -991,6 +1240,18 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   }
   let receipt
   let publishError = null
+  let replacement
+  if (checkpoint?.candidate?.head === save.head) {
+    const original = checkpoint.candidate
+    if (!pinned(replayPins(git), original)) return "waiting"
+    const candidate = pinCrewReplay(git, main, built, original)
+    if (!candidate) return "waiting"
+    replacement = { ...checkpoint, target: main, candidate }
+    if (!bindCrewReplay(root, env, checkpoint, replacement)) {
+      retireCrewReplays(git, [candidate])
+      return "waiting"
+    }
+  }
   try {
     receipt = publishPullRequest({ git, spawnGit, root, upstream, head: built.head, onto: main, policy, clock, track: savesFor({ root, env, now: Date.now }) }).receipt
   } catch (error) {
@@ -998,17 +1259,21 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
     receipt = error.publication
   }
   if (receipt === undefined) {
+    if (replacement && confirmedUnpublishedError(publishError) && bindCrewReplay(root, env, replacement, checkpoint))
+      retireCrewReplays(git, [replacement.candidate])
     // Clear tentative rebased receipt ONLY on confirmed nonpublication (`pushRefused` or `beforePush`), NEVER on uncertain post-push/readback failures.
     if (pendingMatch !== undefined && confirmedUnpublishedError(publishError)) clearPendingIsolation({ root, env, candidate: built.head })
     mark([], "rebased replacement could not be published")
     return "waiting"
   }
+  if (replacement) receipt.source_head = checkpoint.head
   Object.assign(receipt, unreadDate(unread))
   if (publishError === null) outcome.merged.push(receipt)
   else if (receipt.pending_checks === true) {
     outcome.pending.push({ url: receipt.url, replaces: save.url, head: built.head, publication: receipt, error: publishError.message })
   }
   const closed = closeSaved({ spawnGit, root, env, url: save.url, comment: `Rebased onto ${short(main)} as ${receipt.url} because it conflicted with main; this pull request is closed in its favour.` })
+  if (closed && replacement) retireCrewReplays(git, [checkpoint.candidate])
   if (closed && pendingMatch !== undefined && built.head !== save.head) clearPendingIsolation({ root, env, candidate: save.head })
   if (!closed) mark([], `rebased as ${receipt.url} but could not close the conflicting pull request`)
   return closed ? "rebased" : "waiting"
