@@ -131,6 +131,37 @@ test("receipt-free recovery refuses stale confirmation, staged changes and worki
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
 })
 
+test("a teammate's matching final text cannot prove the local draft after a squash (#3361 R1)", async () => {
+  const { root, env, peer, local, remote } = await publishedCrew()
+  const target = save(peer, other, "Same")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  const draft = local(other, "Private")
+  const head = local(other, "Same")
+  assert.deepEqual(catchUpBehind({ root, env, inspectOnly: true }).pending, [draft, head])
+  updateSyncStatus(root, env, { publication: null })
+  const held = catchUpBehind({ root, env, inspectOnly: true })
+  assert.equal(held.reason, "publication_unverified", JSON.stringify(held))
+  const worker = await pushCli(root, env)
+  assert.equal(worker.code, 1, worker.output)
+  assert.ok(worker.output.includes(`--recover-crew ${held.recovery.token}`))
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  const recovered = await pushCli(root, env, { recover: held.recovery.token })
+  assert.equal(recovered.code, 0, recovered.output)
+  assert.ok(recovered.output.includes(draft) && recovered.output.includes(other))
+  assert.equal(git(root, "show", `refs/desk/crew-recovery/${head}^:${other}`), "Private")
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+  assert.equal(remote("rev-parse", "main"), target)
+})
+
+test("a matching earlier squash proves the whole batch even after the receipt disappears (#3361 R1)", async () => {
+  const { root, env, remote } = await publishedCrew()
+  updateSyncStatus(root, env, { publication: null })
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(git(root, "rev-parse", "HEAD"), remote("rev-parse", "main"))
+  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+})
+
 test("a conflicting save stays local, counts exclude the squash, and recovery keeps only unpublished work on the review list (#3287)", async () => {
   const { root, env, peer, local, remote, work } = await publishedCrew()
   const before = save(peer, "notes.txt", "Peer")
