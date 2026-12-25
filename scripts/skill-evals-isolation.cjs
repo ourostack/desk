@@ -40,12 +40,13 @@ function sharedFolder() {
 }
 
 // Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
-// and every port but the model's. It writes only in its case, and of the folders people, services and other
-// sessions keep files in, it reads only that one. The two rules on
+// and every port but the model's and the one loopback port it may serve its own preview on. It writes only in its case, and of the
+// folders people, services and other sessions keep files in, it reads only that one. The two rules on
 // process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
-// layer between a subject and the operator.
+// layer between a subject and the operator. `previewPort` lets the subject serve and fetch one page on this machine's loopback (its own
+// `$PORT`); it still cannot reach any other local port, so another host service, another subject's server, the LAN and the internet stay closed.
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
-function profile(caseDirectory, readable, port) {
+function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
 (deny default)
@@ -58,20 +59,34 @@ function profile(caseDirectory, readable, port) {
 (allow file-read* ${paths(readable)})
 (allow file-read* file-write* ${paths([caseDirectory])})
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow network-outbound (remote tcp "localhost:${port}"))
+(allow network-outbound (remote tcp "localhost:${port}") (remote tcp "localhost:${previewPort}"))
+(allow network-bind network-inbound (local tcp "localhost:${previewPort}"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
 (deny process-info*)
 (allow process-info* (target self))
 (allow sysctl-read (require-not (sysctl-name-prefix "kern.procargs")))`;
 }
 
-/** The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list arguments. */
+/** A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. */
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
-function confined(command, { caseDirectory, readable, port, env }) {
+function freeLoopbackPort() {
+  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(`${s.address().port}`);s.close();});'], { encoding: "utf8" });
+  const chosen = Number(probe.stdout.trim());
+  if (!Number.isInteger(chosen) || chosen <= 0) throw new Error("could not reserve a loopback port for the subject's preview");
+  return chosen;
+}
+
+/**
+ * The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list
+ * arguments. The subject is given one loopback port it may serve a preview on, as `$PORT`; pass `previewPort` to fix it, or let a free one be chosen.
+ */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function confined(command, { caseDirectory, readable, port, previewPort = freeLoopbackPort(), env }) {
   const file = path.join(caseDirectory, "environment.sh");
-  fs.writeFileSync(file, Object.entries(env).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
+  const variables = { ...env, PORT: String(previewPort) };
+  fs.writeFileSync(file, Object.entries(variables).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
   const start = '. "$0"; exec "$@"';
-  return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port), ...command];
+  return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port, previewPort), ...command];
 }
 
 /** Signals a process the subject's user owns, or its group when `pid` is negative. */
@@ -202,4 +217,4 @@ if (require.main === module && process.argv.length > 2) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };

@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -1271,6 +1272,13 @@ test("coverage required-file discovery includes production targets and excludes 
   } finally {
     removeTreeSync(tmp)
   }
+})
+
+test("a change to any skill-evals script alone selects the eval tests that cover it", async () => {
+  const { isOfflineEvaluationScope } = await loadGate()
+  const scripts = readdirSync(path.join(repoRoot, "scripts")).filter((file) => /^skill-evals.*\.cjs$/u.test(file))
+  assert.ok(scripts.length >= 3, "the eval scripts must be found")
+  assert.deepEqual(scripts.filter((file) => !isOfflineEvaluationScope(`scripts/${file}`)), [])
 })
 
 test("coverage required-file discovery admits the offline evaluation implementation the root CI must exercise", async () => {
