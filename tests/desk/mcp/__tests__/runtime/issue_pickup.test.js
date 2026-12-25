@@ -82,7 +82,8 @@ async function observers() {
       let out = ""
       let err = ""
       const io = { stdout: { write: text => { out += text } }, stderr: { write: text => { err += text } } }
-      const code = await runDrainsCli({ argv: [...args, "--config", config, "--state", state], script, io, now: () => Date.parse(at(minute)), connect: async () => api })
+      const configFlags = args[0] === "why" ? [] : ["--config", config]
+      const code = await runDrainsCli({ argv: [...args, ...configFlags, "--state", state], script, io, now: () => Date.parse(at(minute)), connect: async () => api })
       assert.equal(code, 0, err)
       return JSON.parse(out)
     }
@@ -394,6 +395,9 @@ test("a field change cannot become baseline before its event or while the final 
   const w = await unreadAtBoundary()
   w.issues[1].labels = [{ name: "priority" }]
   assert.equal((await w.poll(61)).errors.length, 1)
+  w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 22, event: "labeled", created_at: at(1) }] : []
+  assert.equal((await w.poll(61)).errors[0]?.code, "drains_seed_history_unknown")
+  assert.equal(w.current.seedRemaining[2].held, undefined)
   w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 22, event: "labeled", label: { name: "priority" }, created_at: at(1) }] : []
   const get = w.api.get
   w.api.get = async route => {
@@ -406,14 +410,84 @@ test("a field change cannot become baseline before its event or while the final 
   assert.equal((await w.poll(63)).pickups[0]?.why, "labeled priority")
 })
 
+async function firstListing(numbers) {
+  const w = await localQueue()
+  w.window = { from: at(1), through: at(1) }
+  w.firstListing = numbers.map(number => ({ number, title: "Existing", created_at: at(-1), updated_at: at(1) }))
+  w.issues = structuredClone(w.firstListing)
+  return w
+}
+
+test("setup admits a provably new tied reply and a later reader edit but not routine reports", async () => {
+  const w = await firstListing([1, 2, 3])
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding,
+    ignoreComments: [{ author: "robot", match: "^Routine" }] }] }))
+  const comment = (id, login, body, created, updated) => ({ id, user: { login }, body, created_at: at(created), updated_at: at(updated) })
+  w.firstListing[0].comments = 1
+  w.issues[1].updated_at = at(2)
+  w.commentsByIssue = {
+    1: [comment(10, "reader", "Original", 0, 0), comment(11, "reader", "New", 1, 1)],
+    2: [comment(20, "reader", "Revised", 0, 2)],
+    3: [comment(30, "maintainer", "<!-- ouro-drain-status -->", 0, 1),
+      comment(31, "checks[bot]", "<!-- ouro-drain-status -->", 0, 1), comment(32, "robot", "Routine report", 0, 1)],
+  }
+  const result = await w.poll(2)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.pickups.map(item => item.why), ["comment 11 by reader", "comment 20 by reader"])
+  assert.deepEqual((await w.poll(3, { peer: true })).pickups, [])
+})
+
+const linkedIssue = (number, minute, body = "") => ({
+  id: 100 + number, event: "cross-referenced", created_at: at(minute), source: { issue: { id: 200 + number, number, body } },
+})
+
+test("setup holds a body without edit history, a reopen, a transient label and a reference tied to the listing", async () => {
+  const w = await firstListing([1, 2, 3, 4])
+  w.issues[0].body = "Changed without edit history"
+  w.api.issueEvents = async (_, number) => {
+    if (number === 2) return [{ id: 21, event: "reopened", created_at: at(1) }]
+    if (number === 3) return ["labeled", "unlabeled"].map((event, i) => ({ id: 31 + i, event, label: { name: "priority" }, created_at: at(1) }))
+    return []
+  }
+  w.api.timeline = async (_, number) => number === 4 ? [linkedIssue(9, 1)] : []
+  const result = await w.poll(2)
+  assert.equal(result.errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(result.pickups, [])
+  assert.deepEqual(Object.values(w.current.seedRemaining).map(row => row.held?.snapshot.issueId), [701, 702, 703, 704])
+})
+
+test("setup offers later reopen, label and reference events but ignores the drain's own work", async () => {
+  const w = await firstListing([1, 2, 3, 4, 5])
+  for (const issue of w.issues) issue.updated_at = at(2)
+  w.issues[1].labels = [{ name: "priority" }]
+  w.issues.push({ number: 6, title: "Filed by the drain", body: "<!-- ouro-drain-status -->", created_at: at(2), updated_at: at(2) })
+  w.api.issueEvents = async (_, number) => {
+    if (number === 1) return ["closed", "reopened"].map((event, i) => ({ id: 11 + i, event, created_at: at(2) }))
+    if (number === 2) return [{ id: 21, event: "labeled", label: { name: "priority" }, created_at: at(2) }]
+    if (number === 5) return ["labeled", "unlabeled"].map((event, i) => ({ id: 51 + i, event, label: { name: "drain:done" }, created_at: at(1) }))
+    return []
+  }
+  w.api.timeline = async (_, number) => {
+    if (number === 3) return [linkedIssue(9, 2)]
+    if (number === 4) return [linkedIssue(10, 2, "<!-- ouro-drain-status -->")]
+    return []
+  }
+  const result = await w.poll(2)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.pickups.map(item => [item.number, item.why]), [
+    [1, "reopened"], [2, "labeled priority"], [3, "cross-reference from example/widgets#9"],
+  ])
+  assert.deepEqual((await w.poll(3, { peer: true })).pickups, [])
+})
+
 test("seed pagination brackets both membership passes with uncached server dates and rejects page clock regressions", async () => {
-  const read = async (dates, firstPage = []) => {
+  const read = async (dates, firstPage = [], age = 0) => {
     let calls = 0
     const api = await connectGithub("maintainer", {
       login: "maintainer", spawn: () => ({ status: 0, stdout: "synthetic" }),
       fetchImpl: async (_, init) => {
         assert.equal(init.headers["Cache-Control"], "no-cache")
-        const headers = {}
+        const headers = { age: String(age) }
         const date = dates[calls++]
         if (date !== null) headers.date = new Date(date).toUTCString()
         if (calls === 2) headers.link = '<https://example.invalid/>; rel="next"'
@@ -429,9 +503,54 @@ test("seed pagination brackets both membership passes with uncached server dates
   assert.equal(Date.parse(result.first.from), Date.parse(at(1)))
   assert.equal(Date.parse(result.first.through), Date.parse(at(3)))
   assert.equal(Date.parse(result.second.through), Date.parse(at(4)))
+  await assert.rejects(read([null, at(2), at(3), at(4)]), { code: "drains_seed_time_unknown" })
+  await assert.rejects(read([at(1), at(2), at(3), at(4)], [], 60), { code: "drains_seed_time_unknown" })
   await assert.rejects(read([at(1), at(3), at(2)]), { code: "drains_seed_time_unknown" })
   await assert.rejects(read([at(1), null]), { code: "drains_seed_time_unknown" })
   await assert.rejects(read([at(1), at(2), at(4), at(5)], [{ number: 7, updated_at: at(3), created_at: at(0) }]), { code: "drains_seed_time_unknown" })
+})
+
+test("shared CLI waits for a listed body edit's GraphQL evidence and explains the pickup across repository casing", async () => {
+  const w = await observers()
+  const [host] = w.hosts
+  const issue = { id: 707, node_id: "I_7", number: 7, state: "open", title: "Repair", body: "Original",
+    created_at: at(-1), updated_at: at(0), comments: 0, labels: [], assignees: [] }
+  const edits = []
+  const route = `/repos/${repo}/issues`
+  const fetchImpl = async (url, init) => {
+    const { pathname, searchParams } = new URL(url)
+    if (pathname === "/graphql") {
+      const { query, variables } = JSON.parse(init.body)
+      assert.equal(variables.number, 7)
+      const fields = query.split("userContentEdits")[0]
+      for (const key of ["id", "title", "body", "state", "updatedAt"]) assert.match(fields, new RegExp(`\\b${key}\\b`, "u"))
+      return Response.json({ data: { repository: { issue: {
+        id: issue.node_id, title: issue.title, body: issue.body, state: "OPEN", updatedAt: issue.updated_at,
+        userContentEdits: { nodes: edits, totalCount: edits.length, pageInfo: { hasNextPage: false } },
+      } } } })
+    }
+    if (pathname === route) {
+      const closed = { ...issue, id: 708, number: 8, state: "closed" }
+      return Response.json(searchParams.get("state") === "all" ? [issue, closed] : [issue], { headers: { date: new Date(at(1)).toUTCString() } })
+    }
+    if (pathname === `${route}/7`) return Response.json(issue)
+    assert.ok(["comments", "events", "timeline"].some(kind => pathname === `${route}/7/${kind}`))
+    return Response.json([])
+  }
+  Object.assign(w.api, await connectGithub("maintainer", { login: "maintainer", spawn: () => ({ status: 0, stdout: "synthetic" }), fetchImpl }))
+  assert.deepEqual((await host.poll(1)).errors, [])
+  Object.assign(issue, { body: "Correction", updated_at: at(2) })
+  const delayed = await host.poll(2)
+  assert.deepEqual(delayed.errors.map(error => error.code), ["drains_edit_revision_changed"])
+  assert.deepEqual(delayed.pickups, [])
+  assert.equal(host.state().seen[8], undefined, "an unseen closed issue in a delta needs no history read")
+  edits.push({ id: "E1", editedAt: at(2), deletedAt: null, editor: { __typename: "User", login: "reader" } })
+  const admitted = await host.poll(3)
+  assert.deepEqual(admitted.pickups.map(item => item.why), ["title or body edited"])
+  const why = await host.run(4, "why", "Example/Widgets#7")
+  assert.equal(why.pickup.status, "unconfirmed")
+  assert.deepEqual(why.pickup.resume, ["poll", "--resume", `${repo}#7`])
+  assert.equal(why.waiting, false)
 })
 
 test("shared seeding resumes 625 issues across two quota windows without absorbing new work", async t => {
@@ -870,6 +989,29 @@ test("another local poll finishing during the issue read wins once and keeps its
   assert.deepEqual(retry.pickups, [])
 })
 
+test("a cold observer losing to its own prepared admission has no call receipt and cannot release a second offer", async () => {
+  const w = await localQueue()
+  await w.poll(0, { peer: true })
+  w.set(1)
+  const prepared = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  w.beforePush = () => { prepared.resolve(); return release.promise }
+  const get = w.api.get
+  let winner
+  w.api.get = async route => {
+    w.api.get = get
+    winner = w.poll(2)
+    await prepared.promise
+    return get(route)
+  }
+  const late = await w.poll(1).finally(release.resolve)
+  assert.equal(late.calls, 0)
+  assert.deepEqual(late.pickups, [])
+  const offered = await winner
+  assert.equal(offered.pickups.length, 1)
+  assert.deepEqual((await w.poll(3, { resume: `${repo}#7` })).resumed, offered.pickups[0])
+})
+
 test("a closed, unconfirmed admission outlives ordinary retention without granting recovery", async () => {
   const w = await localQueue()
   await w.poll(0)
@@ -900,6 +1042,10 @@ test("switching a named drain in place or rebinding an existing pickup cannot st
     assert.equal(refused.errors[0]?.code, "drains_pickup_journal_invalid")
     assert.deepEqual(refused.pickups, [])
   }
+  writeFileSync(shared.paths.config, JSON.stringify({ drains: [{ repo: "Example/Widgets", session: "replacement" }] }))
+  await assert.rejects(shared.poll(2), /restore pickupJournal/u)
+  shared.configure()
+  assert.equal((await shared.poll(3)).pickups.length, 1)
 })
 
 test("a cross-reference retains its identity and a truncated timeline cannot erase it", async () => {
