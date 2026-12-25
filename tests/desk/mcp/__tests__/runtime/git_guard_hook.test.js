@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, SHOWN_LATE, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -1254,8 +1254,8 @@ test("shows the credential note first, then runs the same command, separately fo
   // When the hook can't tell whether the note was shown, the command runs with the note beside it.
   const unwritable = path.join(state, "a-file")
   writeFileSync(unwritable, "")
-  assert.equal(noteOf(decide(claudeCall(command), { env: { XDG_STATE_HOME: unwritable } })), CREDENTIAL_PRINT_NOTE)
-  assert.equal(noteOf(decide({ ...claudeCall(command), session_id: undefined }, { env })), CREDENTIAL_PRINT_NOTE)
+  assert.equal(noteOf(decide(claudeCall(command), { env: { XDG_STATE_HOME: unwritable } })), `${CREDENTIAL_PRINT_NOTE}\n\n${SHOWN_LATE}`)
+  assert.equal(noteOf(decide({ ...claudeCall(command), session_id: undefined }, { env })), `${CREDENTIAL_PRINT_NOTE}\n\n${SHOWN_LATE}`)
 })
 
 test("shows a note for commands that print a credential file, on every host and shell", () => {
@@ -1303,12 +1303,12 @@ test("shows a note for commands that print a credential file, on every host and 
   for (const run of hosts) {
     for (const command of noted) {
       const out = run(command)
-      assert.equal(noteOf(out, command), CREDENTIAL_PRINT_NOTE)
+      assert.equal(noteOf(out, command), `${CREDENTIAL_PRINT_NOTE}\n\n${SHOWN_LATE}`)
     }
     for (const command of allowed) assert.deepEqual(run(command), {}, command)
   }
   const powershell = decide({ toolName: "powershell", toolArgs: { command: "Get-Content $env:USERPROFILE\\.npmrc" } }, { host: "copilot", phase: "pre" })
-  assert.equal(noteOf(powershell), CREDENTIAL_PRINT_NOTE)
+  assert.equal(noteOf(powershell), `${CREDENTIAL_PRINT_NOTE}\n\n${SHOWN_LATE}`)
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "cat ~/.npmrc" } }, { host: "copilot", phase: "post" }), {})
 })
 

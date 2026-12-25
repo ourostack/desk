@@ -231,7 +231,7 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot creates a lane or archives a session: tells the creator when a successor's setup differs from its predecessor's usage, fills missing lane defaults or warns about schedules still using the session",
+      "when": "Before Copilot creates a lane or archives a session: says when a successor's setup differs from its predecessor's, fills missing lane defaults or warns about schedules still using the session",
       "effect": "write",
       "errors": [
         {
@@ -640,22 +640,22 @@
         },
         {
           "code": "macos-keychain-prompt",
-          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS, which can open a password prompt for the person. The first try returns this note instead of running.",
-          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. To run it anyway, send the same command again."
+          "means": "An inline Bash script on macOS changes Playwright's HOME or calls native Keychain APIs from Python, which can open a password prompt. The first try returns this note.",
+          "fix": "Keep the browser's normal HOME with a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. The same command sent again runs."
         },
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushed a protected branch or a branch an open pull request uses, without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "means": "The command force-pushes a protected or open-PR branch without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
           "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so the note says Desk couldn't tell whether an open pull request uses the branch. The push runs.",
+          "means": "Desk could not verify the force push's repository, branch or open pull requests, and the note says so. The push runs.",
           "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
         },
         {
           "code": "credential-print",
-          "means": "The command prints a file that holds passwords or tokens, such as ~/.npmrc or .env. The first try returns this note instead of running, because a printed secret stays in the transcript.",
+          "means": "The command prints a file that holds passwords or tokens, such as .env. The first try returns this note, because a printed secret stays in the transcript.",
           "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {
@@ -703,22 +703,22 @@
         },
         {
           "code": "macos-keychain-prompt",
-          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS, which can open a password prompt for the person. The first try returns this note instead of running.",
-          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. To run it anyway, send the same command again."
+          "means": "An inline Bash script on macOS changes Playwright's HOME or calls native Keychain APIs from Python, which can open a password prompt. The first try returns this note.",
+          "fix": "Keep the browser's normal HOME with a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. The same command sent again runs."
         },
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushed a protected branch or a branch an open pull request uses, without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "means": "The command force-pushes a protected or open-PR branch without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
           "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so the note says Desk couldn't tell whether an open pull request uses the branch. The push runs.",
+          "means": "Desk could not verify the force push's repository, branch or open pull requests, and the note says so. The push runs.",
           "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
         },
         {
           "code": "credential-print",
-          "means": "The command prints a file that holds passwords or tokens, such as ~/.npmrc or .env. The first try returns this note instead of running, because a printed secret stays in the transcript.",
+          "means": "The command prints a file that holds passwords or tokens, such as .env. The first try returns this note, because a printed secret stays in the transcript.",
           "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {

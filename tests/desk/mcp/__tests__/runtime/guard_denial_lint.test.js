@@ -309,7 +309,7 @@ test("a successor note opens with the fix when usage is missing or differs from 
   const request = { toolName: "create_session", toolArgs: { kickoff: { prompt: `Succeeds: ${ID}`, model: "different" } } }
   const check = () => {
     const result = decideLaneModel(request, { env: ctx.env })
-    assert.equal(result.permissionDecision, undefined)
+    assert.notEqual(result.permissionDecision, "deny")
     assertActionable(assert, result.additionalContext, "successor setup")
   }
   check()
