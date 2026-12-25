@@ -324,6 +324,46 @@ test("twenty rapid saves share only the first detached worker's original debounc
   assert.equal(children.length, 7, "no automatic retry")
 })
 
+test("two rapid saves get independent workers when Git redirects or the checkout cannot be trusted", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const dir = path.join(root, ".git")
+  const other = await mkTempRoot("desk-push-redirect-")
+  const launches = (at = root, env = process.env) => {
+    const children = []
+    const spawnImpl = () => {
+      const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false, unref() {} })
+      children.push(child)
+      return child
+    }
+    const options = { root: at, env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, now: () => 1 }
+    defaultSpawnWorker(options)
+    defaultSpawnWorker(options)
+    for (const child of children) child.emit("exit", 0)
+    return children.length
+  }
+  assert.equal(launches(), 1, "the ordinary checkout can share")
+  for (const override of [
+    { GIT_DIR: origin }, { GIT_WORK_TREE: other }, { GIT_COMMON_DIR: origin },
+    { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "branch.main.remote", GIT_CONFIG_VALUE_0: "other" },
+    { GIT_CONFIG_PARAMETERS: "'branch.main.remote'='other'" },
+  ]) assert.equal(launches(root, { ...process.env, ...override }), 2, Object.keys(override)[0])
+
+  await fs.symlink(dir, path.join(other, ".git"), "junction")
+  assert.equal(launches(other), 2, "redirected .git directory")
+  const link = path.join(root, "shared-head")
+  await fs.link(path.join(dir, "HEAD"), link)
+  assert.equal(launches(), 2, "hard-linked HEAD")
+  await fs.unlink(link)
+  assert.equal(launches(), 1, "an ordinary HEAD can share again")
+  const config = path.join(dir, "config")
+  await fs.rename(config, `${config}.saved`)
+  assert.equal(launches(), 2, "missing config")
+  if (process.platform !== "win32") {
+    await fs.symlink(`${config}.saved`, config)
+    assert.equal(launches(), 2, "the same config through a file symlink")
+  }
+})
+
 test("a branch switch cannot redirect a queued follow-up, and an uncertain or different launch gets its own worker", async () => {
   const { cloneA: root } = await mkOriginWithClone()
   const started = []
