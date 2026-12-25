@@ -1,0 +1,1 @@
+When Crew sync finds different files after a squash merge but has no publication receipt, it now offers local recovery. If you choose it, Desk backs up the old tip, switches to the fetched files without pushing and lists the local commits and files to review, including edits you later undid.

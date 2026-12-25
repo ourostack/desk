@@ -272,6 +272,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   }
   if (expected !== base) return invalid
   const receipt = checkpoint?.prefix ?? status?.publication
+  if (checkpoint != null && receipt == null) return hold("The Crew delivery record is missing its publication receipt")
   const source = receipt?.source_head
   if (source !== head && commits.has(source)) {
     // Prove the prefix exactly as if the next save had not happened. Its
@@ -362,13 +363,20 @@ function verifyCrewBatch({ root, env, git, base, head, target, branch, delivered
   // Disjoint local saves still go through ordinary delivery.
   if (!covered && !delivered.some(id => commits.has(id))) {
     const upstream = batchPaths(git, base, target)
-    if (upstream && !upstream.some(file => touched.has(file))) return "local"
+    if (!upstream) return hold("Git could not list the files changed on the fetched Crew branch")
+    if (!upstream.some(file => touched.has(file))) return "local"
   }
   const detail = differences.length ? `Local files differ from the ${covered ? "recorded merge" : "fetched Crew files"}`
     : later.length ? "The receipt does not tie the newer upstream edits to this exact Crew tip and branch"
     : missingProof ? missingDetail : "A local save restores earlier file contents"
   const result = hold(detail)
   if (recorded) result.recovery = { ...uncertain, token: `${head}:${target}` }
+  if (receipt == null) {
+    // Losing the receipt changes what needs review even when both tips stay put.
+    // A confirmation for a known batch must not set aside the whole local history.
+    result.detail += ". Without a publication receipt, Desk cannot tell which local saves reached the Crew"
+    result.recovery = { commits: [...commits], files: [...touched], token: `${head}:${target}:unverified` }
+  }
   return result
 }
 
