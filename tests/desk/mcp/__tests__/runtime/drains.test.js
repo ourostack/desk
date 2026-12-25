@@ -507,6 +507,26 @@ test("`drains why owner/name#n` prints the recorded reasons", async () => {
   assert.match(bad.err, /owner\/name#123/u)
 })
 
+test("poll refuses an incomplete resume target before reading a drain", async () => {
+  const bad = await cli(["poll", "--resume", "acme/widgets"])
+  assert.equal(bad.code, 2)
+  assert.equal(bad.out, "")
+  assert.match(bad.err, /--resume owner\/name#123/u)
+})
+
+test("a named marker missing its timestamp defers that issue without losing a sibling wake", async () => {
+  const w = await world([issue(1, T(0))])
+  await w.poll()
+  const state = w.state()
+  delete state.seen[1].updatedAt
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+  w.issues = [issue(1, T(1)), issue(2, T(1))]
+  const poll = await w.poll()
+  assert.match(poll.errors[0].error, /#1 /u)
+  assert.deepEqual(poll.wakes[0].events.map(event => event.number), [2])
+  assert.equal(w.state().seen[1].updatedAt, undefined)
+})
+
 test("self is resolved per repository from the account that polls it: a personal and a work drain in one poll", async () => {
   const dir = await mkTempRoot("desk-drains-")
   const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }

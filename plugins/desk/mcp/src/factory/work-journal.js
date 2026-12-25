@@ -16,7 +16,7 @@ export function runWorkCommand(command, args, { input, ...options }) {
   })
 }
 
-export function createWorkJournal({ repo, card, env = process.env, spawn = runWorkCommand, destination, initialCommit, trustedCommit, requireContinuation = false }) {
+export function createWorkJournal({ repo, card, env = process.env, spawn = runWorkCommand, destination, initialCommit, trustedCommit, requireContinuation = false, linearHistory }) {
   const key = createHash("sha256").update(card).digest("hex")
   const ref = `refs/heads/desk-factory/${key}`
   const continuation = `refs/desk-journal-seen/${key}`
@@ -38,13 +38,15 @@ export function createWorkJournal({ repo, card, env = process.env, spawn = runWo
   const remember = async (head) => {
     const last = await lastSeen()
     if (!last && requireContinuation) throw historyMismatch()
-    for (const anchor of [last, trustedCommit]) {
+    for (const anchor of new Set([last, trustedCommit, linearHistory?.head])) {
       if (anchor && anchor !== head && (await run(["merge-base", "--is-ancestor", anchor, head], undefined, [1, 128])).status !== 0) throw historyMismatch()
     }
     if (last !== head) {
       const saved = await run(["update-ref", "--no-deref", continuation, head, last], undefined, [1, 128])
-      if (saved.status !== 0) throw historyMismatch()
+      // An overlapping reader can have recorded exactly this head while we checked its ancestry.
+      if (saved.status !== 0 && await lastSeen() !== head) throw historyMismatch()
     }
+    if (linearHistory && !linearHistory.remember(head)) throw historyMismatch()
     requireContinuation = true
     trustedCommit = undefined
   }
@@ -55,6 +57,8 @@ export function createWorkJournal({ repo, card, env = process.env, spawn = runWo
     if (!/^[0-9a-f]{40,64}$/u.test(head) || (destination && remote.stdout.trim() !== `${head}\t${ref}`)) throw Object.assign(new Error(`Inspect the shared card ref ${ref}: its remote response does not identify one exact commit`), { code: "work_journal_head_invalid" })
     await run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...(destination ? ["--no-recurse-submodules"] : []), target, head])
     if (initialCommit && (await run(["rev-list", "--max-parents=0", head])).stdout.trim() !== initialCommit) throw historyMismatch()
+    // A merge can have our verified head as a parent but substitute the tree of an older branch.
+    if (linearHistory && (await run(["rev-list", "--merges", "--max-count=1", head])).stdout.trim()) throw historyMismatch()
     const value = JSON.parse((await run(["show", `${head}:record.json`])).stdout)
     if (value === null || typeof value !== "object" || Array.isArray(value)) throw Object.assign(new Error(`Inspect record.json on ${ref}: the shared card record is not an object`), { code: "work_journal_record_invalid" })
     if (initialCommit) await remember(head)

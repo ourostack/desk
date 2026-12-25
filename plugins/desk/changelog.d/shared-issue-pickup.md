@@ -1,0 +1,1 @@
+[Shared pickup](docs/issue-drains.md#shared-pickup) lets several agents watch one repository without naming a session. One observer takes each issue change. After a lost reply, that observer can use `poll --resume owner/name#123` to recover its pickup. Desk checks the issue for the marked claim or answer before reporting it confirmed.
