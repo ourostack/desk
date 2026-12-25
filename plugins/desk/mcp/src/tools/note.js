@@ -64,11 +64,22 @@ function personOf(person, tool) {
   return alias
 }
 
-function textOf(value, name, max, rule) {
+function textOf(value, name) {
   if (typeof value !== "string" || value.trim() === "") throw Object.assign(new Error(`note: Pass the missing argument as a string: \`${name}\` is required (string)`), { code: "note_is_required_string" })
-  const text = value.trim()
-  if (text.length > max || (rule === "one line" && /[\r\n]/u.test(text))) throw Object.assign(new Error(`note: Pass \`${name}\` within its limit: \`${name}\` must be ${rule === "one line" ? "one line of " : ""}at most ${max} characters`), { code: "note_must_be_at_most_characters" })
-  return text
+  return value.trim()
+}
+
+// What a note that was left tells its sender: one to themselves, and one too long to be read as it was sent. Null for neither.
+function sentNote({ from, to, subject, body, related }) {
+  const long = [
+    subject.length > SUBJECT_MAX ? `session start shows only the first ${SUBJECT_MAX} characters of its subject` : null,
+    body.length > BODY_MAX ? `its body is ${body.length} characters` : null,
+    related.length > RELATED_MAX ? `it has ${related.length} links` : null,
+  ].filter((part) => part !== null)
+  return {
+    ...(to === from ? { self_note: "Use a task or desk_save for a note to yourself next time. This one is in your own inbox, where everyone in the workspace can read it." } : {}),
+    ...(long.length > 0 ? { length_note: `Keep a note short so it gets read. This one went out whole, but ${long.join(", and ")}.` } : {}),
+  }
 }
 
 // An https URL with no credentials in it, or a path inside the repository: never absolute, never climbing out.
@@ -92,7 +103,6 @@ function relatedEntry(entry) {
 function relatedOf(value) {
   if (value === undefined) return []
   if (!Array.isArray(value)) throw Object.assign(new Error("note: Pass `related` as a list of links: `related` must be a list of links"), { code: "note_related_must_be_a_list" })
-  if (value.length > RELATED_MAX) throw Object.assign(new Error(`note: Pass fewer \`related\` links: \`related\` takes at most ${RELATED_MAX} links`), { code: "note_related_takes_at_most_links" })
   return value.map((entry) => {
     const link = relatedEntry(entry)
     if (link === null) throw Object.assign(new Error("note: Give each `related` entry as an https URL or a repository path: each `related` entry must be an https URL or a path in this repository (relative, with no .. or .)"), { code: "note_each_related_entry_must_be" })
@@ -119,8 +129,9 @@ const notesIn = (dir) => {
 /**
  * Leave a note (no `ack`)
  *
- * Input: { to, subject, body, related? }. `to` is a member's alias; `subject` one line of at most 120 characters; `body`
- * the sender agent's own explanation, at most 8000 characters; `related` up to 10 https URLs or paths in the workspace.
+ * Input: { to, subject, body, related? }. `to` is a member's alias; `subject` is one line (line breaks are joined); `body`
+ * the sender agent's own explanation; `related` https URLs or paths in the workspace. A longer note than is likely to be read
+ * (120 and 8000 characters, 10 links) is left whole, with `length_note`; one to the sender carries `self_note`.
  * Input errors throw before any remote work.
  *
  * Returns { status: "merged" | "pr_open" | "duplicate" | "failed", to, note, repo, message, ... }: `note` is the note's
@@ -137,9 +148,8 @@ export async function leaveNote({ deskRoot, input, person = null, spawnGit = spa
   const to = rawTo.trim()
   if (!ALIAS.test(to)) throw Object.assign(new Error("note: Pass `to` as a member's alias: `to` must be a member's alias, as in _meta/desks.md"), { code: "note_to_must_be_a_member" })
   if (!roster.some((row) => row.alias === to)) throw Object.assign(new Error(`note: Pass the alias of a member who has joined: ${to} has not joined this workspace (no row in _meta/desks.md), so no session of theirs would see the note`), { code: "note_has_not_joined_this_workspace" })
-  if (to === from) throw Object.assign(new Error("note: Save a note to yourself on your own desk instead: `to` is you; a note to yourself belongs on your own desk (a task, or a file you save with desk_save)"), { code: "note_to_is_you_a_note" })
-  const subject = textOf(rawSubject, "subject", SUBJECT_MAX, "one line")
-  const body = textOf(rawBody, "body", BODY_MAX, "text")
+  const subject = textOf(rawSubject, "subject").replace(/\s*[\r\n]\s*/gu, " ")
+  const body = textOf(rawBody, "body")
   const related = relatedOf(rawRelated)
   const origin = githubStore(deskRoot, spawnGit)
   if (origin === null) throw Object.assign(new Error("note: Give the workspace a GitHub origin: a note is delivered through a GitHub pull request, and this workspace's origin is not on GitHub"), { code: "note_a_note_is_delivered_through" })
@@ -176,7 +186,8 @@ export async function leaveNote({ deskRoot, input, person = null, spawnGit = spa
       sparse: ["/_meta/desks.md", `/${inbox}/`],
       add: [result.note],
       branch: `note/${to}-${slugify(subject).slice(0, 30)}-${Date.now().toString(36)}`,
-      title: `Note for ${to}: ${subject}`,
+      // GitHub refuses a title over 256 characters.
+      title: [...`Note for ${to}: ${subject}`].slice(0, 200).join(""),
       commitMessage: `Note for ${to}: ${subject}`,
       prBody: () => `Leaves ${to} a note from ${from}, written by Desk's note tool: ${result.note}`,
       closeComment: `${to}'s inbox already holds this note.`,
@@ -200,9 +211,9 @@ export async function leaveNote({ deskRoot, input, person = null, spawnGit = spa
     return { ...result, status: "duplicate", note: existing.note, note_status: existing.status, message: `Leave a different note if you have something new to say: Not left: ${to} already has this note from you (${existing.note}, ${existing.status}).` }
   }
   if (outcome.status === "pr_open") {
-    return withNext({ ...result, status: "pr_open", reason: outcome.reason, route_around: outcome.route_around, message: `Wait for the pull request to merge, or merge it yourself: Not delivered yet: the pull request ${result.pr} is open on branch ${result.branch} and has not merged (${outcome.reason}). ${to} sees the note once it merges.` }, UNFINISHED.PULL_REQUEST)
+    return withNext({ ...result, ...sentNote({ from, to, subject, body, related }), status: "pr_open", reason: outcome.reason, route_around: outcome.route_around, message: `Wait for the pull request to merge, or merge it yourself: Not delivered yet: the pull request ${result.pr} is open on branch ${result.branch} and has not merged (${outcome.reason}). ${to} sees the note once it merges.` }, UNFINISHED.PULL_REQUEST)
   }
-  return { ...result, status: "merged", commit: outcome.commit, message: `Left for ${to}: merged in ${result.pr}. ${to}'s session start lists it until they acknowledge it with the note tool's ack. Everyone in the workspace can read it.` }
+  return { ...result, ...sentNote({ from, to, subject, body, related }), status: "merged", commit: outcome.commit, message: `Left for ${to}: merged in ${result.pr}. ${to}'s session start lists it until they acknowledge it with the note tool's ack. Everyone in the workspace can read it.` }
 }
 
 /**
