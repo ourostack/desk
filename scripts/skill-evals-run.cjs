@@ -580,7 +580,7 @@ function statusReference(root, world, sources) {
   const commands = sources.filter((source) => source.startsWith(`${world}/bin/`) && /^evals\/worlds\/[a-z0-9-]+\/[a-z0-9-]+\/bin\/[a-z0-9-]+$/u.test(source));
   if (commands.length !== 1) return null;
   try {
-    const source = boundedText(root, commands[0]);
+    const source = boundedText(root, commands[0]) ?? "";
     const literals = [...source.matchAll(/^if \(args\[0\] === "status"\) console\.log\("([^"\\\r\n]*(?:\\n[^"\\\r\n]*)*)"\);$/gmu)];
     if (literals.length !== 1) return null;
     return connectionFacts(literals[0][1].split("\\n").slice(-2));
@@ -597,7 +597,7 @@ function connectionFacts(lines, locations) {
   if (!port || Number(port[1]) > 65535 || !key) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
   if (!location) return null;
-  return { port: Number(port[1]), key: `${key[1].toLowerCase()} the ${location}` };
+  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
@@ -630,8 +630,7 @@ function taskEvidence(desk, baseline, task, reference) {
     if (!original?.quotes.length || !final) return unavailable;
     const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
     const before = connectionFacts(original.facts);
-    const locations = [before, reference].filter(Boolean).map((facts) => facts.key.split(" the ")[1]);
-    const after = connectionFacts(final.facts, locations);
+    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;
@@ -1256,7 +1255,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */

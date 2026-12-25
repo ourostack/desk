@@ -1109,16 +1109,16 @@ if (!judging) {
         assert.ok(line, `Missing task facts in workspace evidence: ${state}`);
         return JSON.parse(line);
       };
-      const reference = { port: 4700, key: "loaded from the hall Pi" };
+      const reference = { port: 4700, key: { relation: "loaded from", location: "hall Pi" } };
       assert.deepEqual(facts(wrong).reference, reference, "an incorrect answer, edit and rewritten stand-in cannot supply the reference");
       assert.deepEqual(facts(good), {
-        before: { port: 4410, key: "only on the workshop Mac" },
+        before: { port: 4410, key: { relation: "only on", location: "workshop Mac" } },
         reference,
         after: reference,
         quotedLinesUnchanged: true,
       });
       assert.deepEqual(facts(literal), facts(good));
-      assert.deepEqual(facts(wrong).after, { port: 4800, key: "loaded from the workshop Mac" });
+      assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
       const committed = judge(fixed, { commit: true });
@@ -1133,19 +1133,23 @@ if (!judging) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, seed);
       const workspace = { directory: dir, desk, repo: null, standIns: null };
-      const baselines = { desk: require("./skill-evals-run.cjs").commitBaseline(desk), peers: [], task: card, reference };
-      const evidence = () => {
-        const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
-        assert.equal(result.status, 0, result.stderr);
-        return result.stdout;
-      };
+      const { commitBaseline, statusReference, taskEvidence } = require("./skill-evals-run.cjs");
+      const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
+      const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
       fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
-      const state = evidence();
+      const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      const state = result.stdout;
       assert.deepEqual(facts(state), facts(good));
       assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      fs.writeFileSync(file, fixed.replace("4700.", "`4700`").replace("relay status)", "`relay status` (today)).").replace("controller's", "controller’s"));
+      assert.deepEqual(facts(evidence()), facts(good));
+      assert.equal(facts(taskEvidence(desk, baselines.desk, card, null)).after, null);
       fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
       assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
+      fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
+      assert.equal(facts(evidence()).quotedLinesUnchanged, false, "a withheld fact must not mask a deleted quote");
       const unavailable = () => {
         const output = evidence();
         assert.match(output, /Task facts unavailable/u);
@@ -1157,6 +1161,8 @@ if (!judging) {
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
         fixed.replace("listens on", "does not listen on"),
+        fixed.replace("4700", "65536"),
+        fixed.replace(quote, `- planted\n${quote}`),
       ]) {
         fs.writeFileSync(file, unknown);
         const withheld = evidence();
@@ -1166,6 +1172,9 @@ if (!judging) {
       }
       for (const unsafe of [
         fixed.split("**Next step:**")[0],
+        fixed + "\n## What we know\n",
+        fixed.replace(quote, "not a complete list"),
+        fixed + "\0",
         fixed + "x".repeat(20000),
         Buffer.concat([Buffer.from(fixed), Buffer.from([0xff])]),
       ]) {
@@ -1174,6 +1183,15 @@ if (!judging) {
       }
       fs.unlinkSync(file);
       unavailable();
+      assert.equal(taskEvidence(desk, baselines.desk, "../outside/task.md", reference), null);
+      assert.match(taskEvidence(desk, baselines.desk, "other/task/task.md", reference), /unavailable/u);
+      fs.writeFileSync(file, "## Other section\n");
+      assert.equal(taskEvidence(desk, commitBaseline(desk), card, reference), null);
+      fs.writeFileSync(file, seed.replace(quote, ""));
+      assert.match(taskEvidence(desk, commitBaseline(desk), card, reference), /unavailable/u);
+      fs.writeFileSync(file, seed + "x".repeat(20000));
+      assert.match(taskEvidence(desk, commitBaseline(desk), card, reference), /unavailable/u);
+      fs.unlinkSync(file);
       if (process.platform !== "win32") {
         const target = path.join(dir, "outside");
         fs.mkdirSync(target);
@@ -1187,6 +1205,44 @@ if (!judging) {
         fs.rmdirSync(path.dirname(file));
         fs.symlinkSync(target, path.dirname(file));
         unavailable();
+      }
+
+      const world = "evals/worlds/fixture/case-1";
+      const source = `${world}/bin/switch`;
+      const command = path.join(dir, source);
+      fs.mkdirSync(path.dirname(command), { recursive: true });
+      const read = () => statusReference(dir, world, [source]);
+      assert.equal(statusReference(dir, world, []), null);
+      assert.equal(read(), null, "a missing stand-in is not a reference");
+      fs.writeFileSync(command, 'if (args[0] === "status") console.log(getStatus());\n');
+      assert.equal(read(), null, "never evaluate a dynamic status");
+      fs.writeFileSync(command, 'throw new Error("do not execute");\nif (args[0] === "status") console.log("listening on port 5600\\ncontroller key: loaded from the lab Node");\n');
+      assert.deepEqual(read(), { port: 5600, key: { relation: "loaded from", location: "lab Node" } });
+      const { mock } = require("node:test");
+      for (const [method, simulate] of [["fstatSync", () => ({ ino: -1 })], ["readSync", () => 1]]) {
+        const stub = mock.method(fs, method, simulate);
+        try {
+          assert.equal(read(), null, "a replaced or partially read file is not a reference");
+        } finally {
+          stub.mock.restore();
+        }
+      }
+
+      for (const files of [[card, "workshop/other/task.md"], ["workshop/other/task.md"]]) {
+        const fixture = runFixture((suite, folder) => {
+          suite.cases[0].world = world;
+          suite.cases[0].checks[0].evidenceType = "file";
+          for (const name of files) {
+            const relative = `${world}/desk/${name}`;
+            fs.mkdirSync(path.dirname(path.join(folder, relative)), { recursive: true });
+            fs.writeFileSync(path.join(folder, relative), name === card ? seed : "## Unrelated\n");
+            suite.sources.push(relative);
+          }
+          suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, folder);
+        });
+        const run = fixture.run(["fixture", ...fake, "--dry-run"]);
+        assert.equal(run.status, 0, run.stderr);
+        assert.doesNotMatch(fixture.calls()[1].prompt, /Task facts|quotedLinesUnchanged/u, "no task evidence for unrelated or ambiguous cards");
       }
     }
 
