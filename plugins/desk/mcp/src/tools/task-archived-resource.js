@@ -13,7 +13,7 @@ const ALLOWED = ["identity", "disposition", "details"]
 const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 
 /**
- * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
+ * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
  * `helpers` are task.js's own `{ relPath, stagingAllowed, stageAndCommitCard, schedulePush }`.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, values, resources, search, env, spawnGit, helpers }) {
@@ -27,7 +27,7 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, v
   for (const resource of resources) {
     const other = Object.keys(resource).filter((key) => !ALLOWED.includes(key))
     if (other.length > 0) needsUnarchive(`The resource also has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
-    if (resource.disposition === undefined) needsUnarchive("The resource has no `disposition`", { code: "task_update_archived_no_disposition" })
+    if (resource.disposition === undefined && resource.details === undefined) needsUnarchive("The resource has no `disposition` or `details`", { code: "task_update_archived_no_disposition" })
     const identity = rowKey(resource.identity)
     if (!known.some((row) => rowKey(row.identity) === identity)) needsUnarchive(`${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
   }
@@ -40,6 +40,8 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, v
     rows.push(written.row)
     notes.push(...written.notes)
   }
+  const answer = { path: helpers.relPath(deskRoot, file), resource: rows[0], ...(rows.length > 1 ? { resources: rows } : {}), ...(notes.length > 0 ? { resource_notes: notes } : {}) }
+  if (front + body === raw) return { status: "unchanged", ...answer }
   // Judged before the write, so a card another session left changed is never adopted.
   const stage = helpers.stagingAllowed(file, spawnGit)
   // Written through a temporary file and a rename, so a reader never sees the card half written; nothing else about the card changes.
@@ -52,5 +54,5 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, v
   } catch {
     // A state folder that cannot be written never fails the card write.
   }
-  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: helpers.relPath(deskRoot, file), resource: rows[0], ...(rows.length > 1 ? { resources: rows } : {}), ...(notes.length > 0 ? { resource_notes: notes } : {}), ...(commit ? { commit } : {}) }
+  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...(commit ? { commit } : {}) }
 }

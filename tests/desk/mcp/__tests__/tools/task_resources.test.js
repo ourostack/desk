@@ -179,7 +179,8 @@ test("a resource needs a name, known fields and a table Desk can read", async ()
   await bad("{not json", /resource/u)
   assert.doesNotMatch(await text(file), /Resources/u)
   const prose = await newCard("## Outcome\n\nx\n\n## Resources\n\nJust words.\n")
-  await assert.rejects(update(prose.root, { resource: { identity: "branch:o/r#x" } }), /left as prose because there is no table under the heading/u)
+  await update(prose.root, { resource: { identity: "branch:o/r#x" } })
+  assert.match(await text(prose.file), /## Resources\n\nJust words\.\n\n\| Exact resource.*\n\|---.*\n\| branch:o\/r#x \|/u, "the table goes under the words")
   assert.equal(canonicalIdentity("worktree:C:\\work\\a\\"), "worktree:C:\\work\\a")
 })
 
@@ -189,15 +190,19 @@ test("any resource and any disposition is recorded in the caller's words, and th
   assert.deepEqual(vm.resource, { identity: "vm:build-box (ssh)", owner: "step nope", intended: "keep", disposition: "" })
   assert.deepEqual(vm.resource_notes, [
     'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`. It is recorded as you named it.',
-    'Name a step on this card in `step` if one owns vm:build-box (ssh): "nope" isn\'t one, so its cleanup comes due only when the task ends.',
   ])
+  const owned = await update(root, { resource: { identity: "branch:o/r#y", step: "nope" } })
+  assert.deepEqual(owned.resource_notes, ['Name a step on this card in `step` if one owns branch:o/r#y: "nope" isn\'t one, so its cleanup comes due only when the task ends.'])
   const gone = await update(root, { resource: { identity: "vm:build-box (ssh)", disposition: "handed back to the lab" } })
   assert.equal(gone.resource.disposition, "handed back to the lab")
-  assert.match(gone.resource_notes[1], /^Add `details` for vm:build-box \(ssh\).*only says "handed back to the lab"\.$/u)
+  assert.match(gone.resource_notes[0], /^Add `details` for vm:build-box \(ssh\).*only says "handed back to the lab"\.$/u)
   const branch = await update(root, { resources: [{ identity: "branch:o/r#x", details: "deleted, git ls-remote shows nothing" }, { identity: "worktree:relative/path" }] })
   assert.deepEqual(branch.resources.map((row) => row.disposition), ["deleted, git ls-remote shows nothing", ""])
   assert.equal(branch.resource_notes.length, 1)
-  assert.equal(readResources((await text(file)).replace(/^---[\s\S]*?\n---\n/u, "")).rows.length, 3)
+  assert.equal(readResources((await text(file)).replace(/^---[\s\S]*?\n---\n/u, "")).rows.length, 4)
+  const wrong = await update(root, { resource: { identity: "branch:o/r#x", disposition: "" } })
+  assert.equal(wrong.resource.disposition, "", "an empty disposition takes a wrong one back")
+  assert.equal(canonicalIdentity("worktree:/a\nb"), "worktree:/a b")
 })
 
 test("the Steps and Resources tables can be edited as text, and a table Desk can no longer read is named", async () => {
@@ -207,8 +212,20 @@ test("the Steps and Resources tables can be edited as text, and a table Desk can
   assert.equal(fixed.table_notes, undefined)
   assert.match(await text(file), /\| api-change \| — \|/u)
   const broken = await update(root, { replace_section: { heading: "Steps", markdown: "One step: the API." } })
-  assert.deepEqual(broken.table_notes, ["Fix the `## Steps` table with `replace_section`: Desk can't read it any more, because there is no table under the heading, so it can't say which steps are ready."])
+  assert.deepEqual(broken.table_notes, ["Fix the `## Steps` table with `replace_section`: Desk can't read it, because there is no table under the heading, so it can't say which steps are ready."])
   assert.equal((await update(root, { note: "again" })).table_notes, undefined, "said once, when it breaks")
+  const row = (id, state = "pending") => `| ${id} | — | — | ${state} | — |`
+  const head = "| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|"
+  const steps = (markdown, heading = "Steps") => update(root, { replace_section: { heading, markdown } })
+  assert.match((await steps("| Step |\n|---|\n| a |")).table_notes[0], /can't read it, because the table has no Depends on/u, "a failed repair says so")
+  assert.match((await steps(`${head}\n${row("a")}\n\n${row("b")}\n${row("c")}`)).table_notes[0], /^Make the `## Steps` table one block again.*misses 2 rows below/u)
+  assert.match((await steps(`${head}\n${row("a")}\n\n${row("b")}`)).table_notes[0], /misses 1 row below/u)
+  assert.match((await steps(`${head}\n| a | — | — | pending | started | then |`)).table_notes[0], /^Write a `\|` inside a cell as `\\\|`.*"a" has more cells/u)
+  assert.equal((await steps(`${head}\n${row("a")}`, "steps")).table_notes, undefined)
+  assert.equal((await text(file)).match(/^## steps$/gimu).length, 1, "a heading in another case is the same section")
+  const twice = (await text(file)).split("\n").find((line) => line.includes("branch:o/r#x"))
+  const both = await update(root, { correct: [{ wrong: twice, right: `${twice}\n${twice}`, checked: "x" }] })
+  assert.match(both.table_notes[0], /^Keep one row for each resource.*"branch:o\/r#x" is there more than once/u)
 })
 
 test("a table Desk cannot read is not reminded about, and fenced copies and cut cards are ignored", () => {

@@ -144,7 +144,10 @@ export function replaceSection(body, heading, markdown) {
   if (inner.lines.some((line, index) => !inner.fenced[index] && /^## /u.test(line))) throw Object.assign(new Error("Pass one section at a time in `replace_section.markdown`: `replace_section.markdown` must not contain its own `## ` heading; pass one section at a time"), { code: "task_body_pass_one_section_at_a" })
   const { eol, lines, fenced } = scan(body)
   const text = markdown.trim().split(/\r?\n/u)
-  const start = lines.findIndex((line, index) => !fenced[index] && line.trimEnd() === `## ${name}`)
+  const headingAt = (matches) => lines.findIndex((line, index) => !fenced[index] && matches(line.trimEnd()))
+  const exact = headingAt((line) => line === `## ${name}`)
+  // A heading that differs only in case is the same section, not a second one.
+  const start = exact !== -1 ? exact : headingAt((line) => line.toLowerCase() === `## ${name}`.toLowerCase())
   if (start === -1) return appendParagraph(body, [`## ${name}`, "", ...text].join(eol), eol)
   let end = start + 1
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1

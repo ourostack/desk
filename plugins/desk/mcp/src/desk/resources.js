@@ -17,7 +17,7 @@ import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { scan } from "../tools/task-body.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
-import { readSteps, SETTLED, SEPARATOR, splitCells } from "./steps.js"
+import { readSteps, SETTLED, SEPARATOR, splitCells, underProse } from "./steps.js"
 
 const RESOURCE_FIELDS = ["identity", "step", "intended", "disposition", "details", "migrate"]
 const MIGRATION_FIELDS = ["identity", "owner", "writers", "intended", "evidence", "terminal"]
@@ -41,7 +41,7 @@ const oneLine = (value) => value.replace(/\s*\r?\n\s*/gu, " ").trim()
 /** The identity as Desk keeps it, or null when it is neither typed form: a worktree's absolute path (trailing separators dropped) or a branch of `owner/repo`. */
 export function canonicalIdentity(identity) {
   if (typeof identity !== "string") return null
-  const text = identity.trim()
+  const text = oneLine(identity)
   if (text.startsWith("worktree:")) {
     const where = text.slice("worktree:".length).replace(/[\\/]+$/u, "")
     return where !== "" && (path.isAbsolute(where) || path.win32.isAbsolute(where)) ? `worktree:${where}` : null
@@ -65,7 +65,7 @@ export function readResources(body, { truncated = false } = {}) {
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const unreadable = (reason) => ({ found: true, reason, lines, eol, fenced })
   const head = lines.findIndex((line, index) => index > heading && index < end && !fenced[index] && line.trim().startsWith("|"))
-  if (head === -1) return unreadable("there is no table under the heading")
+  if (head === -1) return { ...unreadable("there is no table under the heading"), sectionEnd: end }
   const names = splitCells(lines[head]).map((cell) => cell.toLowerCase())
   const col = COLUMNS.map((name) => names.indexOf(name.toLowerCase()))
   const missing = COLUMNS.filter((_, index) => col[index] === -1)
@@ -79,7 +79,7 @@ export function readResources(body, { truncated = false } = {}) {
     rows.push({ identity: cell(IDENTITY), owner: cell(OWNER), intended: cell(INTENDED), terminal: cell(TERMINAL), line })
   }
   if (truncated && lines.slice(line).every((text) => text.trim() === "")) return unreadable("the card was cut at the read limit inside the table")
-  return { found: true, rows, table: { end: line, col, width: names.length }, lines, eol, fenced }
+  return { found: true, rows, table: { end: line, col, width: names.length, sectionEnd: end }, lines, eol, fenced }
 }
 
 // A row as one table line: its own cells are kept (including any past the header's width), and a `|` in any cell is escaped on the way out.
@@ -99,6 +99,8 @@ function afterSection({ lines, fenced }, match) {
   return at
 }
 
+const newTable = (rowText) => [`| ${COLUMNS.join(" | ")} |`, `|${COLUMNS.map(() => "---").join("|")}|`, rowText]
+
 // A new section goes right after `## Steps`, else after `## Outcome`, else at the end of the body.
 function withNewSection(read, rowText) {
   const { lines } = read
@@ -106,8 +108,7 @@ function withNewSection(read, rowText) {
   const before = lines.slice(0, at)
   while (before.length > 0 && before.at(-1).trim() === "") before.pop()
   const after = lines.slice(at)
-  const table = [HEADING, "", `| ${COLUMNS.join(" | ")} |`, `|${COLUMNS.map(() => "---").join("|")}|`, rowText]
-  return [...before, ...(before.length > 0 ? [""] : []), ...table, ...(after.length > 0 ? ["", ...after] : [""])]
+  return [...before, ...(before.length > 0 ? [""] : []), HEADING, "", ...newTable(rowText), ...(after.length > 0 ? ["", ...after] : [""])]
 }
 
 // Migration uses explicit source columns, keeps their raw cells, and leaves unassigned columns after the standard six.
@@ -189,28 +190,32 @@ export function applyResource(body, input, tool, taskRef) {
   if (unknown.length > 0) refuse(`Remove the unknown field${unknown.length === 1 ? "" : "s"} ${unknown.map((key) => `\`${key}\``).join(", ")}; it takes ${RESOURCE_FIELDS.map((key) => `\`${key}\``).join(", ")}`, { code: "resources_remove_the_unknown_field_unknown" })
   const identity = rowKey(input.identity)
   if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, or any other name for something else", { code: "resources_pass_an_identity" })
-  const notes = []
-  if (canonicalIdentity(identity) === null) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
   const text = (field) => (input[field] === undefined ? undefined : typeof input[field] === "string" ? oneLine(input[field]) : refuse(`Pass \`${field}\` as text`, { code: "resources_pass_as_text" }))
   const [step, intended, disposition, details] = ["step", "intended", "disposition", "details"].map(text)
   const terminal = [disposition, details].filter(Boolean).join(": ")
-  if (terminal !== "" && !details) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
-  if (step !== undefined && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   if (input.migrate !== undefined) body = migrateResources(body, input.migrate, refuse)
   const read = readResources(body)
-  if (read.found && read.rows === undefined) refuse(`Repeat this resource write with \`resource.migrate: {identity, owner, writers, intended, evidence, terminal}\` for a legacy table, naming each existing source column, or null only for an absent column (identity must name a column): the \`## Resources\` table on this card is left as prose because ${read.reason}, so ${identity} cannot be written there. Desk preserves other columns and prose and refuses ambiguous or malformed tables`, { code: "resources_repeat_this_resource_write_with" })
+  if (read.found && read.rows === undefined && read.sectionEnd === undefined) refuse(`Repeat this resource write with \`resource.migrate: {identity, owner, writers, intended, evidence, terminal}\` for a legacy table, naming each existing source column, or null only for an absent column (identity must name a column): the \`## Resources\` table on this card is left as prose because ${read.reason}, so ${identity} cannot be written there. Desk preserves other columns and prose and refuses ambiguous or malformed tables`, { code: "resources_repeat_this_resource_write_with" })
   const existing = (read.rows ?? []).find((row) => rowKey(row.identity) === identity)
+  const notes = []
+  const reminded = canonicalIdentity(identity) !== null
+  if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
+  if (terminal !== "" && !details) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
+  if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   const set = [[IDENTITY, identity]]
   if (step !== undefined) set.push([OWNER, `step ${step}`])
   else if (existing === undefined) set.push([OWNER, `task ${taskRef}`])
   if (existing === undefined) set.push([WRITERS, "—"], [POINTER, "—"])
   if (intended !== undefined) set.push([INTENDED, intended])
   else if (existing === undefined) set.push([INTENDED, "—"])
-  if (terminal !== "") set.push([TERMINAL, terminal])
-  const lines = read.found ? [...read.lines] : null
+  // An empty disposition takes a wrong one back, so the row can come due again.
+  if (terminal !== "" || disposition === "") set.push([TERMINAL, terminal])
   let out
-  if (lines === null) out = withNewSection(read, rowLine(set, [], Object.fromEntries(COLUMNS.map((_, index) => [index, index])), COLUMNS.length))
-  else {
+  if (read.rows === undefined) {
+    const rowText = rowLine(set, [], Object.fromEntries(COLUMNS.map((_, index) => [index, index])), COLUMNS.length)
+    out = read.found ? underProse(read, newTable(rowText)) : withNewSection(read, rowText)
+  } else {
+    const lines = [...read.lines]
     const { col, width, end } = read.table
     if (existing === undefined) lines.splice(end, 0, rowLine(set, [], col, width))
     else if (input.migrate === undefined) lines[existing.line] = rowLine(set, splitCells(lines[existing.line]), col, width)
