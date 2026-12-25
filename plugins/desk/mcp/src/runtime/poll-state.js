@@ -8,12 +8,12 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const textOf = (states) => `${JSON.stringify(states, null, 2)}\n`
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-function parse(text) {
+function parse(text, invalid = {}) {
   try {
     const parsed = JSON.parse(text)
-    return isObject(parsed) ? parsed : {}
+    return isObject(parsed) ? parsed : invalid
   } catch {
-    return {}
+    return invalid
   }
 }
 
@@ -35,16 +35,26 @@ export function writeStates(file, states) {
   renameSync(temporary, file)
 }
 
-/** Recheck the offer against the latest state on every write conflict. Only compute inside `apply`. */
-export function recordReceipt(file, apply) {
+/** Recompute against the latest state on every write conflict. A write can withdraw an offer without accepting a receipt. */
+export function updateStates(file, apply, { create = false } = {}) {
   assertNotRealStateUnderTest(path.dirname(file))
-  let receipt
+  if (create) mkdirSync(path.dirname(file), { recursive: true })
+  let result
   updateFileSync(file, text => {
-    const states = parse(text)
-    receipt = apply(states)
-    return receipt.changed ? textOf(states) : null
+    const parsed = text === null ? {} : parse(text, null)
+    const states = parsed ?? {}
+    const change = apply(states, parsed === null)
+    result = change.result
+    return change.write ? textOf(states) : null
   }, { newestWins: true })
-  return receipt
+  return result
+}
+
+export function recordReceipt(file, apply) {
+  return updateStates(file, states => {
+    const receipt = apply(states)
+    return { write: receipt.changed, result: receipt }
+  })
 }
 
 /**
