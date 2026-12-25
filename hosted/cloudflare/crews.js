@@ -1,8 +1,8 @@
 // Who a private link (https://<CREW_HOST>/mcp/<key>, hosted/src/links.js) belongs to. Each Crew has its own container
 // and one repository, so nothing it runs can reach another desk. The CREWS secret holds them, which keeps people's names out of
 // this public repository: {"<crew>": {"repo": "<owner>/<repo>", "members": {"<alias>": "<key>"}}}.
-// A Crew that also has "moved": true is answered by the Worker without containers (hosted/open), which knows the same keys by their codes.
-// Taking that out brings it back here. Either counts at once.
+// The Crews named in the MOVED secret, with spaces between, are answered by the Worker without containers (hosted/open), which knows the same
+// keys by their codes. A setting of its own, because CREWS can't be read back: moving a Crew, or bringing it back, never handles anyone's key.
 // A key has at least 32 letters, digits, dashes or underscores, and stops here: the container is told only the alias.
 const PREFIX = "crew:";
 // What every Crew's container shares: the GitHub App, which mints a token for its one repository, the signing key the gateway needs to
@@ -18,9 +18,9 @@ export const crewNames = (env) => Object.keys(crewsOf(env)).map((crew) => PREFIX
 export function memberAt(pathname, env) {
   const key = /^\/mcp\/([\w-]{32,})$/.exec(pathname)?.[1];
   if (!key) return null;
-  for (const [crew, { members, moved = false }] of Object.entries(crewsOf(env))) {
+  for (const [crew, { members }] of Object.entries(crewsOf(env))) {
     const alias = Object.keys(members).find((name) => members[name] === key);
-    if (alias) return { object: PREFIX + crew, alias, moved };
+    if (alias) return { object: PREFIX + crew, alias, moved: (env.MOVED ?? "").split(/\s+/).includes(crew) };
   }
   return null;
 }

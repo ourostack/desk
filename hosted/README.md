@@ -54,7 +54,7 @@ Only Claude's steps start from a link that fills in the form; for the other apps
 
 In `_meta/desks.md`, a member's `identity` is their GitHub login, or `<alias>-by-link` when they have no GitHub account. With the second, Desk tells their assistant to use everyday words and leave out paths and GitHub links.
 
-`"moved": true` on a Crew in `CREWS` hands its links to the Worker without containers ([`open`](open/README.md)), at the same address. Taking it out brings them back. To end someone's access after a move, remove their key in both places.
+Naming a Crew in the `MOVED` secret (several with spaces between) hands its links to the Worker without containers ([`open`](open/README.md)), at the same address. Taking it out brings them back. Setting a secret makes a new version of the Worker live, which can cut off a call in progress, so check first that nobody is connected. Don't leave the `check` Crew in it: the hourly save check waits for a header only the containers send. To end someone's access after a move, remove their key in both places.
 
 Each Crew runs in a container of its own that knows only its own repository. To end someone's access, remove their key; to replace a lost link, give them a new one. Either counts at once.
 
