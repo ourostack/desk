@@ -47,6 +47,7 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 | Existing writer or unmet dependency | Preserve ownership/order; resume when ready. |
 | Meets a rule you can satisfy yourself, such as wording in your own unpublished commit | Satisfy it and carry on; it needs nobody. |
 | Seems to need a person's go or choice | First look up what they've already said: the product's cards and linked issues, `desk_recall`, and the agent who talks with them, if they have one. If they've asked for it, quote them on the issue with the source, and build it. If your own data, code or logs can answer the question, answer it from there. Build whatever part needs no answer. If they do have to decide the rest, ask them where they'll see it, then label the issue, with the exact question and what your search found. A label or an issue comment alone reaches nobody. |
+| Turns on how something should behave for a person, or on whether the product or its test is wrong | Before you choose, look up what they've said about it in the same places, archived cards included. Quote them on the issue with the source, and build that. A test changed to pass leaves the person with the same problem. |
 | Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer given since, a pause that ended, or something you can still measure or try first puts it back. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
