@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -455,7 +455,7 @@ async function big(t, name, many) {
   await service.rows(`UPDATE accounts SET github = '${JSON.stringify({ installation: 7, id: repository.id, name })}' WHERE id = '${id}'`);
   Object.assign(service.github.state, { taken: [], sends: Infinity });
   t.after(() => (service.github.state.sends = Infinity));
-  return { who, desk, repository };
+  return { who, id, desk, repository };
 }
 const downloaded = () => service.github.state.taken.reduce((sum, one) => sum + one, 0);
 
@@ -550,4 +550,38 @@ test("a repository too big to hold takes saves while others change it, and keeps
   assert.deepEqual(left.slice(0, 2), [0, 0]);
   assert.ok(left[2] < 100, `${left[2]} objects are left: the folders as they are, and no older ones`);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+for (const lost of [false, true]) test(`too much came since for a desk held in part to take every commit, and a save that ${lost ? "got there, though the answer didn't come back," : "never got there"} is there once, by who made it`, { timeout: 200_000 }, async (t) => {
+  const { id, repository } = await big(t, lost ? "sam/lost" : "sam/never", 20);
+  const { github } = service;
+  const key = randomBytes(24).toString("base64url");
+  await service.rows(`INSERT INTO links VALUES ('${createHash("sha256").update(key).digest("hex")}', '${id}', 'jo')`);
+  const save = async (args) => (await (await fetch(`${service.url}/mcp/${key}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_save", arguments: args } }) })).json()).result.content[0].text;
+  const list = "desks/jo/list.md";
+  const has = () => git(repository.at, "show", `main:${list}`);
+  const theirs = (text) => (copy) => { mkdirSync(join(copy, "desks/jo"), { recursive: true }); add(list, text)(copy); };
+  edit(t, repository, theirs("# List\n\n- [ ] milk\n"));
+  assert.match(await save({ title: "First", text: "Here." }), /^Saved\./);
+
+  const { answer } = github;
+  t.after(() => (github.answer = answer));
+  github.answer = async (request, url, body, json, response) => {
+    if (!url.pathname.endsWith("/git-receive-pack")) return answer(request, url, body, json, response);
+    if (lost && !/tea/.test(has())) await new Promise((end) => answer(request, url, body, json, { writeHead: () => ({ end }) }));
+    json({}, 503);
+  };
+  assert.match(await save({ note: "list.md", add: "- [ ] tea" }), /isn't safely saved yet/);
+  assert.equal(/tea/.test(has()), lost);
+  edit(t, repository, (copy) => {
+    // As big as thousands of commits.
+    writeFileSync(join(copy, ".git/long"), randomBytes(4_000_000).toString("base64"));
+    git(copy, "commit", "-q", "--allow-empty", "-F", ".git/long");
+    theirs(`# List\n\n- [ ] milk\n- [ ] eggs\n${lost ? "- [ ] green tea\n" : ""}`)(copy);
+  });
+  github.answer = answer;
+  assert.match(await save({ title: "Hat", text: "Blue." }), /^Saved\./);
+  assert.equal(has(), `# List\n\n- [ ] milk\n- [ ] eggs\n- [ ] ${lost ? "green tea" : "tea"}`);
+  assert.deepEqual(git(repository.at, "log", "--format=%an", "main", "--", list).split("\n"), lost ? ["Sam", "jo", "Sam"] : ["jo", "Sam", "Sam"]);
+  assert.doesNotMatch(git(repository.at, "ls-tree", "-r", "--name-only", "main"), /list-2/);
 });
