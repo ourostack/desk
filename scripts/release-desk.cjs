@@ -21,7 +21,6 @@ const MCP_PACKAGE = "plugins/desk/mcp/package.json";
 
 // Every surface that names the Desk version. The changelog gains a new entry instead.
 const DESK_VERSION_FILES = [
-  ".claude-plugin/marketplace.json",
   "plugins/desk/plugin.json",
   "plugins/desk/.claude-plugin/plugin.json",
   "plugins/desk/agency.json",
@@ -117,7 +116,7 @@ function releaseDesk({ root, date, stage = "auto", previous }) {
   validateStage(stage);
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(date)) throw new Error(`the release date must be YYYY-MM-DD: ${date}`);
   const from = readJson(root, DESK_MANIFEST).version;
-  // A stable release from an ancestor leaves main's unverified marketplace on its old version.
+  // A stable release from an ancestor leaves main's unverified plugin on its old version.
   // Replace that version in the selected tree, but continue the channel's version and notes.
   const prior = previous !== undefined && !from.includes("-") ? /^## (\d+\.\d+\.\d+) — /u.exec(previous.slice(CHANGELOG_HEADER.length))?.[1] : from;
   if (!prior) throw new Error("Cannot read the previous stable release from its changelog");

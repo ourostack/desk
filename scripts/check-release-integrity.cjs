@@ -17,10 +17,12 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
 const { fragmentProblem } = require("./release-desk.cjs");
 
 const VERSIONED_MANIFESTS = ["plugin.json", ".claude-plugin/plugin.json", "agency.json", "openclaw.plugin.json"];
 const MARKETPLACE = ".claude-plugin/marketplace.json";
+const DESK_SOURCE = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" };
 const FRAGMENT_DIR = "changelog.d";
 const FRAGMENT_README = "README.md";
 
@@ -105,8 +107,15 @@ function checkReleaseIntegrity({ repoRoot = process.cwd(), base = null, git = de
   const problems = checkNoTrackedDependencies(git);
   const marketplace = readJsonAt({ git, ref: null, file: MARKETPLACE, repoRoot });
   for (const entry of marketplace.plugins) {
-    const dir = path.posix.normalize(entry.source.replace(/^\.\//u, ""));
-    const versions = { [`${MARKETPLACE} ${entry.name} entry`]: entry.version };
+    // Claude gets Desk's version from the checked release. Validate the local
+    // candidate here, before it can become that release.
+    const desk = entry.name === "desk";
+    if (desk && (!isDeepStrictEqual(entry.source, DESK_SOURCE) || Object.hasOwn(entry, "version"))) {
+      problems.push(`${MARKETPLACE}: Desk must use plugins/desk on ourostack/desk's release branch without a version or commit pin`);
+      continue;
+    }
+    const dir = desk ? DESK_SOURCE.path : path.posix.normalize(entry.source.replace(/^\.\//u, ""));
+    const versions = desk ? {} : { [`${MARKETPLACE} ${entry.name} entry`]: entry.version };
     for (const manifest of VERSIONED_MANIFESTS) {
       const json = readJsonAt({ git, ref: null, file: `${dir}/${manifest}`, repoRoot });
       if (json?.version !== undefined) versions[`${dir}/${manifest}`] = json.version;

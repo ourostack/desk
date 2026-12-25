@@ -1,1 +1,0 @@
-The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now gives a check that tells a failed search from an empty queue. Before, a refused GitHub sign-in started an agent, and a lost network looked like nothing to do. Its prompt also has the drain look up what a person has already said before it leaves an issue waiting for them.
