@@ -154,12 +154,89 @@ test("a teammate's matching final text cannot prove the local draft after a squa
   assert.equal(remote("rev-parse", "main"), target)
 })
 
-test("a matching earlier squash proves the whole batch even after the receipt disappears (#3361 R1)", async () => {
-  const { root, env, remote } = await publishedCrew()
+test("a matching earlier squash proves one write per file after the receipt disappears (#3361)", async () => {
+  const { root, env, peer, remote } = await publishedCrew({ drafts: ["Reviewed"], changeShared: true, updateShared: false })
+  save(peer, heldFile, "Later teammate edit")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
   updateSyncStatus(root, env, { publication: null })
   assert.equal(catchUpBehind({ root, env }).state, "caught_up")
   assert.equal(git(root, "rev-parse", "HEAD"), remote("rev-parse", "main"))
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+})
+
+test("a matching squash cannot prove a private edit made after a teammate supplied the final text (#3361)", async () => {
+  const { root, env, peer, local, onto, publication } = await publishedCrew({ drafts: ["Reviewed"], updateShared: false })
+  git(peer, "switch", "-q", "-c", "combined", onto)
+  write(peer, mine, "Reviewed")
+  write(peer, other, "Same")
+  git(peer, "add", mine, other)
+  git(peer, "commit", "-qm", "Publish both cards together")
+  const target = git(peer, "rev-parse", "HEAD")
+  git(root, "fetch", "-q", peer, "combined")
+  git(root, "update-ref", "refs/remotes/origin/main", target)
+  updateSyncStatus(root, env, { publication: { ...publication, merge: target } })
+  const draft = local(other, "Private")
+  const head = local(other, "Same")
+  assert.equal(git(root, "diff", "--name-only", head, target), "")
+  assert.deepEqual(catchUpBehind({ root, env, inspectOnly: true }).pending, [draft, head])
+  let recover
+  for (const delivered of [[], [publication.head, draft, head]]) {
+    updateSyncStatus(root, env, { publication: null, delivered })
+    const held = catchUpBehind({ root, env, delivered })
+    assert.equal(held.reason, "publication_unverified", JSON.stringify(held))
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.ok(held.recovery.commits.includes(draft))
+    recover = held.recovery.token
+  }
+  const recovered = await pushCli(root, env, { recover })
+  assert.equal(recovered.code, 0, recovered.output)
+  assert.equal(git(root, "show", `refs/desk/crew-recovery/${head}^:${other}`), "Private")
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+})
+
+test("clearing a receipt keeps intermediate drafts for review even on a single card (#3361)", async () => {
+  const { root, env, publication } = await publishedCrew()
+  updateSyncStatus(root, env, { publication: null })
+  const held = catchUpBehind({ root, env })
+  assert.equal(held.reason, "publication_unverified")
+  assert.ok(held.recovery.commits.includes(git(root, "rev-parse", `${publication.head}^`)))
+  assert.equal(git(root, "rev-parse", "HEAD"), publication.head)
+})
+
+test("separate upstream changes in order verify a whole batch with a missing tool record and receipt (#3361)", async () => {
+  const { root, env, peer, local } = await publishedCrew({ drafts: ["Reviewed"], record: false })
+  local(other, "Second save")
+  const target = save(peer, other, "Second save")
+  git(peer, "push", "-q")
+  updateSyncStatus(root, env, { publication: null })
+  const sync = await syncWorkspace({ root, env, scheduleDelivery: () => assert.fail("both saves reached the Crew") })
+  assert.equal(sync.state, "synced", sync.diagnostic)
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+})
+
+test("an incomplete delivery record or unreadable upstream history stops an offered recovery (#3361)", async () => {
+  const { root, env, peer, local, onto } = await publishedCrew({ updateShared: false })
+  const target = save(peer, mine, "Same")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  local(mine, "Private")
+  const head = local(mine, "Same")
+  updateSyncStatus(root, env, { publication: null })
+  const recover = catchUpBehind({ root, env, inspectOnly: true }).recovery.token
+  const refuse = async (reason, spawnGit) => {
+    const result = await pushCli(root, env, { recover, spawnGit })
+    assert.equal(result.code, 1, result.output)
+    assert.match(result.output, reason)
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+    assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
+  }
+  const failLog = flag => (cmd, args, opts) => args.includes("log") && args.includes(flag) && args.at(-1) === `${onto}..${target}`
+    ? { status: 1 } : spawnSync(cmd, args, opts)
+  await refuse(/could not list.*changes/iu, failLog("--raw"))
+  await refuse(/could not list.*files/iu, failLog("-m"))
+  updateSyncStatus(root, env, { crew_delivery: { head, target, batches: [] } })
+  await refuse(/delivery record.*receipt/iu)
 })
 
 test("a conflicting save stays local, counts exclude the squash, and recovery keeps only unpublished work on the review list (#3287)", async () => {

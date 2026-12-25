@@ -366,14 +366,17 @@ function verifyCrewBatch({ root, env, git, base, head, target, branch, delivered
   }
   if (!uncertain.files.length) {
     if (covered) return "published"
-    // Tool records prove authorship, not publication. Require one exact squash
-    // of the whole batch or a unique upstream match for each save in order.
+    // Tool records prove authorship, not publication. A squash hides intermediate
+    // edits. Keep the older single-card rule only for records predating the field.
     const history = missing ? theirs : upstreamChanges(git, base, target)
     if (!history) return hold("Git could not list the full changes for each Crew save")
-    const batch = batchFiles(ours)
-    const squashes = [...history.values()].filter(({ files }) =>
-      files.length === batch.size && files.every(item => isDeepStrictEqual(batch.get(item.file), item)))
-    if (squashes.length === 1 || !uncertainChanges(ours, history, new Set(), []).missingProof) return "published"
+    if (paths.length === touched.size || (receipt === undefined && touched.size === 1)) {
+      const batch = batchFiles(ours)
+      const squashes = [...history.values()].filter(({ files }) =>
+        files.length === batch.size && files.every(item => isDeepStrictEqual(batch.get(item.file), item)))
+      if (squashes.length === 1) return "published"
+    }
+    if (!uncertainChanges(ours, history, new Set(), []).missingProof) return "published"
   }
   // Disjoint local saves still go through ordinary delivery.
   if (!covered && !delivered.some(id => commits.has(id))) {
