@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { createWorkJournal } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { ackWake, parseDrainConfig, pollDrains } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { ackWake, connectGithub, parseDrainConfig, pollDrains } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 
 const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const repo = "example/widgets"
@@ -19,7 +19,7 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["
 function snapshotApi(w) {
   const known = new Map()
   const comments = number => w.commentsByIssue?.[number] ?? (number === 7 ? w.comments : [])
-  const row = issue => ({ id: 700 + issue.number, node_id: `I_${issue.number}`, state: "open", created_at: at(0), body: "",
+  const row = issue => ({ id: 700 + issue.number, node_id: `I_${issue.number}`, state: "open", created_at: at(0), body: "", labels: [], assignees: [],
     comments: comments(issue.number).length, ...issue })
   const current = number => {
     const live = w.actual ?? w.issues.find(issue => issue.number === number)
@@ -28,13 +28,19 @@ function snapshotApi(w) {
     return row({ ...last, state: "closed", comments: comments(number).length,
       updated_at: comments(number).reduce((time, item) => item.updated_at > time ? item.updated_at : time, last.updated_at) })
   }
+  const listing = rows => rows.map(issue => {
+    const listed = row(issue)
+    known.set(issue.number, listed)
+    return listed
+  })
   return {
     login: "maintainer",
-    openIssues: async () => w.issues.map(issue => {
-      const listed = row(issue)
-      known.set(issue.number, listed)
-      return listed
-    }),
+    openIssues: async () => listing(w.issues),
+    seedListing: async (_, from) => {
+      const issues = listing(!from && w.firstListing ? w.firstListing : w.issues)
+      const observed = issues.length ? new Date(Math.max(...issues.map(issue => Date.parse(issue.updated_at))) + 1000).toISOString() : at(-1)
+      return { issues, from: from ?? w.window?.from ?? observed, through: w.window?.through ?? observed }
+    },
     get: async route => ({ body: current(Number(route.split("/").at(-1))) }),
     comments: async (_, number) => comments(number).map(c => ({ created_at: c.updated_at, ...c })),
     issueEvents: async (_, number) => number === 7 ? structuredClone(w.events) : [],
@@ -134,6 +140,135 @@ function meterWindow(w, limit, reset, unchanged = false) {
   return checked
 }
 
+async function unreadAtBoundary(setup = () => {}, observed = at(1)) {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", created_at: at(-1), updated_at: at(1) }))
+  w.window = { from: observed, through: observed }
+  setup(w)
+  meterWindow(w, 37, 60)
+  await w.poll(1)
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2"])
+  meterWindow(w, 5000, 121)
+  return w
+}
+
+test("an unresolved body edit in the listing second survives an unrelated bot refresh and observer change", async () => {
+  const w = await unreadAtBoundary()
+  w.issues[1].body = "Reader's change"
+  w.editsByIssue = { 2: [bodyEdit("H", 1)] }
+  const first = await w.poll(61, { peer: true })
+  assert.equal(first.errors.length, 1)
+  assert.deepEqual(first.pickups, [])
+  w.issues[1].body = "Later automated report"
+  w.issues[1].updated_at = at(63)
+  w.editsByIssue[2].push(bodyEdit("B", 63, true))
+  const later = await w.poll(64)
+  assert.equal(later.errors[0]?.code, "drains_seed_history_unknown")
+  assert.equal(w.current.seeded, false)
+  assert.deepEqual(later.pickups, [])
+  assert.doesNotMatch(JSON.stringify(w.current), /Reader's change|Later automated report/u)
+})
+
+test("a same-count reader edit in the listing second cannot be adopted as old without its preimage", async () => {
+  const w = await unreadAtBoundary(w => {
+    w.commentsByIssue = { 2: [{ id: 21, user: { login: "reader" }, body: "Original", created_at: at(0), updated_at: at(0) }] }
+  })
+  Object.assign(w.commentsByIssue[2][0], { updated_at: at(1), body: "Correction" })
+  const result = await w.poll(61, { peer: true })
+  assert.equal(result.errors[0]?.code, "drains_seed_history_unknown")
+  assert.equal(w.current.seeded, false)
+  assert.deepEqual(result.pickups, [])
+  w.issues[1].updated_at = at(62)
+  w.commentsByIssue[2][0].updated_at = at(62)
+  assert.equal((await w.poll(62)).errors[0]?.code, "drains_seed_history_unknown")
+})
+
+test("priority and assignment newly present in the listing second use the original field state", async () => {
+  for (const [field, value, event, reason] of [
+    ["labels", { name: "priority" }, "labeled", "labeled priority"],
+    ["assignees", { login: "reader" }, "assigned", "assigned reader"],
+  ]) {
+    const w = await unreadAtBoundary()
+    w.issues[1][field] = [value]
+    w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 25, event, created_at: at(1), label: value, assignee: value }] : []
+    const result = await w.poll(61, { peer: true })
+    assert.deepEqual(result.pickups.map(item => item.why), [reason])
+    assert.deepEqual((await w.poll(62)).pickups, [])
+    assert.doesNotMatch(JSON.stringify(w.current), /priority|reader/u)
+  }
+})
+
+test("old activity at an issue's update time stays quiet, as does a later bot-only body refresh", async () => {
+  const w = await unreadAtBoundary(w => {
+    w.issues[1].labels = [{ name: "priority" }]
+    w.commentsByIssue = { 2: [{ id: 11, user: { login: "reader" }, body: "Already edited", created_at: at(0), updated_at: at(1) }] }
+  }, at(10))
+  w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 12, event: "labeled", label: { name: "priority" }, created_at: at(1) }] : []
+  w.issues[1].updated_at = at(12)
+  w.issues[1].body = "Bot refresh"
+  w.editsByIssue = { 2: [bodyEdit("H", 1), bodyEdit("B", 12, true)] }
+  const complete = await w.poll(61)
+  assert.deepEqual(complete.errors, [])
+  assert.deepEqual(complete.pickups, [])
+  assert.equal(w.current.seeded, true)
+})
+
+test("a second membership pass finds C after A closes between pages, and later omissions are not new issues", async () => {
+  const w = await localQueue()
+  const row = number => ({ number, title: "Old", created_at: at(-1), updated_at: at(0) })
+  w.window = { from: at(5), through: at(5) }
+  w.firstListing = [1, 2, 4].map(row)
+  w.issues = [2, 3, 4].map(row)
+  const initial = await w.poll(5)
+  assert.deepEqual(initial.errors, [])
+  assert.deepEqual(initial.pickups, [])
+  assert.ok(w.current.seen[1]?.goneAt)
+  assert.ok(w.current.seen[3]?.snapshot)
+  w.issues.push(row(5))
+  const later = await w.poll(6)
+  assert.deepEqual(later.pickups, [])
+  assert.ok(w.current.seen[5]?.snapshot)
+})
+
+test("a missing or backward server observation cannot seed work", async () => {
+  for (const window of [{ from: "missing", through: at(2) }, { from: at(2), through: at(1) }]) {
+    const w = await localQueue()
+    w.window = window
+    w.set(0)
+    const result = await w.poll(2)
+    assert.equal(result.errors.length, 1)
+    assert.equal(w.current.seeded, false)
+    assert.deepEqual(result.pickups, [])
+  }
+})
+
+test("seed pagination brackets both membership passes with uncached server dates and rejects page clock regressions", async () => {
+  const read = async dates => {
+    let calls = 0
+    const api = await connectGithub("maintainer", {
+      login: "maintainer", spawn: () => ({ status: 0, stdout: "synthetic" }),
+      fetchImpl: async (_, init) => {
+        assert.equal(init.headers["Cache-Control"], "no-cache")
+        const headers = {}
+        const date = dates[calls++]
+        if (date !== null) headers.date = new Date(date).toUTCString()
+        if (calls === 2) headers.link = '<https://example.invalid/>; rel="next"'
+        return Response.json([], { headers })
+      },
+    })
+    const first = await api.seedListing(repo)
+    const second = await api.seedListing(repo, first.through)
+    return { first, second, calls }
+  }
+  const result = await read([at(1), at(2), at(3), at(4)])
+  assert.equal(result.calls, 4)
+  assert.equal(Date.parse(result.first.from), Date.parse(at(1)))
+  assert.equal(Date.parse(result.first.through), Date.parse(at(3)))
+  assert.equal(Date.parse(result.second.through), Date.parse(at(4)))
+  await assert.rejects(read([at(1), at(3), at(2)]), { code: "drains_seed_time_unknown" })
+  await assert.rejects(read([at(1), null]), { code: "drains_seed_time_unknown" })
+})
+
 test("shared seeding resumes 625 issues across two quota windows without absorbing new work", async t => {
   const w = await localQueue()
   writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding, causeOfferSeconds: 60 }] }))
@@ -154,7 +289,7 @@ test("shared seeding resumes 625 issues across two quota windows without absorbi
     624: [{ id: 51, user: { login: "reader" }, body: "Unread reply", updated_at: at(22) }],
     621: [{ id: 52, user: { login: "updates[bot]" }, body: "<!-- ouro-drain-status -->", updated_at: at(25) }],
   }
-  w.issues.unshift({ number: 626, title: "New during seeding", updated_at: at(30) })
+  w.issues.unshift({ number: 626, title: "New during seeding", created_at: at(30), updated_at: at(30) })
   const secondReads = meterWindow(w, 5000, 121)
   const second = await w.poll(61, { peer: true })
   assert.deepEqual(first.pickups, [])
@@ -299,7 +434,7 @@ test("a cold observer resumes only the original seed members and refuses a chang
   assert.equal(partial.errors[0].code, "drains_rate_limited")
   assert.equal((await w.journal.read()).seeded, false)
   w.issues[1].id = 999
-  w.issues.push({ number: 3, title: "New arrival", updated_at: at(2) })
+  w.issues.push({ number: 3, title: "New arrival", created_at: at(2), updated_at: at(2) })
   meterWindow(w, 5000, 121)
   const changed = await b.poll(61)
   assert.equal(changed.errors[0].code, "drains_pickup_stale")
@@ -965,7 +1100,7 @@ test("a maintainer reopen during another pickup starts a new issue change", asyn
   w.set(2)
   w.comments = [{ id: 2, user: { login: "maintainer" }, body: `Taking this.\n${first.claimMarker}`, updated_at: at(2) }]
   assert.equal((await w.poll(2)).pickupState[repo][0].status, "claimed")
-  w.issues = [{ number: 8, title: "Other", updated_at: at(3) }]
+  w.issues = [{ number: 8, title: "Other", created_at: at(3), updated_at: at(3) }]
   await w.poll(3)
   w.set(4)
   w.events = [{ id: 10, event: "reopened", actor: { login: "maintainer" }, created_at: at(4) }]
