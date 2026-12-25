@@ -428,6 +428,19 @@ test("a save the repository didn't take is not called saved, and is sent later",
   assert.equal((await counts()).save_waiting, 2);
 });
 
+test("a repository that lost everything gets all of it again with the next save", async () => {
+  const sam = await connect(service, person());
+  await sam.save({ title: "Kept", text: "a numbat" });
+  const at = join(service.store, "v3/artifacts");
+  const git = (repo, ...command) => { try { return execFileSync("git", ["-C", repo, ...command], { stdio: ["ignore", "pipe", "ignore"] }).toString(); } catch { return ""; } };
+  const repo = readdirSync(at, { recursive: true }).filter((name) => /(^|\/)HEAD$/.test(name)).map((name) => join(at, name, "..")).find((one) => /numbat/.test(git(one, "grep", "numbat", "main")));
+  git(repo, "update-ref", "-d", "refs/heads/main");
+  const next = await sam.save({ title: "Next", text: "a quoll" });
+  assert.match(next.text, /^Saved\./);
+  assert.match(git(repo, "grep", "-h", "-E", "numbat|quoll", "main"), /numbat[\s\S]*quoll|quoll[\s\S]*numbat/);
+  assert.equal(git(repo, "rev-list", "--count", "main").trim(), "2");
+});
+
 test("a twenty-first new desk from one network in a day is refused, and people with desks still get in", async () => {
   const [known, office] = [person(), "192.0.2.1"];
   await connect(service, known, office);

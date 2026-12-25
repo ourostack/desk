@@ -576,9 +576,8 @@ export class Desk extends DurableObject {
         for (let tries = 1; ; tries += 1) {
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
-          // Someone else's change got there first: take that in, and try again on top of it.
-          if (tries === TRIES || !(await this.#beaten(error))) throw error;
-          await this.#rejoin();
+          // Someone else's change got there first, or it has nothing any more: take that in, and try again.
+          if (tries === TRIES || !(await this.#beaten(error)) || !(await this.#look())) throw error;
         }
       } catch {
         this.#token = null;
