@@ -18,6 +18,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const defaultSubjectModel = "gpt-6.1-sol";
 const defaultJudgeModel = "claude-opus-5.5";
@@ -1209,6 +1210,28 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
   }
 }
 
+async function withSubjectRuntime(context, env, run) {
+  if (context.isolated !== null || (context.options.harness !== "copilot" && !context.version?.startsWith("GitHub Copilot CLI"))) return run();
+
+  // Only the unpacked package belongs to the suite. The caller may have set all four paths.
+  env.COPILOT_PKG_CACHE_HOME = path.join(context.template.directory, "copilot-runtime");
+  env.COPILOT_HOME = path.join(env.HOME, ".copilot");
+  env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
+  env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
+
+  // The CLI renames .extracting-* to pkg/<platform>/<version> when ready. Peers can start then, while the first subject is still working.
+  while (context.unpacking) {
+    if (fs.globSync("pkg/*/*/index.js", { cwd: env.COPILOT_PKG_CACHE_HOME }).length > 0) return run();
+    await delay(100);
+  }
+  context.unpacking = true;
+  try {
+    return await run();
+  } finally {
+    context.unpacking = false;
+  }
+}
+
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
@@ -1223,10 +1246,12 @@ async function runCaseIn(testCase, context, workspace) {
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited);
   if (testCase.world !== undefined) seedHome(inputRoot, testCase.world, env.HOME);
   const cwd = workspace.repo ?? workspace.desk;
-  const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-  const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
-  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const subjectRun = await withSubjectRuntime(context, env, () => {
+    const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
+    const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
+    const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
+    return runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
