@@ -2,7 +2,9 @@
 // plugin root, pipe the host-shaped payload on stdin and enforce the manifest's timeout.
 
 import { spawn, spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { WINDOWS } from "./world.mjs"
 
@@ -54,26 +56,78 @@ export function hookEntries({ host, pluginRoot, manifestPath, event }) {
   return entries
 }
 
+// Never copy a child-controlled record, command, path or payload into the report.
+function nodeStages(file, started, ms) {
+  try {
+    const stat = fs.statSync(file)
+    if (!stat.isFile() || stat.size > 256) return null
+    const row = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (!Array.isArray(row) || row.length !== 6 || !row.every(n => Number.isFinite(n) && n >= 0)) return null
+    const [origin, startupMs, readyMs, inputMs, exitMs, cpuMs] = row
+    if (startupMs > readyMs || readyMs > inputMs || inputMs > exitMs) return null
+    // Only an estimate: wall-clock alignment can drift. Never use it in the deadline check.
+    const offset = origin - performance.timeOrigin - started
+    return {
+      nodeStartMs: offset >= 0 && offset + exitMs <= ms ? offset : null,
+      node: { startupMs, readyMs, inputMs, exitMs, cpuMs },
+    }
+  } catch { return null }
+}
+
+function cpuTotals() {
+  const cpus = os.cpus()
+  let idle = 0, total = 0
+  for (const { times } of cpus) {
+    idle += times.idle
+    total += times.user + times.nice + times.sys + times.idle + times.irq
+  }
+  return { idle, total }
+}
+
 /** Run one hook command. Resolves to { code, stdout, stderr, ms, timedOut }. */
-export function runHook({ command, shell, timeoutMs }, { env, cwd, payload }) {
+export function runHook({ command, shell, timeoutMs }, { env, cwd, payload, timingDir, rss }) {
   return new Promise((resolve) => {
     // Finding the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
     const [file, args] = shell === "powershell"
       ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
       : [bashPath(), ["-c", command]]
+    const timingFile = timingDir && env.NODE_OPTIONS === undefined && path.join(timingDir, `hook-${randomUUID()}.json`)
+    const stages = timingFile && { stdinMs: null, stdoutMs: null, exitMs: null, nodeStartMs: null, node: null }
+    if (timingFile) {
+      const preload = path.join(import.meta.dirname, "skill-hook-timing.cjs").split(path.sep).join("/")
+      env = { ...env, NODE_OPTIONS: `--require="${preload}"`, DESK_BLACKBOX_HOOK_TIMING: timingFile }
+    }
+    const cpu = stages && cpuTotals()
+    const loop = stages && performance.eventLoopUtilization()
+    const pollsFinished = rss?.finished
     const started = performance.now()
     const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     let stdout = ""
     let stderr = ""
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL") }, timeoutMs + 2000)
+    if (stages) {
+      stages.spawnMs = performance.now() - started
+      child.stdin.once("finish", () => { stages.stdinMs = performance.now() - started })
+      child.stdout.once("data", () => { stages.stdoutMs = performance.now() - started })
+      child.once("exit", () => { stages.exitMs = performance.now() - started })
+    }
     child.stdout.on("data", (chunk) => { stdout += chunk })
     child.stderr.on("data", (chunk) => { stderr += chunk })
     child.on("error", (error) => { stderr += `spawn error: ${error.message}` })
     child.on("close", (code) => {
       clearTimeout(timer)
       const ms = performance.now() - started
-      resolve({ code, stdout, stderr, ms, timedOut, overBudget: ms > timeoutMs })
+      if (stages) {
+        stages.testerActiveMs = performance.eventLoopUtilization(loop).active
+        const end = cpuTotals()
+        const total = end.total - cpu.total
+        const idle = end.idle - cpu.idle
+        stages.busyPercent = total > 0 && idle >= 0 && idle <= total ? Math.round(100 * (1 - idle / total)) : null
+        stages.rssPolls = rss ? rss.started - pollsFinished : null
+        Object.assign(stages, nodeStages(timingFile, started, ms))
+      }
+      resolve({ code, stdout, stderr, ms, timedOut, overBudget: ms > timeoutMs, ...(stages && { stages }) })
     })
     child.stdin.on("error", () => {})
     child.stdin.end(payload === undefined ? "" : typeof payload === "string" ? payload : JSON.stringify(payload))
@@ -131,10 +185,11 @@ export async function measureSkillIntake({ repeat, samples, entries, launch, sta
   const measured = normal ? entries : entries.slice(0, 1)
   for (const input of normal ? ["match", "other"] : ["match"]) {
     for (const [hook, entry] of measured.entries()) {
-      const { ms, timedOut, overBudget, code, stdout } = await launch(entry, input === "match" ? "brainstorming" : "other")
+      const { ms, timedOut, overBudget, code, stdout, stages } = await launch(entry, input === "match" ? "brainstorming" : "other")
       const after = await observe()
       const applies = !entry.matcher || new RegExp(`^(?:${entry.matcher})$`, "u").test("skill")
       const sample = { repeat, phase, input, hook, applies, ms, limitMs: entry.timeoutMs, timedOut, overBudget, code, before, after }
+      if (stages) sample.stages = stages
       samples.push(sample)
       before = after
       const failure = skillFailure(sample, stdout)

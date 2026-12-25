@@ -2,8 +2,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
-import { measureSkillIntake } from "../../../../blackbox/lib/hooks.mjs"
-import { stageIndexNote } from "../../../../blackbox/lib/world.mjs"
+import { fileURLToPath } from "node:url"
+import { hookEntries, measureSkillIntake, runHook } from "../../../../blackbox/lib/hooks.mjs"
+import { deskStateDir, personEnv, stageIndexNote } from "../../../../blackbox/lib/world.mjs"
+import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const search = (ready, total = 100) => ({
@@ -14,6 +16,60 @@ const entry = { command: "PRIVATE", timeoutMs: 5000, matcher: "skill" }
 const result = (skill) => ({
   code: 0, ms: 40, timedOut: false, overBudget: false, stderr: "PRIVATE",
   stdout: skill === "brainstorming" ? '{"additionalContext":"Desk intake handoff (PRIVATE)"}' : "{}",
+})
+
+async function skillWorld() {
+  const cwd = await mkTempRoot("PRIVATE-")
+  const pluginRoot = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
+  const sessionId = "11111111-1111-4111-8111-111111111111"
+  const env = { ...personEnv(cwd), PLUGIN_ROOT: pluginRoot, COPILOT_AGENT_SESSION_ID: sessionId }
+  assert.equal(recordCopilotSession({ sessionId, folder: cwd, stateDir: deskStateDir(cwd) }), true)
+  const entries = hookEntries({ host: "copilot", pluginRoot, event: "postToolUse",
+    manifestPath: path.join(pluginRoot, "hooks", "copilot-hooks.json") })
+  const launch = async (hook, skill, timingDir = cwd) => {
+    const payload = { sessionId, timestamp: Date.now(), cwd, toolName: "skill", toolArgs: JSON.stringify({ skill }),
+      toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' } }
+    const run = await runHook(hook, { env, cwd, payload, timingDir, rss: { started: 4, finished: 3 } })
+    if (hook === entries[1]) assert.deepEqual(JSON.parse(run.stdout), {})
+    return run
+  }
+  return { cwd, entries, launch }
+}
+
+test("both real skill commands keep the handoff and report shell and Node time separately", async () => {
+  const { entries, launch } = await skillWorld()
+  const samples = []
+  await measureSkillIntake({ repeat: 1, samples, entries, status: async () => search(100), launch })
+  assert.deepEqual(samples.filter(s => s.hook === 0).map(s => s.intake), [true, false])
+  assert.equal(samples.filter(s => s.hook === 1).length, 2)
+  for (const { ms, stages } of samples) {
+    assert.ok(stages?.node, "missing Node timing in the saved sample")
+    assert.equal(stages.rssPolls, 1, "count a memory poll already in progress when the shell started")
+    assert.ok(stages.nodeStartMs === null || (stages.nodeStartMs >= 0 && stages.nodeStartMs + stages.node.exitMs <= ms))
+    for (const value of [stages.spawnMs, stages.stdinMs, stages.stdoutMs, stages.exitMs])
+      assert.ok(Number.isFinite(value) && 0 <= value && value <= ms)
+    assert.ok(stages.spawnMs <= stages.stdoutMs)
+    const { startupMs, readyMs, inputMs, exitMs, cpuMs } = stages.node
+    assert.ok(0 <= startupMs && startupMs <= readyMs && readyMs <= inputMs && inputMs <= exitMs && exitMs <= ms)
+    assert.ok(cpuMs >= 0)
+  }
+  assert.doesNotMatch(JSON.stringify(samples), /PRIVATE|11111111-|brainstorming|additionalContext/u)
+})
+
+test("a missing timing record cannot turn a late freshness hook into a pass", async () => {
+  const samples = []
+  const { cwd, entries, launch } = await skillWorld()
+  const run = await launch(entries[1], "brainstorming", path.join(cwd, "missing"))
+  assert.equal(run.code, 0)
+  assert.equal(run.stages.node, null)
+  assert.equal(run.stages.nodeStartMs, null)
+  await assert.rejects(measureSkillIntake({
+    repeat: 2, samples, entries, status: async () => search(15, 15),
+    launch: async (hook, skill) => hook === entries[1] && skill === "brainstorming"
+      ? { ...run, ms: 5028.1676, overBudget: true }
+      : result(skill),
+  }), /normal match #1 took 5028 ms, over its 5000 ms/u)
+  assert.equal(samples[1].stages.node, null)
 })
 
 test("a late intake still records both skill events, the failing hook and the search progress around it", async () => {

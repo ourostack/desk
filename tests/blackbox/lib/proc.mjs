@@ -50,10 +50,14 @@ export class RssSampler {
   constructor(pid) {
     this.peakKiB = 0
     this.samples = 0
+    this.started = 0
+    this.finished = 0
     this.stopped = false
     const tick = async () => {
       if (this.stopped || pid === undefined) return
+      this.started++
       const kib = await treeRssKiB(pid)
+      this.finished++
       if (kib !== null) {
         this.samples += 1
         this.peakKiB = Math.max(this.peakKiB, kib)

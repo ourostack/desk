@@ -472,7 +472,7 @@ async function sessionStartHooks(ctx, world, shared) {
   }
 }
 
-async function postToolHooks(ctx, world, call) {
+async function postToolHooks(ctx, world, call, rss) {
   if (world.host !== "copilot") return
   const event = EVENTS.copilot.postTool
   const pluginRoot = world.plugins.desk
@@ -481,7 +481,8 @@ async function postToolHooks(ctx, world, call) {
     return result.isError ? null : result.json?.search
   }
   const launch = (entry, skill) => runHook(entry, {
-    env: hookEnv(world, pluginRoot), cwd: world.desk,
+    env: hookEnv(world, pluginRoot), cwd: world.desk, rss,
+    timingDir: process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? world.root : undefined,
     payload: payloadFor(world, event, {
       toolName: "skill", toolArgs: JSON.stringify({ skill }),
       toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' },
@@ -788,7 +789,7 @@ async function deskTools(ctx, world, session, shared, options) {
     assertPlainError(await call("no_such_tool", {}), "unknown tool")
   })
 
-  await postToolHooks(ctx, world, call)
+  await postToolHooks(ctx, world, call, session.rss)
 
   // Git writes reach the remote.
   await check(ctx, "git.commits_reach_remote", "git", async () => {
