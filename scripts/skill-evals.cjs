@@ -71,7 +71,7 @@ function escapes(root, target) {
 
 // A source resolves under the primary root, or, for private input, under the fallback root (the repo) when it is absent from the
 // primary one: so a private suite's plugin sources resolve in the repo while its own prompts and worlds resolve in the input root.
-function sourceFile(repoRoot, source, fallbackRoot = null) {
+function sourceFile(repoRoot, source, fallbackRoot) {
   if (!hasText(source) || path.isAbsolute(source)) fail(`source path must be repo-relative: ${source}`);
   for (const base of fallbackRoot === null ? [repoRoot] : [repoRoot, fallbackRoot]) {
     const root = fs.realpathSync(base);
