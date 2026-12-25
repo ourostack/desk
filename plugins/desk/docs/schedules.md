@@ -78,7 +78,11 @@ Check the delivery history and `schedule status`. **Do not resend the held alert
 
 For an ordinary `when` check, print one finding per line and keep its text stable. While an alert is held, Desk sends only new nonempty lines together in one prompt. If A was held, then the gate prints A and B, only B goes out. B alone does not send again. `alertOnly` still exposes just one sanitized line. Switching modes does not turn an earlier notification into an instruction. Desk does not interpret lists or changing deadlines inside a line.
 
-If the old report is missing, the first check establishes a baseline. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file. It keeps each finding's identity across restarts and quiet checks. A refused receipt is not proof the send failed. Only confirmed non-delivery allows another attempt. If the [launcher](issue-drains.md#a-runner-that-needs-no-checkout) discards a poll before printing it, the next poll can recover those exact unsent findings and notices even if the condition has cleared. No such recovery is inferred from a missing reply.
+If the old report is missing, the first check establishes a baseline. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file. It keeps each finding's identity across restarts and quiet checks. Retirement moves that record to ` retired: <name>`. Late receipts still belong to their own findings. They cannot move the last confirmed send backwards or settle a later held alert, which gets its own owner notice.
+
+A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
+
+If the [launcher](issue-drains.md#a-runner-that-needs-no-checkout) discards a poll before printing it, Desk can recover the unsent findings and notices. It checks the owner again before sending. If the destination changed, the old message stays withdrawn and the next check can offer the finding to the new destination. A missing reply alone never permits another send.
 
 ### Give up one legacy run without delivery credit
 

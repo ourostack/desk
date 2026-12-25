@@ -490,7 +490,95 @@ test("retiring a hold with no confirmed send does not bind a late callback to a 
   assert.equal(ack(schedule.name, b.id, NOW + 7 * MIN).changed, false)
 })
 
-test("only the launcher withholding a complete poll permits reprinting a transient finding and owner notice", async () => {
+test("a later held offer gets its own notice and never accepts writes through an earlier retirement", async () => {
+  const { paths, schedule, run, ack } = await legacyDebt()
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner" }] }))
+  const [ownerA, b] = (await checkHeld(paths, 5, "B")).wakes
+  assert.equal(ack(schedule.name, ownerA.id, NOW + 6 * MIN).changed, true)
+  run({ now: () => NOW + 7 * MIN })
+  const [c] = (await checkHeld(paths, 12, "C")).wakes
+  const states = readScheduleStates(paths.state)
+  delete states.watchdog.offer
+  writeFileSync(paths.state, JSON.stringify(states))
+  const { wakes } = await checkHeld(paths, 17, "D")
+  const ownerC = wakes.find(wake => wake.session === "owner")
+  const d = wakes.find(wake => wake.session === SESSION)
+  assert.ok(ownerC, "C needs its own owner notice")
+  assert.notEqual(ownerC.occurrence, ownerA.occurrence)
+  assert.equal(ack(schedule.name, ownerA.id, NOW + 18 * MIN).changed, false)
+  assert.equal(ack(schedule.name, c.id, NOW + 18 * MIN).changed, false)
+  assert.equal(ack(schedule.name, ownerC.id, NOW + 18 * MIN).changed, true)
+  assert.match(ack(schedule.name, d.id, NOW + 20 * MIN).reason, /remains held/u)
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, states.watchdog)
+  assert.equal(ack(schedule.name, b.id, NOW + 21 * MIN).id, b.id)
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, states.watchdog)
+  assert.deepEqual((await checkHeld(paths, 80, "early", () => assert.fail("lost the latest send"))).wakes, [])
+  assert.deepEqual((await checkHeld(paths, 81, "B")).wakes, [])
+  assert.deepEqual((await checkHeld(paths, 86, "D")).wakes, [])
+})
+
+test("an earlier single-slot retirement authorizes only its own late receipt", async () => {
+  const { paths, schedule, run, ack } = await legacyDebt()
+  const [b] = (await checkHeld(paths, 5, "B")).wakes
+  run({ now: () => NOW + 6 * MIN })
+  const states = readScheduleStates(paths.state)
+  states[" held: watchdog"] = states[" retired: watchdog"]
+  delete states[" retired: watchdog"]
+  writeFileSync(paths.state, JSON.stringify(states))
+  const [c] = (await checkHeld(paths, 11, "C")).wakes
+  assert.equal(ack(schedule.name, b.id, NOW + 15 * MIN).id, b.id)
+  assert.equal(ack(schedule.name, c.id, NOW + 12 * MIN).id, c.id)
+  const latest = readScheduleStates(paths.state).watchdog
+  assert.equal(latest.lastSentAt, new Date(NOW + 15 * MIN).toISOString())
+  assert.equal(latest.notBefore, new Date(NOW + 75 * MIN).toISOString())
+})
+
+test("releasing one finding preserves the other reservation for a shared sanitized condition", async () => {
+  const { paths, schedule, ack } = await legacyDebt()
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertOnly: false }] }))
+  const [first] = (await checkHeld(paths, 5, "*B*")).wakes
+  const [second] = (await checkHeld(paths, 10, "B")).wakes
+  assert.notEqual(first.id, second.id)
+  assert.equal(ack(schedule.name, second.id, NOW + 11 * MIN, "not delivered").changed, true)
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  assert.deepEqual((await checkHeld(paths, 15, "B")).wakes, [])
+})
+
+test("explicit non-delivery releases only the uncertain finding, not every earlier report", async () => {
+  const { paths, schedule, ack } = await legacyDebt()
+  const [b] = (await checkHeld(paths, 5, "B")).wakes
+  const [c] = (await checkHeld(paths, 10, "C")).wakes
+  for (const error of ["delivery may have started", "no current offer authorizes this receipt", "busy"]) {
+    assert.match(ack(schedule.name, b.id, NOW + 11 * MIN, error).reason, /unconfirmed/iu)
+  }
+  assert.deepEqual((await checkHeld(paths, 15, "B")).wakes, [])
+  assert.equal(ack(schedule.name, b.id, NOW + 16 * MIN, "not delivered").changed, true)
+  assert.equal(ack(schedule.name, b.id, NOW + 17 * MIN).changed, false)
+  assert.deepEqual((await checkHeld(paths, 20, "C")).wakes, [])
+  const [again] = (await checkHeld(paths, 25, "B")).wakes
+  assert.notEqual(again.id, b.id)
+  assert.equal(ack(schedule.name, c.id, NOW + 26 * MIN).id, c.id)
+})
+
+test("out-of-order follow-up callbacks cannot move a newer confirmation or its cooldown backwards", async () => {
+  const { paths, schedule, ack, run } = await legacyDebt()
+  const [b] = (await checkHeld(paths, 5, "B")).wakes
+  const [c] = (await checkHeld(paths, 10, "C")).wakes
+  assert.equal(ack(schedule.name, c.id, NOW + 15 * MIN).id, c.id)
+  assert.equal(ack(schedule.name, b.id, NOW + 11 * MIN).id, b.id)
+  const early = await checkHeld(paths, 72, "early", () => assert.fail("lost the newer cooldown"))
+  assert.match(early.status[0], /Last confirmed send: 2026-11-14T12:15:00/u)
+  const [d] = (await checkHeld(paths, 75, "D")).wakes
+  run({ now: () => NOW + 76 * MIN })
+  const [e] = (await checkHeld(paths, 81, "E")).wakes
+  assert.equal(ack(schedule.name, e.id, NOW + 85 * MIN).id, e.id)
+  assert.equal(ack(schedule.name, d.id, NOW + 82 * MIN).id, d.id)
+  const state = readScheduleStates(paths.state).watchdog
+  assert.equal(state.lastSentAt, new Date(NOW + 85 * MIN).toISOString())
+  assert.equal(state.notBefore, new Date(NOW + 145 * MIN).toISOString())
+})
+
+async function heldLauncher() {
   const { paths, schedule, dir: home, row } = await legacyDebt()
   const dir = path.join(home, "ouroboros-skills", "desk", "drains")
   const sha = "1".repeat(40)
@@ -502,18 +590,21 @@ test("only the launcher withholding a complete poll permits reprinting a transie
   writeFileSync(path.join(dir, "last-fetch"), sha)
   writeFileSync(path.join(mcp, "package.json"), readFileSync(path.resolve(SCRIPT, "../../package.json")))
   writeFileSync(path.join(mcp, "scripts", "drains-launcher.mjs"), "// synthetic release")
-  writeFileSync(script, `import ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url).href)}`)
-  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner", when: gateOf(0, { out: "B" }) }] }))
+  const cli = new URL("../../../../../plugins/desk/mcp/src/runtime/drains-cli.js", import.meta.url)
+  writeFileSync(script, `import {runDrainsCli} from ${JSON.stringify(cli.href)}
+process.exitCode = await runDrainsCli({argv: process.argv.slice(2), script: process.argv[1], now: () => Number(process.env.TEST_TIME)})`)
+  const configure = edit => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner", when: gateOf(0, { out: "B" }), ...edit }] }))
+  configure()
   writeFileSync(history, "not a directory")
   const env = { ...process.env, XDG_STATE_HOME: home }
   const polls = []
-  const run = (truncate = false) => {
+  const run = (truncate = false, minute = 5) => {
     const printed = [], errors = []
     const status = launch({
       argv: ["schedule", "poll", "--config", paths.config, "--state", paths.state], home, env,
       git: () => ({ status: 0, stdout: sha }),
       spawn(node, argv, options) {
-        const result = spawnSync(node, argv, { ...options, env: { ...options.env, XDG_STATE_HOME: home }, timeout: 15_000 })
+        const result = spawnSync(node, argv, { ...options, env: { ...options.env, XDG_STATE_HOME: home, TEST_TIME: String(NOW + minute * MIN) }, timeout: 15_000 })
         assert.equal(result.status, 0)
         polls.push(JSON.parse(String(result.stdout)).wakes)
         if (truncate) return { ...result, stdout: '{"wakes":[' }
@@ -530,6 +621,11 @@ test("only the launcher withholding a complete poll permits reprinting a transie
   assert.equal(polls[0].length, 2)
   fs.unlinkSync(history)
   mkdirSync(history)
+  return { run, polls, paths, dir, row, configure }
+}
+
+test("only the launcher withholding a complete poll permits reprinting a transient finding and owner notice", async () => {
+  const { run, polls, paths, dir, row } = await heldLauncher()
   const truncated = run(true)
   assert.equal(truncated.status, 1)
   assert.deepEqual(truncated.printed, [])
@@ -541,6 +637,29 @@ test("only the launcher withholding a complete poll permits reprinting a transie
   assert.deepEqual(JSON.parse(run().printed[0]).wakes, [], "a missing runner receipt is not permission to replay")
   assert.deepEqual(fs.readdirSync(dir).filter(file => file.startsWith(".schedule-withheld-")), [])
   assert.deepEqual(readScheduleStates(paths.state).watchdog, row)
+})
+
+test("withheld output follows the latest owner and releases only proven-unsent keys after a destination edit", async () => {
+  const { run, polls, configure, paths, row } = await heldLauncher()
+  configure({ session: "successor", alertSession: "replacement" })
+  const current = JSON.parse(run(false, 10).printed[0]).wakes
+  assert.deepEqual(current.map(w => w.session), ["replacement", "successor"])
+  assert.notEqual(current[0].id, polls[0][0].id)
+  assert.notEqual(current[1].id, polls[0][1].id)
+  assert.match(current[1].message, /Condition: B/u)
+  configure({ session: "third", alertSession: "different" })
+  assert.deepEqual(JSON.parse(run(false, 15).printed[0]).wakes, [], "printed but unconfirmed must stay reserved")
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, row)
+})
+
+test("a withheld notice cannot be restored to the schedule's own recipient", async () => {
+  const { run, configure } = await heldLauncher()
+  configure({ alertSession: SESSION })
+  const retry = JSON.parse(run().printed[0])
+  assert.deepEqual(retry.wakes.map(w => w.session), [SESSION])
+  assert.match(retry.status.at(-1), /No owner available/u)
+  configure({ alertSession: "fixed" })
+  assert.deepEqual(JSON.parse(run().printed[0]).wakes.map(w => w.session), ["fixed"])
 })
 
 test("retirement checks both IDs, exact scope, debt, gate and any newer receipt before moving a schedule", async () => {
