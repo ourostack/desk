@@ -25,6 +25,8 @@ const MOST = 1_000_000;
 const FAR = 2000;
 // Milliseconds in all that GitHub gets to send what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
 const WAIT = 5000;
+// The same for the folders that an undo brings back. A save can be waiting for these, and when they take longer the next try takes everything again.
+const UNDO = 15_000;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -105,7 +107,7 @@ export function openRepo(sql, away = async () => null) {
     const began = Date.now();
     const time = () => left - (Date.now() - began);
     let timer;
-    const late = new Promise((_, reject) => { if (left < Infinity) timer = setTimeout(reject, Math.max(left, 0), new Error("Finding who changed what took too long")); });
+    const late = new Promise((_, reject) => { if (left < Infinity) timer = setTimeout(reject, Math.max(left, 0), new DOMException("GitHub took too long to send what is missing", "TimeoutError")); });
     late.catch(() => {});
     try {
       const remote = await Promise.race([away(), late]);
@@ -119,6 +121,15 @@ export function openRepo(sql, away = async () => null) {
       left = time();
     }
   };
+  // Does `work`, for which GitHub gets `ms` in all to send what is missing.
+  async function inTime(ms, work) {
+    left = ms;
+    try {
+      return await work();
+    } finally {
+      left = Infinity;
+    }
+  }
   // What is in each of the folders `trees`, by its name. `known` has some of them already.
   async function lists(trees, known = new Map()) {
     const read = async (oid) => (await git.readTree({ ...at, oid })).tree;
@@ -356,13 +367,11 @@ export function openRepo(sql, away = async () => null) {
     /** Calls `each(path, name, at)` once for every Markdown file changed after the commit `until`, as far as it can find out in time: who made its last change, and when, as `git log` says. A merge only changed what is in none of the commits it joins. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
       try {
-        left = WAIT;
-        await this.names(until, each);
+        await inTime(WAIT, () => this.names(until, each));
       } catch (error) {
         // The notes are here, and only some of the names aren't.
         console.error(error);
       } finally {
-        left = Infinity;
         more = null;
       }
     },
@@ -456,10 +465,9 @@ export function openRepo(sql, away = async () => null) {
           objects.add(oid).add(tree);
           await walk(parent && (await commitAt(parent)).tree, tree, (_path, _was, is) => { if (is && is.type !== "commit") objects.add(is.oid); });
         }
-        // What isn't here came from there: a file that isn't a note, moved out of the way of a folder.
-        const ours = [];
-        for (const oid of objects) if (await git.readObject({ ...at, oid, format: "deflated" }).catch(missing)) ours.push(oid);
-        const { packfile } = await git.packObjects({ ...at, oids: ours });
+        // On a desk held in part, what isn't here came from there: a file that isn't a note, moved out of the way of a folder. On any other it is lost, and packing fails.
+        if (await away()) for (const oid of objects) if (!(await git.readObject({ ...at, oid, format: "deflated" }).catch(missing))) objects.delete(oid);
+        const { packfile } = await git.packObjects({ ...at, oids: [...objects] });
         const answer = [];
         for await (const one of lines(await ask(remote, "receive-pack", 20, joined([text.encode(`${line(`${there ?? "0".repeat(40)} ${next} ${MAIN}\0report-status`)}0000`), packfile])))) answer.push(plainText(one).trim());
         if (!answer.includes(`ok ${MAIN}`)) throw refused(answer.join("; "));
@@ -519,7 +527,7 @@ export function openRepo(sql, away = async () => null) {
         await download();
       }
       // The folders that an undo brings back, before anything changes: without them the desk couldn't open.
-      else if (there && remote.part) await differ(from, there);
+      else if (there && remote.part) await inTime(UNDO, () => differ(from, there));
       return {
         head: there,
         whole,

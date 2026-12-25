@@ -17,7 +17,7 @@ const { fetch } = globalThis;
 test.beforeEach(() => { globalThis.fetch = answer; });
 test.afterEach(() => { globalThis.fetch = fetch; });
 /** GitHub, but asked for a folder or commit by name it does `instead`. */
-const byName = (instead) => (globalThis.fetch = (url, options = {}) => (typeof options.body === "string" && options.body.includes("filter tree:0") ? instead(options.signal) : answer(url, options)));
+const byName = (instead) => (globalThis.fetch = (url, options = {}) => (typeof options.body === "string" && options.body.includes("filter tree:0") ? instead(options.signal, () => answer(url, options)) : answer(url, options)));
 async function answer(url, { body, headers } = {}) {
   const [, at, first, second] = /^http:\/\/hub(.*?)\/(?:info\/refs\?service=git-([\w-]+)|git-([\w-]+))$/.exec(url);
   const service = first ?? second;
@@ -47,10 +47,11 @@ function begin(t, part) {
   run(hub, "x", "", "init", "-q", "--bare", "-b", "main");
   const git = (...command) => run(hub, "x", "", ...command);
   const remote = { url: `http://hub${hub}`, authorization: "", part: part ? "1" : null };
-  const repo = openRepo(sql(), async () => (part ? remote : null));
+  const store = sql();
+  const repo = openRepo(store, async () => (part ? remote : null));
   let sent = null;
   return {
-    git, remote, repo,
+    git, remote, repo, store,
     /** One commit on `parents` with `files`, path to text, or with the folders of the commit `like`. */
     commit(who, parents, files = {}, like = parents[0]) {
       const index = { ...process.env, GIT_INDEX_FILE: join(hub, "next") };
@@ -212,6 +213,40 @@ for (const part of [true, false]) test(`a file where a folder must go stays, und
   const [, moved] = /^(notes-\w+)$/m.exec(desk.git("ls-tree", "-r", "--name-only", "main"));
   assert.deepEqual([desk.git("show", `main:${moved}`), desk.git("show", "main:notes/one.md"), desk.git("show", "main:notes/two.md")], ["a plain file", "One", "Two"]);
   assert.equal(desk.git("fsck", "--full", "--no-dangling", "--no-progress"), "");
+});
+
+test("an undo deep in a desk held in part holds a save up for 15 seconds at most when GitHub is slow", async (t) => {
+  const desk = begin(t, true);
+  const first = desk.commit("Old", [], { "a/b/c/d/e/f/x.md": "one\n", "y.md": "Y\n" }, null);
+  const second = desk.commit("Old", [first], { "a/b/c/d/e/f/x.md": "two\n" });
+  desk.push(second);
+  desk.git("repack", "-qadb");
+  await desk.look();
+  desk.push(desk.commit("Eve", [second], {}, first));
+  desk.git("repack", "-qadb");
+  let asked = 0;
+  byName(async (signal, go) => { asked += 1; await Promise.race([new Promise((next) => setTimeout(next, 4000)), stopped(signal)]); return go(); });
+  const began = Date.now();
+  await assert.rejects(desk.look(), { name: "TimeoutError" });
+  assert.ok(asked > 2 && Date.now() - began < 18_000, `${asked} requests, ${Date.now() - began} ms`);
+  assert.equal(await desk.repo.head(), second);
+  // What the next try does.
+  globalThis.fetch = answer;
+  assert.ok((await desk.repo.restore(desk.remote)).whole);
+});
+
+test("a desk held whole that has lost something fails before it sends the rest", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Old", [], { "x.md": "# X\n" }, null);
+  desk.push(first);
+  await desk.look();
+  const head = await desk.repo.commit([{ path: "lost.md", content: "Lost\n" }], "Save", { name: "Loc" });
+  const oid = (await desk.repo.files(head)).get("lost.md");
+  desk.store.exec("DELETE FROM files WHERE path = ?", `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+  let sends = 0;
+  globalThis.fetch = (url, options) => { sends += url.endsWith("/git-receive-pack"); return answer(url, options); };
+  await assert.rejects(desk.repo.push(desk.remote, { from: first }), { code: "NotFoundError" });
+  assert.equal(sends, 0);
 });
 
 for (const part of [true, false]) test(`someone who pulls before they push isn't said to have made what others saved, on a desk held ${part ? "in part" : "whole"}`, async (t) => {
