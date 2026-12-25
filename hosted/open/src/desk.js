@@ -58,6 +58,7 @@ const gone = (error) => /\bNOT_FOUND\b/.test(`${error?.code} ${error?.message}`)
 
 export class Desk extends DurableObject {
   #line = Promise.resolve();
+  #waiting = [];
   #token = null;
   #copies = 0;
   #copied = 0;
@@ -85,17 +86,46 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the commit `indexed` has that search doesn't have yet, or only as they were.
     this.sql.exec("CREATE TABLE IF NOT EXISTS due (path TEXT PRIMARY KEY, oid TEXT NOT NULL)");
-    // Notes the repository didn't have when this store took what is there, until they are committed on top.
-    this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
-    // Every change until the repository has it, and small ones for a while after. `change` is null for a whole note.
-    this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0)");
+    // What each commit the repository didn't have did to a note, when this store took what is there, until it is made again on top.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS again (id INTEGER PRIMARY KEY, oid TEXT, path TEXT NOT NULL, was TEXT, content TEXT, change TEXT, name TEXT, at INTEGER, message TEXT)");
+    // Every change until the repository has it, and small ones for a while after. `change` is null for a whole note, and `made` is its commit, or null when a newer one stayed instead.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, made TEXT)");
+    // Desks from before each save kept its own commit.
+    const has = (name, words = "") => this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = ? AND instr(sql, ?)", name, words).toArray().length;
+    if (!has("changes", "made")) this.sql.exec("ALTER TABLE changes ADD COLUMN made TEXT");
+    if (has("carried")) this.sql.exec("INSERT INTO again (path, was, content) SELECT path, was, content FROM carried; DROP TABLE carried");
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
     this.repo = openRepo(this.sql);
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
-  save(change) { return this.#next(() => this.#save(change)); }
+  save(change) {
+    return new Promise((resolve, reject) => {
+      this.#waiting.push({ change, resolve, reject });
+      if (this.#waiting.length === 1) this.#next(() => this.#together()).catch(() => {});
+    });
+  }
+
+  // Every save that waits goes in one turn: they read the repository once and are pushed together. Each is a commit of its own and gets an answer of its own.
+  async #together() {
+    let all = [];
+    try {
+      await this.#ready();
+      if (this.#fact("github")) await this.#room();
+      all = this.#waiting.splice(0);
+      if (this.#fact("github")) await this.#look();
+    } catch (error) {
+      for (const { reject } of all.length ? all : this.#waiting.splice(0)) reject(error);
+      return;
+    }
+    const made = [];
+    for (const one of all) await this.#save(one.change).then((done) => (typeof done === "function" ? made.push({ ...one, done }) : one.resolve(done)), one.reject);
+    if (!made.length) return;
+    const sent = await this.#send();
+    this.#saved = Date.now();
+    for (const { done, resolve, reject } of made) await done(sent).then(resolve, reject);
+  }
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, and `filling` how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
@@ -267,13 +297,9 @@ export class Desk extends DurableObject {
   #note = (path) => this.sql.exec("SELECT name, title, body, version, marks FROM notes WHERE name = ?", path).toArray()[0];
   #names = (root, status = "") => this.sql.exec(`SELECT name, title, status, marks FROM notes WHERE ${HERE} AND ${WANTED} ORDER BY id DESC LIMIT ?3`, root, status, LISTED).toArray().map(this.#shown(root));
 
+  // Its answer when nothing changed, or else what says how it ended once it is `sent`.
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
     await this.#ready(known);
-    if (this.#fact("github")) {
-      await this.#room();
-      await this.#look();
-      await this.#ready();
-    }
     if (note) await this.#fill(pathOf(note.normalize("NFC"), root));
     let old = note && this.#note(pathOf(note.normalize("NFC"), root));
     // The first thing they say about how they like things starts that note, as a small change like the ones after it.
@@ -288,7 +314,7 @@ export class Desk extends DurableObject {
     if (small) {
       const lately = this.sql.exec("SELECT 1 FROM changes WHERE path = ? AND who IS ? AND change = ? AND at > ?", old.name, who, change, Date.now() - REPEAT).toArray().length;
       const left = lately ? undone(old.body, small) : small;
-      if (lately && !Object.keys(left).length) return { state: this.#fact("sent") === (await this.repo.head()) ? "again" : "waiting", name: nameOf(old.name, root), version: old.version };
+      if (lately && !Object.keys(left).length) return async (sent) => ({ state: sent ? "again" : "waiting", name: nameOf(old.name, root), version: old.version });
       content = changed(old.body, left);
       if (content === null) return { state: "unclear", note: this.#shown(root)(old) };
     } else if (!forget) content = contentOf(text, title, old, marks);
@@ -299,7 +325,7 @@ export class Desk extends DurableObject {
     if (content && !old) await this.#fill(await blobOf(content));
     // First, because whoever never got the answer to a save asks again with the version from before it.
     const same = content && (old ? old.body === content && old : this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3`, root, await versionOf(content), content).toArray()[0]);
-    if (same) return { state: this.#fact("sent") === (await this.repo.head()) ? "same" : "waiting", name: nameOf(same.name, root), version: same.version };
+    if (same) return async (sent) => ({ state: sent ? "same" : "waiting", name: nameOf(same.name, root), version: same.version });
     if (old && !small && old.version !== version) return { state: "stale", note: this.#shown(root)(old) };
     if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
 
@@ -312,22 +338,23 @@ export class Desk extends DurableObject {
       return commit();
     });
     const saved = content && { title: titleOf(content), body: content, version: await versionOf(content) };
-    this.ctx.storage.transactionSync(() => {
+    const id = this.ctx.storage.transactionSync(() => {
       this.#index(path, saved);
       this.sql.exec("DELETE FROM changes WHERE sent = 1 AND at < ?", Date.now() - REPEAT);
-      this.sql.exec("INSERT INTO changes (path, who, name, change, at) VALUES (?, ?, ?, ?, ?)", path, who, by, change, Date.now());
       this.#credit(path, by, Date.now());
       this.#fact("credited", head);
       this.#fact("indexed", head);
+      return this.sql.exec("INSERT INTO changes (path, who, name, change, at, made) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", path, who, by, change, Date.now(), head).one().id;
     });
-    const sent = await this.#send();
-    this.#saved = Date.now();
-    // The repository had a newer one, which stays until they have seen it.
-    if (forget && this.#note(path)) return { state: "stale", note: this.#shown(root)(this.#note(path)) };
-    // Joining a repository that had moved on can have given the note another name, or made a small change to newer text.
-    const exact = saved && this.sql.exec(`SELECT name, version FROM notes WHERE ${HERE} AND version = ?2 AND body = ?3 ORDER BY name = ?4 DESC`, root, saved.version, content, path).toArray()[0];
-    const kept = exact ?? (small && this.#note(path));
-    return { state: sent ? "saved" : "waiting", name: nameOf(kept?.name ?? path, root), version: kept?.version ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+    return async (sent) => {
+      // Joining a repository that had moved on can have made this commit again, under another name or to newer text.
+      const kept = this.sql.exec("SELECT path, made FROM changes WHERE id = ?", id).one();
+      // The repository had a newer one, which stays until they have seen it.
+      if (forget && !kept.made && this.#note(kept.path)) return { state: "stale", note: this.#shown(root)(this.#note(kept.path)) };
+      // Of what they wrote, and not of what someone after them made of it.
+      const blob = content && kept.made && (await this.repo.find(kept.made, kept.path).catch(() => null));
+      return { state: sent ? "saved" : "waiting", name: nameOf(kept.path, root), version: blob?.slice(0, 12) ?? saved?.version, was: old && statusOf(old.body), whom: content && marksOf(content).for, bytes: this.sql.databaseSize, commit: this.#fact("sent") };
+    };
   }
 
   #credit = (path, name, at) => this.sql.exec("INSERT OR REPLACE INTO saved VALUES (?, ?, ?)", path, name, at);
@@ -458,8 +485,8 @@ export class Desk extends DurableObject {
     return true;
   }
 
-  // Takes everything from the repository, then puts `carried` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
-  async #restore(carried = [], ours = null, from = null) {
+  // Takes everything from the repository, then puts what is in `again` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
+  async #restore(from = null, again = false) {
     // One that was stopped can have left what is no longer there, so the next one takes everything and clears it away.
     if (this.#fact("taking")) from = null;
     this.#fact("taking", "1");
@@ -469,80 +496,79 @@ export class Desk extends DurableObject {
     const { head, take, whole } = await this.repo.restore({ ...remote, part }, from);
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
-    this.#fact("ours", ours);
     this.ctx.storage.transactionSync(() => {
       take();
       this.#fact("taking", null);
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
       if (head) this.#fact("sent", head);
-      for (const { path, was, content } of carried) this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
+      // Left from a time that was stopped before anything was taken.
+      if (!again && this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
       this.#fact("open", "carry");
     });
     await this.#carry();
   }
 
-  // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the notes only this store has on top.
+  // The repository has commits this store doesn't, as after the store was put back to an earlier day. Takes the repository's, with the commits only this store has on top.
   async #rejoin() {
-    const ours = await this.repo.head();
-    const news = [...(await this.repo.differ(this.#fact("sent"), ours))];
-    const bodies = new Map();
-    for await (const [path, , body] of this.#bodies(news.flatMap(([path, [, is]]) => (is ? [[path, is]] : [])))) bodies.set(path, body);
-    const carried = news.map(([path, [was]]) => ({ path, was, content: bodies.get(path) ?? null }));
+    const [ours, from] = [await this.repo.head(), this.#fact("sent")];
+    const news = await this.repo.after(from);
+    if (this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
+    for (const { oid } of news) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+    // Before those of an earlier time that was stopped, which came after them.
+    let id = (this.sql.exec("SELECT min(id) AS id FROM again").one().id ?? 0) - news.reduce((sum, { files }) => sum + files.size, 0);
+    for (const { oid, name, at, message, files, all } of news) for (const [path, [was, is]] of files) {
+      let content = null;
+      if (is) for await (const [, , body] of this.#bodies([[path, is]])) content = body;
+      const saved = this.sql.exec("SELECT name, at, change FROM changes WHERE made = ? AND path = ?", oid, path).toArray()[0] ?? (name ? null : this.sql.exec("SELECT name, at FROM changes WHERE path = ? AND sent = 0 ORDER BY id DESC LIMIT 1", path).toArray()[0]);
+      this.sql.exec("INSERT INTO again VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", id++, oid, path, was, content, (!all && saved?.change) || null, saved?.name ?? name, saved?.at ?? at, message);
+    }
     // Ours can be made again on top of theirs, and then who saved what is read from the last commit both have.
-    if (this.#fact("credited") === ours) this.#fact("credited", this.#fact("sent"));
-    await this.#restore(carried, ours, this.#fact("sent"));
+    if (this.#fact("credited") === ours) this.#fact("credited", from);
+    await this.#restore(from, true);
     await this.#ready();
   }
 
-  // Safe to call again, when it was stopped anywhere.
+  // Makes each of those commits again on what is there now. Safe to call again, when it was stopped anywhere.
   async #carry() {
-    const carried = this.sql.exec("SELECT path, was, content FROM carried").toArray();
-    if (!carried.length) return this.#fact("open", "1");
-    // A push whose answer was lost: it has all of these, whatever was changed there since.
-    const landed = this.#fact("ours") && (await this.repo.has(this.#fact("ours")));
-    const head = await this.repo.head();
-    // What it has by now where this has looked or written.
-    const there = new Map();
-    // One commit for each person whose changes waited.
-    const files = new Map();
-    const keep = async (path, content, from = path) => {
-      const { name = null, at } = this.sql.exec("SELECT name, at FROM changes WHERE path = ? AND sent = 0 ORDER BY id DESC LIMIT 1", from).toArray()[0] ?? {};
-      if (!files.has(name)) files.set(name, { at, list: [] });
-      files.get(name).list.push({ path, content });
-      if (content !== null) there.set(path, await blobOf(content));
-    };
-    for (const { path, was, content } of landed ? [] : carried) {
-      const now = there.get(path) ?? (await this.repo.find(head, path));
-      const wanted = content === null ? null : await blobOf(content);
-      if (now === wanted) continue;
-      if (now === was) await keep(path, content);
-      // Changed in both: the other one stays, and this one is kept beside it.
-      else if (await this.#redo(path, now, keep)) continue;
-      else if (content !== null) {
-        const all = new Map([...(await this.repo.files(head)), ...there]);
-        if (![...all].some(([one, oid]) => oid === wanted && placeOf(one) === placeOf(path))) await keep(`${this.#free(path.slice(0, -3), (one) => all.has(`${one}.md`))}.md`, content, path);
+    const rows = this.sql.exec("SELECT id FROM again ORDER BY id").toArray();
+    // A push whose answer was lost, or one that was stopped halfway: it has these, whatever was changed there since.
+    const landed = rows.length ? await this.repo.all() : null;
+    for (const { id } of rows) {
+      const { oid, path: from, was, content, change, name, at, message } = this.sql.exec("SELECT * FROM again WHERE id = ?", id).one();
+      if (!landed.has(oid)) {
+        const head = await this.repo.head();
+        const [path, text] = await this.#fit(head, from, was, content, change);
+        const now = await this.repo.find(head, path);
+        // So that being stopped here doesn't make it twice, and what came after it follows it to its new name.
+        if (text !== null) this.sql.exec("UPDATE again SET was = ?, content = ?, change = NULL WHERE id = ?", now, text, id);
+        if (path !== from) {
+          this.sql.exec("UPDATE changes SET path = ?1 WHERE path = ?2 AND made IN (SELECT oid FROM again WHERE path = ?2 AND id >= ?3)", path, from, id);
+          this.sql.exec("UPDATE again SET path = ? WHERE path = ? AND id >= ?", path, from, id);
+        }
+        const stays = text === null ? now !== null && now !== was : now === (await blobOf(text));
+        if (!stays && (text !== null || now)) await this.repo.commit([{ path, content: text }], message ?? "Keep notes the repository didn't have", { name, at });
+        this.sql.exec("UPDATE changes SET made = ? WHERE made = ? AND path = ?", text === null && stays ? null : await this.repo.head(), oid, path);
       }
+      this.sql.exec("DELETE FROM again WHERE id = ?", id);
     }
-    for (const [name, { at, list }] of files) await this.repo.commit(list, "Keep notes the repository didn't have", { name, at });
-    // Together: open without them carried, or carried and not open, would lose them.
-    this.ctx.storage.transactionSync(() => {
-      this.#fact("open", "1");
-      this.sql.exec("DELETE FROM carried");
-    });
+    this.#fact("open", "1");
   }
 
-  // Makes the small changes the repository doesn't have to its newer text. False when there are others, or one of them no longer fits.
-  async #redo(path, now, keep) {
-    const waiting = this.sql.exec("SELECT change FROM changes WHERE path = ? AND sent = 0 ORDER BY id", path).toArray();
-    if (!now || !waiting.length || waiting.some(({ change }) => !change)) return false;
-    let content;
-    for await (const [, , body] of this.#bodies([[path, now]])) content = body;
-    for (const { change } of waiting) if ((content = changed(content, JSON.parse(change))) === null) return false;
-    // So that being stopped here doesn't make them twice.
-    this.sql.exec("UPDATE carried SET was = ?, content = ? WHERE path = ?", now, content, path);
-    await keep(path, content);
-    return true;
+  // Where a change goes and with what text, when the repository can have something newer by now: a small one is made to that, and any other is kept beside it.
+  async #fit(head, path, was, content, change) {
+    const now = await this.repo.find(head, path);
+    const wanted = content === null ? null : await blobOf(content);
+    if (now === was || now === wanted || content === null) return [path, content];
+    if (now && change) {
+      let text;
+      for await (const [, , body] of this.#bodies([[path, now]])) text = body;
+      const next = changed(text, JSON.parse(change));
+      if (next !== null) return [path, next];
+    }
+    const all = await this.repo.files(head);
+    const same = [...all].find(([one, oid]) => oid === wanted && placeOf(one) === placeOf(path));
+    return [same?.[0] ?? `${this.#free(path.slice(0, -3), (one) => all.has(`${one}.md`))}.md`, content];
   }
 
   // Where this desk's repository is and a key to it, both good for an hour.

@@ -175,6 +175,25 @@ export function openRepo(sql) {
     },
     /** Whether `commit` is in this desk's history. */
     has: async (commit) => reaches(await head(), commit),
+    /** Every commit in this desk's history, as far as it is here. */
+    async all() {
+      const seen = new Set();
+      for await (const _ of history(await head(), seen));
+      return seen;
+    },
+    /** The commits after `from`, oldest first, each with the Markdown files it changed as `differ` gives them. When `from` isn't in the history, `all` of what differs is given as one. */
+    async after(from) {
+      const to = await head();
+      const found = [];
+      for (let oid = to; oid !== from; oid = found[0].parent[0]) {
+        const commit = from && oid && (await commitAt(oid).catch(missing));
+        if (!commit) return to ? [{ oid: to, name: null, at: Date.now(), message: "Keep notes the repository didn't have", files: await differ(from, to), all: true }] : [];
+        found.unshift({ oid, ...commit });
+      }
+      const news = [];
+      for (const { oid, author, message, tree, parent } of found) news.push({ oid, name: author.name === "Desk" ? null : plain(author.name), at: author.timestamp * 1000, message: message.trim(), files: await markdown((await commitAt(parent[0])).tree, tree) });
+      return news;
+    },
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.

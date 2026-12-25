@@ -385,8 +385,8 @@ test("putting a desk right can be interrupted anywhere, and loses nothing", asyn
   await sam.save({ title: "One", text: "quoll one" });
   await sam.save({ title: "Two", text: "quoll two" });
   await service.stop();
-  // As left by a stop just after the repository's own commits came back.
-  service.damage("quoll", (db) => db.exec("INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // As left by a stop just after the repository's own commits came back, by a Desk from before each save kept its own commit.
+  service.damage("quoll", (db) => db.exec("ALTER TABLE changes DROP COLUMN made; CREATE TABLE carried (path TEXT PRIMARY KEY, was TEXT, content TEXT); INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
   await service.start();
   const { text } = await sam.search();
   assert.match(text, /all 4 notes/);
@@ -421,11 +421,11 @@ test("a save the repository didn't take is not called saved, and is sent later",
   for (const folder of folders) chmodSync(folder, 0o500);
   const late = await sam.save({ title: "Late", text: "wombat" }).finally(() => { for (const folder of folders) chmodSync(folder, 0o700); });
   assert.ok(late.isError && /isn't safely saved yet/.test(late.text), late.text);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /isn't safely saved yet/);
   assert.match((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
-  assert.match((await sam.save({ title: "Next", text: "sends both" })).text, /^Saved\./);
-  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /Already saved/);
-  assert.equal((await counts()).save_waiting, 2);
+  // Asking again sends it.
+  assert.match((await sam.save({ title: "Late", text: "wombat" })).text, /^Already saved/);
+  assert.doesNotMatch((await sam.search({ words: "wombat" })).text, /isn't safely saved yet/);
+  assert.equal((await counts()).save_waiting, 1);
 });
 
 test("a repository that lost everything gets all of it again with the next save", async () => {

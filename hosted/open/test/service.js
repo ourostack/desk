@@ -29,7 +29,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [] };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], slow: 0, pushes: 0 };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "", GIT_PROTOCOL: request.headers["git-protocol"] ?? "" } });
@@ -60,7 +60,7 @@ function github(folder) {
       state.repositories.push(one);
       return one;
     },
-    answer(request, url, body, json, response) {
+    async answer(request, url, body, json, response) {
       const path = url.pathname.replace(/^\/github/, "");
       const key = request.headers.authorization ?? "";
       if (state.down) return json({}, 503);
@@ -89,6 +89,8 @@ function github(folder) {
       const [, name, rest] = /^\/([\w-]+\/[\w-]+)\.git(\/.*)$/.exec(path) ?? [];
       const one = state.repositories.find(({ full_name }) => full_name === name);
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
+      if (state.slow) await delay(state.slow);
+      if (rest === "/git-receive-pack") state.pushes += 1;
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
       // It answers `sends` more downloads.

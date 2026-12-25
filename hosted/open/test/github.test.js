@@ -156,7 +156,7 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
 test("a lost desk comes back from GitHub, and changes there turn up within a minute", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await moved("sam/lost", [{ title: "Spare key", text: "Under the blue pot." }]);
   await service.stop();
-  service.damage("blue pot", (db) => { for (const table of ["files", "facts", "notes", "carried"]) db.exec(`DELETE FROM ${table}`); db.exec("INSERT INTO words (words) VALUES ('delete-all')"); });
+  service.damage("blue pot", (db) => { for (const table of ["files", "facts", "notes", "again"]) db.exec(`DELETE FROM ${table}`); db.exec("INSERT INTO words (words) VALUES ('delete-all')"); });
   await service.start();
   assert.match((await desk.search({ words: "key" })).text, /blue pot/);
   // Its owner took a commit back there, and wrote another.
@@ -179,7 +179,7 @@ test("a download from GitHub that fails halfway loses nothing", async (t) => {
   const ours = await web.press(page, "Keep it with us again");
   assert.match(ours.html, /anything changed only there isn't here/);
   await service.stop();
-  service.damage("zebra", (db) => { for (const table of ["files", "facts", "notes", "carried"]) db.exec(`DELETE FROM ${table}`); db.exec("INSERT INTO words (words) VALUES ('delete-all')"); });
+  service.damage("zebra", (db) => { for (const table of ["files", "facts", "notes", "again"]) db.exec(`DELETE FROM ${table}`); db.exec("INSERT INTO words (words) VALUES ('delete-all')"); });
   await service.start();
   assert.match((await desk.search({ words: "zebra" })).text, /zebra shelf/);
   assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
