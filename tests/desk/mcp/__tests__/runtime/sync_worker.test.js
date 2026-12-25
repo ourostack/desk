@@ -1222,21 +1222,28 @@ for (const [order, rules] of [
   assert.equal(originCommitCount(origin), 2)
 })
 
-for (const [read, held] of [[1, false], [2, false], [1, true]]) test(`a newer warning survives failure of post-push read ${read} with ${held ? "a prior block" : "no block"} (#3419)`, async () => {
+for (const [read, held, unpushed] of [
+  [1, false, 1],
+  [2, false, 1],
+  [1, true, 1],
+  [1, true, null],
+]) test(`a newer warning survives failure of post-push read ${read} with ${held ? "a prior block" : "no block"} and ${unpushed === null ? "an unknown" : "a known"} count (#3419)`, async () => {
   const { cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   if (held) updateSyncStatus(cloneA, process.env, { blocked: true, reason: "fetch_failed", unpushed: 2 })
   const spawnGit = duringPostPushRead(cloneA, () => {
-    updateSyncStatus(cloneA, process.env, { blocked: true, reason: "auth_failed", error: "newer warning", unpushed: 1 })
+    updateSyncStatus(cloneA, process.env, { blocked: true, reason: "auth_failed", error: "newer warning", unpushed })
     git(cloneA, ["update-ref", "-d", "refs/remotes/origin/main"])
   }, read)
   const reports = []
   const result = await runPushWorker({ root: cloneA, spawnGit, clock: instantClock, fileProblem: ({ reason }) => reports.push(reason) })
-  assert.equal(result.reason, "auth_failed")
+  assert.deepEqual(result, { result: "blocked", reason: "auth_failed", unpushed, preserved: true })
   assert.deepEqual(reports, [])
   const status = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(status.blocked, true)
+  assert.equal(status.reason, "auth_failed")
   assert.equal(status.error, "newer warning")
-  assert.equal(status.unpushed, 1)
+  assert.equal(status.unpushed, unpushed)
 })
 
 for (const [change, read] of [["detach", 1], ["unset upstream", 1], ["unset upstream", 2]]) test(`sync-push does not deny an earlier delivery after ${change} on post-push read ${read} (#3419)`, async () => {
