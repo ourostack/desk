@@ -12,7 +12,7 @@ const ASIDE = "/new";
 export const FULL = 50_000_000;
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
-// Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,500 commits: Desk doesn't say who made the ones it left out.
+// Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,150 commits, where both take as long (measured 2026-12-25): Desk doesn't say who made the ones it left out.
 const NEWS = 700_000;
 // Bytes. A pack with nothing in it is only its own name.
 const EMPTY = 32;
