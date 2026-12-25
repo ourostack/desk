@@ -590,16 +590,31 @@ function statusReference(root, world, sources) {
   }
 }
 
+// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+function loadedKeyLocation(line) {
+  const fact = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+  if (explicit) return explicit[1];
+
+  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
+  if (!host) return null;
+  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+}
+
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
-  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
-  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
-  if (!port || Number(port[1]) > 65535 || !key) return null;
-  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  if (!port || Number(port[1]) > 65535) return null;
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
+  if (!place) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
-  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+  return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.

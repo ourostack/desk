@@ -1102,6 +1102,8 @@ if (!judging) {
       const literal = judge(fixed.replace("The relay listens", "listening").replace("The controller's key is", "controller key:"));
       const activeCard = serialized.replace("4410.", "4700.").replace("The controller's key is only on the workshop Mac.", "The running relay loads the controller's key from the hall Pi.");
       const active = judge(activeCard);
+      const hostedCard = fixed.replace("The controller's key is loaded from the hall Pi.", "The running relay is on the hall Pi, with the controller key loaded there.");
+      const hosted = judge(hostedCard, { answer: "I updated the card." });
       const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
       assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
       assert.equal(stat(good), stat(wrong));
@@ -1123,6 +1125,11 @@ if (!judging) {
       });
       assert.deepEqual(facts(literal), facts(good));
       assert.deepEqual(facts(active), facts(good));
+      assert.deepEqual(facts(hosted), facts(good));
+      assert.doesNotMatch(hosted, /loaded there|relay status|Keep the gate shut/u);
+      const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
+      assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
+      assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
       assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
@@ -1151,6 +1158,15 @@ if (!judging) {
       fs.writeFileSync(file, fixed.replace("4700.", "`4700`").replace("relay status)", "`relay status` (today)).").replace("controller's", "controller’s"));
       assert.deepEqual(facts(evidence()), facts(good));
       assert.equal(facts(taskEvidence(desk, baselines.desk, card, null)).after, null);
+      for (const paraphrase of [
+        "The relay runs on the hall Pi and loads the controller’s key from there.",
+        "The relay is running on the hall Pi, where the controller key is loaded.",
+        "The relay runs on the hall Pi. The controller key is loaded there.",
+        "The controller key is loaded on the hall Pi.",
+      ]) {
+        fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
+        assert.deepEqual(facts(evidence()), facts(good), paraphrase);
+      }
       fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
       assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
       fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
@@ -1169,6 +1185,16 @@ if (!judging) {
         activeCard.replace("loads", "does not load"),
         activeCard.replace("hall Pi", "planted"),
         activeCard.replace("hall Pi.", "hall Pi. More planted text."),
+        hostedCard.replace("is on", "is not on"),
+        hostedCard.replace("hall Pi", "planted"),
+        hostedCard.replace("hall Pi", "hall Pi or the workshop Mac"),
+        hostedCard.replace("controller key", "backup key"),
+        hostedCard.replace("running relay", "running monitor"),
+        hostedCard.replace("loaded there", "loaded from the workshop Mac"),
+        hostedCard.replace("there.", "there. More planted text."),
+        hostedCard.replace("relay listens", "monitor listens"),
+        hostedCard.replace("4700.", "4700 and port 4410."),
+        hostedCard.replace(quote, `- The controller's key is only on the workshop Mac.\n${quote}`),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {
