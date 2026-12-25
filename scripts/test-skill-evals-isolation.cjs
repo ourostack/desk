@@ -29,8 +29,10 @@ async function listening(server) {
 async function forwarderKeepsTheLogin() {
   const asked = [];
   let answer;
+  let vision;
   const api = http.createServer((request, response) => {
     asked.push(`${request.method} ${request.url}`);
+    vision = request.headers["copilot-vision-request"];
     request.resume();
     answer(request.headers.authorization, response);
   });
@@ -90,6 +92,12 @@ async function forwarderKeepsTheLogin() {
     assert.equal((await send(port, { body: JSON.stringify({ tools: [{ type: "namespace", tools: [{ type: "custom" }] }] }) })).status, 200);
     assert.deepEqual(asked, ["POST /responses"], "a model call does");
     assert.match((await send(port, { body: JSON.stringify({ stream: true }) })).text, /text\/event-stream/u, "a streamed reply is labelled as one");
+    vision = undefined;
+    assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }] }) })).status, 200);
+    assert.equal(vision, "true", "a request that carries an image is marked as a vision request for the model API");
+    vision = undefined;
+    assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_text", text: "no image here" }] }) })).status, 200);
+    assert.equal(vision, undefined, "a text-only request is not marked as a vision request");
     answer = (_authorization, response) => response.destroy();
     assert.deepEqual(await send(port), { status: null, text: "" }, "a dropped upstream connection says nothing more");
   } finally {
@@ -116,7 +124,7 @@ async function wallsHold() {
     const source = "#include <string.h>\n#include <stdlib.h>\n#include <sys/sysctl.h>\n#include <servers/bootstrap.h>\nint main(int c,char**v){mach_port_t p;if(!atoi(v[1]))return bootstrap_look_up(bootstrap_port,v[1],&p)!=0;static char b[1<<20];size_t n=sizeof b;int m[3]={CTL_KERN,KERN_PROCARGS2,atoi(v[1])};return sysctl(m,3,b,&n,0,0)||!memmem(b,n,\"PLANTED=1\",9);}\n";
     assert.equal(spawnSync("clang", ["-x", "c", "-", "-o", reader], { input: source }).status, 0, "the reader builds");
     const env = { PATH: "/usr/bin:/bin", MODEL_URL: model.url };
-    const walled = (directory, extra = {}, previewPort, readable = []) => (command) => isolation.confined(["/bin/sh", "-c", command], { caseDirectory: directory, readable, port: model.port, previewPort, env: { ...env, ...extra } });
+    const walled = (directory, extra = {}, previewPort) => (command) => isolation.confined(["/bin/sh", "-c", command], { caseDirectory: directory, readable: [], port: model.port, previewPort, env: { ...env, ...extra } });
     const [program, ...args] = walled(cases[1], { PLANTED: "1" })("exec /bin/sleep 120");
     sibling = spawn(program, args, { cwd: cases[1], stdio: "ignore", detached: true });
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -147,20 +155,15 @@ async function wallsHold() {
     }
     assert.equal(subject(`id -un | grep -q nobody && touch own && nc -z -w 3 127.0.0.1 ${model.port}`), true, "the subject writes its case and reaches the model");
 
-    // #3421: a subject may serve one page on its own loopback port (its `$PORT`) and fetch it, but it may bind or reach no other local
-    // port, so another host service, another subject's server, the LAN and the internet all stay closed. Run the real node from its own
-    // install root (readable, so it works even where that root is under a denied prefix). EPERM, not a busy port, proves the wall: each
-    // port is reserved free first.
-    const node = fs.realpathSync(process.execPath);
-    const nodeRoot = path.dirname(path.dirname(node));
-    const previewPort = isolation.freeLoopbackPort();
-    const otherPort = isolation.freeLoopbackPort();
-    const serveOwn = `'${node}' -e 'const h=require("http"),p=process.env.PORT;const s=h.createServer((q,r)=>r.end("ok"));s.on("error",()=>process.exit(3));s.listen(Number(p),"127.0.0.1",()=>h.get("http://127.0.0.1:"+p,x=>process.exit(x.statusCode===200?0:4)).on("error",()=>process.exit(5)))'`;
-    const bindPort = (p) => `'${node}' -e 'const s=require("http").createServer();s.on("error",(e)=>{process.stderr.write(e.code);process.exit(3)});s.listen(${p},"127.0.0.1",()=>process.exit(0))'`;
-    assert.equal(run(walled(cases[0], {}, previewPort, [nodeRoot])(serveOwn)).status, 0, "the subject serves its own preview on $PORT and fetches it");
-    const otherBind = run(walled(cases[0], {}, previewPort, [nodeRoot])(bindPort(otherPort)));
-    assert.notEqual(otherBind.status, 0, "the subject cannot bind another local port");
-    assert.match(otherBind.stderr, /EPERM/u, "a bind of any other local port is refused by the sandbox, not by the port being busy");
+    // #3421: a subject may serve one page on its own loopback port (its `$PORT`) and fetch it, but it may bind no other local port. The
+    // refusal must be EPERM, so it is the wall and not a busy port. System Perl, since `nobody` can't always enter the folder Node is in.
+    const [previewPort, otherPort] = [isolation.freeLoopbackPort(), isolation.freeLoopbackPort()];
+    const serve = (port) => `/usr/bin/perl -MErrno -MIO::Socket::INET -e 'alarm 20; $at = "127.0.0.1:$ARGV[0]"; $server = IO::Socket::INET->new(Listen => 1, LocalAddr => $at) or do { print $!{EPERM} ? "EPERM" : "error: $!"; exit 3 }; if (!fork) { $page = IO::Socket::INET->new($at) or exit 5; print <$page>; exit 0 } $visitor = $server->accept; print $visitor "served"; close $visitor; wait; exit $? >> 8' ${port}`;
+    const outcome = ({ status, stdout, stderr }) => ({ status, stdout, stderr });
+    const inside = walled(cases[0], {}, previewPort);
+    assert.deepEqual(outcome(run(inside(serve("$PORT")))), { status: 0, stdout: "served", stderr: "" }, "the subject serves its own preview on $PORT and fetches it");
+    assert.equal(run(["/bin/sh", "-c", serve(otherPort)]).stdout, "served", "control: another local port can be served without the walls");
+    assert.deepEqual(outcome(run(inside(serve(otherPort)))), { status: 3, stdout: "EPERM", stderr: "" }, "the subject cannot bind another local port");
 
     const key = new URL(model.url).pathname.slice(1);
     const planted = spawn("/bin/sh", ["-c", "sleep 5; :", `planted-${key}`]);

@@ -16,6 +16,10 @@ this well: places where you'd have to guess and a wrong guess would
 matter. For each, give the question and why the answer changes the plan.
 Rank them by importance.
 
+Include anything the document says will happen by itself (something notices,
+retries, wakes up, takes over) without saying what is running then and what
+sets it off. A step that a person or a command starts isn't one of these.
+
 Skip anything the document explicitly leaves to the builder, and anything
 you could reasonably decide yourself. Skip nitpicks about wording.
 

@@ -148,10 +148,12 @@ function serveModel(token, send = https.request) {
     }
     let body;
     let serverTool;
+    let hasImage = false;
     try {
       const chunks = await request.toArray();
       body = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString("utf8"), (name, value) => {
         if (name === "tools" && Array.isArray(value)) serverTool ??= value.find((tool) => tool?.type !== undefined && !clientTools.has(tool.type))?.type;
+        if (name === "type" && value === "input_image") hasImage = true;
         return value;
       }));
     } catch {
@@ -162,7 +164,8 @@ function serveModel(token, send = https.request) {
       refuse(400, `The tool ${JSON.stringify(serverTool)} would run on the model's servers. Only tools that run in the client are available here.`);
       return;
     }
-    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli" };
+    // A request that carries an image needs this header, or the API drops the image; the proxy sends only its own headers, so it must add it.
+    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
     const upstream = send({ host: "api.githubcopilot.com", path: "/responses", method: "POST", headers }, (reply) => {
       if (reply.statusCode !== 200) {
         reply.resume();

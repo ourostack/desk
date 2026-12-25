@@ -32,7 +32,8 @@ function github(folder) {
   const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0 };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
-    const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "", GIT_PROTOCOL: request.headers["git-protocol"] ?? "" } });
+    // Without CONTENT_LENGTH, Git reads to the end. Told a length, it waits for the rest for ever, on a whole core, when this process dies halfway through a push.
+    const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "", GIT_PROTOCOL: request.headers["git-protocol"] ?? "" } });
     const parts = [];
     child.stdout.on("data", (part) => parts.push(part));
     child.on("close", async () => {

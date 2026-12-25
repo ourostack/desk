@@ -1,0 +1,3 @@
+**Desk's command hooks now show agents what matters and let the command run.** Force pushes, fast `gh` watchers, bash associative arrays and replacement sessions on a different model used to be refused. They now go ahead, with a note saying what's at stake and what to do instead; the force-push note includes the command that puts the branch back. The git hook Desk installs in each clone still refuses some force pushes; that changes separately.
+
+**Printing a credential file, or a test that can open a Mac password prompt, shows its note first.** Neither can be undone, so the first try returns the note instead of running. The same command sent again runs. Desk keeps a hash of each command that got a note this way, never its text.
