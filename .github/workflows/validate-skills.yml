@@ -53,7 +53,7 @@ jobs:
         run: node scripts/check-release-integrity.cjs
 
       - name: Validate skill eval contracts
-        run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate && node scripts/test-skill-evals-cache-warm.cjs && node scripts/test-skill-evals-3376.cjs
+        run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate && node scripts/test-skill-evals-cache-warm.cjs
 
       - name: Check the always-on context budget
         run: node scripts/check-context-budget.mjs

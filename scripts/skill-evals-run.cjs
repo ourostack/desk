@@ -63,6 +63,8 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   options.judgeReasoningEffort ??= options.reasoningEffort;
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
+  // A receipt covers a suite in the repository at one effort, so a private suite or a run at two efforts never writes one.
+  if (options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.dryRun = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
@@ -986,7 +988,7 @@ async function runSuite(entry, context, api) {
     suite.cases = suite.cases.filter((testCase) => options.cases.includes(testCase.id));
   }
   const label = path.relative(inputRoot, entry.file).replaceAll(path.sep, "/");
-  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.reasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
+  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
   log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`);
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
@@ -1043,7 +1045,7 @@ async function runSuite(entry, context, api) {
     harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
-    reasoningEffort: options.reasoningEffort,
+    reasoningEffort: options.subjectReasoningEffort,
     judge,
     counts: { cases: { total: cases.length, passed: cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length }, checks: { total, passed } },
   };

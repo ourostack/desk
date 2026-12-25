@@ -86,6 +86,7 @@ function homeLaysProjectBesideDesk() {
   const world = path.join(root, "w");
   fs.mkdirSync(path.join(world, "home", "Projects", "widget", "src"), { recursive: true });
   fs.writeFileSync(path.join(world, "home", "Projects", "widget", "README.md"), "widget\n");
+  fs.writeFileSync(path.join(world, "home", "Projects", "notes.txt"), "a loose file\n");
   fs.writeFileSync(path.join(world, "home", "Projects", "widget", "src", "index.ts"), "export const x = 1;\n");
   const home = tmp("3376-home-");
   seedHome(root, "w", home);
@@ -93,6 +94,12 @@ function homeLaysProjectBesideDesk() {
   assert.ok(fs.existsSync(path.join(project, "src", "index.ts")), "the project is laid under the subject's home");
   assert.ok(fs.existsSync(path.join(project, ".git")), "each project under home/Projects is its own git checkout");
   assert.match(git(project, "log", "--format=%s"), /widget/u, "the project has a seeded commit, as a real checkout beside the desk would");
+  assert.deepEqual(fs.readdirSync(path.join(home, "Projects")).sort(), ["notes.txt", "widget"], "a loose file beside the projects is left as it is");
+  fs.mkdirSync(path.join(root, "bare", "home"), { recursive: true });
+  fs.writeFileSync(path.join(root, "bare", "home", ".profile"), "x\n");
+  const bare = tmp("3376-home-");
+  seedHome(root, "bare", bare);
+  assert.deepEqual(fs.readdirSync(bare), [".profile"], "a home without Projects is laid down with no repository");
   console.log("3376 home project overlay: ok");
 }
 
@@ -137,7 +144,39 @@ function privateSuiteValidates() {
   // Must validate against the input root; must NOT validate against the repo root, where the private world does not exist.
   assert.doesNotThrow(() => validateSuite(suite, inputRoot, "evals/private-trial.json", repoRoot), "the private suite validates against its input root, with plugin sources falling back to the repo");
   assert.throws(() => validateSuite(suite, repoRoot, "evals/private-trial.json"), "the private suite's worlds do not resolve against the repo root alone");
+  assert.throws(() => sourceFingerprint(["no/such/file"], inputRoot, repoRoot), /missing source/u);
   console.log("3376 private suite validates off-repo: ok");
+
+  // The same suite through the command, against a stand-in for Copilot that records what it was started with.
+  const harness = path.join(inputRoot, "harness.cjs");
+  const log = path.join(inputRoot, "calls.jsonl");
+  fs.writeFileSync(harness, `"use strict";
+const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag) + 1];
+if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0); }
+const prompt = value("-p"), judging = args.includes("-s");
+const project = path.join(process.env.HOME, "Projects", "kettle");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
+if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: true, evidence: "seen" })) }));
+else console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer." } }));
+`);
+  const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, "skill-evals.cjs"), "run", ...args, "--input-root", inputRoot, "--harness", harness], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic" } });
+  const calls = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const passed = run("evals/private-trial.json", "--subject-reasoning-effort", "high");
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /reasoning effort subject high, judge medium/u);
+  assert.match(passed.stdout, /2\/2 check\(s\) passed across 1 case\(s\)\nDry run: no receipt written/u, "a private run that passes never records a receipt");
+  assert.equal(fs.existsSync(path.join(repoRoot, "evals", "receipts", "private-trial.json")), false);
+  const [subject, judge] = calls();
+  assert.deepEqual(subject, { judging: false, prompt: "exact words", effort: "high", project: true, card: false }, "the subject gets the exact prompt, the project in its home and a desk without the card");
+  assert.equal(judge.effort, "medium");
+  const both = run("evals/private-trial.json", "--subject-reasoning-effort", "low", "--judge-reasoning-effort", "low");
+  assert.match(both.stdout, /reasoning effort low\n/u, "the log names the effort that was used, not the default it replaced");
+  const changed = run("--changed");
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /--changed cannot run with --input-root/u);
+  assert.equal(calls().length, 4, "the refused run starts nothing");
+  console.log("3376 private suite runs off-repo: ok");
 }
 
 try {
