@@ -38,11 +38,11 @@ bridge_sessions: ["sess-xyz789"]        # set by bridge promotion — session ID
 factory_report: https://github.com/<store>/blob/reports/jobs/<job>.md  # set by the task tools at done, only on a desk known to be private
 factory_report_unavailable: desk_not_private  # set by the task tools instead of the link: the reason code a done card has no link
 evidence:                               # give it when the task moves to done; see "Evidence on `done`"
-evidence_gaps: []                       # written by Desk: what it could not confirm about that evidence; absent when nothing is missing
   kind: pr                              # pr | commit | ci_run | non_code | steps
   ref: https://github.com/<org>/<repo>/pull/123
   screenshot: <https URL or desk path to a .png/.jpg/.gif/.webp>  # required with kind: non_code: a screenshot of the primary source
   recorded_at: 2026-04-21T09:00:00Z     # set by task_update; never hand-write
+evidence_gaps: []                       # written by Desk: what it could not confirm about that evidence; absent when nothing is missing
 
 # Optional: adoption signals
 planning_complete: true                 # skip brainstorming and planning; resume at implementation

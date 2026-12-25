@@ -161,7 +161,7 @@ test("task_create starts a task paused without a clear reason, and says what is 
     assert.deepEqual(data.pause_reason, kept)
   }
   const working = await task_create({ deskRoot: root, input: { ...input, slug: "keep-going", status: "processing", pause_reason: { operator_words: "Pause." } } })
-  assert.equal(working.pause_note, undefined)
+  assert.match(working.pause_note, /isn't paused, so the reason was not recorded/u)
   assert.equal((await readFront(path.join(root, "ops", "keep-going", "task.md"))).data.pause_reason, undefined)
 })
 
@@ -505,7 +505,9 @@ test("a card created already done is delivered_unsigned and says there is no pro
   assert.equal(data.flow.delivered_at, data.created)
   assert.equal(result.signoff, "delivered_unsigned")
   assert.equal(result.signoff_packet, undefined)
-  assert.match(result.signoff_note, /created already done, with no evidence/)
+  assert.deepEqual(data.evidence_gaps, ["no evidence was given"])
+  assert.match(result.done_gaps[0], /^no evidence was given\./u)
+  assert.match(result.done_gaps_note, /call task_update again with `status: "done"` and `evidence`/u)
 })
 
 test("a card created at validating or done has its first review point set, and drafting has none", async () => {

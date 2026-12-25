@@ -115,11 +115,14 @@ function isoOf(value) {
   return Number.isFinite(ms) ? ms : null
 }
 
-function proofOf(evidence) {
+const UNCONFIRMED = " (not confirmed)"
+
+function proofOf(evidence, gaps) {
   const ref = oneLine(evidence?.ref)
   if (ref === "") return NO_PROOF
   const kind = oneLine(evidence?.kind)
-  return oneLine(redactCredentialLikeText(kind === "" ? ref : `${kind} ${ref}`))
+  const proof = oneLine(redactCredentialLikeText(kind === "" ? ref : `${kind} ${ref}`))
+  return Array.isArray(gaps) && gaps.length > 0 ? `${proof.slice(0, TEXT_LIMIT - UNCONFIRMED.length)}${UNCONFIRMED}` : proof
 }
 
 // What one card says about its sign-off, from its head: `{ missing }` for a folder with no card, `{ unreadable }` for a card that cannot be read in full.
@@ -142,7 +145,7 @@ function cardOf(head, { now }) {
     status,
     state,
     title: oneLine(data.title),
-    proof: proofOf(data.evidence),
+    proof: proofOf(data.evidence, data.evidence_gaps),
     age_days: deliveredMs === null ? null : Math.floor(Math.max(now - deliveredMs, 0) / DAY_MS),
   }
 }

@@ -10,7 +10,7 @@ function singleKey(value) {
 }
 
 function line(value) {
-  return typeof value === "string" && !/[\r\n\0]/u.test(value) ? value.trim() : ""
+  return typeof value === "string" && !value.includes("\0") ? value.trim().replace(/\s*\r?\n\s*/gu, " ") : ""
 }
 
 function blockerEvidence(kind, text) {

@@ -473,6 +473,18 @@ test("task_archive finishes and archives a task with neither evidence nor outcom
   assert.deepEqual([data.status, data.evidence_gaps, data.signoff.state], ["done", ["no evidence was given"], "delivered_unsigned"])
 })
 
+test("task_archive records evidence given for a card already at done, and leaves an accepted delivery accepted", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "t", slug: "late-proof" }
+  const ref = "https://github.com/acme/widgets/pull/3"
+  await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" } })
+  await task_update({ deskRoot: root, input: { ...task, status: "done" } })
+  const result = await task_archive({ deskRoot: root, input: { ...task, evidence: { kind: "pr", ref } } })
+  assert.deepEqual([result.done_gaps, result.signoff_packet[1]], [undefined, `Delivered: ${ref}`])
+  const { data } = await readFront(path.join(root, "t", "_archive", "late-proof", "task.md"))
+  assert.deepEqual([data.evidence.ref, data.evidence_gaps, data.flow.deliveries], [ref, undefined, 1])
+})
+
 test("task_archive refuses `evidence` and `outcome` together, moving nothing", async () => {
   const root = await mkTempDeskRoot()
   await task_create({

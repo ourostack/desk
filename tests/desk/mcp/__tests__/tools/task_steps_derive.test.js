@@ -202,12 +202,12 @@ test("a card with steps is checked on its steps whatever evidence it is given, a
     const { root, file } = await newCard(text)
     const result = await update(root, { ...DONE, ...(evidence === undefined ? {} : { evidence }) }, fake)
     assert.equal(result.done_gaps.length, 1)
-    gapped(result, /^4 steps aren't delivered or dropped: /u)
+    gapped(result, /^4 steps aren't delivered or dropped\. /u)
     gapped(result, /a is merged \(o\/widgets#1 is merged but not delivered: it must carry the `released` label\)/u)
     gapped(result, /b is pending/u)
     gapped(result, /c is blocked \(waits on infra\)/u)
     gapped(result, /d is pending \(PR closed without merge \(o\/widgets#4\)\)/u)
-    gapped(result, /If not, move the task back to processing\.$/u)
+    gapped(result, /`evidence: \{"kind":"steps"\}`\.$/u)
     assert.doesNotMatch(result.done_gaps[0], /e is/u)
     const { data } = await readFront(file)
     assert.equal(data.status, "done")
@@ -287,7 +287,7 @@ test("task_archive closes a card with steps the same way: any not delivered or d
   const open = await run(github({ 1: {} }))
   gapped(open.result, /a is in review \(o\/widgets#1 is open\)/u)
   assert.match(open.result.done_gaps_note, /"unarchive":true/u)
-  assert.match(open.data.evidence_gaps[0], /a is in review/u)
+  assert.deepEqual(open.data.evidence_gaps, ["1 step isn't delivered or dropped"])
   const released = await run(github({ 1: { merged: true, labels: ["released"] } }))
   clean(released.result)
   assert.deepEqual([released.data.status, released.data.evidence.kind, released.data.evidence_gaps], ["done", "steps", undefined])
@@ -378,7 +378,7 @@ test("a row added during the wait is a gap, because the close is checked against
     added = true
     return fake.fetchFn(address, options)
   }
-  gapped(await task_update({ deskRoot: root, input: { track: "t", slug: "chain", ...DONE, evidence: { kind: "steps" } }, fetchFn: meanwhile }), /1 step isn't delivered or dropped: z is pending/u)
+  gapped(await task_update({ deskRoot: root, input: { track: "t", slug: "chain", ...DONE, evidence: { kind: "steps" } }, fetchFn: meanwhile }), /1 step isn't delivered or dropped\. z is pending/u)
   assert.deepEqual(await rows(file), { a: "delivered", z: "pending" })
 })
 

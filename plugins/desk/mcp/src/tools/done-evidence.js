@@ -202,7 +202,7 @@ function commitGap({ evidence, repos, deskRoot, spawnGit, homeDir, existingRepos
       if (why === null) return null
       localOnlyWhy ??= `${repo.name} is recorded as local-only, but ${why}`
     } else if (git(spawnGit, dir, ["remote"])?.trim() === "") {
-      localOnlyWhy ??= `${repo.name} has no remote, but it does not qualify as a local-only repo (Desk records that on the card when the task is created, or boot first sees the clone with no remote and the entry has no \`url\`, and the clone must be outside the desk)`
+      localOnlyWhy ??= `${repo.name} has no remote, but it does not qualify as a local-only repo: Desk records that itself for a clone outside the desk with no remote and no \`url\``
     }
     const pushed = git(spawnGit, dir, ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"])
     if (pushed !== null && pushed.trim() !== "") return null
@@ -210,8 +210,8 @@ function commitGap({ evidence, repos, deskRoot, spawnGit, homeDir, existingRepos
   }
   if (unpushed !== null) {
     return {
-      gap: `commit ${sha.slice(0, 9)} is in ${unpushed.name} (${unpushed.localPath}) and isn't pushed, so nobody else can see it${localOnlyWhy === null ? "" : `; ${localOnlyWhy}`}`,
-      fix: "Push the branch, or give the pull request. If it was pushed or merged from somewhere else, fetch that clone.",
+      gap: `commit ${sha.slice(0, 9)} is in ${unpushed.name} (${unpushed.localPath}) and isn't pushed, so nobody else can see it`,
+      fix: `${localOnlyWhy === null ? "" : `${localOnlyWhy}. `}Push the branch, or give the pull request. If it was pushed or merged from somewhere else, fetch that clone.`,
     }
   }
   return {

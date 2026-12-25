@@ -87,7 +87,7 @@ export async function taskSignoff({
   if (card.data.status !== "done") {
     const shown = STATUSES.includes(card.data.status) ? card.data.status : "no recognised status"
     // A card at validating whose work the operator now accepts needs one more call, which this refusal names so the agent does not have to find it.
-    const exactCall = card.data.status === "validating" ? ` If the work is finished and the operator accepted it, make this exact call first, then call task_signoff again: task_update ${JSON.stringify({ track, slug, status: "done", evidence: readSteps(card.content).found ? { kind: "steps" } : { kind: "pr", ref: "<pull request URL>" } })}${readSteps(card.content).found ? " (every step must be delivered or dropped; the call's refusal names any that are not)" : " (use kind commit, ci_run or non_code when there is no pull request)"}.` : ""
+    const exactCall = card.data.status === "validating" ? ` If the work is finished and the operator accepted it, make this exact call first, then call task_signoff again: task_update ${JSON.stringify({ track, slug, status: "done", evidence: readSteps(card.content).found ? { kind: "steps" } : { kind: "pr", ref: "<pull request URL>" } })}${readSteps(card.content).found ? " (its answer names any step that isn't delivered or dropped)" : " (use kind commit, ci_run or non_code when there is no pull request)"}.` : ""
     // A task that is not at done was never delivered, so nobody should have been asked to accept it: say what to do instead.
     throw Object.assign(new Error(`task_signoff: Finish the task and move it to done with task_update first: only a delivered task can be signed; this one is at ${shown}. Nothing was recorded. It is not delivered yet, so do not ask the person to accept it: tell them what is left, finish it, move the task to done with task_update, and ask "Accept or send back?" in that delivery.${exactCall}`), { code: "task_signoff_only_a_delivered_task_can" })
   }
@@ -136,7 +136,7 @@ export async function taskSignoff({
   }
 
   const stage = stagingAllowed(file, spawnGit)
-  await patchMarkdownFrontmatter(file, { ...(refused ? { status: "processing" } : {}), updated: at.replace(/\.\d+Z$/u, "Z"), ...toFrontmatter(next) })
+  await patchMarkdownFrontmatter(file, { ...(refused ? { status: "processing", evidence: undefined, evidence_gaps: undefined } : {}), updated: at.replace(/\.\d+Z$/u, "Z"), ...toFrontmatter(next) })
   if (refused) {
     const text = await fs.readFile(file, "utf8")
     const reopened = reopenNextStep(text)

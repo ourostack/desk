@@ -32,6 +32,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
@@ -830,6 +831,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   }
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (commit) result.commit = commit
+  if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
+    result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: "processing" })
   // The held focus follows the card it names (a merge follows into the card that keeps the job); with nothing
   // focused, a task tool call carries the no-focus hint until the session declares. A different focus is left alone.
   const focus = statusContext.focus

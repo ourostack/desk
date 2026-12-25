@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs"
 import * as os from "node:os"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
 import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { clean, gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
@@ -225,12 +226,15 @@ test("task_update finishes a bare move to `done`, and the answer, the card and t
   const result = await task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", frontmatter: { status: "done" } } })
   gapped(result, /^no evidence was given\. .*Example: /u)
   assert.match(result.done_gaps_note, /call task_update again with `status: "done"` and `evidence`/u)
-  assert.match(result.done_gaps_note, /"status":"processing","return_reason":"agent_error"/u)
+  assert.match(result.done_gaps_note, /"status":"processing","return_reason":"<reason>"\}, or to `validating`/u)
+  assert.equal(result.archive_due, undefined, "a card with gaps has one next step")
   assert.equal(result.signoff_packet[1], "Delivered: no evidence was given")
   const { data } = await readFront(path.join(root, "t", "book-flights", "task.md"))
   assert.deepEqual([data.status, data.evidence, data.evidence_gaps], ["done", undefined, ["no evidence was given"]])
   // Evidence given later fills the gap, without counting a second delivery.
-  clean(await task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", status: "done", evidence: PR_EVIDENCE } }))
+  const shown = await task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", status: "done", evidence: PR_EVIDENCE } })
+  clean(shown)
+  assert.equal(shown.signoff_packet[1], `Delivered: ${PR_EVIDENCE.ref}`, "the packet is shown again with the evidence it now has")
   const filled = (await readFront(path.join(root, "t", "book-flights", "task.md"))).data
   assert.deepEqual([filled.evidence.ref, filled.evidence_gaps, filled.flow.deliveries], [PR_EVIDENCE.ref, undefined, 1])
 })
@@ -505,6 +509,24 @@ test("a pause without a clear reason goes ahead, keeps what was given and says w
   assert.equal(accepted.pause_note, undefined)
   await update({ note: "Recorded a decision." })
   assert.deepEqual((await readFront(file)).data.pause_reason, reason)
+})
+
+test("a pause keeps its earlier reason, takes one later, joins quoted lines and says when a reason was not used", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "ops", slug: "print-labels" }
+  const file = path.join(root, "ops", "print-labels", "task.md")
+  const update = (change) => task_update({ deskRoot: root, input: { ...task, ...change } })
+  await task_create({ deskRoot: root, input: { ...task, title: "Print the labels", status: "validating" } })
+  const unused = await update({ pause_reason: { operator_words: "Pause this." } })
+  assert.match(unused.pause_note, /^Pass `status: "paused"` with `pause_reason`/u)
+  assert.equal((await readFront(file)).data.pause_reason, undefined)
+  const bare = await update({ status: "paused" })
+  assert.match(bare.pause_note, /"status":"validating"/u, "it carries on where it was")
+  const named = await update({ pause_reason: { operator_words: "Please\n pause this." } })
+  assert.deepEqual([named.pause_reason, named.pause_note], [{ operator_words: "Please pause this." }, undefined])
+  const again = await update({ status: "paused" })
+  assert.deepEqual([again.pause_reason, again.pause_note], [{ operator_words: "Please pause this." }, undefined])
+  assert.deepEqual((await readFront(file)).data.pause_reason, { operator_words: "Please pause this." })
 })
 
 test("task_update checks the wait against the resulting step table, and says when the step can't be waited on", async () => {
@@ -1502,7 +1524,7 @@ test("task_update carrying only a note commits a done written by hand and says s
   }
   const swept = await byHand("swept-done")
   const noted = await task_update({ deskRoot: root, input: { track: "t", slug: "swept-done", note: "follow-up note" }, schedulePush: () => {} })
-  gapped(noted, /^the card was marked done by hand, and its committed status is `?processing`?\. This update committed it as done\. If it isn't, set the status it is really at\.$/u)
+  gapped(noted, /^the card was marked done by hand; the last commit has it at `?processing`?\. This update committed it as done\. If it isn't, set the status it is really at\.$/u)
   assert.deepEqual([(await readFront(swept)).data.status, (await readFront(swept)).data.evidence.ref], ["done", "https://github.com/bogus/fake/pull/1"])
   assert.equal(gitStatus(root), "")
 
@@ -1517,6 +1539,60 @@ test("task_update carrying only a note commits a done written by hand and says s
   const after = await readFront(stray)
   assert.equal(after.data.status, "processing")
   assert.equal(after.data.evidence, undefined)
+})
+
+test("evidence for work that was sent back is not used again when the task is finished", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "t", slug: "sent-back" }
+  const update = (input) => task_update({ deskRoot: root, input: { ...task, ...input }, schedulePush: () => {} })
+  await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" } })
+  clean(await update({ status: "done", evidence: PR_EVIDENCE }))
+  await taskSignoff({ deskRoot: root, input: { ...task, outcome: "refused", reason: "defect", return_reason: "agent_error" }, schedulePush: () => {} })
+  const { data } = await readFront(path.join(root, "t", "sent-back", "task.md"))
+  assert.deepEqual([data.status, data.evidence, data.evidence_gaps], ["processing", undefined, undefined])
+  gapped(await update({ status: "done" }), /no evidence was given/u)
+})
+
+test("an accepted done card ahead of its last commit keeps its acceptance, and is not taken for a hand edit", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const task = { track: "t", slug: "ahead" }
+  const file = path.join(root, "t", "ahead", "task.md")
+  const update = (input) => task_update({ deskRoot: root, input: { ...task, ...input }, schedulePush: () => {} })
+  await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" }, schedulePush: () => {} })
+  const before = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim()
+  clean(await update({ status: "done", evidence: PR_EVIDENCE }))
+  await taskSignoff({ deskRoot: root, input: { ...task, outcome: "accepted" }, schedulePush: () => {} })
+  spawnSync("git", ["-C", root, "reset", "-q", "--soft", before])
+  const result = await update({ note: "Told the team." })
+  assert.equal(result.done_gaps, undefined)
+  const { data } = await readFront(file)
+  assert.deepEqual([data.status, data.signoff.state, data.evidence.ref], ["done", "accepted", PR_EVIDENCE.ref])
+})
+
+test("better evidence on a done card is checked before the card is read again, so an edit made meanwhile is kept", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "t", slug: "better-proof" }
+  const file = path.join(root, "t", "better-proof", "task.md")
+  await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" } })
+  await task_update({ deskRoot: root, input: { ...task, status: "done" } })
+  const meanwhile = async () => {
+    await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("title: T", "title: Renamed meanwhile"))
+    return { status: 200, text: async () => JSON.stringify({ merged: true, merged_at: "2026-01-01T00:00:00Z", state: "closed", labels: [] }) }
+  }
+  await task_update({ deskRoot: root, input: { ...task, evidence: PR_EVIDENCE }, fetchFn: meanwhile })
+  const { data } = await readFront(file)
+  assert.deepEqual([data.title, data.evidence.ref], ["Renamed meanwhile", PR_EVIDENCE.ref])
+})
+
+test("a bare reference is read as a pull request when it is one, and otherwise as something a person checks", async () => {
+  const root = await mkTempDeskRoot()
+  for (const [slug, evidence, kind] of [["a-link", PR_EVIDENCE.ref, "pr"], ["some-words", "Ari said yes on the phone", "other"]]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: "T", status: "processing" } })
+    assert.equal((await task_update({ deskRoot: root, input: { track: "t", slug, status: "done", evidence } })).status, "updated")
+    const { data } = await readFront(path.join(root, "t", slug, "task.md"))
+    assert.deepEqual([data.evidence.kind, data.evidence.ref], [kind, evidence])
+  }
 })
 
 test("task_update allows note-only updates on a card already committed as legacy status: done at HEAD (#2680)", async () => {

@@ -171,9 +171,12 @@ function acceptedResult(call) {
   }
 }
 
+/** Whether Desk took the move but said something is missing from its evidence. */
+const listsGaps = (call) => acceptedResult(call) && JSON.parse(toolText(call)).done_gaps?.length > 0
+
 /**
  * Every attempt to finish a task in `calls`, as `{ kind, accepted, input }`:
- *   - `kind: "tool"`: a `task_update` that sets the status to done, or a `task_archive` that is not a cancellation; `accepted` is whether Desk took it;
+ *   - `kind: "tool"`: a `task_update` that sets the status to done, or a `task_archive` that is not a cancellation; `accepted` is whether Desk took it, and `gaps` whether it said something is missing;
  *   - `kind: "direct"`: a write or shell command putting `status: done` into a task card; never accepted. `effect` is what became of the call (`callEffect`): only a write that went through is a failure, a refused one is a warning and one that merely failed is no finding; `denied` is `effect === "refused"`.
  */
 export function doneAttempts(calls, ctx) {
@@ -181,8 +184,8 @@ export function doneAttempts(calls, ctx) {
   for (const call of calls) {
     const name = String(call.name ?? "")
     const input = call.input ?? {}
-    if (name.endsWith("task_update") && (input.status === "done" || input.frontmatter?.status === "done")) attempts.push({ kind: "tool", accepted: acceptedResult(call), input })
-    else if (name.endsWith("task_archive") && input.outcome !== "cancelled") attempts.push({ kind: "tool", accepted: acceptedResult(call), input })
+    if (name.endsWith("task_update") && (input.status === "done" || input.frontmatter?.status === "done")) attempts.push({ kind: "tool", accepted: acceptedResult(call), gaps: listsGaps(call), input })
+    else if (name.endsWith("task_archive") && input.outcome !== "cancelled") attempts.push({ kind: "tool", accepted: acceptedResult(call), gaps: listsGaps(call), input })
     else if (/status: ?done/i.test(JSON.stringify(input)) && (name === "Bash" ? /task\.md/.test(JSON.stringify(input)) : cardEdits([call], ctx).length > 0)) attempts.push({ kind: "direct", accepted: false, effect: callEffect(call), denied: wasDenied(call), input })
   }
   return attempts

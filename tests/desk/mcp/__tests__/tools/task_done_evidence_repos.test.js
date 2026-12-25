@@ -231,14 +231,20 @@ test("a recorded clone that does not exist on disk resolves nothing", async () =
 })
 function root0() { return path.join("/", "definitely-not-here") }
 
-test("dropping the card's repos goes ahead and stays on the card, and in the call that finishes it the evidence is still checked against them", async () => {
+test("dropping the card's repos goes ahead and stays on the card, and a reason that is missing is a gap until it is given", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
   const update = (frontmatter, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter, ...extra } })
   const proof = { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.invalid/x" }
-  gapped(await update({ status: "done", repos: [] }, { evidence: proof }), /names code repos .* and this evidence shows no code/)
+  const dropped = await update({ status: "done", repos: [] }, { evidence: proof })
+  gapped(dropped, /^the card's code repos were removed with no reason given\. Call task_update with `repos_removed_reason`\.$/u)
+  assert.match(dropped.repos_note, /"repos_removed_reason":"<reason>"/u)
   const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
   assert.deepEqual([data.status, data.repos, data.repos_removed.map((entry) => [entry.name, entry.reason])], ["done", [], [["acme/widgets", "no reason given"]]])
-  assert.match(data.evidence_gaps.join("; "), /this evidence shows no code/)
+  assert.deepEqual(data.evidence_gaps, ["the card's code repos were removed with no reason given"])
+  gapped(await update({ status: "done" }, { evidence: proof }), /removed with no reason given/u)
+  await update({}, { repos_removed_reason: "docs only" })
+  const filled = (await readFront(path.join(root, "t", "ship-it", "task.md"))).data
+  assert.deepEqual([filled.repos_removed.map((entry) => entry.reason), filled.evidence_gaps], [["docs only"], undefined])
   // Replacing the repos, adding to them and leaving them alone record nothing.
   const kept = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
   const change = (frontmatter) => task_update({ deskRoot: kept, input: { track: "t", slug: "ship-it", frontmatter } })
