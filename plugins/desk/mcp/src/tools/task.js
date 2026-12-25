@@ -58,7 +58,7 @@ import { focusNote, shelvedLessons } from "./task-focus.js"
 import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
-import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
+import { applyResource, cleanupAnswer, dueResources, openResources, readResources } from "../desk/resources.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
@@ -892,9 +892,14 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   // The steps are checked and placed before anything is written: a bad one refuses the whole create.
   let body = values.body ?? ""
+  const stepNotes = []
   if (values.steps !== undefined) {
     if (!Array.isArray(values.steps)) throw Object.assign(new Error("task_create: Pass `steps` as a list of step objects: `steps` must be a list of step objects; nothing was created"), { code: "task_create_steps_must_be_a_list" })
-    for (const step of values.steps) body = applyStep(body, objectInput(step, { ...STEP_INPUT, tool: "task_create" }), "task_create", recordedRepos(values.repos).map((repo) => repo.name), stepVerdict(values.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
+    for (const step of values.steps) {
+      const written = applyStep(body, objectInput(step, { ...STEP_INPUT, tool: "task_create" }), "task_create", recordedRepos(values.repos).map((repo) => repo.name), stepVerdict(values.repos, { spawnGit, homeDir: env.HOME, deskRoot }))
+      body = written.body
+      stepNotes.push(...written.notes)
+    }
   }
   if (proposal) {
     const section = ["## Intake proposal", ...Object.entries(proposal).map(([key, value]) => `### ${PROPOSAL_LABELS[key]}\n\n${value}`)].join("\n\n")
@@ -960,6 +965,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (nameNote !== undefined) result.name_note = nameNote
   if (proposalNote !== undefined) result.proposal_note = proposalNote
+  if (stepNotes.length > 0) result.step_notes = stepNotes
   if (pause) result.pause_reason = shownPauseReason(pause)
   const missing = pauseGap ?? pauseStepGap(pause, body)
   if (missing !== undefined) result.pause_note = pauseNote(missing, { track, slug, resume: "processing" })
@@ -1243,8 +1249,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   if (!(await pathExists(filePath))) {
-    throw Object.assign(new Error(
-      `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
+    const inArchive = await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))
+    throw Object.assign(new Error(`task_update: ${inArchive ? "Make the same call with `unarchive: true` to bring the task back and change it" : "Check the track and slug, then try again"}: task does not exist at ${relPath(deskRoot, filePath)}${inArchive ? ", because it is in the archive" : ""}`), { code: "task_update_task_does_not_exist_at" })
   }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
@@ -1350,6 +1356,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The card as it is now (read after the refresh's network wait): this call's step, the refreshed cells and the done check all apply to it, so nothing another session wrote meanwhile is lost.
   let stepResult = null
   let resourceResults = null
+  const resourceNotes = []
   let newBody = existing.content
   // Due rows are counted on the card as it is now, before this call's step and refreshed cells, so a step Desk finds delivered makes its rows due once.
   const dueBefore = dueResources(newBody, { status: recordBaseline.status }).map((item) => item.identity)
@@ -1430,6 +1437,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       const applied = applyResource(newBody, row, "task_update", `${track}/${slug}`)
       newBody = applied.body
       resourceResults.push(applied.row)
+      resourceNotes.push(...applied.notes)
     }
   }
   if (corrections !== undefined) {
@@ -1438,6 +1446,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     logText = [logText, corrected.log].filter(Boolean).join("\n\n")
   }
   if (section !== undefined) newBody = replaceSection(newBody, section.heading, section.markdown)
+  const tableNotes = [["Steps", readSteps, "which steps are ready"], ["Resources", readResources, "what needs cleaning up"]].flatMap(([name, read, use]) => {
+    const reason = read(newBody).reason
+    return reason === undefined || read(existing.content).reason !== undefined ? [] : [`Fix the \`## ${name}\` table with \`replace_section\`: Desk can't read it any more, because ${reason}, so it can't say ${use}.`]
+  })
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
   else if (delivered !== null) {
     // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
@@ -1516,7 +1528,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (resourceResults !== null) {
     if (resource !== undefined) result.resource = resourceResults[0]
     if (values.resources !== undefined) result.resources = resourceResults.slice(resource === undefined ? 0 : 1)
+    if (resourceNotes.length > 0) result.resource_notes = resourceNotes
   }
+  if (tableNotes.length > 0) result.table_notes = tableNotes
   // A call that makes something due lists the card's due rows and the safe action for each; Desk never performs it. A call that finishes the card lists all of them.
   const due = dueResources(newBody, { status: merged.status })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
@@ -1583,12 +1597,13 @@ function refreshedAnswer({ ready, ...rest }, stepNote) {
 }
 
 // What the answer says about a step write: the row as it now stands, the dependents a drop blocked, and the steps it made ready.
-function stepAnswer({ row, blocked, ready, declared }) {
+function stepAnswer({ row, blocked, ready, declared, notes }) {
   const shown = { ...row }
   delete shown.line
   return {
     step: shown,
     ...(declared ? { step_declared: `the state ${row.state} is agent-declared: Desk cannot read it from this evidence (it derives states only from a GitHub PR or a task: card)` } : {}),
+    ...(notes.length === 0 ? {} : { step_notes: notes }),
     ...(blocked.length === 0 ? {} : { blocked_dependents: blocked }),
     ...(ready.length === 0 ? {} : { step_note: `now ready: ${ready.join(", ")}` }),
   }

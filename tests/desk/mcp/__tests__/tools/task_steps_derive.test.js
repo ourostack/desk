@@ -482,14 +482,14 @@ test("a step the call adds and the refresh derives past pending is not called re
   assert.equal(unblocked.step_note, "now ready: c")
 })
 
-test("a step with no repo cannot take a GitHub PR as evidence, and the refusal names the way back", async () => {
+test("a step with no repo takes a GitHub PR as evidence, and a state set by hand gives way to what Desk reads", async () => {
   const { root, file } = await newCard(`| a | — | — | pending | — |\n| s | — | — | in progress | — |`)
-  await assert.rejects(update(root, { step: { id: "a", evidence: url(1) } }), /Set step "a" to pending \(with `expect` when it is settled\), then give `repo` \(one of .*\) and `evidence`: step "a" has no repo, so a GitHub PR .* cannot be its evidence.*no step was changed/u)
-  await assert.rejects(update(root, { step: { id: "new", depends_on: [], repo: "—", evidence: url(1) } }), /has no repo/u)
-  assert.deepEqual(await rows(file), { a: "pending", s: "in progress" })
-  const ok = await update(root, { step: { id: "a", repo: "widgets", evidence: url(1) } }, github({ 1: {} }))
+  const answer = await update(root, { step: { id: "a", state: "merged", evidence: url(1) } }, github({ 1: {} }))
   assert.deepEqual(await rows(file), { a: "in review", s: "in progress" })
-  assert.equal(ok.step.repo, "widgets")
+  assert.deepEqual([answer.step.repo, answer.step_notes], [null, undefined])
+  // Nothing asks about a step already delivered until the card closes, so the agent's word stands until then.
+  await update(root, { step: { id: "a", state: "delivered" } }, github({ 1: {} }))
+  assert.deepEqual(await rows(file), { a: "delivered", s: "in progress" })
 })
 
 test("only evidence that is used is checked: a reason on a dropped step, or an ignored field, is not refused", async () => {
@@ -513,17 +513,19 @@ test("a card with no repos accepts a PR on a step with no repo", async () => {
   assert.equal(result.step.evidence, url(1))
 })
 
-test("a PR must be in the step's repo: a mismatch is refused, a match is accepted, and a repo Desk cannot match accepts any PR", async () => {
+test("a PR outside the step's repo is taken with a note, and a repo Desk cannot match says nothing", async () => {
   const { root } = await newCard(`| z | — | o/widgets | pending | — |`, { repos: [{ name: "o/widgets" }, { name: "label" }] })
-  await assert.rejects(update(root, { step: { id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" } }), /Give the PR in o\/widgets, or if the repo is wrong, set step "a" to pending.*: step "a" is in repo "o\/widgets", but its PR https:\/\/github.com\/o\/gadgets\/pull\/1 is in o\/gadgets/u)
-  await update(root, { step: { id: "b", depends_on: [], repo: "o/widgets", evidence: url(1) } }, github({ 1: {} }))
+  const other = await update(root, { step: { id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" } })
+  assert.deepEqual(other.step_notes, ['Check the link: step "a" is in repo "o/widgets", and its pull request https://github.com/o/gadgets/pull/1 is in o/gadgets. Correct `evidence` or `repo` if one is wrong.'])
+  assert.equal((await update(root, { step: { id: "b", depends_on: [], repo: "o/widgets", evidence: url(1) } }, github({ 1: {} }))).step_notes, undefined)
   const loose = await update(root, { step: { id: "c", depends_on: [], repo: "label", evidence: "https://github.com/o/gadgets/pull/1" } })
-  assert.equal(loose.step.repo, "label")
+  assert.deepEqual([loose.step.repo, loose.step_notes], ["label", undefined])
 })
 
-test("task_create refuses a step whose PR is in another repo", async () => {
+test("task_create takes a step whose PR is in another repo, with the note", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(task_create({ deskRoot: root, input: { track: "t", slug: "made", title: "T", repos: [{ name: "o/widgets" }], steps: [{ id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" }] } }), /task_create: Give the PR in o\/widgets.*step "a" is in repo "o\/widgets"/u)
+  const made = await task_create({ deskRoot: root, input: { track: "t", slug: "made", title: "T", repos: [{ name: "o/widgets" }], steps: [{ id: "a", depends_on: [], repo: "o/widgets", evidence: "https://github.com/o/gadgets/pull/1" }] } })
+  assert.match(made.step_notes[0], /^Check the link: step "a"/u)
 })
 
 test("task_update returns the post-refresh step.state alongside steps_refreshed and the saved card", async () => {

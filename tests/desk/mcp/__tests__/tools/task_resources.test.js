@@ -106,7 +106,7 @@ test("a card with no Resources table is unchanged by every other write, and a re
   for (const key of ["resource", "cleanup_due", "cleanup_note"]) assert.equal(key in answer, false)
   assert.doesNotMatch(await text(file), /Resources/u)
   const snapshot = await text(file)
-  await assert.rejects(update(root, { resource: { identity: "process:123" } }), /Pass `identity` as `worktree:<absolute path>` or `branch:/u)
+  await assert.rejects(update(root, { resource: { identity: "  " } }), /Pass `identity`, what the resource is/u)
   assert.equal(await text(file), snapshot)
 })
 
@@ -169,27 +169,46 @@ test("boot counts due rows from the cards it reads, prints one line, and prints 
   assert.doesNotMatch(formatBootText({ status: "ready", active_tasks: (await activeTasks(root)) }), /Cleanup due/u)
 })
 
-test("the input is validated: identity forms, step on the card, disposition with details, unknown fields, an unreadable table", async () => {
+test("a resource needs a name, known fields and a table Desk can read", async () => {
   const { root, file } = await newCard()
   const bad = (resource, pattern) => assert.rejects(update(root, { resource }), pattern)
-  await bad({ identity: "worktree:relative/path" }, /Pass `identity` as `worktree:<absolute path>`/u)
-  await bad({ identity: "worktree:/" }, /Pass `identity` as `worktree:<absolute path>`/u)
-  await bad({ identity: 7 }, /Pass `identity` as `worktree:<absolute path>`/u)
-  await bad({ identity: "branch:justaname" }, /Pass `identity` as `worktree:<absolute path>`/u)
+  for (const identity of [7, "", " — "]) await bad({ identity }, /Pass `identity`, what the resource is/u)
   await bad({ identity: "branch:o/r#x", extra: 1 }, /unknown field `extra`/u)
   await bad({ identity: "branch:o/r#x", extra: 1, more: 2 }, /unknown fields `extra`, `more`/u)
-  await bad({ identity: "branch:o/r#x", step: "nope" }, /not a step of this card/u)
-  assert.throws(() => applyResource("## Outcome\n\nx\n", { identity: "branch:o/r#x", step: "api" }, "task_update", "t/c"), /not a step of this card/u)
   await bad({ identity: "branch:o/r#x", step: 5 }, /Pass `step` as text/u)
-  await bad({ identity: "branch:o/r#x", disposition: "gone", details: "x" }, /Pass `disposition` as one of removed-and-absent/u)
-  await bad({ identity: "branch:o/r#x", disposition: "removed-and-absent" }, /together, or neither/u)
-  await bad({ identity: "branch:o/r#x", details: "x" }, /together, or neither/u)
-  await bad({ identity: "branch:o/r#x", disposition: "named transfer", details: "  " }, /cannot be empty/u)
   await bad("{not json", /resource/u)
   assert.doesNotMatch(await text(file), /Resources/u)
   const prose = await newCard("## Outcome\n\nx\n\n## Resources\n\nJust words.\n")
   await assert.rejects(update(prose.root, { resource: { identity: "branch:o/r#x" } }), /left as prose because there is no table under the heading/u)
   assert.equal(canonicalIdentity("worktree:C:\\work\\a\\"), "worktree:C:\\work\\a")
+})
+
+test("any resource and any disposition is recorded in the caller's words, and the notes say what Desk won't do with it", async () => {
+  const { root, file } = await newCard()
+  const vm = await update(root, { resource: { identity: "vm:build-box\n(ssh)", step: "nope", intended: "keep" } })
+  assert.deepEqual(vm.resource, { identity: "vm:build-box (ssh)", owner: "step nope", intended: "keep", disposition: "" })
+  assert.deepEqual(vm.resource_notes, [
+    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`. It is recorded as you named it.',
+    'Name a step on this card in `step` if one owns vm:build-box (ssh): "nope" isn\'t one, so its cleanup comes due only when the task ends.',
+  ])
+  const gone = await update(root, { resource: { identity: "vm:build-box (ssh)", disposition: "handed back to the lab" } })
+  assert.equal(gone.resource.disposition, "handed back to the lab")
+  assert.match(gone.resource_notes[1], /^Add `details` for vm:build-box \(ssh\).*only says "handed back to the lab"\.$/u)
+  const branch = await update(root, { resources: [{ identity: "branch:o/r#x", details: "deleted, git ls-remote shows nothing" }, { identity: "worktree:relative/path" }] })
+  assert.deepEqual(branch.resources.map((row) => row.disposition), ["deleted, git ls-remote shows nothing", ""])
+  assert.equal(branch.resource_notes.length, 1)
+  assert.equal(readResources((await text(file)).replace(/^---[\s\S]*?\n---\n/u, "")).rows.length, 3)
+})
+
+test("the Steps and Resources tables can be edited as text, and a table Desk can no longer read is named", async () => {
+  const { root, file } = await newCard()
+  await update(root, { resource: { identity: "branch:o/r#x" } })
+  const fixed = await update(root, { correct: [{ wrong: "| api | — |", right: "| api-change | — |", checked: "the branch name" }] })
+  assert.equal(fixed.table_notes, undefined)
+  assert.match(await text(file), /\| api-change \| — \|/u)
+  const broken = await update(root, { replace_section: { heading: "Steps", markdown: "One step: the API." } })
+  assert.deepEqual(broken.table_notes, ["Fix the `## Steps` table with `replace_section`: Desk can't read it any more, because there is no table under the heading, so it can't say which steps are ready."])
+  assert.equal((await update(root, { note: "again" })).table_notes, undefined, "said once, when it breaks")
 })
 
 test("a table Desk cannot read is not reminded about, and fenced copies and cut cards are ignored", () => {
@@ -239,7 +258,7 @@ test("a finished card still reminds, whether it stays in its folder or is archiv
   assert.equal("cleanup" in (await activeTasks(root)), false)
   assert.equal(JSON.parse(await fs.readFile(cleanupIndexPath(root), "utf8")).cards.length, 0)
   await assert.rejects(update(root, { note: "x" }), /task does not exist/u)
-  await assert.rejects(update(root, { resource: { identity: "branch:o/widgets#feat/other" }, note: "x" }), /is archived, so a call can only record a disposition.*also has `note`/u)
+  await assert.rejects(update(root, { resource: { identity: "branch:o/widgets#feat/other" }, note: "x" }), /`unarchive: true`.*is archived.*also has `note`/u)
 })
 
 test("a live card that is not finished is counted once, from the scan, though it is indexed", async () => {
@@ -356,15 +375,16 @@ test("an archived card takes only a disposition on an existing row: its frontmat
   }
   await refused({ identity: "branch:o/widgets#feat/new" }, /no `disposition`/u)
   await refused({ identity: "branch:o/widgets#feat/new", disposition: "removed-and-absent", details: "x" }, /not a row of its Resources table/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", intended: "y" }, /the resource has `intended`/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", step: "api" }, /the resource has `step`/u)
-  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x" }, /also has `next_step`/u, { next_step: "z" })
+  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", intended: "y" }, /resource also has `intended`/u)
+  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x", step: "api" }, /resource also has `step`/u)
+  await refused({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "x" }, /`unarchive: true`.*also has `next_step`/u, { next_step: "z" })
   const answer = await call({ identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" })
   assert.deepEqual(answer, { status: "updated", path: "t/_archive/chain/task.md", resource: { identity: "branch:o/widgets#feat/idx", owner: "task t/chain", intended: "—", disposition: "removed-and-absent: deleted" } })
   const after = await text(file)
   assert.equal(front(after), front(before))
   assert.deepEqual(after.split("\n").filter((line, index) => line !== before.split("\n")[index]), ["| branch:o/widgets#feat/idx | task t/chain | — | — | — | removed-and-absent: deleted |"])
   assert.equal(finalized, 0)
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n" } }), /^Error: task_update: Make the same call with `unarchive: true`.*it is in the archive$/u)
 })
 
 test("every indexed card with an open row is kept, unfinished cards are skipped before the cap, and finished cards past the cap are counted", async () => {

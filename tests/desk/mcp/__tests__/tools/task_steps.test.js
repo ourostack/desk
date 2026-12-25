@@ -69,12 +69,8 @@ test("two updates to different rows both stay, and a stale expect is refused wit
   assert.equal(await fs.readFile(file, "utf8"), before)
 })
 
-test("adding a step needs its repo and depends_on, and a repo must be one of the card's", async () => {
-  const { root } = await newCard()
-  await assert.rejects(update(root, { id: "a" }), /Add `repo` \(a repo of the card, or "—"\) and `depends_on`[^:]*: step "a" is new, so it needs both/u)
-  await assert.rejects(update(root, { id: "a", repo: "widgets" }), /is new/u)
-  await assert.rejects(update(root, { id: "a", depends_on: [] }), /is new/u)
-  await assert.rejects(update(root, { id: "a", depends_on: [], repo: "other" }), /step "a" names repo "other", which is not one of the card's repos \(widgets, gadgets\)/u)
+test("a step needs only a name, and a repo outside the card is taken with a note", async () => {
+  const { root, file } = await newCard()
   await assert.rejects(update(root, { id: "", depends_on: [], repo: "—" }), /row 1 needs a short kebab-case name/u)
   await assert.rejects(update(root, { id: "Bad Name", depends_on: [], repo: "—" }), /step "Bad Name" needs a short kebab-case name/u)
   await assert.rejects(update(root, { id: "a", depends_on: ["ghost"], repo: "—" }), /depends on "ghost", which is not a step/u)
@@ -82,30 +78,33 @@ test("adding a step needs its repo and depends_on, and a repo must be one of the
   await assert.rejects(update(root, { id: "a", depends_on: [], repo: "—", color: "red" }), /unknown field `color`/u)
   await assert.rejects(update(root, { id: "a", depends_on: [], repo: "—", state: "started" }), /step "a" has state "started"/u)
   await assert.rejects(update(root, { id: "a", depends_on: ["a"], repo: "—" }), /circle: a -> a/u)
-  await update(root, { id: "a", depends_on: [], repo: "—" })
+  const bare = await update(root, { id: "a" })
+  assert.deepEqual([bare.step.depends_on, bare.step.repo, bare.step.state, bare.step_notes], [[], null, "pending", undefined])
+  const other = await update(root, { id: "c", repo: "other" })
+  assert.match(other.step_notes.join("\n"), /^Add "other" to the card's `frontmatter\.repos`.*the card lists widgets, gadgets\.$/u)
+  assert.equal((await rows(file))[1].repo, "other")
   await assert.rejects(update(root, { id: "b", depends_on: ["a"], repo: "—" }).then(() => update(root, { id: "a", state: "pending", depends_on: ["b"] })), /circle: a -> b -> a/u)
 })
 
-test("depends_on and repo change only while the step is pending", async () => {
+test("depends_on and repo change whatever the step's state", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
-  await update(root, { id: "b", depends_on: [], repo: "widgets" })
-  await update(root, { id: "b", depends_on: ["a"] })
+  await update(root, { id: "b", depends_on: ["a"], repo: "widgets" })
   await update(root, { id: "b", state: "in progress" })
-  await assert.rejects(update(root, { id: "b", repo: "gadgets" }), /it is in progress, and its `depends_on` and `repo` change only while it is pending/u)
-  await assert.rejects(update(root, { id: "b", depends_on: [] }), /change only while it is pending/u)
-  // A step that is not pending is not rewired, even by a call that also sets it pending: set it pending, then rewire it.
-  await assert.rejects(update(root, { id: "b", state: "pending", repo: "gadgets" }), /Set step "b" to pending in one call, then rewire it in the next: it is in progress/u)
-  await update(root, { id: "b", state: "pending" })
-  await update(root, { id: "b", repo: "gadgets" })
-  assert.equal((await rows(file))[1].repo, "gadgets")
+  assert.equal((await update(root, { id: "b", repo: "gadgets", depends_on: [] })).step_notes, undefined)
+  assert.deepEqual((await rows(file)).map(({ repo, state, depends_on }) => [repo, state, depends_on])[1], ["gadgets", "in progress", []])
 })
 
-test("blocked and dropped need a reason, which is written into Evidence and cleared when the state moves on", async () => {
+test("a reason for blocked or dropped is asked for, written into Evidence and cleared when the state moves on", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
-  await assert.rejects(update(root, { id: "a", state: "blocked" }), /cannot become blocked without a `reason`/u)
-  await assert.rejects(update(root, { id: "a", state: "dropped", reason: "  " }), /cannot become dropped without a `reason`/u)
+  for (const [state, reason] of [["blocked", undefined], ["dropped", "  "]]) {
+    const bare = await update(root, { id: "a", state, reason })
+    assert.match(bare.step_notes.at(-1), new RegExp(`^Say why with \`reason\`: step "a" is ${state} and the card doesn't say why`, "u"))
+    assert.equal(bare.step.evidence, "no reason given")
+    await update(root, { id: "a", state: "pending", expect: state })
+    assert.equal((await rows(file))[0].evidence, "")
+  }
   await update(root, { id: "a", state: "blocked", reason: "waits on | infra\nteam" })
   assert.match(await fs.readFile(file, "utf8"), /\| a \| — \| widgets \| blocked \| waits on \\\| infra team \|/u)
   assert.equal((await rows(file))[0].evidence, "waits on | infra team")
@@ -117,25 +116,32 @@ test("blocked and dropped need a reason, which is written into Evidence and clea
   await update(root, { id: "a", state: "in progress" })
   assert.equal((await rows(file))[0].evidence, "")
   await update(root, { id: "a", evidence: "branch up" })
-  await update(root, { id: "a", state: "pending" })
+  await update(root, { id: "a", state: "blocked" })
+  assert.equal((await rows(file))[0].evidence, "no reason given (was: branch up)")
+  await update(root, { id: "a", reason: "infra" })
+  assert.equal((await rows(file))[0].evidence, "infra (was: branch up)")
+  assert.equal((await update(root, { id: "a", state: "dropped", evidence: "moved to t/other" })).step_notes, undefined, "the evidence says why")
+  await update(root, { id: "a", state: "pending", evidence: "branch up", expect: "dropped" })
   assert.equal((await rows(file))[0].evidence, "branch up")
 })
 
-test("callers cannot set in review, merged or delivered where Desk reads them from a GitHub PR or a delegated card", async () => {
+test("a caller may set in review, merged and delivered on a step with a pull request or a card of its own, and hears when nobody checked it", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
-  for (const state of ["in review", "merged", "delivered", "Delivered"]) {
-    await assert.rejects(update(root, { id: "a", state, evidence: PR }), /cannot be set to .*: Desk sets in review, merged and delivered from the step's GitHub PR or delegated card/u)
+  for (const state of ["in review", "merged"]) {
+    const answer = await update(root, { id: "a", state, evidence: PR })
+    assert.deepEqual([answer.step.state, answer.step_notes, answer.step_declared], [state, undefined, undefined])
   }
-  await assert.rejects(update(root, { id: "a", state: "delivered", evidence: "task:t/other" }), /Leave the state to Desk/u)
-  await assert.rejects(update(root, { id: "a", state: "merged", reason: PR }), /Leave the state to Desk/u)
-  assert.equal((await rows(file))[0].state, "pending")
+  const delivered = await update(root, { id: "a", state: "Delivered", reason: PR })
+  assert.deepEqual(delivered.step_notes, ['Check that the pull request or card of step "a" really is delivered: Desk took your word for it, and reads it again when the task is finished.'])
+  assert.equal((await rows(file))[0].state, "delivered")
 })
 
 test("where Desk cannot read the state (an Azure DevOps PR, a commit) the agent declares it with evidence, and the answer says so", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
-  await assert.rejects(update(root, { id: "a", state: "merged" }), /cannot be set to merged without evidence/u)
+  assert.match((await update(root, { id: "a", state: "merged" })).step_notes[0], /^Add `evidence` to step "a".*the card doesn't show what proves it\.$/u)
+  await update(root, { id: "a", state: "pending" })
   const merged = await update(root, { id: "a", state: "merged", evidence: "https://dev.azure.com/o/p/_git/r/pullrequest/3" })
   assert.match(merged.step_declared, /the state merged is agent-declared/u)
   const delivered = await update(root, { id: "a", state: "delivered", evidence: "a1b2c3d4 on origin/main", expect: "merged" })
@@ -186,7 +192,7 @@ test("a step can arrive as a JSON string, and a bad one is refused before the ca
   await task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: '{"id": "a", "depends_on": [], "repo": "widgets"}' } })
   assert.deepEqual((await rows(file)).map((row) => row.id), ["a"])
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", step: "nope" } }), /`step` must be an object/u)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n", step: { id: "a", state: "blocked" } } }), /without a `reason`/u)
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n", step: { id: "a", state: "stuck" } } }), /has state "stuck"/u)
   assert.doesNotMatch(await fs.readFile(file, "utf8"), /\n- [\d-]+: n\n/u)
   assert.notEqual(before, await fs.readFile(file, "utf8"))
 })
@@ -215,12 +221,12 @@ test("task_create writes its steps in order, each able to depend on the ones bef
   assert.equal((await rows(path.join(root, "t", "made-three", "task.md")))[0].repo, null)
 })
 
-test("refusals name the row and the rule: several unknown fields, a missing or non-text id, a card with no repos, a stale row with dependencies", async () => {
+test("refusals name the row and the rule: several unknown fields, a missing or non-text id, a stale row with dependencies", async () => {
   const { root } = await newCard("## Outcome\n\nx\n", { repos: undefined })
   await assert.rejects(update(root, { id: "a", depends_on: [], repo: "—", color: 1, size: 2 }), /unknown fields `color`, `size`; it takes `id`/u)
   await assert.rejects(update(root, { id: 5, depends_on: [], repo: "—" }), /row 1 needs a short kebab-case name/u)
-  await assert.rejects(update(root, { id: "a", depends_on: [], repo: "widgets" }), /which is not one of the card's repos \(none\)/u)
-  await update(root, { id: "a", depends_on: [], repo: "—" })
+  assert.match((await update(root, { id: "a", depends_on: [], repo: "widgets" })).step_notes[0], /the card lists no repos\.$/u)
+  await update(root, { id: "a", repo: "—" })
   await update(root, { id: "b", depends_on: ["a"], repo: "—" })
   await assert.rejects(update(root, { id: "b", expect: "delivered" }), /now b: state pending, depends on a, repo none, evidence none/u)
   const plain = await update(root, { id: "a", state: "dropped", reason: "no longer needed" })
@@ -245,12 +251,13 @@ test("evidence survives a step being blocked and unblocked, and a drop keeps a b
   assert.equal((await rows(file))[1].evidence, "branch b")
 })
 
-test("a step leaves delivered or dropped only with expect", async () => {
+test("a settled step is reopened with a note, and quietly when the caller says what it expected", async () => {
   const { root, file } = await newCard()
   await update(root, { id: "a", depends_on: [], repo: "widgets" })
   await update(root, { id: "a", state: "dropped", reason: "not needed" })
-  await assert.rejects(update(root, { id: "a", state: "in progress" }), /moving it out of dropped needs `expect: "dropped"`/u)
-  await update(root, { id: "a", state: "pending", expect: "dropped" })
+  assert.deepEqual((await update(root, { id: "a", state: "in progress" })).step_notes, ['Set step "a" back to dropped if another session settled it: this call moved it from dropped to in progress.'])
+  await update(root, { id: "a", state: "dropped", reason: "not needed" })
+  assert.equal((await update(root, { id: "a", state: "pending", expect: "dropped" })).step_notes, undefined)
   assert.equal((await rows(file))[0].state, "pending")
 })
 

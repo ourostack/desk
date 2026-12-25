@@ -138,7 +138,6 @@ export function appendProgressNote(body, text, date) {
 export function replaceSection(body, heading, markdown) {
   const name = typeof heading === "string" ? heading.trim().replace(/^##\s+/u, "").trim() : ""
   if (name === "" || /[\r\n]/u.test(name)) throw Object.assign(new Error("Pass `replace_section.heading` as the name of one `## ` section on a single line: `replace_section.heading` must be the name of one `## ` section on a single line, such as \"Progress log\""), { code: "task_body_pass_replace_section_heading_as" })
-  if (/^(?:steps|resources)$/iu.test(name)) throw Object.assign(new Error(`Use the table's own field instead of \`replace_section\`: \`replace_section\` cannot replace the \`## ${name}\` table, because Desk checks every change to it; use the \`${name.toLowerCase() === "steps" ? "step" : "resource"}\` field instead`), { code: "task_body_use_the_table_s_own" })
   if (typeof markdown !== "string" || markdown.trim() === "") throw Object.assign(new Error("Pass the new text in `replace_section.markdown`: `replace_section.markdown` must be the new text of the section, not empty"), { code: "task_body_pass_the_new_text_in" })
   const inner = scan(markdown)
   if (inner.open) throw Object.assign(new Error("Close the code fence in `replace_section.markdown`: `replace_section.markdown` has a code fence that is never closed; close the code fence in replace_section.markdown"), { code: "task_body_close_the_code_fence_in" })
@@ -174,9 +173,7 @@ export function correctBody(body, corrections, date) {
     const end = at + wrong.length
     const first = body.slice(0, at).split("\n").length - 1
     const last = first + wrong.split("\n").length - 1
-    const section = lines.slice(0, first + 1).findLast((line, row) => !fenced[row] && /^## /u.test(line)) ?? ""
     const row = lines.slice(first, last + 1).some((line) => line.trimStart().startsWith("|"))
-    if (row && /^## (?:steps|resources)\s*$/iu.test(section)) throw Object.assign(new Error(`task_update: Use \`step\` or \`resource\` for a row of those tables: ${field} is in one; nothing was changed`), { code: "task_body_correct_is_a_table_row" })
     const rest = body.slice(end)
     const old = STAMP.exec(rest)
     const close = old?.[1] ?? PROSE_END.exec(rest)?.[0]

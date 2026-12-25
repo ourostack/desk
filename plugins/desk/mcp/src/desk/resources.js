@@ -4,8 +4,8 @@
 //
 // The table is the six-column contract in the task-lifecycle skill (ms-desk's recovery guard parses its columns, so
 // their names and order are never changed here). This slice writes it on task.md; an iteration's doing.md is not written.
-// A row is keyed by its identity, `worktree:<absolute path>` or `branch:<owner/repo>#<name>`; a row with any other
-// identity (a host resource, a process) is left exactly as it is and never reminded about.
+// A row is keyed by its identity. Desk reminds about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`; a row with any
+// other identity (a host resource, a process) is recorded in the caller's words and never reminded about.
 //
 // Due: a row whose terminal-disposition cell is empty is due when the step that owns it (`step <id>` in the owning
 // column) is delivered or dropped, or when the card is done or cancelled. Desk's step states carry no pull request
@@ -21,7 +21,6 @@ import { readSteps, SETTLED, SEPARATOR, splitCells } from "./steps.js"
 
 const RESOURCE_FIELDS = ["identity", "step", "intended", "disposition", "details", "migrate"]
 const MIGRATION_FIELDS = ["identity", "owner", "writers", "intended", "evidence", "terminal"]
-const DISPOSITIONS = ["removed-and-absent", "named transfer", "retained-with-trigger"]
 const HEADING = "## Resources"
 // The contract's columns, in its order.
 const COLUMNS = [
@@ -49,6 +48,9 @@ export function canonicalIdentity(identity) {
   }
   return BRANCH.test(text) ? text : null
 }
+
+// The name a row is found by: the typed form where there is one, otherwise the text as given.
+export const rowKey = (identity) => canonicalIdentity(identity) ?? (typeof identity === "string" ? oneLine(identity) : "")
 
 /**
  * The card body's resources table: `{ found: false }` when there is none, `{ found: true, reason }` when there is one
@@ -177,33 +179,34 @@ function migrateResources(body, mapping, refuse) {
 }
 
 /**
- * The body with one resource row added or updated, and what it now says: `{ body, row }`. `taskRef` (`<track>/<slug>`) names
- * the owner of a new row that has no `step`. Refuses, changing nothing, for an identity that is not typed, a step that is not on
- * the card, a disposition without details, or a table Desk cannot read.
+ * The body with one resource row added or updated, and what it now says: `{ body, row, notes }`, where `notes` say what Desk won't do
+ * for this row or what its readers will miss. `taskRef` (`<track>/<slug>`) names the owner of a new row that has no `step`. Refuses,
+ * changing nothing, for a resource with no name or a table Desk cannot read.
  */
 export function applyResource(body, input, tool, taskRef) {
   const refuse = (message, { code }) => { throw Object.assign(new Error(`${tool}: ${message}; no resource was changed.`), { code }) }
   const unknown = Object.keys(input).filter((key) => !RESOURCE_FIELDS.includes(key))
   if (unknown.length > 0) refuse(`Remove the unknown field${unknown.length === 1 ? "" : "s"} ${unknown.map((key) => `\`${key}\``).join(", ")}; it takes ${RESOURCE_FIELDS.map((key) => `\`${key}\``).join(", ")}`, { code: "resources_remove_the_unknown_field_unknown" })
-  const identity = canonicalIdentity(input.identity)
-  if (identity === null) refuse("Pass `identity` as `worktree:<absolute path>` or `branch:<owner/repo>#<name>` (Desk records worktrees and branches only)", { code: "resources_pass_identity_as_worktree_absolute" })
+  const identity = rowKey(input.identity)
+  if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, or any other name for something else", { code: "resources_pass_an_identity" })
+  const notes = []
+  if (canonicalIdentity(identity) === null) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
   const text = (field) => (input[field] === undefined ? undefined : typeof input[field] === "string" ? oneLine(input[field]) : refuse(`Pass \`${field}\` as text`, { code: "resources_pass_as_text" }))
   const [step, intended, disposition, details] = ["step", "intended", "disposition", "details"].map(text)
-  if (disposition !== undefined && !DISPOSITIONS.includes(disposition)) refuse(`Pass \`disposition\` as one of ${DISPOSITIONS.join(", ")}`, { code: "resources_pass_disposition_as_one_of" })
-  if ((disposition === undefined) !== (details === undefined)) refuse("Pass `disposition` and `details` together, or neither: the details are the absence readback, the named transferee and their acknowledgement, or the reason, owner and cleanup trigger", { code: "resources_pass_disposition_and_details_together" })
-  if (disposition !== undefined && details === "") refuse("Add text to `details`: it cannot be empty", { code: "resources_add_text_to_details_it" })
-  if (step !== undefined && !(readSteps(body).rows ?? []).some((row) => row.id === step)) refuse(`Name a step of this card's \`## Steps\` table in \`step\`: ${JSON.stringify(step)} is not a step of this card's \`## Steps\` table`, { code: "resources_name_a_step_of_this" })
+  const terminal = [disposition, details].filter(Boolean).join(": ")
+  if (terminal !== "" && !details) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
+  if (step !== undefined && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   if (input.migrate !== undefined) body = migrateResources(body, input.migrate, refuse)
   const read = readResources(body)
   if (read.found && read.rows === undefined) refuse(`Repeat this resource write with \`resource.migrate: {identity, owner, writers, intended, evidence, terminal}\` for a legacy table, naming each existing source column, or null only for an absent column (identity must name a column): the \`## Resources\` table on this card is left as prose because ${read.reason}, so ${identity} cannot be written there. Desk preserves other columns and prose and refuses ambiguous or malformed tables`, { code: "resources_repeat_this_resource_write_with" })
-  const existing = (read.rows ?? []).find((row) => canonicalIdentity(row.identity) === identity)
+  const existing = (read.rows ?? []).find((row) => rowKey(row.identity) === identity)
   const set = [[IDENTITY, identity]]
   if (step !== undefined) set.push([OWNER, `step ${step}`])
   else if (existing === undefined) set.push([OWNER, `task ${taskRef}`])
   if (existing === undefined) set.push([WRITERS, "—"], [POINTER, "—"])
   if (intended !== undefined) set.push([INTENDED, intended])
   else if (existing === undefined) set.push([INTENDED, "—"])
-  if (disposition !== undefined) set.push([TERMINAL, `${disposition}: ${details}`])
+  if (terminal !== "") set.push([TERMINAL, terminal])
   const lines = read.found ? [...read.lines] : null
   let out
   if (lines === null) out = withNewSection(read, rowLine(set, [], Object.fromEntries(COLUMNS.map((_, index) => [index, index])), COLUMNS.length))
@@ -221,8 +224,8 @@ export function applyResource(body, input, tool, taskRef) {
     }
     out = lines
   }
-  const now = readResources(out.join(read.eol)).rows.find((row) => canonicalIdentity(row.identity) === identity)
-  return { body: out.join(read.eol), row: { identity, owner: now.owner, intended: now.intended, disposition: EMPTY.test(now.terminal) ? "" : now.terminal }, created: existing === undefined }
+  const now = readResources(out.join(read.eol)).rows.find((row) => rowKey(row.identity) === identity)
+  return { body: out.join(read.eol), row: { identity, owner: now.owner, intended: now.intended, disposition: EMPTY.test(now.terminal) ? "" : now.terminal }, created: existing === undefined, notes }
 }
 
 // A value as one shell word: single-quoted, with each `'` written as `'\''`.
