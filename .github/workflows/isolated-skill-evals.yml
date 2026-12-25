@@ -1,0 +1,135 @@
+name: Isolated skill evals (hosted macOS)
+
+# Manually started, main only. Runs skill-eval suites under --isolated on a GitHub macOS runner, so the suites stop
+# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout;
+# the wording under test comes from the ref named at dispatch, in a second checkout, and only ever runs inside the
+# isolation walls (as the subject, or the confined evidence gatherer). The Copilot login lives in an Environment that
+# only main may use and reaches only the step that runs the models. The repository is public, so nothing is uploaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch holding the wording under test (and any new suites): the second checkout."
+        required: true
+      suites:
+        description: "Suite files or ids to run, space-separated (e.g. evals/issue-drain-intake.json)."
+        required: true
+      plugins_from:
+        description: "Whose plugins (skills) the subject loads."
+        type: choice
+        options: [candidate, main]
+        default: candidate
+      suites_from:
+        description: "Where the suite files and their worlds are read from."
+        type: choice
+        options: [candidate, main]
+        default: candidate
+      allow_stale_sources:
+        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases)."
+        type: boolean
+        default: false
+      subject_model:
+        description: "Subject model."
+        default: gpt-6.1-sol
+      judge_model:
+        description: "Judge model."
+        default: claude-opus-5.5
+      reasoning_effort:
+        description: "Reasoning effort for both models."
+        default: medium
+      concurrency:
+        description: "Isolated subjects to run at once on the one macOS runner."
+        default: "1"
+      rounds:
+        description: "How many times to run each suite."
+        default: "1"
+
+permissions:
+  contents: read
+
+# One isolated run on the machine at a time: a second dispatch queues behind the first.
+concurrency:
+  group: isolated-skill-evals
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: Run suites under --isolated
+    # Main only: a dispatch from any other ref is skipped, and could not reach the Environment's secret anyway.
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    # Only `main` may use this Environment (deployment branch policy); it holds the Copilot-requests-only token.
+    environment: copilot-evals
+    steps:
+      - name: Check out the runner (this checkout = main)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the wording under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: wording-under-test
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      - name: Install the Copilot CLI
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
+
+      # The only step given the Copilot login. It is used solely to reach the model, held outside the subject by the
+      # isolation proxy; no `gh` login is placed here. Suite inputs come through env vars, never interpolated into the script.
+      - name: Run the suites under --isolated
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          REF: ${{ inputs.ref }}
+          SUITES: ${{ inputs.suites }}
+          PLUGINS_FROM: ${{ inputs.plugins_from }}
+          SUITES_FROM: ${{ inputs.suites_from }}
+          ALLOW_STALE: ${{ inputs.allow_stale_sources }}
+          SUBJECT_MODEL: ${{ inputs.subject_model }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          set +e -u -o pipefail
+          if [ -z "${COPILOT_GITHUB_TOKEN:-}" ]; then
+            echo "::error title=Missing Copilot key::The copilot-evals Environment has no COPILOT_GITHUB_TOKEN. Add a Copilot-requests-only token (fine-grained PAT with the Copilot Requests permission) as its secret."
+            exit 1
+          fi
+          case "$CONCURRENCY" in (*[!0-9]*|'') echo "::error::concurrency must be a whole number"; exit 1;; esac
+          case "$ROUNDS" in (*[!0-9]*|'') echo "::error::rounds must be a whole number"; exit 1;; esac
+          second="$PWD/wording-under-test"
+          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY")
+          [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
+          [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
+          [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
+          echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
+          echo "This one macOS runner carries $CONCURRENCY isolated subject(s) at once."
+          failed=0
+          for round in $(seq 1 "$ROUNDS"); do
+            for suite in $SUITES; do
+              keep="$RUNNER_TEMP/keep-r${round}-$(echo "$suite" | tr '/.' '--')"
+              mkdir -p "$keep"
+              echo "::group::round $round — $suite"
+              if node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep"; then
+                echo "round $round — $suite: every case's checks passed"
+              else
+                failed=1
+                echo "round $round — $suite: one or more checks failed — per-check detail (case / check: the judge's reason):"
+              fi
+              # Public runner: no transcript is uploaded; a red is read from these lines alone.
+              node scripts/skill-evals-failures.cjs "$keep" || true
+              echo "::endgroup::"
+            done
+          done
+          exit "$failed"
