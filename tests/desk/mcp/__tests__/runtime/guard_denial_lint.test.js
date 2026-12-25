@@ -14,7 +14,6 @@ import { assertActionable, firstSentence } from "./_guard_text.js"
 import { assertNotRealStateUnderTest as assertNotRealRuntimeState } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { assertNotRealStateUnderTest as assertNotRealFactoryState } from "../../../../../plugins/desk/mcp/src/factory/test-state-guard.js"
 import { hookScript, prePushHookScript } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
-import { checkDelivery } from "../../../../../plugins/desk/hooks/lib/delivery-stop.cjs"
 import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 import { decide as decideLaneModel } from "../../../../../plugins/desk/hooks/lib/lane-model.cjs"
@@ -93,26 +92,7 @@ test("the test-isolation refusals open with the fix", () => {
 
 // ---- the registry: a new denial must be added to this file ----
 
-test("the bounded existing stop-hook correction opens with its actionable fix", () => scratch(async ctx => {
-  const log = path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl")
-  const payload = { sessionId: ID, cwd: ctx.desk, transcriptPath: log, timestamp: Date.parse(END), stopReason: "end_turn", stop_hook_active: false }
-  const packet = ["Asked: A useful artifact", "Delivered: 1234567890abcdef1234567890abcdef12345678", "Accept or send back?"]
-  mkdirSync(path.dirname(log), { recursive: true })
-  writeFileSync(log, [
-    { type: "session.start", timestamp: START, data: { sessionId: ID, context: { cwd: ctx.desk } } },
-    { type: "user.message", timestamp: START, data: { content: "Go.", interactionId: "human" } },
-    { type: "tool.execution_start", timestamp: START, data: { toolCallId: "done", toolName: "desk-task_update", arguments: { track: "one", slug: "artifact", status: "done" } } },
-    { type: "tool.execution_complete", timestamp: END, data: { toolCallId: "done", success: true, interactionId: "human", result: { content: JSON.stringify({ status: "updated", signoff: "delivered_unsigned", signoff_packet: packet }) } } },
-    { id: "reply", type: "assistant.message", timestamp: END, data: { interactionId: "human", content: "Finished.", toolRequests: [] } },
-    { id: "end", parentId: "reply", type: "assistant.turn_end", timestamp: END, data: {} },
-    { parentId: "end", type: "hook.start", timestamp: END, data: { hookType: "agentStop", input: payload } },
-  ].map(x => JSON.stringify(x)).join("\n") + "\n")
-  const result = await checkDelivery({ host: "copilot", payload, env: ctx.env })
-  assert.equal(result.output.decision, "block")
-  assertActionable(assert, result.output.reason, "delivery reply correction")
-}))
-
-test("the turn-end gate's correction opens with the fix", () => scratch(async ctx => {
+test("the turn-end gate's note opens with the fix", () => scratch(async ctx => {
   const { checkTurnEnd } = await import("../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs")
   const payload = { sessionId: ID, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl"), stopReason: "end_turn" }
   mkdirSync(path.dirname(payload.transcriptPath), { recursive: true })
@@ -124,8 +104,8 @@ test("the turn-end gate's correction opens with the fix", () => scratch(async ct
     { type: "assistant.message", timestamp: END, data: { interactionId: "human", content: "Working.", toolRequests: [] } },
   ].map(x => JSON.stringify(x)).join("\n") + "\n")
   const result = await checkTurnEnd({ host: "copilot", payload, env: ctx.env })
-  assert.equal(result.output.decision, "block")
-  assertActionable(assert, result.output.reason, "turn-end gate correction")
+  assert.equal(result.output, undefined)
+  assertActionable(assert, result.note, "turn-end gate note")
   assert.equal(judge(null, { tools: [], wakes: [] }, 0).ok, false)
 }))
 
@@ -336,9 +316,7 @@ test("every file under plugins/desk that emits a denial is accounted for in this
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
   // and its count here; a count that moves fails, so a message cannot be added or removed unnoticed.
   const expected = {
-    "hooks/lib/delivery-stop.cjs": 1,
     "hooks/lib/git-guard.cjs": 4,
-    "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     // Each unresolved(...) call reports one of the two unconfirmed relay outcomes above.
     "mcp/src/runtime/relays.js": 15,
