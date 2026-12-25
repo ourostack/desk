@@ -82,40 +82,57 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0)");
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.#handedBack();
+    this.#back();
     this.repo = openRepo(this.sql);
   }
 
-  // What the version after this one (#3374) left halfway, in the shape this one finishes: saves it hadn't made again yet, and notes it hadn't put in search yet.
-  #handedBack() {
-    const has = (table) => this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length;
+  #has = (table) => this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length;
+
+  // What the version after this one (#3374) left halfway, in the shape this one finishes: notes it hadn't put in search yet, and in #handedBack the saves it hadn't made again yet.
+  #back() {
     this.ctx.storage.transactionSync(() => {
       // When it wasn't putting them on top yet, its own commits still have them all.
-      if (has("again") && this.#fact("open") === "carry") {
-        // Those it had made again already are only waiting to be sent.
-        this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND path IN (SELECT path FROM again) AND NOT EXISTS (SELECT 1 FROM again WHERE again.path = changes.path AND again.oid = changes.made)");
-        const last = this.sql.exec("SELECT oid FROM again ORDER BY id DESC LIMIT 1").toArray()[0];
-        for (const { path } of this.sql.exec("SELECT DISTINCT path FROM again").toArray()) {
-          const [first, ...later] = this.sql.exec("SELECT oid, was, content, change FROM again WHERE path = ? ORDER BY id", path).toArray();
-          let { was, content } = first;
-          // The oldest can already have been made to the repository's text, so the ones after it are made to that too, and it isn't made twice.
-          const made = !first.change && this.sql.exec("SELECT 1 FROM changes WHERE made = ? AND path = ? AND change IS NOT NULL", first.oid, path).toArray().length;
-          if (made && later.length) this.sql.exec("UPDATE changes SET sent = 1 WHERE made = ? AND path = ?", first.oid, path);
-          for (const one of later) {
-            const next = one.change && content !== null ? changed(content, JSON.parse(one.change)) : null;
-            // A whole note wasn't written to that text, so it is kept beside it.
-            if (next === null && made) was = "";
-            content = next ?? one.content;
-          }
-          this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
-        }
-        if (last) this.#fact("ours", last.oid);
-      }
-      this.sql.exec("DROP TABLE IF EXISTS again");
-      if (has("due")) {
+      if (this.#fact("open") !== "carry") this.sql.exec("DROP TABLE IF EXISTS again");
+      if (this.#has("due")) {
         if (this.sql.exec("SELECT 1 FROM due LIMIT 1").toArray().length) this.#fact("indexed", "");
         this.sql.exec("DROP TABLE due");
       }
+    });
+  }
+
+  async #handedBack() {
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('changes') WHERE name = 'made'").toArray().length) return;
+    // The repository can have some of them already, from a push whose answer was lost. The later version kept which commit each became.
+    const landed = [];
+    for (const { made } of this.sql.exec("SELECT DISTINCT made FROM changes WHERE sent = 0 AND made IS NOT NULL").toArray()) if (await this.repo.has(made)) landed.push(made);
+    const again = this.#has("again");
+    this.ctx.storage.transactionSync(() => {
+      for (const oid of landed) {
+        const paths = this.sql.exec("SELECT DISTINCT path FROM changes WHERE made = ? AND sent = 0", oid).toArray();
+        this.sql.exec("UPDATE changes SET sent = 1 WHERE made = ?", oid);
+        for (const { path } of paths) this.sql.exec("DELETE FROM carried WHERE path = ?1 AND NOT EXISTS (SELECT 1 FROM changes WHERE path = ?1 AND sent = 0)", path);
+        if (again) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
+      }
+      if (!again) return;
+      // Those it had made again already are only waiting to be sent.
+      this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND path IN (SELECT path FROM again) AND NOT EXISTS (SELECT 1 FROM again WHERE again.path = changes.path AND again.oid = changes.made)");
+      const last = this.sql.exec("SELECT oid FROM again ORDER BY id DESC LIMIT 1").toArray()[0];
+      for (const { path } of this.sql.exec("SELECT DISTINCT path FROM again").toArray()) {
+        const [first, ...later] = this.sql.exec("SELECT oid, was, content, change FROM again WHERE path = ? ORDER BY id", path).toArray();
+        let { was, content } = first;
+        // The oldest can already have been made to the repository's text, so the ones after it are made to that too, and it isn't made twice.
+        const made = !first.change && this.sql.exec("SELECT 1 FROM changes WHERE made = ? AND path = ? AND change IS NOT NULL", first.oid, path).toArray().length;
+        if (made && later.length) this.sql.exec("UPDATE changes SET sent = 1 WHERE made = ? AND path = ?", first.oid, path);
+        for (const one of later) {
+          const next = one.change && content !== null ? changed(content, JSON.parse(one.change)) : null;
+          // A whole note wasn't written to that text, so it is kept beside it.
+          if (next === null && made) was = "";
+          content = next ?? one.content;
+        }
+        this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
+      }
+      if (last) this.#fact("ours", last.oid);
+      this.sql.exec("DROP TABLE again");
     });
   }
 
@@ -466,6 +483,7 @@ export class Desk extends DurableObject {
 
   // Safe to call again, when it was stopped anywhere.
   async #carry() {
+    await this.#handedBack();
     const carried = this.sql.exec("SELECT path, was, content FROM carried").toArray();
     if (!carried.length) return this.#fact("open", "1");
     // A push whose answer was lost: it has all of these, whatever was changed there since.
