@@ -326,6 +326,8 @@ export class NativeReceiptCollector {
   }
 }
 
+export class McpRequestTimeout extends Error {}
+
 export class McpSession {
   constructor({ command, args, cwd, env, name, nativeReceiptTrace = null }) {
     this.nativeReceiptTrace = nativeReceiptTrace
@@ -390,7 +392,7 @@ export class McpSession {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         this.nativeReceiptTrace?.complete(id)
-        reject(new Error(`${this.name} did not answer ${method} within ${timeoutMs} ms; stderr tail: ${this.stderr.slice(-600)}`))
+        reject(new McpRequestTimeout(`${this.name} did not answer ${method} within ${timeoutMs} ms; stderr tail: ${this.stderr.slice(-600)}`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       this.nativeReceiptTrace?.dispatch(id)
