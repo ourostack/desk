@@ -80,11 +80,6 @@
           "fix": "Check the track and slug with desk_search, then call again."
         },
         {
-          "code": "task-archive-cancelled-abandoned-work-not-both",
-          "means": "The call passed both evidence and outcome cancelled.",
-          "fix": "Pass evidence for finished work or outcome cancelled for abandoned work, not both."
-        },
-        {
           "code": "task-archive-archive-destination-already-exists-at",
           "means": "The archive already holds a folder with that slug while the live one also exists.",
           "fix": "Rename one of the two folders with task_update, then archive again."
