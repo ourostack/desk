@@ -138,12 +138,14 @@ export function openRepo(sql) {
     const dir = `${aside.gitdir}/objects/pack`;
     try {
       await at.fs.promises.writeFile(`${dir}/new.pack`, await get());
+      await written();
       // An empty one is only its own name.
       if ((await at.fs.promises.stat(`${dir}/new.pack`)).size <= 32) return;
       const { oids } = await git.indexPack({ ...aside, dir, filepath: "new.pack" });
-      for (const oid of oids) {
+      for (const [i, oid] of oids.entries()) {
         const { type, object } = await git.readObject({ ...aside, oid, format: "content" });
         await each(oid, type, object);
+        if (i % 200 === 0) await written();
       }
     } finally {
       clear(aside.gitdir);
@@ -308,6 +310,9 @@ export function openRepo(sql) {
     },
   };
 }
+
+// Lets what was written be stored before going on. Cloudflare stops a desk whose writes have waited for half a minute, which taking 70 MB of notes apart in one go did.
+const written = () => new Promise((done) => setTimeout(done));
 
 // An object as Git keeps it in a file of its own.
 const loose = (type, object) => deflateSync(joined([text.encode(`${type} ${object.byteLength}\0`), object]));
