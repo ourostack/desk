@@ -82,7 +82,31 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0)");
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
+    this.#handedBack();
     this.repo = openRepo(this.sql);
+  }
+
+  // What the version after this one (#3374) left halfway, in the shape this one finishes: saves it hadn't made again yet, and notes it hadn't put in search yet.
+  #handedBack() {
+    const has = (table) => this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length;
+    this.ctx.storage.transactionSync(() => {
+      // When it wasn't putting them on top yet, its own commits still have them all.
+      if (has("again") && this.#fact("open") === "carry") {
+        // Those it had made again already are only waiting to be sent.
+        this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND path IN (SELECT path FROM again) AND NOT EXISTS (SELECT 1 FROM again WHERE again.path = changes.path AND again.oid = changes.made)");
+        const last = this.sql.exec("SELECT oid FROM again ORDER BY id DESC LIMIT 1").toArray()[0];
+        for (const { path, was } of this.sql.exec("SELECT path, was FROM again GROUP BY path HAVING id = min(id)").toArray()) {
+          const { content } = this.sql.exec("SELECT content FROM again WHERE path = ? ORDER BY id DESC LIMIT 1", path).one();
+          this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
+        }
+        if (last) this.#fact("ours", last.oid);
+      }
+      this.sql.exec("DROP TABLE IF EXISTS again");
+      if (has("due")) {
+        if (this.sql.exec("SELECT 1 FROM due LIMIT 1").toArray().length) this.#fact("indexed", "");
+        this.sql.exec("DROP TABLE due");
+      }
+    });
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
