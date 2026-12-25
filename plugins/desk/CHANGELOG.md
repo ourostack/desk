@@ -1,5 +1,19 @@
 # desk plugin — changelog
 
+## 3.2.1507 — 2026-12-25
+
+An agent that reads a card with `desk_context` now gets the same reminder beside the next step as one that calls `task_focus`: before sending word that it's ready, log each thing the person asked for, in their own words, beside what they will really get. The reminder is returned whole even when the rest is cut to the token budget.
+
+[Relays on two machines](docs/relays.md#running-a-relay-on-two-machines) can share a Git journal to avoid duplicate merges, repair requests and status comments. [Dispatch relays](docs/relays.md#shared-dispatch-receipts) show the published artifact and the receiver’s last confirmation. Neither runner repeats an unconfirmed request.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1506 — 2026-12-25
+
+When merges arrive faster than CI finishes, Desk can release the newest commit that passed both main suites. Later changes keep their own release notes and get the `released` label only when a release carries them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1505 — 2026-12-25
 
 Desk's MCP server now vendors Ouro UI v1.3.1368, moved by Ouro Current.
