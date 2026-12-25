@@ -1386,18 +1386,25 @@ test("startup retains stale authenticated copies without native CLI attachment o
 test("Linux refuses to start without its app launch guard rather than silently losing input", { skip: process.platform !== "linux" }, async (t) => {
   const { options, tmp, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
-  const access = fs.accessSync
-  t.mock.method(fs, "accessSync", (file, mode) => {
-    if (file === path.join(path.dirname(webFile), "web-linux", "xdg-settings")) throw new Error("not executable")
-    return access(file, mode)
-  })
+  const helper = path.join(path.dirname(webFile), "web-linux", "xdg-settings")
+  const { accessSync, lstatSync } = fs
   const controller = web.createController(options)
   t.after(() => controller.closeAll())
-  for (const browser of ["fresh", "mine"]) {
-    const reply = await controller.call("browser_context", { action: "open", browser })
-    assert.equal(reply.isError, true)
-    assert.match(text(reply), /Reinstall Desk.*Linux helper/u)
-    assert.deepEqual(fs.readdirSync(tmp), [])
+  for (const problem of ["not executable", "directory"]) {
+    await t.test(problem, async (t) => {
+      // A readable, searchable directory passes access(R_OK | X_OK) but is skipped during a PATH search.
+      t.mock.method(fs, "lstatSync", (file, ...args) => lstatSync(file === helper && problem === "directory" ? tmp : file, ...args))
+      t.mock.method(fs, "accessSync", (file, mode) => {
+        if (file === helper && problem === "not executable") throw new Error(problem)
+        return accessSync(file === helper ? tmp : file, mode)
+      })
+      for (const browser of ["fresh", "mine"]) {
+        const reply = await controller.call("browser_context", { action: "open", browser })
+        assert.equal(reply.isError, true)
+        assert.match(text(reply), /Reinstall Desk.*Linux helper/u)
+        assert.deepEqual(fs.readdirSync(tmp), [])
+      }
+    })
   }
 })
 

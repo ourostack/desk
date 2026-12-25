@@ -549,11 +549,15 @@ function browserEnv(s) {
   if (s.platform !== "linux") return s.env;
   var bin = path.join(__dirname, "web-linux");
   if (bin.includes(":")) throw plain("Install Desk in a folder without a colon in its path: Linux cannot find the helper that blocks desktop app launches there.");
+  var helper = path.join(bin, "xdg-settings");
+  var usable;
   try {
-    fs.accessSync(path.join(bin, "xdg-settings"), fs.constants.R_OK | fs.constants.X_OK);
+    usable = fs.lstatSync(helper).isFile();
+    if (usable) fs.accessSync(helper, fs.constants.R_OK | fs.constants.X_OK);
   } catch (error) {
-    throw plain("Reinstall Desk and open the browser again: Desk cannot run its Linux helper to block desktop app launches.");
+    usable = false;
   }
+  if (!usable) throw plain("Reinstall Desk and open the browser again: Desk cannot run its Linux helper to block desktop app launches.");
   return Object.assign({}, s.env, { PATH: s.env.PATH ? bin + ":" + s.env.PATH : bin });
 }
 
