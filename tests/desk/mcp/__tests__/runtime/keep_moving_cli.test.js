@@ -21,10 +21,10 @@ const setup = () => {
   const home = path.join(state, "ouroboros-skills", "desk", "drains")
   mkdirSync(home, { recursive: true })
   const env = { ...process.env, XDG_STATE_HOME: state }
-  const run = async (argv) => {
+  const run = async (argv, now) => {
     const out = []; const err = []
     const io = { stdout: { write: (t) => out.push(t) }, stderr: { write: (t) => err.push(t) } }
-    const code = await runDrainsCli({ argv, script: "drains", io, env })
+    const code = await runDrainsCli({ argv, script: "drains", io, env, now })
     return { code, text: out.join("") + err.join("") }
   }
   return { state, home, env, run }
@@ -260,7 +260,7 @@ test("a peer with an ssh alias is read over ssh, and an unusable alias or failed
   const before = process.env.PATH
   process.env.PATH = `${dir}${path.delimiter}${before}`
   try {
-    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], now })
+    const run = (peer) => keepersCheck({ config: { host: null, repo: null, peers: [{ publicKey: identity.publicKey, ...peer }] }, heartbeatDir: dir, endings: [], now, clock: () => now })
     assert.equal((await run({ host: "mini", ssh: "aris-mac-mini" })).findings.length, 0)
     assert.equal((await run({ host: "mini", ssh: "bad alias" })).findings.length, 1)
     writeFileSync(path.join(dir, "ssh"), "#!/bin/sh\nexit 255\n")
@@ -298,19 +298,41 @@ test("a refused heartbeat push reports Git's rejection after the destination whe
   checkRefusedPush("", "pre-receive hook declined")
 })
 
-function checkRefusedPush(output, reason) {
-  const { home, env } = setup()
+function heartbeatRepo(peerAt) {
+  const { home, env, run } = setup()
   const repo = path.join(home, "clone")
   const bare = path.join(home, "origin.git")
-  const cli = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const options = { env: { ...env, GIT_ALLOW_PROTOCOL: "file", LC_ALL: "C" }, encoding: "utf8", timeout: 8_000 }
   execFileSync("git", ["init", "-q", "--bare", bare], options)
   execFileSync("git", ["init", "-q", repo], options)
   execFileSync("git", ["-C", repo, "remote", "add", "origin", bare], options)
+  ensureIdentity(path.join(home, "keeper-identity"))
+  if (peerAt !== undefined) {
+    const { publicKey } = ensureIdentity(path.join(home, "peer"))
+    assert.equal(publish({ repo, host: "peer", now: peerAt, identity: loadIdentity(path.join(home, "peer")) }), true)
+    writeFileSync(path.join(home, "keepers.json"), JSON.stringify({
+      host: "mini", repo, session: "owner", peers: [{ host: "peer", publicKey }], desks: [scratch("empty-desk-")],
+    }))
+  }
+  return { home, repo, bare, options, run }
+}
+
+function interceptKeeperGit(t, repo, handle) {
+  const spawn = childProcess.spawnSync
+  const stub = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+    const run = () => spawn(command, args, options)
+    return command === "git" && args[1] === repo ? handle(args.slice(2), run, options) : run()
+  })
+  syncBuiltinESMExports()
+  t.after(() => { stub.mock.restore(); syncBuiltinESMExports() })
+}
+
+function checkRefusedPush(output, reason) {
+  const { home, repo, bare, options } = heartbeatRepo()
+  const cli = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const hook = path.join(bare, "hooks", "pre-receive")
   mkdirSync(path.dirname(hook), { recursive: true })
   writeFileSync(hook, `#!/bin/sh\n${output}\nexit 1\n`, { mode: 0o755 })
-  ensureIdentity(path.join(home, "keeper-identity"))
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
   const state = path.join(home, "keepers-state.json")
   const run = verb => {
@@ -340,16 +362,148 @@ function checkRefusedPush(output, reason) {
   assert.ok(!("publicationFailure" in JSON.parse(readFileSync(state, "utf8"))))
 }
 
+test("keepers check and poll judge a peer at the end of its Git read without retiming this host's heartbeat", async t => {
+  const start = Date.parse("2026-12-24T13:00:00Z")
+  const { home, repo, run } = heartbeatRepo(start + 1_000)
+  let time
+  interceptKeeperGit(t, repo, ([step], execute) => {
+    const result = execute()
+    if (step === "cat-file") time += 1_000
+    return result
+  })
+  for (const verb of ["check", "poll"]) {
+    time = start
+    const { code, text } = await run(["keepers", verb], () => time)
+    assert.equal(code, 0)
+    const result = JSON.parse(text)
+    assert.deepEqual(result.findings, [])
+    if (verb === "poll") {
+      assert.equal(result.at, "2026-12-24T13:00:00.000Z")
+      assert.deepEqual(result.wakes, [])
+    }
+    assert.equal(JSON.parse(readFileSync(path.join(home, "..", "heartbeats", "mini.json"), "utf8")).at, "2026-12-24T13:00:00.000Z")
+  }
+})
+
+test("a lost push reply checks the push destination once and keeps the peer's silence actionable", async t => {
+  const now = Date.parse("2026-12-24T13:00:00Z")
+  const { home, repo, options, run } = heartbeatRepo(now - 1_800_000)
+  const destination = path.join(home, "push-only.git")
+  execFileSync("git", ["init", "-q", "--bare", destination], options)
+  execFileSync("git", ["-C", repo, "remote", "set-url", "--push", "origin", destination], options)
+  const replies = [{ status: null, error: { code: "ETIMEDOUT" } }, { status: 1 }, { status: 0, error: { code: "EIO" } }]
+  let pushes = 0
+  let reads = 0
+  interceptKeeperGit(t, repo, (args, execute) => {
+    const result = execute()
+    if (args[0] === "push") {
+      assert.equal(result.status, 0)
+      return replies[pushes++] ?? result
+    }
+    if (args[0] === "ls-remote" && !args.includes("--get-url")) reads++
+    return result
+  })
+  for (const verb of ["poll", "check"]) {
+    const { code, text } = await run(["keepers", verb], () => now)
+    assert.equal(code, 0)
+    const result = JSON.parse(text)
+    assert.deepEqual(result.findings.map(f => f.kind), ["peer_silent"])
+    if (verb === "poll") {
+      assert.equal(result.wakes.length, 1)
+      assert.match(result.wakes[0].message, /peer_silent/u)
+    }
+  }
+  const identity = loadIdentity(path.join(home, "keeper-identity"))
+  assert.equal(publish({ repo, host: "mini", identity, now: now + 1 }), true)
+  assert.deepEqual({ pushes, reads }, { pushes: 3, reads: 3 })
+  assert.equal(publish({ repo, host: "mini", identity, now: now + 2 }), true)
+  assert.deepEqual({ pushes, reads }, { pushes: 4, reads: 3 })
+})
+
+test("a push address that resolves to another remote or to multiple destinations cannot confirm delivery", t => {
+  const { home, repo, bare, options } = heartbeatRepo()
+  const args = { repo, host: "mini", identity: loadIdentity(path.join(home, "keeper-identity")), now: Date.now() }
+  execFileSync("git", ["-C", repo, "remote", "add", "other", bare], options)
+  execFileSync("git", ["-C", repo, "remote", "set-url", "--push", "origin", "other"], options)
+  let reads = 0
+  interceptKeeperGit(t, repo, (args, execute) => {
+    if (args[0] === "push") return { status: 1 }
+    if (args[0] === "ls-remote" && !args.includes("--get-url")) reads++
+    return execute()
+  })
+  assert.equal(publish(args), false)
+  execFileSync("git", ["-C", repo, "remote", "set-url", "--add", "--push", "origin", bare], options)
+  assert.equal(publish(args), false)
+  assert.equal(reads, 0, "never query the wrong repository or just one of several")
+})
+
+test("readback requires a single full SHA-1 or SHA-256 commit ID even when Git echoes a malformed ID", t => {
+  const { home, repo } = heartbeatRepo()
+  const identity = loadIdentity(path.join(home, "keeper-identity"))
+  const ref = "refs/heartbeats/mini"
+  const sha1 = "a".repeat(40)
+  const sha256 = "b".repeat(64)
+  let id
+  interceptKeeperGit(t, repo, (args, execute) => {
+    if (args.includes("commit-tree")) return { status: 0, stdout: `${id}\n` }
+    if (args[0] === "push") return { status: 1, stderr: "lost reply" }
+    if (args[0] === "ls-remote" && !args.includes("--get-url")) return { status: 0, stdout: `${id}\t${ref}\n` }
+    return execute()
+  })
+  const ids = [sha1, sha256, `${sha1}\t${ref}\n${sha1}`, `${sha1}a`, "z".repeat(40)]
+  assert.deepEqual(ids.map(value => {
+    id = value
+    return publish({ repo, host: "mini", identity, now: 1_000 })
+  }), [true, true, false, false, false])
+})
+
+test("an unconfirmed push keeps its sanitized timeout through missing, mismatched and unreadable refs", async t => {
+  const { home, repo, run } = heartbeatRepo()
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
+  const ref = "refs/heartbeats/mini"
+  let commit
+  let reads = 0
+  let reply
+  interceptKeeperGit(t, repo, (args, execute) => {
+    if (args[0] === "push") {
+      commit = args.at(-1).slice(1).split(":")[0]
+      return { status: null, error: { code: "ETIMEDOUT" }, stderr: "fatal: lost reply token=omit-secret" }
+    }
+    if (args[0] !== "ls-remote" || args.includes("--get-url")) return execute()
+    reads++
+    return reply ? reply(`${commit}\t${ref}\n`) : execute()
+  })
+  const replies = [
+    null,
+    () => ({ status: 0, stdout: `${"a".repeat(40)}\t${ref}\n` }),
+    line => ({ status: 0, stdout: line.replace("mini", "mini-other") }),
+    line => ({ status: 0, stdout: line + line }),
+    line => ({ status: 128, stdout: line, stderr: "omit-lookup" }),
+    line => ({ status: 0, stdout: line, error: { code: "ETIMEDOUT" } }),
+    () => { throw new Error("omit-address") },
+  ]
+  for (reply of replies) {
+    const { code, text } = await run(["keepers", "poll"])
+    assert.equal(code, 0)
+    assert.doesNotMatch(text, /omit-/u)
+    const result = JSON.parse(text)
+    const failure = result.findings.find(f => f.kind === "own_heartbeat_unpublished").publicationFailure
+    assert.deepEqual(failure, { step: "push", timedOut: true, exitCode: null, message: "fatal: lost reply <redacted secret>" })
+    assert.deepEqual(JSON.parse(readFileSync(path.join(home, "keepers-state.json"), "utf8")).publicationFailure, failure)
+    assert.match(result.wakes[0].message, /git push timed out .*lost reply/u)
+  }
+  assert.equal(reads, replies.length)
+})
+
 test("a heartbeat timeout reports the actual step without inventing an exit code or rearming the session", async t => {
   const { home, run } = setup()
   const repo = path.join(home, "repo")
   execFileSync("git", ["init", "-q", "--bare", repo], { timeout: 8_000 })
   ensureIdentity(path.join(home, "keeper-identity"))
   writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
-  const spawn = childProcess.spawnSync
   let step = "mktree"
-  const stub = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
-    if (command !== "git" || args[1] !== repo || !args.includes(step)) return spawn(command, args, options)
+  interceptKeeperGit(t, repo, (args, execute, options) => {
+    if (!args.includes(step)) return execute()
     if (step === "hash-object") return { status: null, signal: "SIGTERM", stderr: null }
     if (step === "mktree") return {
       status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT", message: "omit-command" },
@@ -357,8 +511,6 @@ test("a heartbeat timeout reports the actual step without inventing an exit code
     }
     return { status: 128, stderr: "fatal: invalid author", stdout: "" }
   })
-  syncBuiltinESMExports()
-  t.after(() => { stub.mock.restore(); syncBuiltinESMExports() })
   const poll = async () => {
     const result = await run(["keepers", "poll"])
     assert.equal(result.code, 0)
