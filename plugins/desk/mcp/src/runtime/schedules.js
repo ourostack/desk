@@ -507,7 +507,7 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
     const status = result.changed ? `Retired without delivery credit. Next check set for ${result.nextAt}.` : "Already retired without delivery credit. The next check did not move."
     return { ok: true, ...result, occurrence, offerId: offer, reason, status: `${status} Shepherd recorded a landing but the legacy offer has no verified receipt.` }
   } catch (error) {
-    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "the two records could not be verified"
+    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
     throw new Error(deskFailure({
       code: "desk_schedule_retire_held", thing: "schedule retire",
       probably: `could not finish retirement (${detail})`, look,

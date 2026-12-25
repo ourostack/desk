@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { removeTree } from "../_remove_tree.js"
 import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
@@ -672,7 +673,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   mkdirSync(path.dirname(pin.done[1]), { recursive: true })
   writeFileSync(pin.done[1], "throw Error('the callback must not run')")
   refuse(...args)
-  fs.rmSync(path.resolve(path.dirname(pin.done[1]), "../../../.."), { recursive: true })
+  await removeTree(path.resolve(path.dirname(pin.done[1]), "../../../.."))
   // Kill only this fixture process, immediately after the producer's atomic swap, with the occurrence lock held.
   const interrupt = path.join(root, "interrupt.mjs")
   writeFileSync(interrupt, `
