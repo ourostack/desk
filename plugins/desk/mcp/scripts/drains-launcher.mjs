@@ -261,8 +261,64 @@ const dispatchEvidence = reason => typeof reason === "string" && (
   reason.startsWith("the app took it (session_message_") || reason.startsWith("the app did not confirm it (") ||
   reason.startsWith("it was dispatched before but is not in the session's log; held, never sent twice"))
 
-// Shepherd can retire a blocked copy only with the original schedule's confirmed receipt. Each retired record
-// must prove its own identity. The receipt UUID by itself never establishes which copies Shepherd has seen.
+const legacyKey = values => createHash("sha1").update(JSON.stringify(values)).digest("hex").slice(0, 16)
+const exactTime = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+const only = (record, keys) => Object.keys(record).every(key => keys.includes(key))
+const blockedLegacyCopy = "another offer for this occurrence may already have arrived; checking the original only"
+const legacyHolds = new Set([blockedLegacyCopy, "the original schedule predates verified receipts; its wake key cannot prove delivery",
+  "no current offer authorizes this receipt", "stale offer generation; the receipt was not accepted"])
+
+// The released legacy producer supplied only these fields and flags. Compare paths as data, never as commands.
+export function legacyCallback(dir, pin) {
+  const { manifest, done, name, session, message, occurrence } = pin
+  if (!only(manifest, ["id", "name", "session", "message", "seenAt", "nextAt", "occurrence", "replaces", "alertOnly"]) ||
+      !/^[0-9a-f]{16}$/u.test(manifest.id) || !name || name !== manifest.name || !UUID.test(session) || session !== manifest.session ||
+      typeof manifest.replaces !== "string" || !manifest.replaces.trim() || (manifest.alertOnly !== undefined && manifest.alertOnly !== true) ||
+      message !== manifest.message || !message.trim() || !exactTime(manifest.nextAt) || !exactTime(manifest.seenAt) || manifest.nextAt > manifest.seenAt ||
+      occurrence !== manifest.occurrence || occurrence !== legacyKey([name, manifest.nextAt]) ||
+      !Array.isArray(done) || !done.every(arg => typeof arg === "string" && arg && !arg.includes("\0"))) throw new Error("invalid legacy offer")
+  const [node, script, kind, verb, ...args] = done
+  if ((node !== "node" && (!path.isAbsolute(node) || path.basename(node) !== "node")) ||
+      !callbackCopy(dir, script) || kind !== "schedule" || verb !== "ack") throw new Error("invalid legacy callback")
+  if (args.at(-1) === "--json") args.pop()
+  const config = args[0] === "--config" ? args.splice(0, 2)[1] : path.join(dir, "schedules.json")
+  const state = args[4] === "--state" ? args.splice(4, 2)[1] : path.join(dir, "schedules-state.json")
+  if (![config, state].every(file => file && path.isAbsolute(file) && path.normalize(file) === file) ||
+      args.length !== 4 || args[0] !== "--name" || args[1] !== name || args[2] !== "--wake" || args[3] !== manifest.id) throw new Error("unknown legacy scope")
+  return { config, state }
+}
+
+function readLegacyRetirement(dir, slot, abandoned) {
+  const { pin, scheduleRetirement } = slot
+  const { phase, offerId, reason, proof, evidence, at, nextAt, retired } = scheduleRetirement
+  const fields = ["occurrence", "runner", "name", "offerId", "generation", "manifest", "session", "host", "delivery", "message", "digest", "done", "firstAt", "phase", "attempts", "wakeId", "dispatched", "lastError"]
+  if (!only(slot, ["version", "occurrence", "owner", "pin", "claimed", "held", "scheduleRetirement"]) ||
+      !only(scheduleRetirement, ["phase", "offerId", "reason", "proof", "evidence", "at", "nextAt", "retired"]) ||
+      slot.version !== 2 || slot.claimed !== true || slot.held.length || phase !== "retired" || reason !== "missing-legacy-proof" ||
+      !UUID4.test(offerId) || offerId !== pin.offerId || !/^[0-9a-f]{64}$/u.test(proof) || !exactTime(at) || !exactTime(nextAt) ||
+      nextAt <= at || at < pin.manifest.seenAt || !Array.isArray(retired) || !retired.length ||
+      evidence !== digest(JSON.stringify([phase, offerId, reason, proof, at, nextAt, pin, retired])) ||
+      !only(pin, [...fields, "landedAt", "lastTriedAt"]) || !validOffer(pin, slot, slot.occurrence) || !pin.host || pin.generation !== 1 ||
+      pin.phase !== "landed" || !Number.isSafeInteger(pin.attempts) || pin.attempts <= 0 ||
+      ![pin.firstAt, pin.landedAt, pin.lastTriedAt].every(exactTime) || pin.firstAt > pin.landedAt || pin.landedAt > pin.lastTriedAt ||
+      (pin.dispatched !== undefined && pin.dispatched !== true) || !legacyHolds.has(pin.lastError)) throw new Error("unknown legacy retirement")
+  legacyCallback(dir, pin)
+  const ids = new Set([offerId]), scripts = new Set([pin.done[1]])
+  for (const [index, copy] of retired.entries()) {
+    if (!only(copy, [...fields, "blocked"]) || !validOffer(copy, slot, slot.occurrence) || !UUID4.test(copy.offerId) || ids.has(copy.offerId) ||
+        copy.generation !== index + 2 || copy.blocked !== true || copy.phase !== "pending" || copy.attempts !== 0 ||
+        !exactTime(copy.firstAt) || copy.firstAt < pin.firstAt || (copy.dispatched !== undefined && copy.dispatched !== false) ||
+        copy.lastError !== blockedLegacyCopy ||
+        copy.name !== pin.name || copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery ||
+        JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) || copy.done?.length !== pin.done.length ||
+        scripts.has(copy.done[1]) || !callbackCopy(dir, copy.done[1]) || copy.done.some((arg, i) => i !== 1 && arg !== pin.done[i])) throw new Error("invalid legacy copy")
+    ids.add(copy.offerId)
+    scripts.add(copy.done[1])
+  }
+  for (const offer of [pin, ...retired]) abandoned.add(callbackKey(offer.manifest, offer.done))
+}
+
+// For verified schedules, the original receipt UUID alone never establishes which copies Shepherd has seen.
 function readRetirements(dir, slot, settled) {
   const { pin, scheduleSettlement: { id, retired } } = slot
   if (!Array.isArray(retired) || !UUID4.test(id) || !acknowledged(slot, pin) || slot.claimed !== true || !UUID4.test(pin.offerId) ||
@@ -296,17 +352,22 @@ function readRetirements(dir, slot, settled) {
 // Shepherd keeps a pin and any replacements separately. Landing is not an acknowledgement. Older records were bare pins.
 function callbackEvidence(dir, home) {
   const records = path.join(home, "Library", "Caches", "shepherd", "remote-wakes")
-  const held = new Set(), settled = new Set()
+  const held = new Set(), settled = new Set(), abandoned = new Set()
   const stat = lstatSync(records, { throwIfNoEntry: false })
-  if (!stat) return { held, settled }
+  if (!stat) return { held, settled, abandoned }
   if (!stat.isDirectory()) throw new Error("unknown history")
   for (const entry of readdirSync(records, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".json")) throw new Error("unfinished record")
     const record = JSON.parse(readFileSync(path.join(records, entry.name), "utf8"))
-    const slot = record.version === 2 ? record : { owner: record.runner, pin: record, held: [] }
+    const slot = record.version === 2 ? record.scheduleGuard ?? record : { owner: record.runner, pin: record, held: [] }
     if (typeof record.occurrence !== "string" || !record.occurrence || typeof slot.owner !== "string" || !slot.owner ||
         entry.name !== `${digest(record.occurrence).slice(0, 32)}.json` || !Array.isArray(slot.held) || slot.reporting ||
         (slot.highest !== undefined && !Number.isSafeInteger(slot.highest)) || (record.version !== undefined && record.version !== 2)) throw new Error("unknown offer")
+    if (record.scheduleGuard !== undefined || slot.scheduleRetirement !== undefined) {
+      if (slot !== record.scheduleGuard || slot.occurrence !== record.occurrence || Object.keys(record).length !== 3) throw new Error("invalid legacy guard")
+      readLegacyRetirement(dir, slot, abandoned)
+      continue
+    }
     for (const offer of [...slot.held, ...(slot.pin === null ? [] : [slot.pin])]) {
       if (!validOffer(offer, slot, record.occurrence)) throw new Error("bad pin")
       if (offer.done === undefined && offer.offerId) continue
@@ -324,7 +385,7 @@ function callbackEvidence(dir, home) {
     }
     if (slot.scheduleSettlement !== undefined) readRetirements(dir, slot, settled)
   }
-  return { held, settled }
+  return { held, settled, abandoned }
 }
 
 /** A publisher that entered earlier is visible in runners; a later one sees the pruning marker and uses last-fetch. */
@@ -374,7 +435,10 @@ function pruneIdle(dir, current, runner, home, complain) {
     }
     for (const { name, root, pending } of candidates) {
       if (evidence.held.has(name)) waiting.push(name.slice(0, 8))
-      else if (pending.some(key => !evidence.settled.has(HOLD.exec(key)?.[1]))) unconfirmed.push(name.slice(0, 8))
+      else if (pending.some(key => {
+        const hold = HOLD.exec(key)
+        return !hold || (!evidence.settled.has(hold[1]) && !(hold[2] === "wake" && evidence.abandoned.has(hold[1])))
+      })) unconfirmed.push(name.slice(0, 8))
       else rmSync(root, { recursive: true, force: true })
     }
   }
@@ -430,7 +494,7 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
 // Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
 // schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
 function compatibleGuest(script, group, action, complain) {
-  const writesSchedule = group === "schedule" && (action === "poll" || action === "ack")
+  const writesSchedule = group === "schedule" && ["poll", "ack", "retire"].includes(action)
   const installs = ["poll", "status", "progress"].includes(group) ||
     (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
     (group === "keepers" && ["check", "identity", "poll"].includes(action)) || (group === "lanes" && action === "plan")

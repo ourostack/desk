@@ -1,1 +1,0 @@
-[Refresh the drain launcher before the first poll](docs/issue-drains.md#a-runner-that-needs-no-checkout) when upgrading. The old launcher can still remove a release a wake needs to report delivery. The updated launcher keeps that release after the poll exits and checks for matching receipts before cleanup. `prune-held` explains any missing evidence.

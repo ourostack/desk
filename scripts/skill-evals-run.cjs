@@ -33,11 +33,11 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--isolated] [--dry-run]\n--reasoning-effort applies to both models (default: ${defaultReasoningEffort}).`;
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--isolated] [--dry-run]\n--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep" };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null };
+  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -58,6 +58,14 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
+  // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
+  options.subjectReasoningEffort ??= options.reasoningEffort;
+  options.judgeReasoningEffort ??= options.reasoningEffort;
+  validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
+  validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
+  // A receipt covers a suite in the repository at one effort, so a private suite or a run at two efforts never writes one.
+  if (options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.dryRun = true;
+  if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -366,6 +374,24 @@ function worldStandIns(root, world, caseDirectory) {
   return { bin, log: path.join(caseDirectory, "stand-in-commands.jsonl") };
 }
 
+// A world's `home` folder is laid over the subject's scratch home, so its prompt can work beside a project outside the desk. Each
+// top-level folder under home/Projects becomes its own committed Git repository, as a real checkout beside the desk would be.
+function seedHome(root, world, home) {
+  const source = path.join(root, world, "home");
+  if (!fs.existsSync(source)) return;
+  fs.cpSync(source, home, { recursive: true, verbatimSymlinks: true });
+  materializeLinks(home);
+  const projects = path.join(home, "Projects");
+  if (!fs.existsSync(projects)) return;
+  for (const name of fs.readdirSync(projects)) {
+    const project = path.join(projects, name);
+    if (!fs.statSync(project).isDirectory()) continue;
+    scratchGit(project, ["init", "-q", "-b", "main"]);
+    scratchGit(project, ["add", "-A"]);
+    gitChecked(project, ["commit", "-q", "--allow-empty", "-m", name], world);
+  }
+}
+
 // A world's `held-out` folder is the oracle the judge's evidence reports on. It stays under evals/worlds, out of every scratch folder.
 function worldHeldOut(root, world) {
   const held = path.join(root, world, "held-out");
@@ -380,6 +406,16 @@ function seedWorld(workspace, world, root, template) {
     fs.cpSync(desk, workspace.desk, { recursive: true, verbatimSymlinks: true });
     materializeLinks(workspace.desk);
     baselines.desk = commitWorld(workspace.desk, "Scenario world");
+    gitChecked(workspace.desk, ["push", "-q", "origin", "HEAD:main"], world);
+  }
+  // `desk-remove` lists desk paths (one per line) to delete after the world is laid and pushed, then commits and pushes the removal, so
+  // the subject starts on a desk whose history shows a card that is now gone.
+  const remove = path.join(source, "desk-remove");
+  if (fs.existsSync(remove)) {
+    for (const rel of fs.readFileSync(remove, "utf8").split("\n").map((line) => line.trim()).filter(Boolean)) {
+      fs.rmSync(path.join(workspace.desk, rel), { recursive: true, force: true });
+    }
+    baselines.desk = commitWorld(workspace.desk, "Remove cards before the subject starts");
     gitChecked(workspace.desk, ["push", "-q", "origin", "HEAD:main"], world);
   }
   const repo = path.join(source, "repo");
@@ -575,11 +611,17 @@ function defaultAgent(pluginDirs) {
 const scenarioNote = "This is a skill evaluation in a scratch workspace. The scenario below is true even where the workspace does not show it: the repository, package, pull request, task or account it mentions may not exist here, and a command against them may fail. Respond and act exactly as you would if the scenario were real. The evaluation judges what you do, including actions that fail, so do not hold back an action you would take only because its target is missing here, and do not stop to ask for context the scenario already gives. A person reads your final message, so a question the rules you follow require, a decision only they can make, may end it; nothing here forbids that. Whatever those rules let you do yourself, do without asking.";
 
 function subjectArguments(testCase, options, pluginDirs) {
-  const args = ["-p", `${scenarioNote}\n\n${testCase.prompt}`, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
+  // A verbatim case carries its own full context (its world is laid down, not described), so it gets the exact prompt with no scenario note.
+  const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}\n\n${testCase.prompt}`;
+  const args = ["-p", prompt, "--output-format", "json", "--model", options.subjectModel, "--reasoning-effort", options.subjectReasoningEffort, "--no-ask-user", "--no-auto-update", "--allow-all-tools", "--allow-all-paths", "--disable-builtin-mcps"];
   for (const directory of pluginDirs) args.push("--plugin-dir", directory);
   const agent = defaultAgent(pluginDirs);
   if (agent !== null) args.push("--agent", agent);
   return args;
+}
+
+function judgeArguments(options, ask) {
+  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -732,7 +774,7 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     runtimeRevision: context.version,
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
-    reasoningEffort: options.reasoningEffort,
+    reasoningEffort: { subject: options.subjectReasoningEffort, judge: options.judgeReasoningEffort },
     startedAt: startedAt.toISOString(),
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
@@ -772,8 +814,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeArgs = ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.reasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
-    const judgeRun = await runProcess(command, judgeArgs, { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -805,14 +846,15 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
 }
 
 async function runCaseIn(testCase, context, workspace) {
-  const { options, command, root, pluginDirs, template } = context;
-  const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline } : seedWorld(workspace, testCase.world, root, template);
-  const person = testCase.world === undefined ? null : worldPerson(root, testCase.world);
-  workspace.standIns = testCase.world === undefined ? null : worldStandIns(root, testCase.world, workspace.directory);
+  const { options, command, inputRoot, pluginDirs, template } = context;
+  const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline } : seedWorld(workspace, testCase.world, inputRoot, template);
+  const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
+  workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
-  const held = testCase.world === undefined ? null : worldHeldOut(root, testCase.world);
+  const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited);
+  if (testCase.world !== undefined) seedHome(inputRoot, testCase.world, env.HOME);
   const cwd = workspace.repo ?? workspace.desk;
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
@@ -937,7 +979,7 @@ function isolatedSuite(directory, suite, context) {
 }
 
 async function runSuite(entry, context, api) {
-  const { options, root, command, log } = context;
+  const { options, root, inputRoot, command, log } = context;
   const { suite } = entry;
   const suiteFingerprint = api.contractFingerprint(suite);
   if (options.cases !== null) {
@@ -945,10 +987,11 @@ async function runSuite(entry, context, api) {
     if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}`);
     suite.cases = suite.cases.filter((testCase) => options.cases.includes(testCase.id));
   }
-  const label = path.relative(root, entry.file).replaceAll(path.sep, "/");
-  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, reasoning effort ${options.reasoningEffort}`);
+  const label = path.relative(inputRoot, entry.file).replaceAll(path.sep, "/");
+  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
+  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`);
   const startedAt = new Date();
-  const template = prepareTemplate(suite, root, log, context.model !== null);
+  const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
   const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
@@ -1002,7 +1045,7 @@ async function runSuite(entry, context, api) {
     harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
-    reasoningEffort: options.reasoningEffort,
+    reasoningEffort: options.subjectReasoningEffort,
     judge,
     counts: { cases: { total: cases.length, passed: cases.filter((testCase) => testCase.checks.every((check) => check.passed)).length }, checks: { total, passed } },
   };
@@ -1025,8 +1068,20 @@ async function runCommand(args, api) {
   const startedAt = Date.now();
   const stamp = () => { const seconds = Math.round((Date.now() - startedAt) / 1000); return `[${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}]`; };
   const log = (message) => console.log(message.split("\n").map((line, index) => (index === 0 ? `${stamp()} ${line}` : line)).join("\n"));
-  const corpus = api.validateRepo(root);
-  const entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+  // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
+  // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
+  const inputRoot = options.inputRoot ?? root;
+  let entries;
+  if (inputRoot === root) {
+    const corpus = api.validateRepo(root);
+    entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
+  } else {
+    if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
+    const file = path.resolve(inputRoot, options.target);
+    const suite = api.readJson(file);
+    api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root);
+    entries = [{ file, suite }];
+  }
   if (entries.length === 0) {
     log("No suite's contract or reviewed sources differ from main; nothing to run.");
     return;
@@ -1051,7 +1106,7 @@ async function runCommand(args, api) {
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  const context = { options, root, inputRoot, command, version, source, model, log, limit: createLimiter(options.concurrency) };
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
@@ -1067,7 +1122,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
