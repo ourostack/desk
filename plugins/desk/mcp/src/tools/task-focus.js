@@ -19,7 +19,7 @@ import { settledLinks } from "./settled-links.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer } from "./task-archive-due.js"
-import { committedArchiveBlock } from "./committed-card.js"
+import { committedReaders } from "./committed-card.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { logSummary } from "./task-log.js"
 import { otherDeskHoldingCard } from "../util/desk-owner.js"
@@ -226,7 +226,7 @@ export async function taskFocus({ deskRoot, input, person = null, statusContext 
   const proposal = makeSessionLabelProposal({ task: { track: targetTrack, slug: targetSlug }, displayLabel })
   if (proposal.code !== "missing_safe_label") result.session_label = proposal
   Object.assign(result, archiveDueAnswer({ track: targetTrack, slug: targetSlug, data: card.data, archived: found.archived,
-    committedBlock: () => committedArchiveBlock(found.file) }))
+    committedReaders: () => committedReaders(found.file) }))
   return result
 }
 

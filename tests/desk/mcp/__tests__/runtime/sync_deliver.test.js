@@ -292,6 +292,16 @@ for (const [status, row, expected] of [
   assert.equal(bare(origin, ["show", "main:reports/track.md"]), table.replace("(ordinary/", "(_archive/ordinary/").replace(`ordinary | ${row}`, `ordinary | ${expected}`))
 })
 
+test("an archive whose caller was told of the reader is delivered", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "reports/source/task.md", "---\ntitle: source\nstatus: done\nlive_readers: [importer]\n---\n", "seed task")
+  git(desk, ["push", "-q", "origin", "main"])
+  const archived = await task_archive({ deskRoot: desk, input: { track: "reports", slug: "source" }, schedulePush() {} })
+  assert.match(archived.live_readers_note, /importer/u)
+  assert.deepEqual(deliver({ root: desk }).skipped, [])
+  assert.match(bare(origin, ["show", "main:reports/_archive/source/task.md"]), /importer/u)
+})
+
 test("publication checks a crew task once and distinguishes missing cards from unreadable ones", async () => {
   const root = await mkTempRoot("desk-archive-guard-")
   git(root, ["init", "-q", "--initial-branch=main"])

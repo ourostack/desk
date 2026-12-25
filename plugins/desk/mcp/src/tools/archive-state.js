@@ -272,6 +272,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
       commit: published.commit,
+      readers: published.readers,
       ...(published.checkout !== undefined ? { checkout: published.checkout, checkout_note: published.checkout_note } : {}),
     }
     return undefined

@@ -182,11 +182,11 @@ Before a tool starts reading files at a fixed path, put them outside the task fo
 {"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer","daily report"]}}
 ```
 
-Pass the full list of reader names. Check that the update reached the branch the readers use. You can still mark the task `done` or `cancelled`. Desk returns `archive_blocked` instead of `archive_due` on terminal updates and reinspection. `task_archive` refuses the whole folder and individual files, even if the working copy drops a reader still declared in Git HEAD.
+Pass the full list of reader names. Check that the update reached the branch the readers use. You can still mark the task `done` or `cancelled`. Desk returns `live_readers_note`, which names the readers, instead of `archive_due` on terminal updates and reinspection. `task_archive` still moves the folder or file when asked. Its answer names the readers, including one declared only in Git HEAD, and gives the call that brings the folder back.
 
-In a batch, skip `task_archive_live_readers` and continue. Set aside `task_archive_invalid_live_readers` for repair with `task_update`. A scheduler outside Desk must handle these per-card replies itself. Desk cannot discover undeclared readers or stop manual moves, task moves or track renames.
+In a batch, read each card's `live_readers` first and skip the ones that name a reader. A scheduler outside Desk must do this itself. Desk cannot discover undeclared readers or stop manual moves, task moves or track renames.
 
-Sync before sweeping. Desk checks local Git history and the last fetched branch. If the publish fetch first reveals a reader, Desk leaves the remote path intact. For a worktree, preserve the staged move and reconcile it with the published card before retrying (`archive_pending` for a folder or `commit.status: "failed"` for a file). Background delivery skips the conflicting archive commit while replaying other work.
+Sync before sweeping. Desk checks local Git history and the last fetched branch. An archive's commit records the readers its answer named. If background delivery finds a reader that isn't among them, it leaves the remote folder in place, skips that archive commit and replays the other work. In a worktree, an archive of a folder whose published card has changed stays `archive_pending`: preserve the staged move and reconcile it with the published card before retrying.
 
 To retire the dependency, redirect or stop every listed reader. Verify that each works without the old path, then call `task_update` with `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":[]}}`. Once the update lands, call `task_archive` as usual.
 

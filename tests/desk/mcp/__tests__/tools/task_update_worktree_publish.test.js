@@ -89,7 +89,7 @@ test("a push cut off after the remote took the card is reported as published", a
   assert.equal(git(worktree, ["status", "--porcelain"]), "")
 })
 
-test("a stale worktree cannot archive over readers declared on the published branch", async () => {
+test("a stale worktree's archive names readers declared on the published branch, and stays pending because the card there changed", async () => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
   git(root, ["commit", "-qam", "register importer"])
@@ -98,15 +98,16 @@ test("a stale worktree cannot archive over readers declared on the published bra
   const archive = () => task_archive({
     deskRoot: worktree,
     input: { track: "track", slug: "existing", outcome: "cancelled" },
-    schedulePush() { assert.fail("refusal must not push") },
+    schedulePush() { assert.fail("an unpublished archive must not push") },
   })
-  await assert.rejects(archive(), /importer/u)
+  const answer = await archive()
+  assert.equal(answer.status, "archive_pending")
+  assert.match(answer.live_readers_note, /importer.*finish the archive, then call task_update/u)
   assert.equal(git(worktree, ["rev-parse", "HEAD"]), before)
-  assert.equal(git(worktree, ["status", "--porcelain"]), "")
   assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
 })
 
-test("a stale default-branch checkout also respects a fetched reader", async () => {
+test("a stale default-branch checkout also names a fetched reader, in the answer and in its commit", async () => {
   const { root, worktree } = await fixture()
   await fs.writeFile(path.join(worktree, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
   git(worktree, ["commit", "-qam", "register importer"])
@@ -114,11 +115,13 @@ test("a stale default-branch checkout also respects a fetched reader", async () 
   const config = path.join(root, ".git/config")
   await fs.writeFile(config, (await fs.readFile(config, "utf8")).replace("merge = refs/heads/main", 'merge = "refs/heads/main"'))
   git(root, ["remote", "set-head", "origin", "--delete"])
-  await assert.rejects(task_archive({ deskRoot: root, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {} }), /importer/u)
-  assert.equal(git(root, ["status", "--porcelain"]), "")
+  const answer = await task_archive({ deskRoot: root, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {} })
+  assert.equal(answer.status, "archived")
+  assert.match(answer.live_readers_note, /importer/u)
+  assert.match(git(root, ["log", "-1", "--format=%B"]), /^task_archive: track\/existing\n\nDesk-Archive-Readers: \["importer"\]$/u)
 })
 
-for (const advance of [false, true]) test(`a note from a stale worktree cannot drop a new reader when it publishes (checkout advances: ${advance})`, async t => {
+for (const advance of [false, true]) test(`a note from a stale worktree says which new readers it replaced when it publishes (checkout advances: ${advance})`, async t => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: processing\nlive_readers: [importer]"))
   git(root, ["commit", "-qam", "register importer"])
@@ -135,11 +138,15 @@ for (const advance of [false, true]) test(`a note from a stale worktree cannot d
     })
   }
   const result = await update(worktree, { note: "Unrelated" })
-  assert.equal(result.status, "commit_failed")
-  assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
+  assert.equal(result.status, "updated")
+  assert.match(result.live_readers_note, /importer/u)
+  const back = JSON.parse(/call task_update (\{.*\})\./u.exec(result.live_readers_note)[1])
+  assert.deepEqual(back, { track: "track", slug: "existing", frontmatter: { live_readers: ["importer"] } })
+  assert.equal((await update(worktree, { frontmatter: back.frontmatter })).status, "updated")
+  assert.match(remoteCard(origin), /live_readers:\n\s+- importer/u)
 })
 
-test("a worktree cannot publish a sibling move after a reader appears on main", async () => {
+test("a worktree publishes a sibling move and names a reader that appeared on main", async () => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/source.txt"), "source")
   git(root, ["add", "track/existing/source.txt"])
@@ -151,9 +158,9 @@ test("a worktree cannot publish a sibling move after a reader appears on main", 
   git(root, ["push", "-q", "origin", "main"])
   git(worktree, ["update-ref", "refs/remotes/origin/main", "HEAD"])
   const result = await task_archive({ deskRoot: worktree, input: { track: "track", slug: "existing", file: "source.txt" }, schedulePush() {} })
-  assert.equal(result.commit?.status, "failed")
-  assert.match(result.commit.reason, /importer/u)
-  assert.equal(git(worktree, ["show", "origin/main:track/existing/source.txt"]), "source")
+  assert.equal(result.status, "archived")
+  assert.match(result.live_readers_note, /importer/u)
+  assert.equal(git(worktree, ["show", "origin/main:track/existing/_archive/source.txt"]), "source")
   assert.match(remoteCard(origin), /importer/u)
 })
 
@@ -218,7 +225,7 @@ for (const when of ["before", "after"]) test(`a worktree archive preserves a com
   assert.equal(git(origin, ["ls-tree", "main", "--", old]), "")
 })
 
-test("a worktree archive stays pending if the publish fetch first reveals a new reader", async () => {
+test("a worktree archive stays pending if the publish fetch first reveals a changed card", async () => {
   const { root, origin, worktree } = await fixture()
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("status: processing", "status: done\nlive_readers: [importer]"))
   git(root, ["commit", "-qam", "register importer"])
@@ -228,7 +235,7 @@ test("a worktree archive stays pending if the publish fetch first reveals a new 
   assert.equal(git(worktree, ["show", "origin/main:track/existing/task.md"]), CARD.trim())
   const result = await task_archive({ deskRoot: worktree, input: { track: "track", slug: "existing", outcome: "cancelled" }, schedulePush() {} })
   assert.equal(result.status, "archive_pending")
-  assert.match(result.commit.reason, /importer/u)
+  assert.match(result.commit.reason, /remote files differ/u)
   assert.match(remoteCard(origin), /live_readers: \[importer\]/u)
 })
 

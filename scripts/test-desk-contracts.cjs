@@ -1123,7 +1123,7 @@ contract("archive-workflow uses the guarded task tool and stages only paths it m
   const body = text("plugins/desk/skills/archive-workflow/SKILL.md").replace(/\r\n/gu, "\n");
   const task = body.split("## Archive a task\n")[1].split("\n## ")[0];
   assert.match(task, /`task_archive`/u);
-  assert.match(task, /`task_archive_live_readers`/u);
+  assert.match(task, /`live_readers_note`/u);
   assert.doesNotMatch(task, /\bmv\s|git (?:add|commit)\b/u, "no hand move around task_archive");
   assert.match(body.split("## Archive a track\n")[1], /`live_readers`/u);
   const code = (body.match(/```bash\n[\s\S]*?```/gu) ?? []).join("\n");

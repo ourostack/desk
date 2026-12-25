@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { commitPaths, indexEntries, isGitRepository, stagePaths } from "../util/git-stage.js"
 import { commitFailure, withNext } from "../util/route-around.js"
+import { archivedReadersAnswer, archiveMessage } from "./task-archive-due.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
 import { deskPushNote } from "../runtime/sync-worker.js"
 
@@ -56,6 +57,7 @@ export async function archiveTaskFile({
   track,
   slug,
   file,
+  readers,
   evidence,
   outcome,
   person,
@@ -109,12 +111,13 @@ export async function archiveTaskFile({
   search?.noteChange(relOld)
   search?.noteChange(relNew)
 
+  const note = (more = []) => archivedReadersAnswer([...readers, ...more], { track, slug, from: relOld, to: relNew, file: true })
   if (!onGit) {
-    return { status: "archived", from: relOld, to: relNew, path: relNew }
+    return { status: "archived", from: relOld, to: relNew, path: relNew, ...note() }
   }
 
   const commitRelPaths = wasTracked ? [relOld, relNew] : [relNew]
-  const message = `task_archive: ${track}/${slug}/${fileSegments.join("/")}`
+  const message = archiveMessage(`task_archive: ${track}/${slug}/${fileSegments.join("/")}`, readers)
   const stateBranch = statusContext.stateBranch
   const staged = stagePaths(deskRoot, commitRelPaths, spawnGit, stateBranch, { all: true })
   if (!staged.ok) {
@@ -124,6 +127,7 @@ export async function archiveTaskFile({
       to: relNew,
       path: relNew,
       commit: commitFailure({ root: deskRoot, paths: commitRelPaths, message, committed: { ok: false, stderr: staged.stderr, readback: "absent" } }),
+      ...note(),
     })
   }
   const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch)
@@ -134,6 +138,7 @@ export async function archiveTaskFile({
       to: relNew,
       path: relNew,
       commit: commitFailure({ root: deskRoot, paths: commitRelPaths, message, committed }),
+      ...note(),
     })
   }
 
@@ -143,5 +148,6 @@ export async function archiveTaskFile({
   const answer = published
     ? { status: "archived", from: relOld, to: relNew, path: relNew, desk_pushed: true, desk_note: "Desk published the archived sibling file to the remote's default branch, so it is already on the remote. Run no git to push it." }
     : { status: "archived", from: relOld, to: relNew, path: relNew, ...deskPushNote({ root: deskRoot, spawnGit, note: ARCHIVE_FILE_NOTE }), desk_pushed: false }
+  Object.assign(answer, note(committed.readers))
   return deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, published }) }
 }

@@ -38,7 +38,7 @@ function publishedWhen(root, paths) {
 
 /** The local proof for a change finished from Desk's record: the record is gone once the commit lands, so the finish command cannot be asked again. */
 function recordedCommittedWhen(root, paths, message) {
-  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message}"` }
+  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message.split("\n")[0]}"` }
 }
 
 /** The finish-commit argv for a captured change; `commit` adds the one dispatch. */

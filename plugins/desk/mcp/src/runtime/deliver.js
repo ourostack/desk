@@ -35,7 +35,7 @@ import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
-import { archiveBlock, UNREADABLE_CARD } from "../tools/task-archive-due.js"
+import { archiveReaders, readersTold } from "../tools/task-archive-due.js"
 
 import { processIsAlive } from "../readiness/leftovers.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
@@ -507,9 +507,9 @@ function touchedPaths(git, commits) {
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
-export function protectedArchivePaths(git, revision, files, prefix, changedCards = []) {
+export function protectedArchivePaths(git, revision, files, prefix) {
   const paths = new Set(files)
-  const cards = new Set(changedCards)
+  const cards = new Set()
   for (const file of paths) {
     const source = file.replace("/_archive/", "/")
     if (source === file || !paths.has(source)) continue
@@ -522,8 +522,8 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
     if (held.ok && held.entry === null) continue
     const blob = git(["show", `${revision}:${card}`])
     const data = blob.status === 0 ? readMapping(blob.stdout) : null
-    const block = data === null ? UNREADABLE_CARD : archiveBlock(data.live_readers)
-    if (block) blocked.push({ card, ...block })
+    const readers = archiveReaders(data)
+    if (readers.length) blocked.push({ card, readers })
   }
   return blocked
 }
@@ -606,7 +606,12 @@ export function replay({ git, spawnGit, paths, onto, commits, prefix, unread, me
       const listed = read(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
       if (listed.status !== 0) return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} before retrying delivery. Git returned no reliable list of paths to check for live readers.` }
       const changed = listed.stdout.split("\0")
-      const held = protectedArchivePaths(wt, "HEAD", changed, prefix)
+      let held = protectedArchivePaths(wt, "HEAD", changed, prefix)
+      if (held.length) {
+        // task_archive already named these readers to the agent that archived anyway. Only a reader it couldn't know about holds the move back.
+        const told = readersTold(read(["show", "-s", "--format=%B", commit]).stdout)
+        held = held.filter(item => !item.readers.every(name => told.includes(name)))
+      }
       if (held.length) {
         skipped.push({ commit, paths: held.map(item => item.card) })
         continue
