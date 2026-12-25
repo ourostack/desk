@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, createVerify, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createConnection, createServer as createRelay } from "node:net";
@@ -189,7 +189,10 @@ export async function startService({ signUps = "open", entry } = {}) {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
     const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, NEWS_URL: `${ouro.url}/news`, KEY: "made-up-key", OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
-    const [command, args, options] = run("dev", ...(entry ? [entry] : []), "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", new URL(url).host, "--upstream-protocol", "http", ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]));
+    // In a file, because every program on the computer can read what a command is given.
+    const settings = join(store, "settings.env");
+    writeFileSync(settings, Object.entries(vars).map(([name, value]) => `${name}="${value}"\n`).join(""), { mode: 0o600 });
+    const [command, args, options] = run("dev", ...(entry ? [entry] : []), "--local", "--test-scheduled", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--local-upstream", new URL(url).host, "--upstream-protocol", "http", "--env-file", settings);
     child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] });
     closed = new Promise((resolve) => child.once("close", () => {
       child = undefined;
@@ -270,6 +273,8 @@ export async function startService({ signUps = "open", entry } = {}) {
         if (theirs) change(db);
         return theirs;
       }),
+    /** Runs `change` on each desk's store until it answers true. The service must be stopped. */
+    stores: (change) => sqlite("do", (db) => db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'facts'").get() && change(db)),
     /** Keeps every desk's store as it is now, and returns what puts them back to it. The service must be stopped for both. */
     keepStores() {
       const [stores, kept] = [join(store, "v3/do"), join(store, "kept")];

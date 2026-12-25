@@ -5,6 +5,11 @@
       "code": "unknown-door",
       "means": "The service has only desk_save, desk_search, space_share and desk_account, and the name called is none of them.",
       "fix": "Call desk_save, desk_search, space_share or desk_account."
+    },
+    {
+      "code": "desk-too-big",
+      "means": "The desk's repository on GitHub is too big to open: Desk ran out of room each time it tried. Nothing was found or saved.",
+      "fix": "Tell the person it opens again once the repository has fewer files and folders. Don't try again now; Desk tries once a day."
     }
   ],
   "doors": [

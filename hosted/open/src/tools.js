@@ -5,7 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
-import { TOO_LONG } from "./desk.js";
+import { TOO_BIG, TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
 const schemas = new CfWorkerJsonSchemaValidator();
@@ -20,7 +20,7 @@ const LINK_INSTRUCTIONS = "Desk keeps this person's notes between chats, and the
 
 // The whole desk of someone who has the Desk plugin on their computers. What the plugin alone does is said here, so a chat never tries it another way or says it did it.
 const WHOLE_INSTRUCTIONS =
-  "Desk is this person's whole desk: the same notes, tracks and task cards the Desk plugin keeps on their computers. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and the work that changed last. When they ask what is going on or what is next, look with status. When they ask you to remember something, save it with desk_save. Something to do goes in the track it belongs to, with that track as folder and a status, and is a task card there. When they ask about something they may have told you before, look with desk_search before you say you don't know. Here you can find, save and change notes and cards. Moving or archiving work, checking the proof that work is done, friction, the improvement backlog, procedures, code and files that aren't notes are done with the Desk plugin on a computer: when they ask for one of those, say you can't do it here and offer to save it as a task. Talk about their notes in plain words, and give a note's name when it helps or they ask.";
+  "Desk is this person's whole desk: the same notes, tracks and task cards the Desk plugin keeps on their computers. Look with desk_search once at the start of each chat, with nothing filled in: it gives how they like things, which you then follow, and the work that changed last. When they ask what is going on or what is next, call desk_search with status open, and start with what changed last and what is waiting. When they ask you to remember something, save it with desk_save. Something to do goes in the track it belongs to, with that track as folder and a status, and is a task card there. When they drop one, set it to done and add a line saying it was dropped and why, so it isn't taken for finished. When they ask about something they may have told you before, look with desk_search before you say you don't know. Here you can find, save and change notes and cards. Moving or archiving work, checking the proof that work is done, friction, the improvement backlog, procedures, code and files that aren't notes are done with the Desk plugin on a computer: when they ask for one of those, say you can't do it here and offer to save it as a task. Talk about their notes in plain words, and give a note's name when it helps or they ask.";
 
 const WHOLE = 5;
 const REPLY = 60_000;
@@ -311,6 +311,7 @@ async function run({ name, arguments: args = {} }, context) {
     return result;
   } catch (error) {
     console.error(error);
+    if (error.message?.includes(TOO_BIG)) return refuse("desk_too_big", `Nothing was ${name === "desk_save" ? "saved" : "found"}, because their repository on GitHub is too big for Desk to open: Desk ran out of room each time it tried. Everything in it is safe on GitHub. Tell them it opens here again once the repository has fewer files and folders. Desk tries once a day, so don't try again now.`);
     if (name === "space_share") return refuse("share_failed", "That may be only partly done. Something went wrong on Desk's side. Call space_share with nothing filled in to see their spaces before you try again.");
     if (name === "desk_save") return refuse("save_failed", "That may not be saved. Something went wrong on Desk's side. Look for it with desk_search before you try again.");
     return refuse("search_failed", "Desk couldn't look just now. Something went wrong on its side. Try once more.");
