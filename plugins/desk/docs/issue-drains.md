@@ -84,12 +84,16 @@ When a bot edits its own report, shared pickup compares it with the previous ver
 
 ### Save a pickup before dispatch
 
+**Leave existing named-session polls unchanged.** Do not mix named wakes and shared pickups until the runner accepts `--pickup-receipts` on ordinary polls, still reserves each named wake and can recover an interrupted delivery. Never use the targeted `--pickup-receipts --resume` check as a delivery poll.
+
 Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js status` and keep the same observer, state home, config and state paths. `pickup-held` means the launcher could not verify that the selected release understands pickup receipts. Restore the updated release before retrying. Offers already printed without receipts stay manual: Desk cannot tell whether a worker started.
 
 1. Run `node <drains>/run.mjs poll --pickup-receipts` on each observer. A lost reply costs no work: the winner repeats each still-open, verified pickup with the same `pickupId`, message, markers and `ack` until the runner reports its save. A new change gets a different ID even within the same second. Named wakes still use `done`.
 2. Durably save the entire pickup and one operation keyed by its `pickupId`. Reuse that operation on a repeat or manual recovery. Verify `ack` names the trusted Node executable and this observer’s stable `run.mjs`, repository, ID and absolute config and state paths. Execute those arguments directly, without a shell or `--error`. If the reply is lost, retry the identical command.
 3. Accept only `{"ok":true,"changed":true,"reason":"saved"}` or `{"ok":true,"changed":false,"reason":"already_saved"}`. `stale_or_wrong_observer` refuses an obsolete or foreign receipt. `unverified`, a failed command or any other reply means keep the operation and check again. Exit status alone gives no permission to dispatch.
-4. Immediately before first dispatch and after restart, run `node <drains>/run.mjs poll --pickup-receipts --resume example/widgets#7` with the original paths. The winner’s `pickupState` shows these arguments, including `--config` and `--state`, in `resume`. This checks only that issue, the account, config, journal and local owner. Require `resumed` to match the entire saved pickup. A different pickup, missing result, hold or error grants no dispatch. A failed check does not prove the operation is obsolete. Run an ordinary receipt poll to reconcile changes.
+4. Immediately before first dispatch or recovery, including after a restart, run `node <drains>/run.mjs poll --pickup-receipts --resume example/widgets#7` with the original paths. The winner’s `pickupState` shows these arguments, including `--config` and `--state`, in `resume`. This checks only that issue, the account, config, journal and local owner.
+
+**Require both the successful save reply in step 3 and a fresh, exact match in step 4.** Even a pending offer can match `resumed`. Proceed only if `resumed` matches the entire saved pickup, the matching repository and issue in `pickupState` report `runnerSave: "saved"`, and `errors` is empty. A missing result, hold or error grants no dispatch and does not prove the operation is obsolete. Use an ordinary receipt poll to reconcile changes.
 
 On the winner, `pickupState` shows `runnerSave: "pending"` or `"saved"` while the issue is `unconfirmed`. Other observers may not know the save state. Only an ordinary poll that reads back the marked comment can confirm the claim or answer. Receipt polls verify the account afresh and recheck open issues while a save is pending.
 

@@ -8,7 +8,7 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const textOf = (states) => `${JSON.stringify(states, null, 2)}\n`
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
-function parse(text, invalid = {}) {
+function parse(text, invalid) {
   try {
     const parsed = JSON.parse(text)
     return isObject(parsed) ? parsed : invalid
