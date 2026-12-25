@@ -192,13 +192,6 @@ function watchTab(page) {
   page.context().deskEarly(page).forEach(function (entry) { on[entry.name](entry.request); });
   page.on("request", on.request);
   page.on("requestfailed", on.requestfailed);
-  // A browser can close a tab that was opened only to launch an app. Its launch then waits in the tab that opened it.
-  page.on("close", async function () {
-    var from = await opener;
-    if (!held.latest || !from || !from.deskLaunch) return;
-    from.deskLaunch.tried(held.latest);
-    mark();
-  });
   // A tab opened on the link itself is never announced, so the browser is asked what this tab's page opens.
   page.deskWatched = page.context().newCDPSession(page).then(function (session) {
     session.on("Page.windowOpen", function (opened) {
