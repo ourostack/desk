@@ -73,7 +73,7 @@ export class Desk extends DurableObject {
       this.sql.exec("UPDATE facts SET value = '' WHERE name = 'indexed'");
       this.#fact("index", INDEX);
     }
-    this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT, marks TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL, status TEXT, marks TEXT NOT NULL DEFAULT '{}')");
     this.sql.exec("CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(title, body, content='notes', content_rowid='id', tokenize='porter unicode61')");
     // Notes the repository didn't have when this store took what is there, until they are committed on top.
     this.sql.exec("CREATE TABLE IF NOT EXISTS carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)");
