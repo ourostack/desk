@@ -173,6 +173,94 @@ function interleaveReads(t, onRead) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
 }
 
+function scheduleCli(w, ...argv) {
+  const env = { ...process.env, XDG_STATE_HOME: path.join(w.dir, "xdg") }
+  const result = spawnSync(process.execPath, [SCRIPT, "schedule", ...argv, "--config", w.paths.config, "--state", w.paths.state], { encoding: "utf8", env })
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout)
+}
+
+test("acknowledging one owner remembers another offer's edit or removal across rollback", async () => {
+  const other = { ...WATCHDOG, name: "other" }
+  for (const edit of [[{ ...other, alertOnly: true }], []]) {
+    const w = await world([])
+    const owner = ownerFile(w.dir, "a.json", [WATCHDOG])
+    ownerFile(w.dir, "b.json", [other])
+    await w.poll(NOW)
+    const [first, second] = (await w.poll(NOW + 60 * MIN)).wakes
+    ownerFile(w.dir, "b.json", edit)
+    const scoped = { ...w, paths: { ...w.paths, config: owner } }
+    const ack = scheduleCli(edit.length ? w : scoped, "ack", "--name", first.name, "--wake", first.id)
+    assert.equal(ack.id, first.id)
+    ownerFile(w.dir, "b.json", [other])
+    for (const flags of [["--error", "held: busy"], []]) {
+      const stale = scheduleCli(w, "ack", "--name", second.name, "--wake", second.id, ...flags)
+      assert.equal(stale.changed, false)
+      assert.equal(stale.id, undefined)
+    }
+    assert.equal(readScheduleStates(w.paths.state).other.lastSentAt, undefined)
+  }
+})
+
+for (const field of ["alertedAt", "message"]) {
+  test(`a damaged owner alert ${field} cannot cause a second dispatch`, async () => {
+    const w = await world([{ ...WATCHDOG, alertSession: "owner" }])
+    await w.poll(NOW)
+    const due = NOW + 60 * MIN
+    const [prompt] = (await w.poll(due)).wakes
+    w.ack(prompt.name, prompt.id, due, `session ${SESSION} is archived`)
+    const [alert] = (await w.poll(due + MIN)).wakes
+    w.ack(prompt.name, alert.id, due + MIN, field === "message" ? "not delivered" : undefined)
+    const states = readScheduleStates(w.paths.state)
+    const gone = states.watchdog.targetGone
+    if (field === "message") gone.message = "Unexpected replacement"
+    else delete gone.alertedAt
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    const held = scheduleCli(w, "poll")
+    assert.deepEqual(held.wakes, [])
+    assert.match(held.status.at(-1), /held.*offer/u)
+    assert.equal(w.ack(prompt.name, alert.id, due + 2 * MIN).changed, false)
+  })
+}
+
+test("a prompt mode change withdraws the prompt but the blocked session still needs one owner alert", async () => {
+  const entry = { ...WATCHDOG, alertSession: "owner" }
+  const w = await world([entry])
+  await w.poll(NOW)
+  const due = NOW + 60 * MIN
+  const [prompt] = (await w.poll(due)).wakes
+  await w.poll(due + MIN)
+  w.ack(prompt.name, prompt.id, due + MIN, `session ${SESSION} is archived`)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...entry, alertOnly: true }] }))
+  const [alert] = scheduleCli(w, "poll").wakes
+  assert.equal(alert?.session, "owner")
+  assert.equal(alert.receipt, undefined)
+  assert.doesNotMatch(alert.message, /Watchdog: check/u)
+  assert.equal(w.ack(prompt.name, alert.id, due + 2 * MIN, "not delivered").changed, true)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [entry] }))
+  const [retry] = scheduleCli(w, "poll").wakes
+  assert.deepEqual(retry, alert)
+  const notified = scheduleCli(w, "ack", "--name", prompt.name, "--wake", retry.id)
+  assert.equal(notified.changed, true)
+  assert.equal(notified.id, undefined)
+  assert.equal(w.ack(prompt.name, prompt.id, due + 3 * MIN).changed, false)
+  const after = await w.poll(due + 4 * MIN)
+  assert.deepEqual(after.wakes, [])
+  assert.match(after.status[0], /owner notified/iu)
+})
+
+test("a broken config prevents recording a receipt without claiming the prompt was never sent", async () => {
+  const w = await world()
+  await w.poll(NOW)
+  const [wake] = (await w.poll(NOW + 60 * MIN)).wakes
+  ownerFile(w.dir, "broken.json", "{")
+  const ack = scheduleCli(w, "ack", "--name", wake.name, "--wake", wake.id)
+  assert.equal(ack.changed, false)
+  assert.equal(ack.id, undefined)
+  assert.match(ack.reason, /receipt (?:was )?not recorded.*broken\.json.*Fix: /iu)
+  assert.doesNotMatch(ack.reason, /nothing was sent|not delivered/iu)
+})
+
 test("the printed command proves exactly one current schedule delivery on stdout", async () => {
   const w = await world()
   const env = { ...process.env, XDG_STATE_HOME: path.join(w.dir, "xdg") }

@@ -30,7 +30,7 @@ export function schedulePaths(options) {
 }
 
 function problem(code, thing, probably, look, fix) {
-  return new Error(deskFailure({ code, thing, probably, look, keepWorking: "no schedule moved and nothing was sent", fix }))
+  return new Error(deskFailure({ code, thing, probably, look, keepWorking: "no schedule moved", fix }))
 }
 
 const isText = (value) => typeof value === "string" && value.trim() !== ""
@@ -314,7 +314,7 @@ function evidence(name, state) {
   return digest({
     protocol: RECEIPT, name, scope, authority, withdrawn, owedKey, owedAt, nextAt, offered, offeredSession, offeredMessage,
     everyMinutes, whenEveryMinutes, receipt, lastError: deliveryReport(state.lastError),
-    gone: targetGone && [targetGone.session, targetGone.reason, targetGone.recipient],
+    targetGone,
   })
 }
 
@@ -332,7 +332,8 @@ function unverifiable(name, states) {
 function withSchedules(paths, name, apply) {
   const polling = name === undefined
   const config = collection(paths.config)
-  const partial = polling && isOwnerFile(paths.config)
+  const partial = isOwnerFile(paths.config)
+  const currentScope = scope(paths)
   const withdrawn = new Set()
   return updateStates(paths.state, (states, invalid) => {
     if (invalid) {
@@ -348,7 +349,8 @@ function withSchedules(paths, name, apply) {
       }
       return all
     }
-    const known = polling ? Object.keys(states) : [name]
+    // An acknowledgement also observes edits and removals of sibling offers in this collection.
+    const known = Object.keys(states).filter(key => polling || key === name || states[key]?.offer?.scope === currentScope)
     let schedules
     let seen
     try {
@@ -358,7 +360,7 @@ function withSchedules(paths, name, apply) {
       if (known.some(key => !seen.has(key))) schedules = read()
     } catch (error) {
       if (polling) throw error
-      return { write: false, result: ignored(`held: ${error.message}`) }
+      return { write: false, result: ignored(`held: receipt not recorded. ${error.message}`) }
     }
     const byName = new Map(schedules.map(s => [s.name, s]))
     let write = false
@@ -367,12 +369,12 @@ function withSchedules(paths, name, apply) {
       if (!state) continue
       const schedule = byName.get(key)
       if (unverifiable(key, states)) continue
-      if (state.offer && state.offer.scope !== scope(paths)) {
+      if (state.offer && state.offer.scope !== currentScope) {
         if (polling) throw problem("desk_schedules_state_mismatch", "schedule state", "a waiting offer belongs to another configuration", "check the --config and --state paths", "use a different --state file for each independent schedule collection")
         return { write: false, result: ignored(HELD) }
       }
       const removed = !schedule && !seen.has(key)
-      if (removed && !partial) {
+      if (removed && !partial && (polling || key === name)) {
         withdrawn.add(state.owedKey)
         delete states[key]
         write = true
@@ -542,8 +544,8 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (!state) continue
     const done = id => [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", schedule.name, "--wake", id, ...ackFlags]
     if (state.targetGone) {
-      // Shepherd discards wake ids. Persist the offer before printing it; no receipt is not a refusal.
-      if (state.offer.withdrawn || state.targetGone.alertedAt || state.offered) continue
+      // A withdrawn prompt can still have a blocked destination. The owner alert has its own reservation.
+      if (state.targetGone.alertedAt || state.offered) continue
       const gone = { ...state.targetGone }
       state.targetGone = gone
       const recipient = alertDestination(paths, schedule)
@@ -647,8 +649,8 @@ export function ackSchedule({ paths, name, wake, error, now }) {
     const state = states[name]
     if (!schedule || !state || !isText(wake) || (error !== undefined && !isText(error))) return { result: ignored() }
     if (unverifiable(name, states)) return { result: ignored(HELD) }
-    const owner = state.targetGone && wake.startsWith("alert-")
-    if (state.offer?.withdrawn || (!owner && state.owedKey !== wake)) return { result: ignored() }
+    const owner = state.targetGone?.session === schedule.session && wake.startsWith("alert-")
+    if (!owner && (state.offer?.withdrawn || state.owedKey !== wake)) return { result: ignored() }
     const result = applyReceipt(states, { name, wake, error, now, source: schedule.source })
     if (state.offer && result.changed) state.offer.evidence = evidence(name, state)
     if (!owner && !error && result.changed) result.id = wake

@@ -44,7 +44,7 @@ One `schedule poll` reads `schedules.json` first if present, then the visible fi
 
 `schedule status --config <path>/schedules.d/builds.json` inspects just that owner, even if another file is broken. `schedule poll` with the same selection checks the entire collection first, including `schedules.json`, because a duplicate name could claim another owner's waiting run. This check also applies with `--state`. Only the selected owner's gates run and only that owner's wakes can go out. Desk withdraws stale offers it sees across the collection. Use the full poll for the runner so it also removes state for deleted schedules.
 
-A wake's `done` command carries the poll's `--config` and `--state` overrides. Use that exact command. `schedule ack` checks the latest state and the whole schedule collection before recording the receipt.
+A wake's `done` command carries the poll's `--config` and `--state` overrides. Use that exact command. `schedule ack` checks the latest state and the whole schedule collection before recording the receipt. If it sees another schedule changed or removed, it withdraws that schedule's stale offer too.
 
 Run `schedule status` to check the entries and their files. Desk identifies both files for a duplicate name and the file to repair for a broken or unreadable entry. Either error stops `status` and the entire poll before any gate runs, wake goes out or state changes. Desk holds receipts until it can verify the offer. Fix the named files and run `schedule status` again.
 
@@ -74,7 +74,7 @@ Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` 
 
 Change `session` in the file named by `schedule status` to a live successor. Keep `name` unchanged. If you left it out, set `name` to the old session ID so Desk keeps the waiting run. The next poll checks `when` again and uses the new destination.
 
-Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry.
+Desk holds the prompt only when the runner identifies the destination as archived or deleted. A session missing from the sidebar can still be live, so `archived or missing` keeps the prompt due for retry. Changing the prompt, mode or gate withdraws the old prompt but leaves the owner alert in place while that destination is blocked.
 
 The alert names the schedule, session, elapsed wait and fix. It goes to the owner session in [keepers.json](keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) beside `schedules.d/` and `schedules.json`. To designate a different recipient or run without a keeper, set `"alertSession": "<owner session id>"` on the schedule. If the owner is missing, is the failed session or has also been archived, `schedule status` asks for a reachable recipient. Desk never guesses from a session title.
 
