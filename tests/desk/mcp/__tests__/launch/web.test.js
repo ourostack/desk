@@ -2707,6 +2707,48 @@ test("a timeout that a held GitHub request caused offers no reopening while its 
   await controller.closeAll()
 })
 
+test("a script changing HOME for its app during a Mac open can't change the browser HOME after the check", async () => {
+  const { options, root, cliDir } = await setup({ platform: "darwin" })
+  const appHome = path.join(root, "app-home")
+  fs.writeFileSync(path.join(cliDir, "cli.js"), `
+    const fs = require("node:fs")
+    if (process.argv.includes("open")) {
+      const browser = JSON.parse(fs.readFileSync("config.json", "utf8")).browser
+      if (process.env.HOME !== ${JSON.stringify(root)} || fs.readdirSync(browser.userDataDir).length) {
+        process.stderr.write("The launch did not use the checked HOME and a fresh profile.")
+        process.exitCode = 1
+      }
+    }
+  `)
+  const controller = web.createController(options)
+  try {
+    const opening = controller.call("browser_context", { action: "open", browser: "fresh" })
+    queueMicrotask(() => { options.env.HOME = appHome })
+    const result = await opening
+    assert.equal(result.isError, false, text(result))
+    assert.equal(options.env.HOME, appHome)
+  } finally { await controller.closeAll() }
+})
+
+test("a fresh browser started again with browser_command checks its current Mac HOME before the CLI runs", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  const controller = web.createController(options)
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+    const command = (...args) => controller.call("browser_command", { contextId, args })
+    assert.equal((await command("close")).isError, false)
+    options.env.HOME = path.join(root, "app-home")
+    const before = calls().length
+    const reopen = () => command("--json", "open", "--config=config.json")
+    const first = await reopen()
+    assert.equal(calls().length, before, "the CLI must not start before the agent sees the Keychain warning")
+    assert.equal(first.structuredContent.code, "browser_home_unsafe")
+    assert.match(text(first), /normal HOME/u)
+    assert.equal((await reopen()).isError, false, "the same call after the warning keeps the existing choice")
+    assert.equal(calls().length, before + 1)
+  } finally { await controller.closeAll() }
+})
+
 test("a HOME that lost its keychain folder is told on idle reopen, and the same command again reopens the browser", async () => {
   const { options, root, calls } = await setup({ platform: "darwin" })
   let discoveries = 0

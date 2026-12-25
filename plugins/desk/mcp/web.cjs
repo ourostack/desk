@@ -873,10 +873,13 @@ function homeLacksKeychain(s) {
   } catch (error) { return true; }
 }
 
+// A caller can change HOME for its test app while the driver is getting ready. Launch with the environment we checked.
+function launchSettings(s) {
+  return s.platform === "darwin" ? Object.assign({}, s, { env: Object.assign({}, s.env) }) : s;
+}
+
 // Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
-function noteBeforeOpen(s, kind, notes, turn) {
-  var told = s.openNoted[kind] = s.openNoted[kind] || {};
-  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
+function noteBeforeOpen(s, kind, notes, turn, told) {
   function untold(key) {
     if (authBrowser.hasRead(turn, notes && notes[key])) return false;
     var note = noteFor(turn, told, key);
@@ -895,9 +898,12 @@ function noteBeforeOpen(s, kind, notes, turn) {
 
 async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  noteBeforeOpen(s, kind, notes, turn);
+  s = launchSettings(s);
+  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
+  noteBeforeOpen(s, kind, notes, turn, told);
   // The browser keeps what its agent has read; the next open says it again.
-  notes = Object.assign({}, notes, s.openNoted[kind]);
+  notes = Object.assign({}, notes, told);
   var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
   s.openNoted[kind] = {};
   return opened;
@@ -1195,6 +1201,10 @@ function command(s, id, args, turn) {
   }
   var name = commandName(args, cliSwitches(s));
   noteReach(record.notes, name, args, turn);
+  if (name === "open") {
+    s = launchSettings(s);
+    noteBeforeOpen(s, "fresh", null, turn, record.notes);
+  }
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
   return runCli(s, dir, args, s.commandMs).then(function (result) {
