@@ -7,7 +7,7 @@ const PEOPLE = [1, 2, 3, 5, 10, 25, 50, 100];
 const SAID = {
   people: (n) => `${n} ${n === 1 ? "person has" : "people have"} signed up`,
   saves_failing: (n) => `${n} saves today are late or failed`,
-  cut_off: (n) => (n === 1 ? "one of our own desks couldn't reach its repository for over 20 minutes today" : `our own desks couldn't reach their repositories for over 20 minutes, ${n} times today`),
+  cut_off: (n) => `one of our own desks still can't reach its repository, after over 20 minutes${n === 1 ? "" : `. That has happened ${n} times today`}`,
   sign_in_down: (n) => `Ouro sign-in did not answer ${n} times today`,
   sign_in_old: () => "a sign-in was refused as too old, even after asking again: a browser that can't get in, or someone using another person's",
   sign_in_unfinished: (n) => `${n} sign-ins in a row were started and none finished`,
