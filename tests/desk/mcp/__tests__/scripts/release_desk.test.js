@@ -204,6 +204,30 @@ test("the next release refuses missing, older or conflicting channel history bef
   }
 })
 
+test("the CLI continues a newer stable changelog without repeating the earlier release", (t) => {
+  const main = fixture(t, "3.2.980")
+  const channel = fixture(t, "3.2.980")
+  const history = `${release.CHANGELOG_HEADER}## 3.2.980 — 2026-12-01\n\nEarlier.\n`
+  for (const root of [main, channel]) writeFileSync(path.join(root, release.CHANGELOG), history)
+  fragment(channel, "ready.md", "Already shipped.")
+  release.releaseDesk({ root: channel, date: "2026-12-02" })
+  fragment(main, "later.md", "Ready now.")
+
+  const saved = process.env.RELEASE_PREVIOUS
+  let output = ""
+  try {
+    process.env.RELEASE_PREVIOUS = path.join(channel, release.CHANGELOG)
+    assert.equal(release.main(["--root", main, "--date", "2026-12-03"], { stdout: { write: (text) => { output += text } } }), 0)
+  } finally {
+    if (saved === undefined) delete process.env.RELEASE_PREVIOUS
+    else process.env.RELEASE_PREVIOUS = saved
+  }
+  assert.equal(JSON.parse(output).to, "3.2.982")
+  assert.equal(JSON.parse(readFileSync(path.join(main, "plugins/desk/plugin.json"), "utf8")).version, "3.2.982")
+  assert.deepEqual(readFileSync(path.join(main, release.CHANGELOG), "utf8").match(/## \S+|Already shipped\.|Ready now\.|Earlier\./gu),
+    ["## 3.2.982", "Ready now.", "## 3.2.981", "Already shipped.", "## 3.2.980", "Earlier."])
+})
+
 test("pending fragments become the next alpha on every surface and one changelog entry", (t) => {
   const root = fixture(t)
   const previousChangelog = readFileSync(path.join(root, release.CHANGELOG), "utf8")
@@ -337,6 +361,15 @@ const releaseWorkflow = () => {
   const text = readRepo(".github/workflows/desk-release.yml")
   return { text, workflow: require("js-yaml").load(text) }
 }
+
+// Git Bash truncates long -c arguments. Run the same workflow body from a file outside the fixture checkout.
+const bashPath = (file) => file.split(path.sep).join("/")
+function pushScript(dir, body) {
+  const file = path.join(dir, "verify-and-push.sh")
+  writeFileSync(file, body)
+  return bashPath(file)
+}
+
 const stepNamed = (job, name) => {
   const found = job.steps.find((step) => step.name === name)
   assert.ok(found, `missing step: ${name}`)
@@ -660,8 +693,8 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     })
     assert.equal(decision.sha, passed)
     const extra = {
-      TIP: tip, CHECKED: decision.sha, FULL: "true", LAST: git(build, "rev-parse", "origin/release"), RUNNER_TEMP: path.join(work, name), PROOF: path.join(work, `${name}-proof`),
-      GITHUB_STEP_SUMMARY: path.join(work, `${name}-summary`), GITHUB_OUTPUT: path.join(work, `${name}-output`),
+      TIP: tip, CHECKED: decision.sha, FULL: "true", LAST: git(build, "rev-parse", "origin/release"), RUNNER_TEMP: bashPath(path.join(work, name)), PROOF: bashPath(path.join(work, `${name}-proof`)),
+      GITHUB_STEP_SUMMARY: bashPath(path.join(work, `${name}-summary`)), GITHUB_OUTPUT: bashPath(path.join(work, `${name}-output`)),
     }
     mkdirSync(extra.RUNNER_TEMP)
     run(build, "bash", ["-c", stepNamed(jobs.build, "Release the commit main-ci checked").run], extra)
@@ -689,8 +722,8 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       [ "$1" = api ] || exit 91
       if [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]]; then echo failure; else echo pending; fi
     }`
-    const args = ["-c", `${reads}\n${name === "first" ? race : ""}\n${verify}`]
-    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: root, ORIGIN: origin, CONFIRMED: tip }
+    const args = [pushScript(extra.RUNNER_TEMP, `${reads}\n${name === "first" ? race : ""}\n${verify}`)]
+    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
     assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
     if (name === "first") {
       assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.stdout.includes("stable channel advanced"))
@@ -984,18 +1017,18 @@ ${stepRun}
       if (attempt.stdout !== undefined) writeFileSync(path.join(stateDir, `stdout.${n}`), attempt.stdout)
       if (attempt.stderr !== undefined) writeFileSync(path.join(stateDir, `stderr.${n}`), attempt.stderr)
     })
-    const result = spawnSync("bash", ["-c", wrapper], {
+    const result = spawnSync("bash", [pushScript(stateDir, wrapper)], {
       cwd: repo,
       encoding: "utf8",
       env: {
         ...bareEnv,
-        RUNNER_TEMP: runnerTemp,
-        PUSH_STATE_DIR: stateDir,
+        RUNNER_TEMP: bashPath(runnerTemp),
+        PUSH_STATE_DIR: bashPath(stateDir),
         PUSH_TOKEN: "fixture-token",
         GH_TOKEN: "fixture-token",
         GITHUB_REPOSITORY: "ourostack/desk",
-        GITHUB_OUTPUT: outputFile,
-        GITHUB_STEP_SUMMARY: summaryFile,
+        GITHUB_OUTPUT: bashPath(outputFile),
+        GITHUB_STEP_SUMMARY: bashPath(summaryFile),
         SHA: sha,
         BASE: base,
         TIP: base,
