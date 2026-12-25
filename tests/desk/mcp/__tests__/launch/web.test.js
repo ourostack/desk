@@ -1383,6 +1383,57 @@ test("startup retains stale authenticated copies without native CLI attachment o
   assert.equal(calls().length, 0)
 })
 
+test("Linux keeps the launch guard in one PATH entry, even with no inherited PATH", { skip: process.platform !== "linux" }, async (t) => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  delete options.env.PATH
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver })
+  t.after(() => controller.closeAll())
+  const open = () => controller.call("browser_context", { action: "open", browser: "mine" })
+  const bin = path.join(path.dirname(webFile), "web-linux")
+  const { contextId } = json(await open())
+  const launch = native.calls.find(([name]) => name === "launchPersistentContext")
+  assert.deepEqual(launch[2].env.PATH.split(path.delimiter), [bin], "no empty entry to search the working directory")
+  assert.equal(options.env.PATH, undefined, "Desk's own environment stays untouched")
+  await controller.call("browser_context", { action: "close", contextId })
+
+  const join = path.join
+  t.mock.method(require("node:path"), "join", (...args) => {
+    const result = join(...args)
+    return result === bin ? bin + ":other" : result
+  })
+  const refused = await open()
+  assert.equal(refused.isError, true)
+  assert.match(text(refused), /folder without a colon/u)
+  assert.equal(native.calls.filter(([name]) => name === "launchPersistentContext").length, 1)
+})
+
+test("Linux refuses to start without its app launch guard rather than silently losing input", { skip: process.platform !== "linux" }, async (t) => {
+  const { options, tmp, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const helper = path.join(path.dirname(webFile), "web-linux", "xdg-settings")
+  const { accessSync, lstatSync } = fs
+  const controller = web.createController(options)
+  t.after(() => controller.closeAll())
+  for (const problem of ["not executable", "directory"]) {
+    await t.test(problem, async (t) => {
+      // A readable, searchable directory passes access(R_OK | X_OK) but is skipped during a PATH search.
+      t.mock.method(fs, "lstatSync", (file, ...args) => lstatSync(file === helper && problem === "directory" ? tmp : file, ...args))
+      t.mock.method(fs, "accessSync", (file, mode) => {
+        if (file === helper && problem === "not executable") throw new Error(problem)
+        return accessSync(file === helper ? tmp : file, mode)
+      })
+      for (const browser of ["fresh", "mine"]) {
+        const reply = await controller.call("browser_context", { action: "open", browser })
+        assert.equal(reply.isError, true)
+        assert.match(text(reply), /Reinstall Desk.*Linux helper/u)
+        assert.deepEqual(fs.readdirSync(tmp), [])
+      }
+    })
+  }
+})
+
 test("fresh opens in a private folder, runs page commands and deletes the folder on close", async () => {
   const { options, tmp, calls, state } = await setup()
   const controller = web.createController(options)
@@ -2625,7 +2676,7 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
     notInFiles(tmp, env)
 
     // A tab the page itself opens is watched too: one that launches at once, one that launches later, a blank one the page
-    // then points at the link, and one opened on the link itself, which the driver never lists. This needs a browser of its own: on Linux, a tab that has tried a launch ignores clicks.
+    // then points at the link, and one opened on the link itself, which the driver never lists.
     contextId = json(await controller.call("browser_context", { action: "open", browser: "fresh" })).contextId
     for (const [index, name] of ["Now", "Soon", "Blank", "Bare"].entries()) {
       await run("goto", `${url}/opener`)
@@ -2675,6 +2726,83 @@ test("real: fresh opens headless, loads a page, closes and its folder is gone", 
     await controller.closeAll()
     page.closeAllConnections()
     page.close()
+  }
+})
+
+test("real: Linux can click Join from browser once after an app link and on the next page (#3493)", { skip: real || process.platform !== "linux", timeout: 300000 }, async (t) => {
+  const { root, tmp, env, url, page } = await realSetup()
+  t.after(() => {
+    page.closeAllConnections()
+    page.close()
+  })
+  const profile = path.join(root, "empty-profile")
+  fs.mkdirSync(path.join(profile, "Default"), { recursive: true })
+  fs.writeFileSync(path.join(profile, "Local State"), JSON.stringify({ profile: { last_used: "Default" } }))
+  fs.writeFileSync(path.join(profile, "Default", "Preferences"), "{}")
+  // Even on regression, the synthetic scheme has no handler and cannot reach the desktop.
+  const bin = path.join(root, "bin")
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, "xdg-settings"), "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+  fs.writeFileSync(path.join(bin, "xdg-open"), '#!/bin/sh\necho refused >> "$DESK_BROWSER_STATE_DIR/opened"\nexit 1\n', { mode: 0o700 })
+  env.PATH = bin + path.delimiter + env.PATH
+  const joined = []
+  page.removeAllListeners("request")
+  page.on("request", (request, response) => {
+    response.setHeader("content-type", "text/html")
+    if (request.url.startsWith("/joined/")) {
+      joined.push(request.url)
+      return response.end("<title>Joined</title>")
+    }
+    response.end(`<title>Meeting</title><button>Join from browser</button><script>
+      let count = 0
+      document.querySelector("button").onclick = event => {
+        document.title = "Clicked " + (++count) + " trusted: " + event.isTrusted
+        window.open("/joined" + location.pathname)
+      }
+      if (location.pathname === "/launch") onload = () => setTimeout(() => { location.href = "desk-unhandled-test://invalid/join" }, 0)
+    </script>`)
+  })
+  const controller = web.createController({ env, tmpDir: tmp, profileRoots: { chrome: profile, msedge: profile } })
+  try {
+    for (const browser of ["fresh", "mine"]) {
+      const open = () => controller.call("browser_context", { action: "open", browser })
+      const first = await open()
+      // The test runner's --import can prompt a note before opening the empty profile.
+      const { contextId } = json(first.structuredContent?.code === "browser_debugging_on" ? await open() : first)
+      const run = async (...args) => {
+        const reply = await controller.call("browser_command", { contextId, args })
+        assert.equal(reply.isError, false, text(reply))
+        return text(reply)
+      }
+      for (const route of ["/launch", "/next"]) {
+        let loaded = await run("goto", url + route)
+        if (route === "/next") {
+          const snapshot = await run("snapshot")
+          const ref = /button(?: "Join from browser")? \[ref=(\w+)\]/u.exec(snapshot)
+          assert.ok(ref, snapshot)
+          await run("click", ref[1])
+        } else if (browser === "mine") {
+          // mine follows the web option itself. Never repeat that click.
+          const launch = JSON.parse(loaded).appLaunch
+          assert.deepEqual(launch?.refused, ["desk-unhandled-test"])
+          assert.equal(launch.how, "followed")
+        } else {
+          for (let tries = 0; tries < 10 && !/held back/u.test(loaded); tries++) loaded += await run("snapshot")
+          const ref = /click it with \["click","(\w+)"\]/u.exec(loaded)
+          assert.ok(ref, loaded)
+          await run("click", ref[1])
+        }
+        assert.match(await run("snapshot"), /Clicked 1 trusted: true/u, `${browser} ${route}: expected one trusted click`)
+        for (let tries = 0; !joined.length && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
+        assert.deepEqual(joined, ["/joined" + route], `${browser} ${route}: the new tab reached the server once`)
+        joined.length = 0
+        await run("tab-close", "1")
+      }
+      json(await controller.call("browser_context", { action: "close", contextId }))
+    }
+    assert.equal(fs.existsSync(path.join(env.DESK_BROWSER_STATE_DIR, "opened")), false)
+  } finally {
+    await controller.closeAll()
   }
 })
 
