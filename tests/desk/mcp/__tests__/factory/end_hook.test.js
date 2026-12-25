@@ -146,13 +146,13 @@ test("stdin is byte bounded, malformed input and stalled input finish silently",
   assert.equal(await readInput(new Readable({ read() {} }), 10), null)
 })
 
-test("malformed and oversized CLI stdin exits zero with no output within two seconds", () => scratch(async ({ env }) => {
+test("malformed and oversized CLI stdin exits zero within two seconds and says the facts were not recorded", () => scratch(async ({ env }) => {
   for (const input of ["{", JSON.stringify({ initialPrompt: SENTINEL.repeat(25000) })]) {
     const start = performance.now()
     const result = spawnSync(process.execPath, [SCRIPT, "copilot"], { env, input, encoding: "utf8", timeout: 2000 })
     assert.equal(result.status, 0)
     assert.equal(result.stdout, "")
-    assert.equal(result.stderr, "")
+    assert.equal(result.stderr, "[desk-factory] facts_not_recorded\n")
     assert.ok(performance.now() - start < 2000)
   }
 }))
