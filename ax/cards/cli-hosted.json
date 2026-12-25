@@ -408,6 +408,25 @@
       "confirm": "This saves a line to the made-up desks arimendelow/hosted-desk-check and arimendelow/desk-rehearsal, and with --real it also opens the real desk without writing; go ahead?"
     },
     {
+      "id": "cli:node hosted/open/check.mjs",
+      "group": "hosted-cli-provision",
+      "when": "Finding out whether my.ouro.bot works end to end: it connects by a made-up person's private link, finds a note, changes it and finds the change on GitHub",
+      "effect": "consequential",
+      "errors": [
+        {
+          "code": "desk-not-working",
+          "means": "It failed twice in a row; the line names the step (connect, find, save, read back) and the reason; exit 1.",
+          "fix": "Look at my.ouro.bot's logs for that time, then put the version before back with wrangler versions deploy <id>@100%, or fix the commit and deploy it."
+        },
+        {
+          "code": "not-checked",
+          "means": "The line starts UNREAD: this machine lacks ~/.ouro/hosted-open-check.json, can't read it, or got no answer from GitHub, so nothing is known; exit 78.",
+          "fix": "Save {\"url\": the made-up person's link from the vault, \"folder\": \"owner/repository/desks/name\"} there with mode 600, or check gh auth status."
+        }
+      ],
+      "confirm": "This changes one note on the made-up desk in arimendelow/desk-rehearsal; go ahead?"
+    },
+    {
       "id": "cli:node hosted/infra/make-check-desk.mjs",
       "group": "hosted-cli-provision",
       "when": "Making the made-up desk that save-check.mjs saves to again, for example after the real desk outgrows it",

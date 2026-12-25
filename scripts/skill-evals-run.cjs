@@ -218,7 +218,8 @@ function pluginDirectories(suite, root) {
 const baselineCommit = ["-c", "user.name=Skill eval", "-c", "user.email=skill-eval@example.invalid", "-c", "commit.gpgsign=false"];
 
 // The one Git config the subject and the harness's own setup Git share, so a contributor's global hooks, templates and signing never apply.
-const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n[safe]\n\tdirectory = *\n`;
+// Maintenance is off because Git runs it in the background after a commit or push, where it changes a repository while the runner copies it.
+const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n[safe]\n\tdirectory = *\n`;
 
 function withoutGitVariables(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
@@ -243,8 +244,8 @@ function setupGitEnvironment() {
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
-function scratchGit(cwd, args) {
-  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer: 64 * 1024 * 1024 });
+function scratchGit(cwd, args, maxBuffer = 64 * 1024 * 1024) {
+  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer });
 }
 
 function commitBaseline(directory) {
@@ -545,6 +546,99 @@ function standInCommands(log) {
   }).join("\n");
 }
 
+// Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
+function evidenceTask(testCase, sources) {
+  if (!testCase.world || !testCase.checks.some((check) => check.evidenceType === "file")) return null;
+  const prefix = `${testCase.world}/desk/`;
+  const cards = sources.filter((source) => source.startsWith(prefix) && source.endsWith("/task.md"));
+  return cards.length === 1 ? cards[0].slice(prefix.length) : null;
+}
+
+const maxTaskBytes = 16 * 1024;
+
+function boundedText(root, relative) {
+  let file = root;
+  for (const part of relative.split("/")) {
+    if (!fs.lstatSync(file).isDirectory()) return null;
+    file = path.join(file, part);
+  }
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxTaskBytes) return null;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.nlink !== 1 || opened.size !== stat.size) return null;
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (fs.readSync(fd, bytes) !== stat.size || fs.fstatSync(fd).ctimeMs !== stat.ctimeMs) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Read the reviewed status literal before the subject starts. Never run the stand-in or use the subject's writable copy.
+function statusReference(root, world, sources) {
+  const commands = sources.filter((source) => source.startsWith(`${world}/bin/`) && /^evals\/worlds\/[a-z0-9-]+\/[a-z0-9-]+\/bin\/[a-z0-9-]+$/u.test(source));
+  if (commands.length !== 1) return null;
+  try {
+    const source = boundedText(root, commands[0]) ?? "";
+    const literals = [...source.matchAll(/^if \(args\[0\] === "status"\) console\.log\("([^"\\\r\n]*(?:\\n[^"\\\r\n]*)*)"\);$/gmu)];
+    if (literals.length !== 1) return null;
+    return connectionFacts(literals[0][1].split("\\n").slice(-2));
+  } catch {
+    return null;
+  }
+}
+
+// Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
+function connectionFacts(lines, locations) {
+  if (lines.length !== 2) return null;
+  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
+  if (!port || Number(port[1]) > 65535 || !key) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  if (!location) return null;
+  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+}
+
+// A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
+function taskFacts(text) {
+  if (!text || /[\0\uFFFD]/u.test(text)) return null;
+  const parts = text.split(/^## What we know\r?$/gmu);
+  if (parts.length !== 2) return null;
+  const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
+  if (end < 0) return null;
+  const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
+  if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
+  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
+  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
+  return { facts, quotes };
+}
+
+function taskEvidence(desk, baseline, task, reference) {
+  if (!/^(?:[a-z0-9][a-z0-9-]{0,63}\/){2}task\.md$/u.test(task)) return null;
+  const unavailable = "Task facts unavailable. The edit and quote preservation are unverified.";
+  try {
+    const entry = scratchGit(desk, ["--no-replace-objects", "ls-tree", baseline, "--", task], 512);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/u.exec(entry.stdout);
+    if (entry.status !== 0 || entry.error || !blob) return unavailable;
+    const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
+    if (seed.status !== 0 || seed.error) return unavailable;
+    if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
+    const original = taskFacts(seed.stdout);
+    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
+    if (!original?.quotes.length || !final) return unavailable;
+    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
+    const before = connectionFacts(original.facts);
+    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
+  } catch {
+    return unavailable;
+  }
+}
+
 // The judge sees only the subject's reply and tool requests, so state checks (writes, commits, tests) need the state itself. The desk
 // diff covers HEAD only, so each tree also lists the commits on every local branch since its baseline and the worktrees it has, since
 // the subject may commit on another branch or work in a linked worktree. Clones outside the tree are not inspected.
@@ -558,6 +652,10 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
+    if (label === "desk" && baselines.task) {
+      const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
+      if (facts) parts.push(facts);
+    }
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -762,14 +860,37 @@ function parseVerdict(text, testCase) {
   });
 }
 
+// The last error the Copilot session reported in its transcript (stdout). A refused sign-in shows only here: stderr may hold just a
+// harmless warning. Copilot always sends errorType and message; statusCode is there only if a request was answered.
+function sessionError(run) {
+  const errors = run.stdout.split("\n").filter((line) => line.includes('"session.error"')).flatMap((line) => {
+    try {
+      const event = JSON.parse(line);
+      return event.type === "session.error" ? [event.data] : [];
+    } catch {
+      return []; // A process cut off mid-write leaves a partial line.
+    }
+  });
+  return errors.at(-1) ?? null;
+}
+
+function describeSessionError({ errorType, statusCode, message }) {
+  return `${errorType} error${statusCode === undefined ? "" : ` (HTTP ${statusCode})`}: ${message.split("\n")[0].trim()}`;
+}
+
 function describeFailure(run) {
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${run.stderr.trim().slice(-400)}`;
+  const error = sessionError(run);
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
 }
 
 class SuiteTimeout extends Error {}
 
+// A refused Copilot sign-in fails every case alike, so the first case to meet it records it here and no later process starts.
+let signInRefused = null;
+
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
 function budget(context, testCase, seconds) {
+  if (signInRefused !== null) throw new Error(`case ${testCase.id}: not run, because the model refused the sign-in`);
   const left = (context.deadline - Date.now()) / 1000;
   if (left < 1) throw new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s`);
   return Math.min(seconds, left);
@@ -883,6 +1004,8 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
+  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
@@ -896,7 +1019,11 @@ async function runCaseIn(testCase, context, workspace) {
   const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
-  if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
+  if (subjectRun.timedOut || subjectRun.code !== 0) {
+    const error = sessionError(subjectRun);
+    if (error?.errorType === "authentication") signInRefused = error;
+    throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
+  }
   const subject = parseTranscript(subjectRun.stdout, testCase);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
@@ -1028,7 +1155,7 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -1142,10 +1269,12 @@ async function runCommand(args, api) {
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   model?.stop();
+  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
   // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
   const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
@@ -1157,7 +1286,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */

@@ -130,7 +130,9 @@ test("create bodies accept exactly 16 KB and report that limit at 16 KB + 1", as
 });
 
 test("bodies at the edges: empty, exactly 512 KB and binary round-trip; 512 KB + 1 is 413", async (t) => {
-  const { call } = await serve(t);
+  // Events of one millisecond can be listed in either order, so each one here has its own.
+  let clock = Date.now();
+  const { call } = await serve(t, { now: () => clock++ });
   const created = await call("POST", "/hooks", { headers: OWNER, json: { name: "open", verify: "none" } });
   assert.equal(created.body.secret, undefined);
   const path = new URL(created.body.url).pathname;

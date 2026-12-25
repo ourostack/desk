@@ -15,7 +15,8 @@ const FAKES = {
 case "$*" in
   *"deployments status"*) echo "{\\"versions\\":[{\\"version_id\\":\\"$(cat "$STATE/$worker")\\",\\"percentage\\":100}]}";;
   *"versions upload"*) [ "$FAIL" = "upload $worker" ] && exit 1; echo "Worker Version ID: new";;
-  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";; esac;;
+  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) exit 1;; esac;;
+  *"rollback old"*) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";;
 esac`,
   npm: "exit 0",
   // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still

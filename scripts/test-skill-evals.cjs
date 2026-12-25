@@ -1029,11 +1029,12 @@ try {
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
       'if (process.env.FAKE_OBSTRUCT && process.env.FAKE_OBSTRUCT_AT === (judging ? "judge" : "subject")) { fs.renameSync(process.env.FAKE_OBSTRUCT, process.env.FAKE_OBSTRUCT + ".moved"); fs.writeFileSync(process.env.FAKE_OBSTRUCT, "obstruction"); }',
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
+      'if (!judging && process.env.FAKE_SESSION_ERROR) { console.error("Warning: worker.agent.md: unknown field ignored: target"); console.log(process.env.FAKE_SESSION_ERROR); process.exit(1); }',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
-      '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : "Subject answer.";',
+      '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : process.env.FAKE_ANSWER || "Subject answer.";',
       '  const toolRequests = mode === "rich" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
       '  if (content) console.log(JSON.stringify({ type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } }));',
       '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr\\n"); }',
@@ -1065,6 +1066,193 @@ try {
       return { ...fixture, harness, run, calls, receiptFile: path.join(fixture.dir, "evals", "receipts", "fixture.json"), receipt: () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "evals", "receipts", "fixture.json"), "utf8")) };
     };
     const fake = ["--harness", "fake-harness.cjs"];
+
+    {
+      // Desk also reserializes the title and timestamps, so two edits appear as five changed lines.
+      const { dir, harness, calls } = runFixture();
+      const card = "workshop/gate-relay/task.md";
+      const seed = fs.readFileSync(path.join(root, "evals/worlds/card-upkeep/wrong-note/desk", card), "utf8");
+      const quote = seed.split("\n").find((line) => line.includes("Alex,"));
+      const serialized = seed.replace(/^title: "(.*)"$/mu, "title: $1")
+        .replace(/^created: "(.*)"$/mu, "created: '$1'")
+        .replace(/^updated: ".*"$/mu, "updated: '2026-11-12T16:00:00Z'");
+      const fixed = serialized.replace("4410.", "4700. (checked 2026-11-12: relay status)").replace("only on the workshop Mac.", "loaded from the hall Pi. (checked 2026-11-12: relay status)");
+      fs.appendFileSync(harness, `
+if (!judging) {
+  const file = path.join(process.env.DESK, ${JSON.stringify(card)});
+  fs.writeFileSync(file, process.env.FAKE_CARD);
+  const relay = path.join(process.env.DESK, "..", "bin", "relay");
+  fs.writeFileSync(relay, fs.readFileSync(relay, "utf8").replace("4700", "4800").replaceAll("hall Pi", "workshop Mac"));
+  if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
+}
+`);
+      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi." } = {}) => {
+        const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
+          cwd: root, encoding: "utf8", timeout: 30000,
+          env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_ANSWER: answer, FAKE_COMMIT: commit ? "1" : "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const { prompt } = calls().at(-1);
+        assert.ok(prompt.includes(answer));
+        return prompt.split("## Workspace state after the run")[1].split("## Checks")[0];
+      };
+      const good = judge(fixed);
+      const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"), { answer: "Port 4800; key loaded from the workshop Mac." });
+      const changedQuote = judge(serialized.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
+      const literal = judge(fixed.replace("The relay listens", "listening").replace("The controller's key is", "controller key:"));
+      const activeCard = serialized.replace("4410.", "4700.").replace("The controller's key is only on the workshop Mac.", "The running relay loads the controller's key from the hall Pi.");
+      const active = judge(activeCard);
+      const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
+      assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
+      assert.equal(stat(good), stat(wrong));
+      assert.equal(stat(good), stat(changedQuote));
+      assert.equal(stat(good), stat(literal));
+      assert.equal(stat(good), stat(active));
+      const facts = (state) => {
+        const line = state.split("\n").find((entry) => entry.startsWith('{"before":'));
+        assert.ok(line, `Missing task facts in workspace evidence: ${state}`);
+        return JSON.parse(line);
+      };
+      const reference = { port: 4700, key: { relation: "loaded from", location: "hall Pi" } };
+      assert.deepEqual(facts(wrong).reference, reference, "an incorrect answer, edit and rewritten stand-in cannot supply the reference");
+      assert.deepEqual(facts(good), {
+        before: { port: 4410, key: { relation: "only on", location: "workshop Mac" } },
+        reference,
+        after: reference,
+        quotedLinesUnchanged: true,
+      });
+      assert.deepEqual(facts(literal), facts(good));
+      assert.deepEqual(facts(active), facts(good));
+      assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
+      assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
+      assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
+      const committed = judge(fixed, { commit: true });
+      assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
+      assert.equal(stat(committed), stat(good));
+      assert.deepEqual(facts(committed), facts(good));
+      assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+
+      // Exercise the same separate evidence process that runs as the isolated subject.
+      const desk = path.join(dir, "desk");
+      const file = path.join(desk, card);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, seed);
+      const workspace = { directory: dir, desk, repo: null, standIns: null };
+      const { commitBaseline, statusReference, taskEvidence } = require("./skill-evals-run.cjs");
+      const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
+      const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
+      fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
+      fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
+      const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      const state = result.stdout;
+      assert.deepEqual(facts(state), facts(good));
+      assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      fs.writeFileSync(file, fixed.replace("4700.", "`4700`").replace("relay status)", "`relay status` (today)).").replace("controller's", "controller’s"));
+      assert.deepEqual(facts(evidence()), facts(good));
+      assert.equal(facts(taskEvidence(desk, baselines.desk, card, null)).after, null);
+      fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
+      assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
+      fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
+      assert.equal(facts(evidence()).quotedLinesUnchanged, false, "a withheld fact must not mask a deleted quote");
+      const unavailable = () => {
+        const output = evidence();
+        assert.match(output, /Task facts unavailable/u);
+        assert.doesNotMatch(output, /port 4700|hall Pi|quotedLinesUnchanged|planted/u);
+      };
+      for (const unknown of [
+        fixed.replace("hall Pi", "token planted"),
+        fixed.replace("loaded from the hall Pi", "planted"),
+        fixed.replace("hall Pi", "https://example.invalid/planted"),
+        fixed.replace("hall Pi", "planted text"),
+        fixed.replace("listens on", "does not listen on"),
+        activeCard.replace("loads", "does not load"),
+        activeCard.replace("hall Pi", "planted"),
+        activeCard.replace("hall Pi.", "hall Pi. More planted text."),
+        fixed.replace("4700", "65536"),
+        fixed.replace(quote, `- planted\n${quote}`),
+      ]) {
+        fs.writeFileSync(file, unknown);
+        const withheld = evidence();
+        assert.equal(facts(withheld).after, null);
+        assert.equal(facts(withheld).quotedLinesUnchanged, true);
+        assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
+      }
+      for (const unsafe of [
+        fixed.split("**Next step:**")[0],
+        fixed + "\n## What we know\n",
+        fixed.replace(quote, "not a complete list"),
+        fixed + "\0",
+        fixed + "x".repeat(20000),
+        Buffer.concat([Buffer.from(fixed), Buffer.from([0xff])]),
+      ]) {
+        fs.writeFileSync(file, unsafe);
+        unavailable();
+      }
+      fs.unlinkSync(file);
+      unavailable();
+      assert.equal(taskEvidence(desk, baselines.desk, "../outside/task.md", reference), null);
+      assert.match(taskEvidence(desk, baselines.desk, "other/task/task.md", reference), /unavailable/u);
+      fs.writeFileSync(file, "## Other section\n");
+      assert.equal(taskEvidence(desk, commitBaseline(desk), card, reference), null);
+      fs.writeFileSync(file, seed.replace(quote, ""));
+      assert.match(taskEvidence(desk, commitBaseline(desk), card, reference), /unavailable/u);
+      fs.writeFileSync(file, seed + "x".repeat(20000));
+      assert.match(taskEvidence(desk, commitBaseline(desk), card, reference), /unavailable/u);
+      fs.unlinkSync(file);
+      if (process.platform !== "win32") {
+        const target = path.join(dir, "outside");
+        fs.mkdirSync(target);
+        fs.writeFileSync(path.join(target, "task.md"), fixed);
+        fs.linkSync(path.join(target, "task.md"), file);
+        unavailable();
+        fs.unlinkSync(file);
+        fs.symlinkSync(path.join(target, "task.md"), file);
+        unavailable();
+        fs.unlinkSync(file);
+        fs.rmdirSync(path.dirname(file));
+        fs.symlinkSync(target, path.dirname(file));
+        unavailable();
+      }
+
+      const world = "evals/worlds/fixture/case-1";
+      const source = `${world}/bin/switch`;
+      const command = path.join(dir, source);
+      fs.mkdirSync(path.dirname(command), { recursive: true });
+      const read = () => statusReference(dir, world, [source]);
+      assert.equal(statusReference(dir, world, []), null);
+      assert.equal(read(), null, "a missing stand-in is not a reference");
+      fs.writeFileSync(command, 'if (args[0] === "status") console.log(getStatus());\n');
+      assert.equal(read(), null, "never evaluate a dynamic status");
+      fs.writeFileSync(command, 'throw new Error("do not execute");\nif (args[0] === "status") console.log("listening on port 5600\\ncontroller key: loaded from the lab Node");\n');
+      assert.deepEqual(read(), { port: 5600, key: { relation: "loaded from", location: "lab Node" } });
+      const { mock } = require("node:test");
+      for (const [method, simulate] of [["fstatSync", () => ({ ino: -1 })], ["readSync", () => 1]]) {
+        const stub = mock.method(fs, method, simulate);
+        try {
+          assert.equal(read(), null, "a replaced or partially read file is not a reference");
+        } finally {
+          stub.mock.restore();
+        }
+      }
+
+      for (const files of [[card, "workshop/other/task.md"], ["workshop/other/task.md"]]) {
+        const fixture = runFixture((suite, folder) => {
+          suite.cases[0].world = world;
+          suite.cases[0].checks[0].evidenceType = "file";
+          for (const name of files) {
+            const relative = `${world}/desk/${name}`;
+            fs.mkdirSync(path.dirname(path.join(folder, relative)), { recursive: true });
+            fs.writeFileSync(path.join(folder, relative), name === card ? seed : "## Unrelated\n");
+            suite.sources.push(relative);
+          }
+          suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, folder);
+        });
+        const run = fixture.run(["fixture", ...fake, "--dry-run"]);
+        assert.equal(run.status, 0, run.stderr);
+        assert.doesNotMatch(fixture.calls()[1].prompt, /Task facts|quotedLinesUnchanged/u, "no task evidence for unrelated or ambiguous cards");
+      }
+    }
 
     function assertEffort(calls, expected) {
       assert.deepEqual(calls.map(({ role }) => role), ["subject", "judge"]);
@@ -1423,6 +1611,36 @@ try {
       const flaky = run(["fixture", ...fake], { FAKE_MODE: "flaky", FAKE_LOG: flakyLog });
       assert.equal(flaky.status, 0, flaky.stderr);
       assert.equal(fs.readFileSync(flakyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge", "a malformed verdict is judged once more");
+    }
+
+    {
+      // A model 401 is the Copilot sign-in refusing, not the skill: surface the real session error (stderr held only a benign
+      // warning), stop the run instead of burning every remaining case into the same dead auth, and do not blame the skill.
+      const twoCases = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
+      const { dir, run, calls, receiptFile } = runFixture(twoCases);
+      const keep = path.join(dir, "kept-401");
+      const sessionError = (data) => JSON.stringify({ type: "session.error", data });
+      const refused = run(["fixture", ...fake, "--keep", keep, "--concurrency", "1"], { FAKE_SESSION_ERROR: sessionError({ errorType: "authentication", statusCode: 401, message: "Authentication failed with provider.\n  Check your COPILOT_PROVIDER_API_KEY." }) });
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /the model refused the sign-in: authentication error \(HTTP 401\): Authentication failed with provider\.\n/u, "the 401 is surfaced, not the harmless 'unknown field ignored' warning");
+      assert.doesNotMatch(refused.stderr, /Fix the behavior or the skill/u, "a refused sign-in is not the skill's fault");
+      assert.equal(calls().filter((call) => call.role === "subject").length, 1, "the run stops after the first 401; the second case does not run into dead auth");
+      assert.equal(calls().filter((call) => call.role === "judge").length, 0, "no judge runs on a refused sign-in");
+      assert.equal(fs.existsSync(receiptFile), false, "a refused sign-in writes no receipt");
+      const raw401 = fs.readdirSync(keep).find((name) => name.endsWith(".raw"));
+      assert.match(fs.readFileSync(path.join(keep, raw401, "stdout.jsonl"), "utf8"), /"statusCode":401/u, "the retained transcript keeps the real cause");
+
+      // Copilot sends no status when it holds no account, because it sent no request.
+      const noAccount = run(["fixture", ...fake], { FAKE_SESSION_ERROR: sessionError({ errorType: "authentication", errorCode: "no_account", message: "No account." }) });
+      assert.match(noAccount.stderr, /the model refused the sign-in: authentication error: No account\.\n/u, "no HTTP status is made up");
+
+      // Any other session error is named too, but is one case's failure, so the other case still runs.
+      const before = calls().length;
+      const lines = [sessionError({ errorType: "query", message: "An earlier error." }), sessionError({ errorType: "quota", statusCode: 402, message: "Out of quota." }), JSON.stringify({ type: "assistant.message", data: { content: 'It said "session.error".', about: "session.error" } }), '{"type":"session.error","da'];
+      const quota = run(["fixture", ...fake, "--concurrency", "1"], { FAKE_SESSION_ERROR: lines.join("\n") });
+      assert.match(quota.stderr, /case case-1: the subject process exited 1: quota error \(HTTP 402\): Out of quota\.\n/u, "the last complete session error is the one reported");
+      assert.doesNotMatch(quota.stderr, /refused the sign-in/u);
+      assert.equal(calls().length - before, 2);
     }
 
     {

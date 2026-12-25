@@ -11,11 +11,11 @@ const at = (env, { name }) => `<a href="${escapeHtml(`${env.GITHUB_URL}/${name}`
 /** What the account page says about it. */
 export async function whereItIs(env, { id, github }) {
   if (!github) return `<h2>Keep it on your own GitHub</h2><p>Only if you already use GitHub. Your desk then lives in a private repository of yours, and Claude works the same.</p>${form(ACCOUNT, [], button("Move to GitHub", "github", true))}`;
-  const reachable = await env.DESK.getByName(id).reachable().catch(() => false);
+  const { reached, part } = await env.DESK.getByName(id).reachable().catch(() => ({}));
   return (
-    `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. Whoever can open that can read your desk, and what they change there changes here too. We hold a copy of all of it, so that Claude can find your notes.</p>` +
-    (reachable ? "" : `<p><strong>Desk can't save there right now.</strong> Claude can still find your notes, and new ones wait here. Check that the repository is still there, private, under 50 MB and not archived, and that nothing stops Desk by Ouro from changing its main branch. If you took Desk off it, choose it again.</p>`) +
-    form(ACCOUNT, [], (reachable ? "" : button("Choose it again", "github", true)) + button("Keep it with us again", "ours", true))
+    `<h2>On your GitHub</h2><p>Your desk is kept in ${at(env, github)}. Whoever can open that can read your desk, and what they change there changes here too. ${part ? "We hold a copy of your notes, so that Claude can find them. Their earlier versions and your other files are too much to hold here, so they are only there, and your desk stays there with them." : "We hold a copy of all of it, so that Claude can find your notes."}</p>` +
+    (reached ? "" : `<p><strong>Desk can't save there right now.</strong> Claude can still find your notes, and new ones wait here. Check that the repository is still there, private and not archived, and that nothing stops Desk by Ouro from changing its main branch. If you took Desk off it, choose it again.</p>`) +
+    form(ACCOUNT, [], (reached ? "" : button("Choose it again", "github", true)) + (part ? "" : button("Keep it with us again", "ours", true)))
   );
 }
 
