@@ -106,6 +106,35 @@ test("task_focus and desk_context put it beside a quiet card's next step and lea
   assert.equal(ended.settled_links, undefined)
 })
 
+test("blank Git origin preserves a focused creation, its card-only notice and genuine failure on a duplicate", async () => {
+  const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
+  const { createFocusHolder } = await import("../../../../../plugins/desk/mcp/src/runtime/desk-session.js")
+  const deskRoot = await mkTempDeskRoot()
+  const launchCwd = await mkTempDeskRoot()
+  await fs.mkdir(path.join(launchCwd, ".git"))
+  await fs.writeFile(path.join(launchCwd, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.writeFile(path.join(launchCwd, ".git", "config"), '[remote "origin"]\nurl = ""\n')
+  const focus = createFocusHolder()
+  const ctx = { deskRoot, statusContext: { launchCwd, focus } }
+  const task = { track: "water", slug: "replace-filter" }
+  const input = { ...task, title: "Replace filter", repos: [{ name: "sample/pumps" }], focus: true, body: "**Next step:** Handed off to the installation worker." }
+  const created = await callTool({ ...ctx, name: "task_create", input })
+  const result = JSON.parse(created.content[0].text)
+  assert.deepEqual(focus.get(), task)
+  const file = path.join(deskRoot, task.track, task.slug, "task.md")
+  const card = await fs.readFile(file, "utf8")
+  assert.equal(result.status, "created", result.message)
+  assert.match(result.before_editing, /handoff/iu)
+  const resumed = await callTool({ ...ctx, name: "desk_context", input: task })
+  assert.equal(JSON.parse(resumed.content[0].text).task.before_editing, result.before_editing)
+  focus.set(null)
+  const duplicate = await callTool({ ...ctx, name: "task_create", input: { ...input, body: "Do not replace this card." } })
+  assert.equal(duplicate.isError, true)
+  assert.equal(JSON.parse(duplicate.content[0].text).code, "task_create_task_already_exists_at")
+  assert.equal(focus.get(), null)
+  assert.equal(await fs.readFile(file, "utf8"), card)
+})
+
 test("a follow-up sees another checkout on focused creation and resume, without a claim or issue", async () => {
   const deskRoot = await mkTempDeskRoot()
   const input = { track: "water", slug: "replace-filter", title: "Replace filter", repos: [{ name: "sample/pumps" }] }
@@ -138,6 +167,9 @@ test("a follow-up sees another checkout on focused creation and resume, without 
   assert.equal((await taskFocus({ ...call, gh: comparison })).before_editing, created.before_editing)
   await fs.writeFile(file, `${original}\n**Next step:** Replace the filter. For comparison see sample/valves#19.\n`)
   assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
+  await fs.writeFile(file, `${original}\n**Next step:** Replace the filter. For comparison see sample/pumps#19.\n`)
+  assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
+  assert.equal((await taskFocus({ deskRoot, input, gh: comparison })).before_editing, undefined)
   await fs.writeFile(file, original)
   for (branch of ["review/replace-filter", "work/replace-filter-tests", "main"]) {
     assert.equal((await taskFocus(call)).before_editing, undefined)
@@ -227,12 +259,12 @@ test("only the latest implementation handoff counts, and a worker never gets its
   assert.equal((await desk_context(call)).task.before_editing, focus.before_editing)
   assert.equal((await taskFocus({ ...call, env: { COPILOT_AGENT_SESSION_ID: "private-worker" } })).before_editing, undefined)
   assert.equal((await desk_context({ ...call, env: { AGENCY_SESSION_ID: "private-worker" } })).task.before_editing, undefined)
-  for (const text of ["Delegated S2 to S4", "Assigned to implement flag mounting, then send for review."]) {
+  for (const text of ["Delegated S2 to S4", "Assigned to implement flag mounting, then send for review.", "Implement flag mounting, then send for review."]) {
     await logEntry(text)
     assert.equal((await desk_context(call)).task.before_editing, focus.before_editing)
     assert.equal((await taskFocus(call)).before_editing, focus.before_editing)
   }
-  for (const text of ["Assigned to review the filter.", "Assigned to verify the change.", "Delegated S2 to S4 for verification only."]) {
+  for (const text of ["Assigned to review the filter.", "Assigned to verify the change.", "Delegated S2 to S4 for verification only.", "Verify flag mounting.", "Implementation finished.", "Build failed."]) {
     await logEntry(text)
     assert.equal((await desk_context(call)).task.before_editing, undefined)
   }
@@ -263,6 +295,8 @@ test("only an open implementation linked to this work prompts coordination, in t
   const focused = await taskFocus(call)
   assert.match(focused.before_editing, /sample\/pumps#42.*coordinate/iu)
   assert.equal(calls, 1)
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17, using sample/pumps#19 for comparison.\n")
+  assert.equal((await taskFocus(call)).before_editing, focused.before_editing)
   item = { ...pr, number: 17 }
   assert.match((await desk_context(call)).task.before_editing, /sample\/pumps#17/u)
   item = { ...pr, number: 17, headRefName: "review/issue-17" }

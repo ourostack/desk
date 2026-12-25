@@ -85,7 +85,9 @@ function handoff(text) {
 /** Only the newest task-log entry, already read by the caller. Never echo a session id or the handoff text. */
 function logHandoff(latest, env) {
   const entry = /^(\d{4}-\d\d-\d\d \d\d:\d\d): Child session: ([\w.:-]+)\s+(.+)$/su.exec(latest ?? "")
-  if (!entry || entry[2] === (env.COPILOT_AGENT_SESSION_ID || env.AGENCY_SESSION_ID) || !handoff(entry[3])) return undefined
+  if (!entry || entry[2] === (env.COPILOT_AGENT_SESSION_ID || env.AGENCY_SESSION_ID)) return undefined
+  // An imperative alone is not an assignment. Here the log explicitly names the child it went to.
+  if (!handoff(entry[3]) && !/^(?:implement|(?:build|fix) (?:the|a|an))\s+\S/iu.test(entry[3])) return undefined
   if (!recentWork(Date.parse(entry[1].replace(" ", "T")))) return undefined
   return "The latest task log records a handoff. Confirm who is building it and coordinate before editing."
 }
@@ -93,9 +95,13 @@ function logHandoff(latest, env) {
 function beforeEditing({ card, task, links, data, local, env }) {
   const next = nextStepText(card.content) ?? ""
   if (reviewOnly(next) || reviewOnly(card.data.title) || reviewBranch(local?.branch)) return undefined
-  const repo = githubRepoOfRemote(readRemotes(local?.current)?.remotes.origin ?? null)?.toLowerCase()
+  const repo = githubRepoOfRemote(readRemotes(local?.current)?.remotes.origin?.trim() || null)?.toLowerCase()
   const stores = cardRepos(card.data.repos)
-  const targets = new Set(linksIn(next, card.data.repos).links.map(({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase()))
+  const keys = text => linksIn(text, card.data.repos).links.map(({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase())
+  const targets = new Set(keys(next))
+  const comparisons = new Set(next.split(/(?<=[.!?;])\s+/u)
+    .filter(sentence => /\b(?:for comparison|comparison only|compare (?:with|to|against))\b/iu.test(sentence))
+    .map(keys).filter(refs => refs.length === 1).flat())
   const explicit = new Set(Array.from(currentText(card.content).matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b/giu), m => `${m[1].toLowerCase()}#${m[2]}`))
   const issues = []
   let linked
@@ -104,7 +110,7 @@ function beforeEditing({ card, task, links, data, local, env }) {
     const store = `${owner}/${name}`
     const key = `${store}#${number}`.toLowerCase()
     if (stores.size && !stores.has(store.toLowerCase())) continue
-    if (targets.size && !targets.has(key)) continue
+    if (comparisons.has(key) || (targets.size && !targets.has(key))) continue
     const issue = item ? item.__typename === "Issue" && item.state === "OPEN" : explicit.has(key)
     if (issue && store.toLowerCase() === repo) issues.push(String(number))
     if (item?.state !== "OPEN") continue
@@ -115,7 +121,7 @@ function beforeEditing({ card, task, links, data, local, env }) {
       if (pr.repository && String(pr.repository.nameWithOwner).toLowerCase() !== store.toLowerCase()) continue
       if (local && pr.headRefName === local.branch && String(pr.headRepository?.nameWithOwner ?? store).toLowerCase() === repo) continue
       linked ??= `Open pull request ${store}#${pr.number} is linked to this task. Check its changes and coordinate before editing if they overlap.`
-      if (targets.size) return linked
+      if (targets.size === 1) return linked
     }
   }
   if (local) {
