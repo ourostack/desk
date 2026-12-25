@@ -31,8 +31,17 @@ test("hosted comparisons are marked Partial: and run from main", () => {
   assert.equal(step.env.PLUGINS_FROM, "${{ inputs.plugins_from }}")
 })
 
-// Run the shipped shell, capturing both invocations instead of starting models or verifying real receipts.
-function commands(main, suites, plugins) {
+function runArguments(t, { main, candidate }, suites, plugins) {
+  // Windows may have no Bash or only the WSL launcher. Still exercise the real CLI and both source roots there.
+  if (process.platform === "win32") {
+    t.diagnostic("Testing the CLI directly on Windows; the hosted shell runs on macOS.")
+    const args = [file, "--isolated"]
+    if (suites === "candidate") args.push("--input-root", candidate)
+    if (plugins === "candidate") args.push("--plugins-root", candidate)
+    return args
+  }
+
+  // Run the shipped shell, capturing both invocations instead of starting models or verifying real receipts.
   const capture = `node() { command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
   const result = spawnSync("bash", ["-c", `${capture}\n${step.run}`], {
     cwd: main, encoding: "utf8", timeout: 10000,
@@ -44,10 +53,14 @@ function commands(main, suites, plugins) {
       ALLOW_STALE: String(workflow.on.workflow_dispatch.inputs.allow_stale_sources.default), VERIFY_RECEIPTS: "true",
     },
   })
+  assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
   const calls = result.stdout.split("\n").filter(line => line.startsWith("[")).map(line => JSON.parse(line))
   assert.equal(calls.length, 2, result.stdout)
-  return calls
+  const [run, verify] = calls
+  assert.deepEqual(run.slice(0, 4), [main, "scripts/skill-evals.cjs", "run", file])
+  assert.deepEqual(verify, [main, "scripts/skill-evals.cjs", "verify", file])
+  return run.slice(3)
 }
 
 function plantSources(dir, suites, plugins) {
@@ -85,10 +98,8 @@ for (const suites of choices) for (const plugins of choices) {
       }))
     }
 
-    const [run, verify] = commands(main, suites, plugins)
-    assert.deepEqual(run.slice(0, 4), [main, "scripts/skill-evals.cjs", "run", file])
-    assert.deepEqual(verify, [main, "scripts/skill-evals.cjs", "verify", file])
-    const options = parseOptions(run.slice(3), { fail: assert.fail, validateReasoningEffort() {} })
+    const args = runArguments(t, trees, suites, plugins)
+    const options = parseOptions(args, { fail: assert.fail, validateReasoningEffort() {} })
     assert.equal(options.isolated, true)
     assert.equal(options.allowStaleSources, false)
     // The title distinguishes candidate runs from main; receipt eligibility distinguishes mixed trees.
@@ -96,7 +107,7 @@ for (const suites of choices) for (const plugins of choices) {
     assert.equal(options.inputRoot ?? main, trees[suites])
     assert.equal(options.pluginsRoot ?? main, trees[plugins])
 
-    const preview = () => spawnSync(process.execPath, [path.join(root, run[1]), ...run.slice(2), "--dry-run"], {
+    const preview = () => spawnSync(process.execPath, [path.join(root, "scripts/skill-evals.cjs"), "run", ...args, "--dry-run"], {
       cwd: main, encoding: "utf8", timeout: 10000, env: { HOME: main },
     })
     const result = preview()
