@@ -931,7 +931,8 @@ function copiedSkills(readable) {
   return skills;
 }
 
-function hookResult(row, success, output, authority) {
+// Copilot can omit output when a successful hook returned {}.
+function hookResult(row, success, output = {}, authority) {
   const context = output?.additionalContext;
   row.success = success;
   row.context = null;
@@ -965,9 +966,13 @@ function hookEvents({ directory, cwd, authority }, readable) {
     const sessions = fs.opendirSync(dir);
     let id;
     try {
-      id = sessions.readSync()?.name;
+      for (let entry; (entry = sessions.readSync());) {
+        if (entry.name === ".session-operation-locks" && entry.isDirectory() &&
+            !fs.lstatSync(path.join(dir, entry.name, "events.jsonl"), { throwIfNoEntry: false })) continue;
+        if (id) return ambiguous("multiple_state_entries");
+        id = entry.name;
+      }
       if (!id) return unknown("missing");
-      if (sessions.readSync()) return ambiguous("multiple_state_entries");
     } finally {
       sessions.closeSync();
     }
@@ -976,7 +981,7 @@ function hookEvents({ directory, cwd, authority }, readable) {
     if (log === null) return unknown("unreadable");
 
     const skills = copiedSkills(readable);
-    const starts = new Map(), calls = new Map(), executions = new Map(), hooks = [];
+    const starts = new Map(), calls = new Map(), hooks = [];
     let opened = false, closed = false;
     for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
       const { type, data, agentId } = JSON.parse(line);
@@ -992,11 +997,19 @@ function hookEvents({ directory, cwd, authority }, readable) {
       if (type === "session.shutdown") closed = true;
       if (agentId !== undefined || data.parentToolCallId !== undefined) continue;
       if (type === "tool.execution_start" && data.toolName === "skill") {
-        if (!data.toolCallId) return ambiguous("missing_skill_call_id");
-        if (executions.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
-        if (executions.size >= 64) return unknown("oversized");
+        if (typeof data.toolCallId !== "string" || !data.toolCallId.trim()) return ambiguous("missing_skill_call_id");
+        if (calls.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
+        if (calls.size >= 64) return unknown("oversized");
         const args = typeof data.arguments === "string" ? JSON.parse(data.arguments) : data.arguments;
-        executions.set(data.toolCallId, args?.skill);
+        if (typeof args?.skill !== "string" || !args.skill.trim()) return unknown("malformed");
+        calls.set(data.toolCallId, { number: calls.size + 1, name: args.skill, started: true });
+      }
+      if (type === "tool.execution_complete" && calls.has(data.toolCallId)) {
+        const call = calls.get(data.toolCallId);
+        if (data.toolName !== undefined && data.toolName !== "skill") return ambiguous("conflicting_skill_for_call");
+        if (call.executionSuccess !== undefined) return ambiguous("duplicate_skill_call_id");
+        if (typeof data.success !== "boolean") return unknown("incomplete");
+        call.executionSuccess = data.success;
       }
       if (type !== "hook.start" && type !== "hook.end") continue;
       const { hookInvocationId: key, hookType: hook, input, output, success } = data;
@@ -1023,12 +1036,17 @@ function hookEvents({ directory, cwd, authority }, readable) {
             if (!calls.has(callId)) calls.set(callId, { number: calls.size + 1, name: args.skill });
             if (calls.get(callId).name !== args.skill) return ambiguous("conflicting_skill_for_call");
           }
-          row.call = calls.get(callId)?.number ?? null;
+          const call = calls.get(callId);
+          row.call = call?.number ?? null;
           row.skill = skills.has(args.skill) ? args.skill : null;
           const result = input.toolResult;
           row.skillSuccess = null;
           if (result?.resultType === "failure") row.skillSuccess = false;
           if (result?.resultType === "success" && result.textResultForLlm === `Skill "${args.skill}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+          if (call) {
+            if (call.hookResult !== undefined && call.hookResult !== row.skillSuccess) return ambiguous("conflicting_skill_for_call");
+            call.hookResult = row.skillSuccess;
+          }
         }
         hooks.push(row);
         pair.row = row;
@@ -1044,8 +1062,19 @@ function hookEvents({ directory, cwd, authority }, readable) {
       }
     }
     if (!closed || !hooks.some(row => row.hook === "sessionStart") || [...starts.values()].some(Boolean)) return unknown("incomplete");
-    for (const [key, name] of executions) if (!calls.has(key) || calls.get(key).name !== name) return unknown("incomplete");
-    return { status: "observed", hooks };
+    // A failed skill can finish without postToolUse. Keep that execution separate from actual hook observations.
+    const failedSkills = [];
+    for (const { started, executionSuccess, hookResult, name, number } of calls.values()) {
+      if (started && executionSuccess === undefined) return unknown("incomplete");
+      if (hookResult !== undefined) {
+        if (executionSuccess !== undefined && hookResult !== null && executionSuccess !== hookResult) return ambiguous("conflicting_skill_for_call");
+        continue;
+      }
+      if (executionSuccess !== false || hooks.some(row => row.call === null)) return unknown("incomplete");
+      if (hooks.length + failedSkills.length >= 64) return unknown("oversized");
+      failedSkills.push({ call: number, skill: skills.has(name) ? name : null, skillSuccess: false });
+    }
+    return failedSkills.length ? { status: "observed", hooks, failedSkills } : { status: "observed", hooks };
   } catch (error) {
     return unknown(error.code === "ENOENT" ? "missing" : error instanceof SyntaxError || error instanceof TypeError ? "malformed" : "unreadable");
   }
