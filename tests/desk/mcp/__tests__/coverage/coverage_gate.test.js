@@ -506,7 +506,7 @@ test("coverage runner discovers changed files from git state and falls back from
       if (key === "rev-parse --abbrev-ref --symbolic-full-name @{upstream}") {
         return { status: 1, stdout: "", stderr: "no upstream\n" }
       }
-      if (key === "diff --name-only --no-renames --diff-filter=AM base-main..HEAD") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMD base-main..HEAD") {
         return {
           status: 0,
           stdout: [
@@ -519,10 +519,10 @@ test("coverage runner discovers changed files from git state and falls back from
           stderr: "",
         }
       }
-      if (key === "diff --name-only --no-renames --diff-filter=AM") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMD") {
         return { status: 0, stdout: "plugins/desk/mcp/src/coverage/runner.js\n", stderr: "" }
       }
-      if (key === "diff --cached --name-only --no-renames --diff-filter=AM") {
+      if (key === "diff --cached --name-only --no-renames --diff-filter=AMD") {
         return { status: 0, stdout: "plugins/desk/mcp/scripts/run-coverage.js\n", stderr: "" }
       }
       if (key === "ls-files --others --exclude-standard") {
@@ -563,8 +563,8 @@ test("coverage runner discovers changed files from git state and falls back from
   }
 })
 
-test("coverage runner reports a moved file at its new path, committed, staged or unstaged", async () => {
-  const { collectChangedFiles } = await loadRunner()
+test("a move reports both paths but measures only the new file, committed, staged or unstaged", async () => {
+  const { collectChangedFiles, collectChangedCoverageFiles } = await loadRunner()
   const tmp = makeTempDir()
   try {
     const git = (...args) => {
@@ -578,22 +578,25 @@ test("coverage runner reports a moved file at its new path, committed, staged or
     git("config", "commit.gpgsign", "false")
     // Enough shared content that Git's rename detection pairs each move with its source.
     const body = Array.from({ length: 40 }, (_, line) => `export const value${line} = ${line}\n`).join("")
-    for (const name of ["committed", "staged", "unstaged"]) writeFixture(tmp, `old/${name}.js`, body)
+    const names = ["committed", "staged", "unstaged"]
+    const oldDir = "evals/offline/__tests__/helpers"
+    const newDir = "plugins/desk/mcp/src"
+    for (const name of names) writeFixture(tmp, `${oldDir}/${name}.js`, body)
     git("add", "-A")
     git("commit", "-q", "-m", "base")
     const base = git("rev-parse", "HEAD")
-    mkdirSync(path.join(tmp, "new"))
-    git("mv", "old/committed.js", "new/committed.js")
+    mkdirSync(path.join(tmp, newDir), { recursive: true })
+    git("mv", `${oldDir}/committed.js`, `${newDir}/committed.js`)
     git("commit", "-q", "-m", "move")
-    git("mv", "old/staged.js", "new/staged.js")
+    git("mv", `${oldDir}/staged.js`, `${newDir}/staged.js`)
     // An unstaged move shows as a deletion plus an untracked file, so it is the ls-files call that reports it.
-    writeFileSync(path.join(tmp, "new", "unstaged.js"), body)
-    rmSync(path.join(tmp, "old", "unstaged.js"))
+    writeFileSync(path.join(tmp, newDir, "unstaged.js"), body)
+    rmSync(path.join(tmp, oldDir, "unstaged.js"))
 
-    assert.deepEqual(
-      normalizePaths(collectChangedFiles({ repoRoot: tmp, env: { DESK_COVERAGE_BASE_REF: base } })).sort(),
-      ["new/committed.js", "new/staged.js", "new/unstaged.js"],
-    )
+    const options = { repoRoot: tmp, env: { DESK_COVERAGE_BASE_REF: base } }
+    const destinations = names.map((name) => `${newDir}/${name}.js`)
+    assert.deepEqual(normalizePaths(collectChangedFiles(options)), [...names.map((name) => `${oldDir}/${name}.js`), ...destinations])
+    assert.deepEqual(collectChangedCoverageFiles(options), destinations)
   } finally {
     removeTreeSync(tmp)
   }
@@ -976,7 +979,7 @@ test("coverage runner filters documented exclusions before maintained instrument
         }
       }
       if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-      if (key === "diff --name-only --no-renames --diff-filter=AM base..HEAD") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
         return {
           status: 0,
           stdout: [
@@ -1070,7 +1073,7 @@ test("coverage runner returns child status, coverage failures, and success codes
         return { status: testStatus, stdout: "test output", stderr: "" }
       }
       if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-      if (key === "diff --name-only --no-renames --diff-filter=AM base..HEAD") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
         return { status: 0, stdout: "plugins/desk/mcp/src/coverage/gate.js\n", stderr: "" }
       }
       return { status: 0, stdout: "", stderr: "" }
@@ -1182,7 +1185,7 @@ test("coverage runner default wiring uses repo paths, temp files, and stdio", as
       }
     }
     if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-    if (key === "diff --name-only --no-renames --diff-filter=AM base..HEAD") {
+    if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
       return {
         status: 0,
         stdout: [
