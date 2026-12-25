@@ -109,37 +109,46 @@ const holdsCredential = (text) => credentialIn(text) !== null
 
 export const isGeneric = (text) => !holdsCredential(text) && !PRIVATE_TEXT.some((pattern) => pattern.test(text))
 
+// The parts of a path. A folder's name may hold spaces and an apostrophe, which show only when a separator follows; the last name in a path stops at the first space.
+const LAST_NAME = String.raw`(?:[^\\/\s"'\x60<>|]|(?<=\p{L})'(?=\p{L}))+`
+const USER_WORD = String.raw`(?:[^\\/\s"'\x60<>|:;,]|(?<=\p{L})'(?=\p{L}))+`
+const USER_NAME = String.raw`${USER_WORD}(?:(?: ${USER_WORD}){1,2}(?=[\\/]))?`
+const REST_OF_PATH = String.raw`(?:(?:[^\\/\n"\x60<>|:*?]*(?<!\s)[\\/]+)*(?:${LAST_NAME})?)`
+const DRIVE = String.raw`(?<![A-Za-z])[A-Za-z]:[\\/]+`
 // The home folders PRIVATE_TEXT finds, with the user's name, each rewritten as `<home>`; a Windows one first, so its
 // `\Users\` is not read as a POSIX one.
 const HOME_REWRITES = [
-  [/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`]+/giu, "<home>"],
-  [/\/(?:Users|home)\/[^/\s"'`]+/gu, "<home>"],
-  [/(?<=^|[\s("'`])~(?:[A-Za-z][A-Za-z0-9._-]*)?(?=[\\/])/gmu, "<home>"],
-  [/\$\{?(?:HOME|USERPROFILE)\}?(?=[\\/])/gu, "<home>"],
-  [/%(?:USERPROFILE|HOMEPATH)%/giu, "<home>"],
+  new RegExp(String.raw`${DRIVE}Users[\\/]+${USER_NAME}`, "giu"),
+  new RegExp(String.raw`\/(?:Users|home)\/${USER_NAME}`, "gu"),
+  /(?<![\w~/\\])~(?:[A-Za-z][A-Za-z0-9._-]*)?(?=[\\/])/gu,
+  /\$\{?(?:HOME|USERPROFILE)\}?(?=[\\/])/gu,
+  /%(?:USERPROFILE|HOMEPATH)%/giu,
+  /\$env:(?:USERPROFILE|HOMEPATH)\b/giu,
 ]
-// Other machine paths, up to the next space or quote: `%APPDATA%\x`, a drive path, a network share.
+// Other machine paths, whole: `%APPDATA%\x`, `$env:APPDATA\x`, a drive path, a network share, a mounted volume, and a path written as one folder name (`-Users-ada-code`).
 const PATH_REWRITES = [
-  /%(?:APPDATA|LOCALAPPDATA)%[^\s"'`]*/giu,
-  /[A-Za-z]:\\[^\s"'`]*/gu,
-  /(?<=^|[\s("'`])\\\\[^\s"'`]+/gmu,
+  new RegExp(String.raw`(?:%(?:APPDATA|LOCALAPPDATA)%|\$env:(?:APPDATA|LOCALAPPDATA)\b)(?:[\\/]+${REST_OF_PATH})?`, "giu"),
+  new RegExp(DRIVE + REST_OF_PATH, "gu"),
+  new RegExp(String.raw`(?<![\w\\/:])\\\\(?=[^\s\\])${REST_OF_PATH}`, "gu"),
+  new RegExp(String.raw`(?<![\w.])\/Volumes\/${REST_OF_PATH}`, "gu"),
+  /(?<![A-Za-z0-9])-Users-[A-Za-z0-9._-]+/gu,
 ]
 // Just the address, so a path or a word around it stays.
-const EMAIL_ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu
+const EMAIL_ADDRESS = /(?:"[^"\n]+"|[\p{L}\p{M}\p{N}._%+-]+(?:'[\p{L}\p{M}\p{N}._%+-]+)*)@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}{2,}/gu
 
 /**
  * `rewritePrivate(text) -> { text, homePaths, paths, emails }`: the text with each home folder (and the user's name in it) as
- * `<home>`, each other drive, network or `%APPDATA%` path as `<path>`, and each email address as `<email>`, with how many of
+ * `<home>`, each other machine path as `<path>`, and each email address as `<email>`, with how many of
  * each it rewrote.
  */
 export function rewritePrivate(text) {
   if (typeof text !== "string") return { text, homePaths: 0, paths: 0, emails: 0 }
   let homePaths = 0
   let out = text
-  for (const [pattern, replacement] of HOME_REWRITES) {
+  for (const pattern of HOME_REWRITES) {
     out = out.replace(pattern, () => {
       homePaths += 1
-      return replacement
+      return "<home>"
     })
   }
   let paths = 0

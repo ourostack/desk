@@ -136,9 +136,7 @@ const rowLine = (row, cells, col, width) => {
   return `| ${out.map((cell) => cell.replaceAll("|", "\\|")).join(" | ")} |`
 }
 
-// A reason is written ahead of the step's evidence, so a PR link survives a step being blocked or dropped: `reason (was: <evidence>)`.
 const TASK_REF = /^task:\S+$/u
-const WAS = /\(was: (.*)\)$/u
 // The body with `table` placed at the end of a section that has prose but no table yet.
 export const underProse = ({ lines, sectionEnd }, table) => {
   const before = lines.slice(0, sectionEnd)
@@ -147,14 +145,30 @@ export const underProse = ({ lines, sectionEnd }, table) => {
   return [...before, "", ...table, ...(after.length > 0 ? ["", ...after] : [""])]
 }
 
-const withReason = (reason, evidence) => (evidence === "" ? reason : `${reason} (was: ${evidence})`)
-// The evidence a step had before a reason was put in front of it: what follows `(was: ...)`, or nothing when the cell was only a reason.
-// A delegated step Desk derived as blocked keeps its `task:` reference as it is: that is evidence, not a reason.
+// A reason is written ahead of the step's evidence, so a PR link survives a step being blocked or dropped: `reason (was: <evidence>)`.
+const withReason = (reason, evidence) => (evidence === "" || evidence === reason ? reason : `${reason} (was: ${evidence})`)
 const isLink = (text) => /^(?:https?:\/\/|task:)\S+$/u.test(text)
-const evidenceBehind = (row) => (row === undefined ? "" : NEEDS_REASON.includes(row.state) ? (WAS.exec(row.evidence)?.[1] ?? (TASK_REF.test(row.evidence) ? row.evidence : "")) : row.evidence)
+const HOLDS_LINK = /https?:\/\/\S/u
 
-// The reason in a blocked or dropped step's cell, without the evidence kept behind it.
-const reasonIn = (row) => (TASK_REF.test(row.evidence) ? "" : row.evidence.replace(WAS, "").trim())
+// Where the last `(was: ...)` of a cell opens, or -1: the bracket its closing one belongs to, since a reason or the evidence can hold brackets of its own.
+function wasAt(text) {
+  if (!text.endsWith(")")) return -1
+  let depth = 0
+  for (let index = text.length - 1; index >= 0; index -= 1) {
+    if (text[index] === ")") depth += 1
+    else if (text[index] === "(" && (depth -= 1) === 0) return text.startsWith("(was: ", index) ? index : -1
+  }
+  return text.indexOf("(was: ")
+}
+
+// What a step's evidence cell says: why it is blocked or dropped, and the evidence it has. A cell that is only a link or a `task:` reference is evidence; a reason with a link in it is both.
+function cellOf(row) {
+  if (row === undefined || !NEEDS_REASON.includes(row.state)) return { why: "", proof: row?.evidence ?? "" }
+  const text = row.evidence
+  const at = wasAt(text)
+  if (at !== -1) return { why: text.slice(0, at).trim(), proof: text.slice(at + "(was: ".length, -1) }
+  return isLink(text) ? { why: "", proof: text } : { why: text, proof: HOLDS_LINK.test(text) ? text : "" }
+}
 
 function newTable(rows) {
   const head = `| ${COLUMNS.join(" | ")} |`
@@ -212,20 +226,25 @@ export function applyStep(body, input, tool, repos, prVerdict) {
   }
   const [saidWhy, given] = [text("reason"), text("evidence")]
   const waits = NEEDS_REASON.includes(state)
+  const cell = cellOf(existing)
   // A line of text given as evidence says why; a link doesn't, so it is kept behind the reason.
-  const evidenceSaysWhy = waits && saidWhy === "" && given !== "" && !isLink(given) && (changed || [NO_REASON, ""].includes(reasonIn(existing)))
+  const evidenceSaysWhy = waits && saidWhy === "" && given !== "" && !isLink(given) && (changed || [NO_REASON, ""].includes(cell.why))
   const reason = evidenceSaysWhy ? given : saidWhy
-  const proof = evidenceSaysWhy || given === "" ? evidenceBehind(existing) : given
+  const proof = evidenceSaysWhy || given === "" ? cell.proof : given
   let evidence
   if (waits) {
-    const why = reason !== "" ? reason : changed ? NO_REASON : reasonIn(existing)
-    if (reason === "" && changed) notes.push(`Say why with \`reason\`: ${named} is ${state} and the card doesn't say why, so the next reader can't tell what would move it.`)
+    // A blocked step that is dropped, or the other way round, keeps the reason it has.
+    const why = reason || cell.why || (changed ? NO_REASON : "")
+    if (why === NO_REASON && changed) notes.push(`Say why with \`reason\`: ${named} is ${state} and the card doesn't say why, so the next reader can't tell what would move it.`)
     evidence = why === "" ? proof : withReason(why, proof)
   } else if (reason === "" || proof.includes(reason)) evidence = proof
   else if (proof === "") evidence = reason
   else if (TASK_REF.test(proof)) {
     evidence = proof
     notes.push(`Put the reason in \`note\` or \`log\`: ${named} follows its own card, and a \`task:\` reference has to stand alone in its evidence.`)
+  } else if (findPullRequests(reason).some((pr) => !proof.includes(pr.url))) {
+    evidence = proof
+    notes.push(`Put the reason in \`note\` or \`log\`: it names another pull request, and in the evidence of ${named} Desk would read that one's state as this step's.`)
   } else evidence = `${proof}; ${reason}`
   // Desk reads in review, merged and delivered where it can (a GitHub pull request, a delegated card); elsewhere (an Azure DevOps pull request, a commit) the agent's word stands.
   if (input.state !== undefined && DERIVED_STATES.includes(state) && changed) {
@@ -248,7 +267,7 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     const stillValid = input.dependents_ok === undefined ? [] : names(input.dependents_ok, "dependents_ok")
     for (const [index, item] of next.entries()) {
       if (!item.depends_on.includes(id) || !["pending", "in progress"].includes(item.state) || stillValid.includes(item.id)) continue
-      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, evidenceBehind(item)) }
+      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, item.evidence) }
       blocked.push(item.id)
     }
   }
@@ -266,6 +285,8 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     out = lines
   }
   const before = readyOf(rows)
+  // A code fence left open above the table hides it, so the step would be written where Desk can't read it.
+  if (readSteps(out.join(read.eol)).rows === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${named} would be lost there`, { code: "steps_close_the_code_fence" })
   return { body: out.join(read.eol), row, blocked, notes, reopened, ready: readyOf(next).filter((item) => !before.includes(item)) }
 }
 

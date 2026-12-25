@@ -79,7 +79,7 @@ export function readResources(body, { truncated = false } = {}) {
     rows.push({ identity: cell(IDENTITY), owner: cell(OWNER), intended: cell(INTENDED), terminal: cell(TERMINAL), line })
   }
   if (truncated && lines.slice(line).every((text) => text.trim() === "")) return unreadable("the card was cut at the read limit inside the table")
-  return { found: true, rows, table: { end: line, col, width: names.length, sectionEnd: end }, lines, eol, fenced }
+  return { found: true, rows, table: { head, end: line, col, width: names.length, sectionEnd: end }, lines, eol, fenced }
 }
 
 // A row as one table line: its own cells are kept (including any past the header's width), and a `|` in any cell is escaped on the way out.
@@ -179,6 +179,17 @@ function migrateResources(body, mapping, refuse) {
   return lines.join(eol)
 }
 
+// What the row says became of the resource, as `<disposition>: <details>`. One given without the other joins the half the row already has; an empty disposition takes a wrong one back.
+const ENDED = /^(removed-and-absent|named transfer|retained-with-trigger)(?:: |$)/u
+function terminalOf(cell, disposition, details) {
+  const old = EMPTY.test(cell) ? "" : cell
+  const oldDisposition = ENDED.exec(old)?.[1]
+  if (details) return [disposition ?? oldDisposition ?? (old.includes(": ") || old === details ? "" : old), details].filter(Boolean).join(": ")
+  if (!disposition || old === "") return disposition ?? ""
+  if (oldDisposition === undefined) return `${disposition}: ${old}`
+  return oldDisposition === disposition ? old : disposition
+}
+
 /**
  * The body with one resource row added or updated, and what it now says: `{ body, row, notes }`, where `notes` say what Desk won't do
  * for this row or what its readers will miss. `taskRef` (`<track>/<slug>`) names the owner of a new row that has no `step`. Refuses,
@@ -192,15 +203,15 @@ export function applyResource(body, input, tool, taskRef) {
   if (EMPTY.test(identity)) refuse("Pass `identity`, what the resource is: `worktree:<absolute path>`, `branch:<owner/repo>#<name>`, or any other name for something else", { code: "resources_pass_an_identity" })
   const text = (field) => (input[field] === undefined ? undefined : typeof input[field] === "string" ? oneLine(input[field]) : refuse(`Pass \`${field}\` as text`, { code: "resources_pass_as_text" }))
   const [step, intended, disposition, details] = ["step", "intended", "disposition", "details"].map(text)
-  const terminal = [disposition, details].filter(Boolean).join(": ")
   if (input.migrate !== undefined) body = migrateResources(body, input.migrate, refuse)
   const read = readResources(body)
   if (read.found && read.rows === undefined && read.sectionEnd === undefined) refuse(`Repeat this resource write with \`resource.migrate: {identity, owner, writers, intended, evidence, terminal}\` for a legacy table, naming each existing source column, or null only for an absent column (identity must name a column): the \`## Resources\` table on this card is left as prose because ${read.reason}, so ${identity} cannot be written there. Desk preserves other columns and prose and refuses ambiguous or malformed tables`, { code: "resources_repeat_this_resource_write_with" })
   const existing = (read.rows ?? []).find((row) => rowKey(row.identity) === identity)
+  const terminal = terminalOf(existing?.terminal ?? "", disposition, details)
   const notes = []
   const reminded = canonicalIdentity(identity) !== null
   if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about \`worktree:<absolute path>\` and \`branch:<owner/repo>#<name>\`. It is recorded as you named it.`)
-  if (terminal !== "" && !details) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
+  if (disposition && terminal === disposition) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
   if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   const set = [[IDENTITY, identity]]
   if (step !== undefined) set.push([OWNER, `step ${step}`])
@@ -209,7 +220,7 @@ export function applyResource(body, input, tool, taskRef) {
   if (intended !== undefined) set.push([INTENDED, intended])
   else if (existing === undefined) set.push([INTENDED, "—"])
   // An empty disposition takes a wrong one back, so the row can come due again.
-  if (terminal !== "" || disposition === "") set.push([TERMINAL, terminal])
+  if (disposition !== undefined || details !== undefined) set.push([TERMINAL, terminal])
   let out
   if (read.rows === undefined) {
     const rowText = rowLine(set, [], Object.fromEntries(COLUMNS.map((_, index) => [index, index])), COLUMNS.length)
@@ -229,7 +240,10 @@ export function applyResource(body, input, tool, taskRef) {
     }
     out = lines
   }
-  const now = readResources(out.join(read.eol)).rows.find((row) => rowKey(row.identity) === identity)
+  const written = readResources(out.join(read.eol)).rows
+  // A code fence left open above the table hides it, so the row would be written where Desk can't read it.
+  if (written === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${identity} would be lost there`, { code: "resources_close_the_code_fence" })
+  const now = written.find((row) => rowKey(row.identity) === identity)
   return { body: out.join(read.eol), row: { identity, owner: now.owner, intended: now.intended, disposition: EMPTY.test(now.terminal) ? "" : now.terminal }, created: existing === undefined, notes }
 }
 

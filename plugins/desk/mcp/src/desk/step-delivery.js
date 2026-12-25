@@ -9,7 +9,7 @@
 // DevOps pull request, a commit) is the agent's declaration and is left alone (desk/steps.js).
 //
 // Bounded: at most 4 pull requests are asked about at once, each request under prDelivery's own budget, and the whole refresh under a total budget
-// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered, except one this call set (`ask`); the `close` mode
+// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered, except the ones this call wrote (`ask`); the `close` mode
 // (the done check) reads every step with a GitHub pull request again, delivered ones included: a delivered cell whose pull request is unreachable stays
 // delivered (fail open, as the gate does). Two unreadable HTTP 200 responses, a pull request that has not shipped or one closed without a merge block the close.
 // Boot and desk_status never call this. In a node:test run with no `fetchFn` no pull request is asked about.
@@ -38,7 +38,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
   const blocks = new Map()
   const live = rows.filter((row) => row.state !== "dropped")
   const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
-  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && row.id !== ask) ? [] : findPullRequests(row.evidence))
+  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && !ask?.has(row.id)) ? [] : findPullRequests(row.evidence))
 
   const distinct = [...new Map(live.flatMap(prsOf).map((pr) => [pr.url, pr])).values()]
   const answers = new Map()

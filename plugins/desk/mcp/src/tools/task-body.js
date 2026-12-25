@@ -131,6 +131,8 @@ export function appendProgressNote(body, text, date) {
   return [...lines.slice(0, last + 1), ...spacer, bullet, ...lines.slice(last + 1)].join(eol)
 }
 
+const TABLE_HEADINGS = ["Steps", "Resources"]
+
 /**
  * The body with the first `## <heading>` section outside a fenced code block given `markdown` as its content, up to the next `## ` heading (the heading line stays). A card without that section gets it appended.
  * The replacement may not hold a `## ` heading of its own outside a fence, because that would split the section it replaces; only the body is touched, never the frontmatter.
@@ -144,15 +146,17 @@ export function replaceSection(body, heading, markdown) {
   if (inner.lines.some((line, index) => !inner.fenced[index] && /^## /u.test(line))) throw Object.assign(new Error("Pass one section at a time in `replace_section.markdown`: `replace_section.markdown` must not contain its own `## ` heading; pass one section at a time"), { code: "task_body_pass_one_section_at_a" })
   const { eol, lines, fenced } = scan(body)
   const text = markdown.trim().split(/\r?\n/u)
+  // Desk finds these two tables by their exact heading, so either is written that way however it was asked for.
+  const title = TABLE_HEADINGS.find((item) => item.toLowerCase() === name.toLowerCase())
   const headingAt = (matches) => lines.findIndex((line, index) => !fenced[index] && matches(line.trimEnd()))
   const exact = headingAt((line) => line === `## ${name}`)
   // A heading that differs only in case is the same section, not a second one.
   const start = exact !== -1 ? exact : headingAt((line) => line.toLowerCase() === `## ${name}`.toLowerCase())
-  if (start === -1) return appendParagraph(body, [`## ${name}`, "", ...text].join(eol), eol)
+  if (start === -1) return appendParagraph(body, [`## ${title ?? name}`, "", ...text].join(eol), eol)
   let end = start + 1
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const tail = end < lines.length ? ["", ...lines.slice(end)] : [""]
-  return [...lines.slice(0, start + 1), "", ...text, ...tail].join(eol)
+  return [...lines.slice(0, start), title === undefined ? lines[start] : `## ${title}`, "", ...text, ...tail].join(eol)
 }
 
 const CLOSERS = "[.,;:!?)\\]\"'`*_]*"

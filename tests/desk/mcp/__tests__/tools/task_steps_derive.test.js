@@ -591,3 +591,31 @@ test("task_update returns the post-refresh step.state alongside steps_refreshed 
   assert.match(notVerified.steps_notes[0], /^step ship: not verified/u)
   assert.equal((await rows(downFile)).ship, "in progress")
 })
+
+test("a delivered claim is read whichever way it is written: a section, a correction or a new card", async () => {
+  const fake = github({ 1: {} })
+  const { root, file } = await newCard("| a | — | widgets | pending | — |")
+  const table = (state, evidence) => `| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| a | — | widgets | ${state} | ${evidence} |`
+  await update(root, { replace_section: { heading: "Steps", markdown: table("delivered", url(1)) } }, fake)
+  assert.deepEqual(await rows(file), { a: "in review" })
+  const calls = fake.calls.length
+  await update(root, { replace_section: { heading: "Steps", markdown: table("delivered", "commit abc1234") } }, fake)
+  await update(root, note, fake)
+  assert.equal(fake.calls.length, calls)
+  const create = (slug, steps) => task_create({ deskRoot: root, input: { track: "t", slug, title: "T", repos: REPOS, steps }, fetchFn: fake.fetchFn })
+  const made = await create("born", [{ id: "a", repo: "widgets", state: "delivered", evidence: url(1) }])
+  assert.ok(made.steps_notes.includes("Read from GitHub: a: delivered -> in review."), made.steps_notes.join())
+  assert.equal((await create("by-commit", [{ id: "a", state: "delivered", evidence: "commit abc1234" }])).steps_notes.length, 1)
+})
+
+test("a done card keeps the pull request given beside its steps when a step changes, and loses a table's gap with the table", async () => {
+  const { root, file } = await newCard("| a | — | — | delivered | commit abc1234 |")
+  await update(root, { status: "done", evidence: { kind: "pr", ref: url(9) } })
+  assert.equal((await readFront(file)).data.evidence.also, url(9))
+  await update(root, { step: { id: "b", state: "dropped", reason: "not needed" } })
+  assert.equal((await readFront(file)).data.evidence.also, url(9))
+  await update(root, { replace_section: { heading: "Steps", markdown: "| Step |\n|---|\n| a |" } })
+  assert.match(JSON.stringify((await readFront(file)).data.evidence_gaps), /can't read the/u)
+  await update(root, { replace_section: { heading: "Steps", markdown: "All finished." } })
+  assert.doesNotMatch(JSON.stringify((await readFront(file)).data.evidence_gaps ?? ""), /no Depends on/u)
+})

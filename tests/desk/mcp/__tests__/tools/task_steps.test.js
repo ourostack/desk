@@ -330,3 +330,49 @@ test("expect is checked against the card as it is when the write happens", async
   assert.equal((await rows(file))[0].state, "in progress")
   assert.deepEqual((await fs.readdir(path.dirname(file))), ["task.md"])
 })
+
+test("a step keeps its reason and its link through every order of blocking, dropping and going on", async () => {
+  const { root, file } = await newCard("## Steps\n\n" + HEAD + "\n| a | — | — | pending | — |\n| b | — | — | blocked | " + PR + " |\n")
+  const cell = async (id) => (await rows(file)).find((row) => row.id === id).evidence
+  await update(root, { id: "a", state: "blocked", evidence: `waiting on review of ${PR}` })
+  await update(root, { id: "a", repo: "widgets" })
+  assert.equal(await cell("a"), `waiting on review of ${PR}`, "said once")
+  await update(root, { id: "a", state: "in progress" })
+  assert.equal(await cell("a"), `waiting on review of ${PR}`)
+
+  await update(root, { id: "b", reason: "vendor v2 (was: v1) is late" })
+  assert.equal(await cell("b"), `vendor v2 (was: v1) is late (was: ${PR})`)
+  const dropped = await update(root, { id: "b", state: "dropped" })
+  assert.equal(await cell("b"), `vendor v2 (was: v1) is late (was: ${PR})`)
+  assert.equal(dropped.steps_notes, undefined, "the card says why")
+  await update(root, { id: "b", state: "in progress" })
+  assert.equal(await cell("b"), PR)
+
+  await update(root, { id: "b", evidence: "done) half" })
+  await update(root, { id: "b", state: "blocked", reason: "x" })
+  await update(root, { id: "b", state: "in progress" })
+  assert.equal(await cell("b"), "done) half", "brackets that don't pair")
+  await update(root, { id: "b", state: "blocked", reason: "the vendor (Contoso)" })
+  assert.equal(await cell("b"), "the vendor (Contoso) (was: done) half)")
+  await update(root, { id: "a", state: "blocked", reason: "x" })
+  await update(root, { id: "a", evidence: "the vendor (Contoso)" })
+  assert.equal(await cell("a"), "x (was: the vendor (Contoso))")
+})
+
+test("a reason that names another pull request stays out of the evidence", async () => {
+  const { root, file } = await newCard()
+  const answer = await update(root, { id: "a", repo: "widgets", state: "in progress", evidence: PR, reason: "follow-up in https://github.com/o/widgets/pull/8" })
+  assert.equal((await rows(file))[0].evidence, PR)
+  assert.match(answer.steps_notes[0], /^Put the reason in `note` or `log`: it names another pull request/u)
+  await update(root, { id: "a", reason: `see ${PR}` })
+  assert.equal((await rows(file))[0].evidence, `${PR}; see ${PR}`)
+})
+
+test("a step or resource that an open code fence would hide is refused", async () => {
+  const { root, file } = await newCard("```\n## Outcome\n")
+  const before = await fs.readFile(file, "utf8")
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", resource: { identity: "branch:o/r#x" } } }), { code: "resources_close_the_code_fence" })
+  assert.equal(await fs.readFile(file, "utf8"), before)
+  const closed = await newCard("## Outcome\n\n```\nopen\n")
+  await assert.rejects(update(closed.root, { id: "a" }), { code: "steps_close_the_code_fence" })
+})
