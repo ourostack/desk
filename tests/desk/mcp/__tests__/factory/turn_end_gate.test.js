@@ -143,18 +143,33 @@ test("an expired gate-recorded CI wait survives no-ready-work and clears only vi
 }))
 
 for (const host of ["copilot", "claude"]) {
-  test(`${host}: an open card with no closure gets one correction asking for structured task_focus turn_end, never an Ending reply line`, () => scratch(async ctx => {
-    const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Working on it, more soon." }))
-    assert.equal(r.status, "correction")
-    assert.match(r.output.reason, /\[DESK_TURN_END_GATE\]/u)
-    if (host === "copilot") assert.doesNotMatch(r.output.reason, /desk-plugin\/keep-moving|processing|Working on it, more soon/u)
-    assert.match(r.output.reason, /never add an Ending: line/iu)
-    for (const kind of ['"done"', '"waiting"', '"blocked"', '"no_ready_work"']) assert.ok(r.output.reason.includes(`kind: ${kind}`), kind)
+  test(`${host}: an open card with no closure is recorded and noted, and the turn is never held`, () => scratch(async ctx => {
+    for (const stopActive of [false, true]) {
+      const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Working on it, more soon.", stopActive }))
+      assert.equal(r.status, "unverified")
+      assert.equal(r.output, undefined)
+      assert.equal(r.diagnostic, undefined)
+      assert.match(r.note, /desk-plugin\/keep-moving/u)
+      for (const kind of ["done", "waiting", "blocked", "no_ready_work"]) assert.ok(r.note.includes(`"${kind}"`), kind)
+    }
+    assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["unverified", "unverified"])
   }))
-  test(`${host}: the correction is spent once, so the gate cannot loop`, () => scratch(async ctx => {
-    const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Still going.", stopActive: true }))
-    assert.deepEqual(r, { status: "unverified", diagnostic: "turn_end_gate_exhausted" })
-    assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
+  test(`${host}: lines with no timestamp are skipped, as Claude Code writes them`, () => scratch(async ctx => {
+    // The shapes Claude Code 2.1.358 writes between a turn's lines, with their values made up.
+    const untimed = [
+      { type: "mode", mode: "normal", sessionId: ID },
+      { type: "permission-mode", permissionMode: "default", sessionId: ID },
+      { type: "last-prompt", lastPrompt: "Go.", sessionId: ID },
+    ]
+    const f = await fixture(ctx, host, { reply: "Ending: no ready work; checked: the issue queue", edit(lines) { lines.unshift(...untimed); lines.splice(4, 0, untimed[0]); lines.push(untimed[2]) } })
+    assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
+    assert.equal((await ledger(ctx))[0].ending.kind, "no_ready_work")
+  }))
+  test(`${host}: an open card whose ending can't be judged says so in the ledger`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
+    assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable" })
+    assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending]), [["desk-plugin/keep-moving", { kind: "unverified", why: "Desk could not judge this ending (transcript_unreadable)" }]])
   }))
   test(`${host}: "no ready work" is a valid, recorded ending`, () => scratch(async ctx => {
     const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Nothing to do.\nEnding: no ready work; checked: roadmap ready list and the issue queue" }))
@@ -176,12 +191,12 @@ for (const host of ["copilot", "claude"]) {
       `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(2)}`,
       `Ending: waiting; on: CI; wake: ${ID}; expires: ${future(2)}; blocks: merge`,
     ]
-    for (const reply of bad) assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "correction", reply)
+    for (const reply of bad) assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "unverified", reply)
   }))
   test(`${host}: a wake cited only in the reply, or from a tool that registers none, is no wake`, () => scratch(async ctx => {
     const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "echo wake-ci-77" }, "wake-ci-77"]]
     const reply = `Ending: waiting; on: CI; wake: wake-ci-77; expires: ${future(2)}; blocks: merge`
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "unverified")
   }))
   test(`${host}: blocked needs a named person and a resume step`, () => scratch(async ctx => {
     await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
@@ -219,14 +234,14 @@ for (const host of ["copilot", "claude"]) {
       "Ending: blocked; on: Ari; resume: say go and fork the repo",
       "Ending: blocked; on: Ari; resume: open https://git.example.com/sso?authorization_request=abc to authorize",
     ]) {
-      assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "correction", reply)
+      assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "unverified", reply)
     }
   }))
   test(`${host}: done must cite something a tool of this session produced, not a typed link`, () => scratch(async ctx => {
     const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "gh ouro-pr" }, `ouro-pr: opened\n${PR}`]]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: `Ending: done; shipped: ${PR}` }))).status, "complete")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: https://github.com/ourostack/desk/pull/1" }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: 1234567890abcdef1234567890abcdef12345678" }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: https://github.com/ourostack/desk/pull/1" }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: "Ending: done; shipped: 1234567890abcdef1234567890abcdef12345678" }))).status, "unverified")
   }))
   test(`${host}: a closed, drafting or missing card has no open job`, () => scratch(async ctx => {
     for (const steps of [[["task_focus", FOCUS, focused("done")]], [["task_focus", FOCUS, focused("drafting")]], [],
@@ -269,14 +284,14 @@ for (const host of ["copilot", "claude"]) {
       [["create_pull_request", { title: "t" }, { url: OLD_PR }]],
       [["bash", { command: "git commit --dry-run" }, `[main ${SHA}] x`]],
     ]
-    for (const steps of cases) assert.equal(await verdict(ctx, steps, done(steps[0][2].url ?? OLD_PR)), "correction", JSON.stringify(steps))
-    assert.equal(await verdict(ctx, [cases[1][0]], done(SHA)), "correction")
+    for (const steps of cases) assert.equal(await verdict(ctx, steps, done(steps[0][2].url ?? OLD_PR)), "unverified", JSON.stringify(steps))
+    assert.equal(await verdict(ctx, [cases[1][0]], done(SHA)), "unverified")
   }))
   test(`${host}: a single simple gh pr create, gh ouro-pr or git commit is produced work`, () => scratch(async ctx => {
     assert.equal(await verdict(ctx, [["bash", { command: 'gh pr create --title "Fix it" --fill' }, `${PR}\n`]], done(PR)), "complete")
     assert.equal(await verdict(ctx, [["bash", { command: "gh ouro-pr --draft" }, `ouro-pr: pushing\n${PR}`]], done(PR)), "complete")
     assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "Fix it, then more"' }, `[lane/x (root-commit) ${SHA}] Fix it\n 1 file changed`]], done(SHA)), "complete")
-    assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "x"' }, `[lane/x ${SHA}] x`]], done(OLD_PR)), "correction")
+    assert.equal(await verdict(ctx, [["bash", { command: 'git commit -m "x"' }, `[lane/x ${SHA}] x`]], done(OLD_PR)), "unverified")
   }))
   test(`${host}: a registration that is failed, cleared, replaced, inactive, or expired is no wake`, () => scratch(async ctx => {
     const other = receipt(2, { id: "b509f765-4e51-45e1-affb-304eff83121e" })
@@ -295,7 +310,7 @@ for (const host of ["copilot", "claude"]) {
       [["save_workflow", { name: "n" }, { id: "wf-77777", enabled: true }]],
       [["create_automation", { name: "n" }, { id: "auto-77777" }]],
     ]
-    for (const steps of bad) assert.equal(await verdict(ctx, steps, wait()), "correction", JSON.stringify(steps))
+    for (const steps of bad) assert.equal(await verdict(ctx, steps, wait()), "unverified", JSON.stringify(steps))
     assert.equal(await verdict(ctx, [WAKE_STEP, ["save_session_automation", { interval: "once" }, other]], wait("b509f765-4e51-45e1-affb-304eff83121e")), "complete")
     assert.equal(await verdict(ctx, [WAKE_STEP, CLEAR_STEP, WAKE_STEP], wait()), "complete")
     assert.equal(await verdict(ctx, [["get_session_automation", {}, receipt()]], wait()), "complete")
@@ -304,8 +319,8 @@ for (const host of ["copilot", "claude"]) {
     const W2 = "b509f765-4e51-45e1-affb-304eff83121e"
     const second = ["save_session_automation", { interval: "once" }, receipt(2, { id: W2 })]
     const unfocus = ["task_focus", { clear: true }, { status: "cleared" }]
-    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait()), "correction")
-    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait(W2)), "correction")
+    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait()), "unverified")
+    assert.equal(await verdict(ctx, [WAKE_STEP, unfocus, second, FOCUS_STEP], wait(W2)), "unverified")
   }))
   test(`${host}: a failed call neither registers a wake nor cancels one`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, CLEAR_STEP], reply: wait(), edit(lines) {
@@ -319,24 +334,24 @@ for (const host of ["copilot", "claude"]) {
     const pr = ["bash", { command: "gh pr create --fill" }, PR]
     const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
     // produced before any focus, or under another card
-    assert.equal(await verdict(ctx, [], done(PR), { steps: [pr, FOCUS_STEP] }), "correction")
-    assert.equal(await verdict(ctx, [], done(PR), { steps: [FOCUS_STEP, focusOther, pr, FOCUS_STEP] }), "correction")
-    assert.equal(await verdict(ctx, [], wait(), { steps: [WAKE_STEP, FOCUS_STEP] }), "correction")
-    assert.equal(await verdict(ctx, [], wait(), { steps: [FOCUS_STEP, focusOther, WAKE_STEP, FOCUS_STEP] }), "correction")
+    assert.equal(await verdict(ctx, [], done(PR), { steps: [pr, FOCUS_STEP] }), "unverified")
+    assert.equal(await verdict(ctx, [], done(PR), { steps: [FOCUS_STEP, focusOther, pr, FOCUS_STEP] }), "unverified")
+    assert.equal(await verdict(ctx, [], wait(), { steps: [WAKE_STEP, FOCUS_STEP] }), "unverified")
+    assert.equal(await verdict(ctx, [], wait(), { steps: [FOCUS_STEP, focusOther, WAKE_STEP, FOCUS_STEP] }), "unverified")
     // same card, resumed after focus moved away and back, or after another user turn's focus
     assert.equal(await verdict(ctx, [], done(PR), { steps: [FOCUS_STEP, pr, focusOther, FOCUS_STEP] }), "complete")
     assert.equal(await verdict(ctx, [], wait(), { steps: [FOCUS_STEP, WAKE_STEP, focusOther, FOCUS_STEP] }), "complete")
   }))
 }
 
-test("an unsupported registrar or a shell compound is named in the correction, not counted", () => scratch(async ctx => {
+test("an unsupported registrar or a shell compound is named in the note, not counted", () => scratch(async ctx => {
   const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["save_workflow", { name: "n" }, { id: "wf-77777" }]], reply: wait("wf-77777") })
   const r = await checkTurnEnd(f)
-  assert.equal(r.status, "correction")
-  assert.match(r.output.reason, /save_workflow/u)
-  assert.match(r.output.reason, /only save_session_automation/u)
+  assert.equal(r.status, "unverified")
+  assert.match(r.note, /save_workflow/u)
+  assert.match(r.note, /only save_session_automation/u)
   const g = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["bash", { command: `gh pr create && echo ${PR}` }, PR]], reply: done(PR) })
-  assert.match((await checkTurnEnd(g)).output.reason, /single simple command/u)
+  assert.match((await checkTurnEnd(g)).note, /single simple command/u)
 }))
 
 test("an unwritable ledger is an unverified diagnostic, never a verified ending", () => scratch(async ctx => {
@@ -360,10 +375,10 @@ for (const host of ["copilot", "claude"]) {
   const verdict = async (steps, reply, moveFrom, moveTo) => scratch(async ctx => (await checkTurnEnd(await fixture(ctx, host, { steps, reply, edit: resultAfter(host, moveFrom, moveTo) }))).status)
   test(`${host}: a call invoked under one card, finished after focus moved to another, is no work or wake for the other`, async () => {
     const toOther = ["task_focus", OTHER, focused()]
-    assert.equal(await verdict([FOCUS_STEP, CREATE, toOther], done(PR), "c1", "c2"), "correction")
-    assert.equal(await verdict([CREATE, FOCUS_STEP], done(PR), "c0", "c1"), "correction")
-    assert.equal(await verdict([FOCUS_STEP, WAKE_STEP, toOther], wait(), "c1", "c2"), "correction")
-    assert.equal(await verdict([WAKE_STEP, FOCUS_STEP], wait(), "c0", "c1"), "correction")
+    assert.equal(await verdict([FOCUS_STEP, CREATE, toOther], done(PR), "c1", "c2"), "unverified")
+    assert.equal(await verdict([CREATE, FOCUS_STEP], done(PR), "c0", "c1"), "unverified")
+    assert.equal(await verdict([FOCUS_STEP, WAKE_STEP, toOther], wait(), "c1", "c2"), "unverified")
+    assert.equal(await verdict([WAKE_STEP, FOCUS_STEP], wait(), "c0", "c1"), "unverified")
   })
   test(`${host}: a call invoked under a card still counts for it after focus leaves and returns before the result`, async () => {
     const toOther = ["task_focus", OTHER, focused()]
@@ -395,26 +410,40 @@ async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = 
     if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
   })
 }
+// What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it.
+async function promptNote(host, ctx) {
+  const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.userPromptSubmitted[0].bash : (await manifest("hooks.json")).hooks.UserPromptSubmit[0].hooks[0].command
+  const command = m.replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+  const input = JSON.stringify(host === "copilot" ? { sessionId: ID, cwd: ctx.desk, prompt: "And then?" } : { session_id: ID, cwd: ctx.desk, hook_event_name: "UserPromptSubmit", prompt: "And then?" })
+  const r = spawnSync(command, { shell: true, input, encoding: "utf8", env: { ...isolatedEnv(ctx), DESK_AUTO_BOOT: "0", NODE_OPTIONS: "" } })
+  assert.equal(r.status, 0, r.stderr)
+  if (r.stdout.trim() === "" || r.stdout.trim() === "{}") return null
+  const out = JSON.parse(r.stdout)
+  return host === "copilot" ? out.additionalContext : out.hookSpecificOutput.additionalContext
+}
 const stateFiles = async ctx => (await fs.readdir(path.join(ctx.env.XDG_STATE_HOME), { recursive: true }).catch(() => [])).filter(x => x.endsWith(".jsonl") || x.endsWith(".json") || x.endsWith(".lock"))
 
 for (const host of ["copilot", "claude"]) {
-  test(`${host}: the registered turn-end command blocks an open task once, then records unverified, and passes genuine no ready work`, () => scratch(async ctx => {
-    const open = await fixture(ctx, host, { reply: "Working on it, more soon." })
-    const first = await runHook(host, open)
-    assert.equal(first.code, 0)
-    assert.equal(first.timeout, 3)
-    assert.equal(JSON.parse(first.stdout).decision, "block")
-    assert.match(JSON.parse(first.stdout).reason, /\[DESK_TURN_END_GATE\]/u)
-    assert.equal(first.stderr, "")
-    const second = await runHook(host, await fixture(ctx, host, { reply: "Still going.", stopActive: true }))
-    assert.equal(second.stdout, "")
-    assert.match(second.stderr, /\[desk-turn-end\] unverified: turn_end_gate_exhausted/u)
+  test(`${host}: the registered turn-end command lets an open task's turn end, and the next prompt shows the note once`, () => scratch(async ctx => {
+    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }))
+    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 3])
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
+    assert.match(await promptNote(host, ctx), /^Carry on with the ready work on desk-plugin\/keep-moving/u)
+    assert.equal(await promptNote(host, ctx), null)
     const rest = await runHook(host, await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" }))
     assert.deepEqual([rest.code, rest.stdout, rest.stderr], [0, "", ""])
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "no_ready_work")
-    // no factory capture ran: the only state written is the turn-end ledger
-    assert.deepEqual((await stateFiles(ctx)).map(x => path.basename(path.dirname(x))), ["turn-ends"])
+    assert.equal(await promptNote(host, ctx), null)
+    // no factory capture ran: the only state written is the turn-end ledger and its note
+    assert.deepEqual((await stateFiles(ctx)).filter(x => /turn-end|factory/u.test(x)).map(x => path.basename(path.dirname(x))).sort(), ["turn-end-notes", "turn-ends"])
+  }))
+  test(`${host}: an ending Desk can't judge is told to the agent once a session`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
+    assert.match((await runHook(host, f)).stderr, /unverified: transcript_unreadable/u)
+    assert.match(await promptNote(host, ctx), /friction_add.*transcript_unreadable/u)
+    await runHook(host, f)
+    assert.equal(await promptNote(host, ctx), null)
   }))
   test(`${host}: the registered turn-end command reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "x" })
@@ -454,23 +483,6 @@ for (const host of ["copilot", "claude"]) {
     assert.ok(r.ms < 2500, `${r.ms} ms`)
   }))
 }
-
-test("Copilot gets a complete correction or a diagnostic if the output pipe stalls or fails", () => scratch(async ctx => {
-  const f = await fixture(ctx, "copilot", { reply: "The trial finished. Should we extend it?" })
-  const code = `
-    const mode = process.argv[1]
-    const stdout = { write(chunk, callback) {
-      if (mode === "stall") return
-      if (mode === "fail") return setImmediate(callback, new Error("broken pipe"))
-      setImmediate(() => process.stdout.write(chunk, callback))
-    } }
-    require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node", "x", "copilot"], process.stdin, { stdout, stderr: process.stderr, env: process.env }, mode === "stall" ? 1500 : 60000)
-  `
-  const run = mode => spawnSync(process.execPath, ["-e", code, mode], { env: f.env, input: JSON.stringify(f.payload), encoding: "utf8", timeout: 10000 })
-  assert.deepEqual(JSON.parse(run("flush").stdout), (await checkTurnEnd(f)).output)
-  assert.match(run("stall").stderr, /unverified: deadline/u)
-  assert.match(run("fail").stderr, /unverified: output_unavailable/u)
-}))
 
 test("a turn-end hook that outlives its deadline exits 0 with an unverified diagnostic and no block", async () => {
   const code = `require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}).main(["node","x","copilot"], process.stdin, undefined, 20)`
@@ -529,7 +541,7 @@ test("a gate child that prints a result and then exits non-zero is unverified, n
   const hook = path.join(PLUGIN, "hooks/lib/turn-end.cjs")
   const code = `
     const cp = require("node:child_process"), real = cp.spawn
-    cp.spawn = (cmd, args, o) => real(cmd, ["-e", "process.stdin.resume(); process.stdout.write(JSON.stringify({ output: { decision: 'block' } })); process.exit(23)"], o)
+    cp.spawn = (cmd, args, o) => real(cmd, ["-e", "process.stdin.resume(); process.stdout.write(JSON.stringify({ note: 'late' })); process.exit(23)"], o)
     require(${JSON.stringify(hook)}).main(["node","x","copilot"], process.stdin, undefined, 5000)`
   const r = await new Promise(resolve => {
     const child = spawn(process.execPath, ["-e", code], { stdio: ["pipe", "pipe", "pipe"] })
@@ -576,16 +588,16 @@ for (const host of ["copilot", "claude"]) {
     const cleanReply = "Done talking."
     // Malformed turn_end in result (even if legacy Ending: is in prose, attempted structured closure is judged)
     const badShape = ["task_focus", { turn_end: { kind: "weird" } }, { ...focused(), turn_end: { kind: "weird" } }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, badShape], reply: "Ending: no ready work; checked: roadmap ready list" }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, badShape], reply: "Ending: no ready work; checked: roadmap ready list" }))).status, "unverified")
     // Unverified shipped ref in structured closure
     const forgedDone = ["task_focus", { turn_end: { kind: "done", shipped: OLD_PR } }, { ...focused(), turn_end: { kind: "done", shipped: OLD_PR } }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, forgedDone], reply: cleanReply }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, forgedDone], reply: cleanReply }))).status, "unverified")
     // Shorthand turn_end when no card is focused or target mismatches
     const mismatch = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing", turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, mismatch], reply: cleanReply }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, mismatch], reply: cleanReply }))).status, "unverified")
     // Request/result card mismatch
     const reqMismatch = ["task_focus", { ...FOCUS, turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing", turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, reqMismatch], reply: cleanReply }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, reqMismatch], reply: cleanReply }))).status, "unverified")
     // Failed task_focus({ turn_end }) is ignored
     const failedCall = await fixture(ctx, host, {
       steps: [FOCUS_STEP, ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]],
@@ -595,7 +607,7 @@ for (const host of ["copilot", "claude"]) {
         if (host === "copilot") lines[i].data.success = false; else lines[i].message.content[0].is_error = true
       },
     })
-    assert.equal((await checkTurnEnd(failedCall)).status, "correction")
+    assert.equal((await checkTurnEnd(failedCall)).status, "unverified")
     // Stale turn_end from an earlier turn does not carry into a new human turn
     const staleTurn = await fixture(ctx, host, {
       steps: [FOCUS_STEP, ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]],
@@ -612,11 +624,11 @@ for (const host of ["copilot", "claude"]) {
         }
       },
     })
-    assert.equal((await checkTurnEnd(staleTurn)).status, "correction")
+    assert.equal((await checkTurnEnd(staleTurn)).status, "unverified")
     // Switching focus clears prior turn_end
     const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
     const closedFirst = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }, { ...focused(), turn_end: { kind: "no_ready_work", checked: "roadmap ready list" } }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, closedFirst, focusOther], reply: cleanReply }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, closedFirst, focusOther], reply: cleanReply }))).status, "unverified")
   }))
 
   test(`${host}: recurring save_session_automation survives subsequent scheduled wake turns while one-shot expiry and card provenance stay strict (#2226)`, () => scratch(async ctx => {
@@ -632,20 +644,20 @@ for (const host of ["copilot", "claude"]) {
 
     // One-shot automation whose nextRunAt passed is still rejected!
     const onceExpired = ["save_session_automation", { interval: "once", prompt: "once" }, receipt(0, { interval: "once", nextRunAt: firstFire })]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, onceExpired, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, onceExpired, waitTurnEnd], reply: "Waiting." }))).status, "unverified")
 
     // Recurring automation older than 7 days (MAX_WAIT_MS) is not trusted forever!
-    assert.equal((await checkTurnEnd({ ...wakeTurn, now: () => Date.parse(START) + 8 * 24 * 3600_000 })).status, "correction")
+    assert.equal((await checkTurnEnd({ ...wakeTurn, now: () => Date.parse(START) + 8 * 24 * 3600_000 })).status, "unverified")
 
     // External cancellation observed via get_session_automation invalidates the recurring wake!
     const cancelled = ["get_session_automation", {}, { sessionId: ID, automation: null }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, recurringStep, cancelled, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, recurringStep, cancelled, waitTurnEnd], reply: "Waiting." }))).status, "unverified")
 
     // get_session_automation preserves card provenance: a wake saved under OTHER (or unfocused) cannot be laundered onto FOCUS!
     const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
     const readBack = ["get_session_automation", {}, receipt(2)]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [focusOther, WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [focusOther, WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [WAKE_STEP, FOCUS_STEP, readBack, waitTurnEnd], reply: "Waiting." }))).status, "unverified")
 
     // A late get_session_automation that started BEFORE save_session_automation({ clear: true }) cannot resurrect the cleared wake!
     const lateGet = await fixture(ctx, host, {
@@ -653,7 +665,7 @@ for (const host of ["copilot", "claude"]) {
       reply: "Waiting.",
       edit: resultAfter(host, "c2", "c3"),
     })
-    assert.equal((await checkTurnEnd(lateGet)).status, "correction")
+    assert.equal((await checkTurnEnd(lateGet)).status, "unverified")
   }))
 
   test(`${host}: task_update move and track_update rename keep focus and produced evidence attributed (#1811/#2260)`, () => scratch(async ctx => {
@@ -668,7 +680,7 @@ for (const host of ["copilot", "claude"]) {
   }))
 }
 
-test("copilot: the registered stop hook challenges a milestone-only task_complete after a restart", () => scratch(async ctx => {
+test("copilot: the registered stop hook records a milestone-only task_complete after a restart as no ending", () => scratch(async ctx => {
   const f = await fixture(ctx, "copilot", {
     steps: [["task_focus", FOCUS, `${JSON.stringify(focused())}Desk boot, named task only: ready`],
       ["save_session_automation", { interval: "cron" }, receipt(1, { interval: "cron" })]],
@@ -685,26 +697,17 @@ test("copilot: the registered stop hook challenges a milestone-only task_complet
   })
   const first = await runHook("copilot", f)
   assert.equal(first.stderr, "")
-  const correction = JSON.parse(first.stdout)
-  assert.equal(correction.decision, "block")
-  assert.match(correction.reason, /milestone/i)
-  assert.match(correction.reason, /task_complete in autopilot/)
-  assert.deepEqual(await ledger(ctx), [])
-  await fs.appendFile(f.payload.transcriptPath, [
-    { type: "hook.end", timestamp: END, data: { hookType: "agentStop", output: correction } },
-    { type: "session.task_complete", timestamp: END, data: { success: true, summary: "Still a checkpoint." } },
-  ].map(e => JSON.stringify(e) + "\n").join(""))
-  const retry = await checkTurnEnd(f)
-  assert.equal(retry.status, "unverified")
+  assert.equal(first.stdout, "")
+  assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["unverified"])
 }))
 
 test("copilot: only Desk startup notes can follow the focus result", () => scratch(async ctx => {
   const result = JSON.stringify(focused())
   for (const [tail, expected] of [
-    ["\nDesk boot (session start, 2.1 s; not for a child agent with a bounded brief):\n\nDesk boot: ready", "correction"],
-    ["Desk's boot has not finished or did not leave a result. Carry on.", "correction"],
-    ["Desk boot: degraded (boot: unavailable)", "correction"],
-    ["Push route and repos for desk-plugin/keep-moving were not checked in time; run gh auth status before you push.", "correction"],
+    ["\nDesk boot (session start, 2.1 s; not for a child agent with a bounded brief):\n\nDesk boot: ready", "unverified"],
+    ["Desk's boot has not finished or did not leave a result. Carry on.", "unverified"],
+    ["Desk boot: degraded (boot: unavailable)", "unverified"],
+    ["Push route and repos for desk-plugin/keep-moving were not checked in time; run gh auth status before you push.", "unverified"],
     ["unrelated trailing text", "no_open_job"],
   ]) {
     const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, result + tail]], reply: "One part is ready." })
@@ -716,19 +719,19 @@ test("copilot: quoted boot text inside a card is not the end of its result", () 
   const card = { ...focused(), notes: { title: 'Test \\"}Desk boot, named task only: ready' } }
   const raw = JSON.stringify(card) + "Desk boot, named task only: ready"
   const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, raw]], reply: "Checkpoint." })
-  assert.equal((await checkTurnEnd(f)).status, "correction")
+  assert.equal((await checkTurnEnd(f)).status, "unverified")
 }))
 
 test("copilot: a late startup note cannot turn refused signoff into acceptance", () => scratch(async ctx => {
   const raw = JSON.stringify({ status: "signed", signoff: { state: "refused" } }) + "Desk boot (session start; not for a child agent with a bounded brief):\nDesk boot: ready"
   const f = await fixture(ctx, "copilot", { steps: [FOCUS_STEP, ["task_signoff", FOCUS, raw]], reply: "Checkpoint." })
-  assert.equal((await checkTurnEnd(f)).status, "correction")
+  assert.equal((await checkTurnEnd(f)).status, "unverified")
 }))
 
 test("copilot: a successful completion without prose still needs a closure; unrelated receipts do not finish this turn", () => scratch(async ctx => {
   for (const [data, expected] of [
-    [{ success: true }, "correction"],
-    [{ success: true, summary: " " }, "correction"],
+    [{ success: true }, "unverified"],
+    [{ success: true, summary: " " }, "unverified"],
     [{ success: false, summary: "Stopped." }, "unavailable"],
     [{ success: true, interactionId: "prior", summary: "Another turn." }, "unavailable"],
   ]) {
@@ -784,7 +787,7 @@ test("copilot: scheduled wake, peer and autopilot continuation turns clear stale
         }
       },
     })
-    assert.equal((await checkTurnEnd(f)).status, "correction")
+    assert.equal((await checkTurnEnd(f)).status, "unverified")
   }
 }))
 
@@ -809,26 +812,26 @@ for (const host of ["copilot", "claude"]) {
   test(`${host}: blocked fails closed with no authoritative person source and verifies against crew roster, gh hosts.yml, and git user.name (#2062)`, () => scratch(async ctx => {
     // 1. No person sources at all: both system actors and unverified names fail closed.
     const noSourceSystem = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window" }))
-    assert.equal(noSourceSystem.status, "correction")
-    assert.match(noSourceSystem.output.reason, /no authoritative person source was found/u)
+    assert.equal(noSourceSystem.status, "unverified")
+    assert.match(noSourceSystem.note, /no authoritative person source was found/u)
     const noSourceName = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari; resume: confirm the rollout window" }))
-    assert.equal(noSourceName.status, "correction")
-    assert.match(noSourceName.output.reason, /no authoritative person source was found/u)
+    assert.equal(noSourceName.status, "unverified")
+    assert.match(noSourceName.note, /no authoritative person source was found/u)
 
     // 2. Local gh hosts.yml verifies signed-in GitHub login (and @handle) while excluding [bot] logins and systems.
     await writeGhHosts(ctx, ["arimendelow", "github-actions[bot]"])
     const ghOk = await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: @arimendelow; resume: confirm the rollout window" }))
     assert.equal(ghOk.status, "complete")
     assert.equal((await ledger(ctx)).at(-1).ending.person_source, "gh_hosts")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: github-actions[bot]; resume: confirm the rollout window" }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window" }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: github-actions[bot]; resume: confirm the rollout window" }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window" }))).status, "unverified")
 
     // 3. Local Git user.name verifies full name and alphabetic given name while ignoring [bot] names.
     await writeGitUser(path.join(ctx.base, ".gitconfig"), "Ari Mendelow")
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari Mendelow; resume: confirm the rollout window" }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Ari; resume: confirm the rollout window" }))).status, "complete")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: the CI pipeline; resume: confirm the rollout window" }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: the CI pipeline; resume: confirm the rollout window" }))).status, "unverified")
 
     // 4. Crew roster in a registered Crew desk (via registry pointer) verifies teammates, while invalid spaced aliases are ignored.
     const crewDesk = path.join(ctx.base, "cit-crew")
@@ -838,7 +841,7 @@ for (const host of ["copilot", "claude"]) {
     await fs.writeFile(regFile, `| Crew | Local path | Repo |\n| --- | --- | --- |\n| cit | ${crewDesk} | org/cit |\n`)
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Casey; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).ending.person_source, "crew_roster")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "unverified")
   }))
 
   test(`${host}: waiting records verified canonical GitHub condition identity from tool evidence and marks omitted conditions explicitly unverified (#2064)`, () => scratch(async ctx => {
@@ -895,23 +898,23 @@ for (const host of ["copilot", "claude"]) {
     const focusOther = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "processing" }]
 
     // Unobserved URL
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
     // Malformed / non-GitHub / free-text / query-string / empty condition
     for (const bad of ["CI", "https://example.com/run/1", `${RUN}?check_suite_focus=true`, `${PR}#issuecomment-1`, ""]) {
-      assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(bad)], reply: "Waiting." }))).status, "correction", bad)
+      assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, waitWith(bad)], reply: "Waiting." }))).status, "unverified", bad)
     }
     // Spoofed URL inside untrusted PR/issue body or comments JSON
     const bodySpoof = ["bash", { command: "gh issue view 1 --repo ourostack/desk --json url,body,title" },
       JSON.stringify({ url: "https://github.com/ourostack/desk/issues/1", title: RUN, body: `See ${RUN} and ${PR}` })]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(PR)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, bodySpoof, WAKE_STEP, waitWith(PR)], reply: "Waiting." }))).status, "unverified")
     // Echoed by bash or read by view
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["bash", { command: `echo ${RUN}` }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["view", { path: "/x" }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
-    // Compound gh command is rejected and named in correction
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["bash", { command: `echo ${RUN}` }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["view", { path: "/x" }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
+    // Compound gh command is rejected and named in the note
     const compound = await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["bash", { command: `gh run view 77001122 --repo ourostack/desk && echo ${RUN}` }, RUN], WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))
-    assert.equal(compound.status, "correction")
-    assert.match(compound.output.reason, /single simple command/u)
+    assert.equal(compound.status, "unverified")
+    assert.match(compound.note, /single simple command/u)
     // Failed gh command is ignored
     const failedGh = await fixture(ctx, host, {
       steps: [FOCUS_STEP, ["bash", { command: "gh run view 77001122 --repo ourostack/desk --json url" }, JSON.stringify({ url: RUN })], WAKE_STEP, waitWith(RUN)],
@@ -921,11 +924,11 @@ for (const host of ["copilot", "claude"]) {
         if (host === "copilot") lines[i].data.success = false; else lines[i].message.content[0].is_error = true
       },
     })
-    assert.equal((await checkTurnEnd(failedGh)).status, "correction")
+    assert.equal((await checkTurnEnd(failedGh)).status, "unverified")
     // Cross-card or pre-focus observation cannot satisfy this card
     const runView = ["bash", { command: "gh run view 77001122 --repo ourostack/desk --json url" }, JSON.stringify({ url: RUN })]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, focusOther, runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "correction")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, focusOther, runView, FOCUS_STEP, WAKE_STEP, waitWith(RUN)], reply: "Waiting." }))).status, "unverified")
   }))
 }
 
@@ -1050,7 +1053,7 @@ function appendTurn(lines, host, ctx, { id, prompt, tools = [], reply }) {
 
 for (const host of ["copilot", "claude"]) {
   for (const [prompt, expected] of [
-    ["Hold off on launching; keep going on the guide", "correction"],
+    ["Hold off on launching; keep going on the guide", "unverified"],
     ["Pause this while I review", "paused"],
   ]) {
     test(`${host}: turn-end distinguishes a scoped hold from a timed pause: ${prompt}`, () => scratch(async ctx => {
@@ -1077,7 +1080,7 @@ for (const host of ["copilot", "claude"]) {
       ? ["bash", { command: "git status --short" }, ""]
       : ["Bash", { command: "git status --short" }, ""]
 
-    // Turn 1: explicit pause on an ALREADY-focused blocked card BEFORE any task_focus turn_end is handled quietly without emitting [DESK_TURN_END_GATE].
+    // Turn 1: explicit pause on an ALREADY-focused blocked card BEFORE any task_focus turn_end leaves no note.
     const t1PauseOnly = await fixture(ctx, host, {
       steps: [blockedCard],
       reply: "Paused execution on desk-plugin/keep-moving. I'll wait until you say resume.",
@@ -1092,7 +1095,7 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(t1PauseOnly)).status, "paused")
     assert.deepEqual(await ledger(ctx), [])
 
-    // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending cleanly with zero correction.
+    // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending with no note.
     const t1Closed = await fixture(ctx, host, {
       steps: [blockedCard, blockedClosure],
       reply: "Recorded the blocked pause; waiting for your go-ahead.",
@@ -1105,7 +1108,7 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual([closedHook.code, closedHook.stdout, closedHook.stderr], [0, "", ""])
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "blocked")
 
-    // Turn 2: conversational turn (no tools, no explicit resume) preserves the pause with zero correction and zero duplicate reply.
+    // Turn 2: conversational turn (no tools, no explicit resume) preserves the pause with no note.
     const t2Reply = "That card stays blocked on the upstream confirmation; nothing changed."
     const t2 = await fixture(ctx, host, {
       steps: [blockedCard, blockedClosure],
@@ -1150,9 +1153,8 @@ for (const host of ["copilot", "claude"]) {
       },
     })
     const t4Res = await checkTurnEnd(t4ResumeAbandon)
-    assert.equal(t4Res.status, "correction")
-    assert.equal(t4Res.output.decision, "block")
-    assert.match(t4Res.output.reason, /\[DESK_TURN_END_GATE\]/u)
+    assert.equal(t4Res.status, "unverified")
+    assert.match(t4Res.note, /turn_end/u)
 
     // Alternative Turn 4 (new task focus): switching to a NEW task never inherits the previous task's pause (even if the new task is also blocked).
     const focusOtherBlocked = ["task_focus", OTHER, { status: "focused", track: OTHER.track, slug: OTHER.slug, task_status: "blocked" }]
@@ -1166,7 +1168,7 @@ for (const host of ["copilot", "claude"]) {
         appendTurn(lines, host, ctx, { id: "h2", prompt: "Switch to the other card.", tools: [focusOtherBlocked], reply: newTaskReply })
       },
     })
-    assert.equal((await checkTurnEnd(t4NewTask)).status, "correction")
+    assert.equal((await checkTurnEnd(t4NewTask)).status, "unverified")
 
     // task_create({ focus: true }) also never inherits the previous task's pause.
     const createNewFocused = ["task_create", { track: OTHER.track, slug: "fresh-card", focus: true, status: "processing" }, { status: "created" }]
@@ -1179,7 +1181,7 @@ for (const host of ["copilot", "claude"]) {
         appendTurn(lines, host, ctx, { id: "h2", prompt: "Start a fresh card.", tools: [createNewFocused], reply: newTaskReply })
       },
     })
-    assert.equal((await checkTurnEnd(t4CreateTask)).status, "correction")
+    assert.equal((await checkTurnEnd(t4CreateTask)).status, "unverified")
   }))
 
   test(`${host}: verified blocked closure on a blocked card holds across side questions without an explicit pause word, while forged closures and active work still fail closed (#2734)`, () => scratch(async ctx => {
@@ -1232,7 +1234,7 @@ for (const host of ["copilot", "claude"]) {
         appendTurn(lines, host, ctx, { id: "h2", prompt: "Quick question?", reply: "Still checking." })
       },
     })
-    assert.equal((await checkTurnEnd(laundered)).status, "correction")
+    assert.equal((await checkTurnEnd(laundered)).status, "unverified")
 
     // A processing card (not blocked/paused) with a blocked closure and no explicit pause does NOT auto-pause Turn 2.
     const processingClosure = ["task_focus", { turn_end: { kind: "blocked", on: "Ari", resume: "Ari picks option" } },
@@ -1246,7 +1248,7 @@ for (const host of ["copilot", "claude"]) {
         appendTurn(lines, host, ctx, { id: "h2", prompt: "Use option B.", reply: "Sure, working on option B." })
       },
     })
-    assert.equal((await checkTurnEnd(activeTurn2)).status, "correction")
+    assert.equal((await checkTurnEnd(activeTurn2)).status, "unverified")
 
     // A later non-blocked closure (no_ready_work) clears priorBlockedClosure.
     const noWork = ["task_focus", { turn_end: { kind: "no_ready_work", checked: "issue queue" } },
@@ -1261,7 +1263,7 @@ for (const host of ["copilot", "claude"]) {
         appendTurn(lines, host, ctx, { id: "h3", prompt: "What about now?", reply: "Checking again." })
       },
     })
-    assert.equal((await checkTurnEnd(superseded)).status, "correction")
+    assert.equal((await checkTurnEnd(superseded)).status, "unverified")
   }))
 
   test(`${host}: mutating work, active status transitions, card status paused, moves/renames, and focus-after-pause behave cleanly (#2734)`, () => scratch(async ctx => {
@@ -1291,7 +1293,7 @@ for (const host of ["copilot", "claude"]) {
           appendTurn(lines, host, ctx, { id: "h2", prompt: "One more thing.", tools: [activeTool], reply: "Made a partial edit, more soon." })
         },
       })
-      assert.equal((await checkTurnEnd(f)).status, "correction", JSON.stringify(activeTool[0]))
+      assert.equal((await checkTurnEnd(f)).status, "unverified", JSON.stringify(activeTool[0]))
     }
 
     // Focusing a paused card without resume stays paused; focusing it on an explicit resume turn activates the gate.
@@ -1314,7 +1316,7 @@ for (const host of ["copilot", "claude"]) {
         else lines[0].message.content = "Resume work on this card."
       },
     })
-    assert.equal((await checkTurnEnd(resumedPaused)).status, "correction")
+    assert.equal((await checkTurnEnd(resumedPaused)).status, "unverified")
 
     // task_update setting status: "paused" pauses the focused card; shorthand task_focus seeing paused also holds; moves & renames preserve pause.
     const movedPaused = await fixture(ctx, host, {
@@ -1453,6 +1455,6 @@ test("copilot: a peer update or scheduled wake still clears a prior blocked-clos
         lines.push(autoMsg, { type: "assistant.message", timestamp: END, data: { content: "Noted the update.", interactionId: "h2", toolRequests: [] } })
       },
     })
-    assert.equal((await checkTurnEnd(f)).status, "correction", JSON.stringify(autoMsg.data))
+    assert.equal((await checkTurnEnd(f)).status, "unverified", JSON.stringify(autoMsg.data))
   }
 }))

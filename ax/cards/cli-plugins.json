@@ -826,12 +826,10 @@
     {
       "id": "cli:node plugins/desk/hooks/factory-end.cjs",
       "group": "desk-cli-factory-workers",
-      "when": "Registered as the host's session-end and stop hook: it records the session's facts in the background and, at a stop, checks the final reply is verified",
+      "when": "For a host that registers it as its own session-end and stop hook: it records the session's facts in the background",
       "effect": "write",
       "errors": [
-        { "code": "hook-worker-unavailable", "means": "The background worker could not start or timed out, so the session's facts were not captured; it prints an unverified line and exits 0.", "fix": "Run factory status, then flush; the next session end retries." },
-        { "code": "guard-unavailable", "means": "The delivery check could not run at a stop, so the final reply is unverified; it exits 0.", "fix": "Check the final reply against the delivery rules yourself before finishing." },
-        { "code": "correction-exhausted", "means": "The reply was already corrected once and the stop hook is active again, so it lets the stop through unverified.", "fix": "Check the final reply against the delivery rules yourself before finishing." }
+        { "code": "facts-not-recorded", "means": "The input wasn't one JSON object within 150 ms, or the background worker couldn't start, so nothing was recorded; it prints nothing and exits 0.", "fix": "Run factory status, then flush; the next session end retries." }
       ]
     },
     {

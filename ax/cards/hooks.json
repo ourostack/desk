@@ -552,7 +552,7 @@
     {
       "id": "hook:desk claude Stop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code ends an agent turn: preserves deliberate pauses until resume or focus change, otherwise asks once for task_focus turn_end or prints unverified",
+      "when": "Claude Code ends an agent turn: records how the open card was left, or a note for the next prompt when nothing was recorded. It never holds the turn",
       "effect": "write",
       "errors": [
         {
@@ -571,9 +571,9 @@
           "fix": "Rerun the turn; if it repeats, shrink the session transcript."
         },
         {
-          "code": "turn-end-gate-exhausted",
-          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
-          "fix": "End the next turn with one Ending: line the task's evidence supports."
+          "code": "transcript-unreadable",
+          "means": "Printed as transcript_unreadable: A line of the session's transcript isn't JSON, so the ending couldn't be judged. The ledger says so.",
+          "fix": "File it once with friction_add: Desk may be missing other sessions' endings too."
         },
         {
           "code": "ledger-unwritable",
@@ -591,7 +591,7 @@
     {
       "id": "hook:desk copilot agentStop turn-end.cjs",
       "group": "desk-session-hooks",
-      "when": "Copilot ends a turn: preserves deliberate pauses until resume or focus change so no correction leaks into chat, otherwise asks once for task_focus turn_end",
+      "when": "Copilot ends a turn: records how the open card was left, or a note for the next prompt when nothing was recorded. It never holds the turn",
       "effect": "write",
       "errors": [
         {
@@ -610,9 +610,9 @@
           "fix": "Rerun the turn; if it repeats, shrink the session transcript."
         },
         {
-          "code": "turn-end-gate-exhausted",
-          "means": "Printed as turn_end_gate_exhausted: The correction was already spent this turn, so the ending is recorded unverified.",
-          "fix": "Continue ready work. When none remains, record a turn_end with task_focus before finishing the next turn."
+          "code": "transcript-unreadable",
+          "means": "Printed as transcript_unreadable: A line of the session's transcript isn't JSON, so the ending couldn't be judged. The ledger says so.",
+          "fix": "File it once with friction_add: Desk may be missing other sessions' endings too."
         },
         {
           "code": "ledger-unwritable",
@@ -623,6 +623,20 @@
           "code": "ledger-untrusted",
           "means": "Printed as ledger_untrusted: The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so nothing was written.",
           "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then end the turn again."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude UserPromptSubmit claude-turn-end-note.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code gets a new prompt: shows the agent the note its last turn's end left, once, such as an open card with nothing recorded",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "no-note",
+          "means": "The last turn left nothing to say, its note was already shown, or the note file can't be read or cleared, so the hook prints nothing.",
+          "fix": "Nothing to do; the turn-end ledger has every ending of an open card."
         }
       ],
       "uses": []
