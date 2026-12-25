@@ -2,6 +2,10 @@
 
 On a Mac, run with `--no-browser` locally. The fresh browser check uses both shipped launchers on a disposable GitHub-hosted Mac. Only the browser launcher gets the runner’s normal `HOME`; the app, Desk state and npm cache stay in the fixture. `--mine` is unavailable on macOS.
 
+## Missing search samples
+
+If a [Copilot intake check](../../docs/ci.md) records `after: null` in `skill_intake_hooks`, read `afterFailure.reason` and `afterFailure.ms` in the same row. `timeout` means the 2,000 ms `desk_status` timer fired. Other reasons identify a failed request, a protocol or tool error, missing data or an inconsistent search report. The row’s `ms` and `timedOut` describe the hook itself. A missing sample still fails the reindex comparison, even if the next check finds every section ready.
+
 ## Optional #581 failure observations
 
 The default is unchanged. Only the exact output controls `CI=true`,

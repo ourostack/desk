@@ -499,7 +499,9 @@ test("Claude-facing manifests stay version-aligned with activation and marketpla
   const superpowersClaude = loadJson("plugins", "superpowers", ".claude-plugin", "plugin.json")
 
   assert.equal(deskClaude.version, activation.version)
-  assert.equal(deskClaude.version, marketplacePlugin("desk").version)
+  const desk = marketplacePlugin("desk")
+  assert.equal(desk.source.path, "plugins/desk")
+  assert.equal(desk.version, undefined, "a catalog version would advertise main's older version while a release is pending")
   assert.equal(superpowersClaude.version, marketplacePlugin("superpowers").version)
   assert.equal(superpowersClaude.version, activation.dependencies.find((dependency) => (
     dependency.id === "superpowers"
