@@ -71,7 +71,7 @@ const TASK_MOVE = {
   allow_dirty: flag("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses."),
 }
 
-const REPOS_REMOVED_REASON = text("One line on why. Required to remove every repo from a card; not with `status: done`, and not needed with `status: cancelled`.")
+const REPOS_REMOVED_REASON = text("One line on why every repo is being removed from the card, such as work that turned out to touch none of them. The card keeps it, and evidence is then judged without those repos.")
 
 const PAUSE_REASON = {
   type: "object",
@@ -138,7 +138,7 @@ const RESOURCE = {
 }
 
 const TASK_PROGRESS = {
-  note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; completion needs `status: done` with `evidence`."),
+  note: text("One line of progress, appended as `- <date>: <note>` under `## Progress log`. Say only what happened; finishing is `status: done` with `evidence`."),
   next_step: text("Replaces the card's `**Next step:**` paragraph. If a person must do it, say what you tried and where that stopped. Finished work waits on nobody: move it to done, not to a step that waits for acceptance."),
 }
 
@@ -177,10 +177,10 @@ const TASK_DONE_EVIDENCE = {
   properties: {
     kind: { type: "string", enum: ["pr", "commit", "ci_run", "non_code", "steps"], description: "What kind of reference this is. `steps` closes a card that has a `## Steps` table and needs no `ref`." },
     ref: text("Not needed for `steps`. A PR URL for pr; a 7-40 character hex commit sha (optionally with repo/branch) or commit URL for commit; the run's https URL for ci_run; an https URL or desk-relative path to the proof for non_code."),
-    screenshot: text("Required for non_code: a screenshot of the primary source, an https URL or a desk-relative path to an existing .png, .jpg, .jpeg, .gif or .webp file in the desk."),
+    screenshot: text("For non_code: a screenshot of the primary source, an https URL or a desk-relative path to an existing .png, .jpg, .jpeg, .gif or .webp file in the desk."),
   },
   required: ["kind"],
-  description: "Required when this call moves a task into `done` (task_update), or archives one not already `done` or `cancelled` without `outcome: \"cancelled\"` (task_archive). A card with `## Steps` finishes only with `{ kind: \"steps\" }`; one listing `repos` only with `pr` or a pushed `commit` (task-card-format has the rules). A refusal says what to supply.",
+  description: "What shows the task is finished. Give it when a call moves a task to `done`, archives an unfinished one, or adds what an earlier call was missing. Use `{ kind: \"steps\" }` for a card with `## Steps`, and `pr` or a pushed `commit` for one listing `repos`. The task finishes either way; whatever Desk can't confirm goes on the card and to the person as a gap, and `done_gaps` says how to fill it.",
 }
 
 const TASK_ARCHIVE_OUTCOME = {
@@ -255,7 +255,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     origin_note: text("When the agent started the task: one line on what it noticed."),
     steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
   }, ["track", "slug", "title"]),
-  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. Moving to `done` needs `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
+  task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
     ...TASK_TARGET,
     file: text("Optional path of a superseded sibling file inside <track>/<slug>/ (for example `old-script-draft.md`) to archive into <track>/<slug>/_archive/<file> while keeping the task active. Omit to archive the whole task."),

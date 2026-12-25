@@ -256,7 +256,7 @@ After every commit and before pushing or claiming it shipped, run `git show --st
 
 Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
 
-Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk's git guard refuses open-PR and unknown-status force pushes unless the operator explicitly authorizes that exact destination in `DESK_ALLOW_OPEN_PR_FORCE_PUSH="<owner>/<repo>:<branch>"` (or `<host>/<owner>/<repo>:<branch>` for GHE, optionally `#<pr>`), without weakening server branch protections.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
 
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 
