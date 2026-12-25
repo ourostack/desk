@@ -320,9 +320,28 @@ test("a matching checkout offers a read-only comparison and an optional handoff 
   const call = { deskRoot, input, statusContext: { launchCwd: project } }
   const focus = async () => (await taskFocus(call)).before_editing
   assert.match(await focus(), /worktree list/u, "a concurrent start is only a lead")
+  await fs.writeFile(path.join(project, "notes.txt"), "Another change\n")
+  git(project, "add", "notes.txt")
+  git(project, "commit", "-qm", "Local notes")
   await fs.writeFile(path.join(other, "label.txt"), "Medium\n")
+  const uncertain = await focus()
+  const inspect = notice => git(project, .../`git (diff HEAD\.\.\.[0-9a-f]+ --)`/u.exec(notice)[1].split(" "))
+  assert.equal(inspect(uncertain), "", "the local branch is ahead, but the peer has uncommitted work")
+  assert.match(git(other, "status", "--porcelain"), /label\.txt/u)
+  assert.match(uncertain, /uncommitted/iu)
+  assert.match(uncertain, /only.*(?:independent|separate|distinct)/iu)
+  for (const risk of [/partial/iu, /empty/iu, /fail/iu, /unclear|uncertain/iu]) {
+    assert.match(uncertain.split(". ").find(sentence => /coordinate/iu.test(sentence)), risk)
+  }
+  assert.doesNotMatch(uncertain, /different, proceed/iu)
   git(other, "commit", "-qam", "Private subject")
   const peer = git(other, "rev-parse", "HEAD")
+  await fs.writeFile(path.join(folder, "task.md"), card.replace("medium.", "medium and add a barcode."))
+  const partial = await focus()
+  assert.doesNotMatch(inspect(partial), /barcode/u)
+  assert.match(partial, /coordinate.*partial/iu)
+  assert.deepEqual(await fs.readdir(folder), ["task.md"])
+  await fs.writeFile(path.join(folder, "task.md"), card)
   const [notice, context] = await Promise.all([focus(), desk_context({ ...call, input: { ...input, token_budget: 200 } })])
   assert.equal(context.task.before_editing, notice)
   assert.match(context.task.before_handover, /each thing they asked for/u)
@@ -330,20 +349,21 @@ test("a matching checkout offers a read-only comparison and an optional handoff 
   const { before_editing, before_handover, frontmatter, content } = context.task
   assert.equal(context.budget.used_chars, JSON.stringify({ before_editing, before_handover }).length + JSON.stringify(frontmatter).length + content.length)
   assert.doesNotMatch(notice, /private|fixture@|label\.txt|Small|Medium/iu)
-  const command = /`git (diff [^`]+)`/u.exec(notice)?.[1]
-  assert.ok(command, notice)
-  assert.match(git(project, ...command.split(" ")), /-Small\n\+Medium/u)
-  assert.match(notice, /different.*proceed/iu)
-  assert.match(notice, /if (?:the )?.*match/iu)
-  assert.match(notice, /if .*allowed|if .*authorized/iu)
+  assert.match(inspect(notice), /-Small\n\+Medium/u)
+  assert.match(notice, /(?:verified|confirmed) (?:duplicate|overlap)/iu)
+  assert.match(notice, /if .*volunteer.*(?:share|sharing)/iu)
+  assert.doesNotMatch(notice, /task lead|accepted|assigned to/iu)
   const update = JSON.parse(/`task_update` (\{.+\})/u.exec(notice)[1])
   assert.deepEqual(Object.keys(update).sort(), ["log", "slug", "track"])
   assert.equal(update.track, input.track)
   assert.equal(update.slug, input.slug)
   assert.ok(update.log.includes(peer.slice(0, 12)))
-  assert.match(update.log, /defer.*integrat/iu)
+  assert.match(update.log, /defer.*I (?:offer|volunteer) to verify/iu)
   assert.deepEqual(await fs.readdir(folder), ["task.md"], "inspection did not log or change the task")
   assert.equal(await fs.readFile(path.join(folder, "task.md"), "utf8"), card)
+  const logged = await task_update({ deskRoot, input: update, spawnGit: () => ({ status: 1 }), schedulePush: () => assert.fail("unexpected publication") })
+  assert.equal(logged.status, "logged")
+  assert.ok((await fs.readFile(path.join(folder, "log.md"), "utf8")).includes(update.log))
   git(other, "branch", "-m", "review/adjust-label")
   assert.equal(await focus(), undefined)
   git(other, "branch", "-m", "work/adjust-label-size")
@@ -351,12 +371,9 @@ test("a matching checkout offers a read-only comparison and an optional handoff 
   assert.equal(git(other, "rev-parse", "HEAD"), peer)
   assert.equal(git(project, "status", "--porcelain"), "")
   assert.equal(git(other, "status", "--porcelain"), "")
-  const logged = await task_update({ deskRoot, input: update, spawnGit: () => ({ status: 1 }), schedulePush: () => assert.fail("unexpected publication") })
-  assert.equal(logged.status, "logged")
-  assert.ok((await fs.readFile(path.join(folder, "log.md"), "utf8")).includes(update.log))
 })
 
-test("a legacy task name cannot enter the proposed log call even when the branches differ", async () => {
+test("safe later comparisons survive equal or unreadable tips without exposing legacy names", async () => {
   const current = await mkTempDeskRoot()
   const refs = path.join(current, ".git", "refs", "heads")
   await fs.mkdir(path.join(refs, "topic"), { recursive: true })
@@ -376,8 +393,25 @@ test("a legacy task name cannot enter the proposed log call even when the branch
   }
   const task = { track: "packing", slug: "adjust-label", launchCwd: current }
   assert.match((await settledLinks({ card, task, inspect })).before_editing, /git diff/u)
+  const mixed = async () => {
+    const local = await inspect()
+    local.trees.unshift({ dir: "missing", branch: "missing/adjust-label", sessions: 1 },
+      { dir: "same", branch: "same/adjust-label", sessions: 1 })
+    return local
+  }
+  await fs.mkdir(path.join(refs, "same"))
+  await fs.writeFile(path.join(refs, "same", "adjust-label"), "a".repeat(40))
+  const { before_editing: offered } = await settledLinks({ card, task, inspect: mixed })
+  const command = /`git (diff HEAD\.\.\.[0-9a-f]+ --)`/u.exec(offered)[1]
+  assert.ok(command.includes("b".repeat(40)))
+  await fs.mkdir(path.join(current, ".git", "objects"))
+  assert.throws(() => execFileSync("git", command.split(" "), { cwd: current, timeout: 10000, stdio: "pipe", env: { ...process.env, GIT_ALLOW_PROTOCOL: "" } }),
+    error => Number.isInteger(error.status) && error.status !== 0)
+  assert.match(offered, /coordinate.*fail/iu)
   await fs.writeFile(path.join(refs, "topic", "adjust-label"), "not-a-commit")
-  assert.doesNotMatch((await settledLinks({ card, task, inspect })).before_editing, /git diff|task_update/u)
+  const fallback = (await settledLinks({ card, task, inspect: mixed })).before_editing
+  assert.match(fallback, /worktree list/u)
+  assert.doesNotMatch(fallback, /git diff|task_update/u)
 })
 
 test("current handoffs and delegated steps distinguish assignment from work; callbacks and reviews stay quiet", async () => {

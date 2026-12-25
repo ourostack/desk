@@ -95,14 +95,18 @@ function logHandoff(latest, env) {
 }
 
 // Only offer a draft for a distinct, locally resolvable tip. The caller compares the actual change and decides whether to share.
-function compareWorktree(local, branch, { track, slug }) {
+function worktreeComparison(local, { track, slug }) {
   if (![track, slug].every(name => typeof name === "string" && /^[a-z0-9-]{1,48}$/u.test(name) && !isCredentialLike(name))) return undefined
   const tip = branch => fastGitAnswer(local.current, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])?.stdout.trim()
-  const peer = tip(branch)
-  const own = tip(local.branch)
-  if (!peer || !own || peer === own) return undefined
-  const log = `Deferred duplicate of ${peer.slice(0, 12)}. Task lead: verify and coordinate integration.`
-  return `Compare the peer change with the request: \`git diff HEAD...${peer} --\`. If different, proceed. If it matches, don't redo or build on it; if sharing is allowed, \`task_update\` ${JSON.stringify({ track, slug, log })}`
+  let own
+  return branch => {
+    own ??= tip(local.branch) ?? ""
+    if (!own) return undefined
+    const peer = tip(branch)
+    if (!peer || peer === own) return undefined
+    const log = `Deferring to ${peer.slice(0, 12)}. I volunteer to verify.`
+    return `\`git diff HEAD...${peer} --\` omits uncommitted work. Edit only confirmed independent work. Coordinate partial, empty, failed or unclear diffs. Verified duplicate? Don't redo or adopt it; if you volunteer and may share: \`task_update\` ${JSON.stringify({ track, slug, log })}`
+  }
 }
 
 function beforeEditing({ card, task, links, data, local, env }) {
@@ -140,7 +144,7 @@ function beforeEditing({ card, task, links, data, local, env }) {
   if (local) {
     const resources = openResources(card.content)
     const slug = stores.has(repo) ? task.slug : ""
-    const notice = worktreeNotice({ ...local, now: Date.now(), repo, issues, slug, resources, compare: branch => compareWorktree(local, branch, task) })
+    const notice = worktreeNotice({ ...local, now: Date.now(), repo, issues, slug, resources, compare: worktreeComparison(local, task) })
     if (notice) return notice
   }
   const fallback = logHandoff(task.latest, env) ?? linked

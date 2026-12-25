@@ -163,6 +163,7 @@ export function worktreeNotice({ trees, current, now, slug, issues, resources, r
   if (!mine || reviewBranch(mine)) return undefined
   const outcome = slug ?? mine.split("/").at(-1)
   const numbers = issues ?? [issueOf(mine)].filter(Boolean)
+  let fallback
   for (const tree of trees) {
     if (tree.dir === current || tree.bare || reviewBranch(tree.branch)) continue
     const number = issueOf(tree.branch)
@@ -171,10 +172,13 @@ export function worktreeNotice({ trees, current, now, slug, issues, resources, r
     if (!issue && !sameOutcome && !resources?.includes(`worktree:${tree.dir}`) && !resources?.includes(`branch:${repo}#${tree.branch}`)) continue
     const activity = tree.activity === undefined ? lastGitActivity(tree.dir) : tree.activity
     if (!(tree.sessions > 0 || recentWork(activity, now))) continue
+    const action = compare?.(tree.branch)
+    if (action) return action
     const match = issue ? `issue #${number}` : sameOutcome ? "the same task name" : "a resource on this card"
-    return compare?.(tree.branch) ?? `Another worktree matches ${match}. Compare it with \`git worktree list\` and coordinate before editing if the changes overlap.`
+    fallback ??= `Another worktree matches ${match}. Check \`git worktree list\` and coordinate before editing any uncertain or overlapping parts.`
+    if (!compare) break
   }
-  return undefined
+  return fallback
 }
 
 // Read only the short metadata files Git maintains for registered worktrees. No Git or process-list spawn on intake.
