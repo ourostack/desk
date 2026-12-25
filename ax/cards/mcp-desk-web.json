@@ -84,7 +84,7 @@
         {
           "code": "auth-github-session-protected",
           "means": "In mine, the first GitHub request of a kind (sign out, switch accounts, or sign in) was held back: it can sign the person out of their live browser.",
-          "fix": "Run the step again only if it was meant to do that: that kind goes through from your next action on. Otherwise use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
+          "fix": "Run the step again if you meant it: that kind now goes through. Otherwise use gh, the GitHub API, a live browser extension (browser-use, Claude in Chrome) or browser: \"fresh\"."
         },
         {
           "code": "browser-reaches-others",
