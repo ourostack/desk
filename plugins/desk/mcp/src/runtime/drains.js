@@ -12,7 +12,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, validatePickup } from "./issue-pickup.js"
+import { openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedRevision, validatePickup } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -839,7 +839,7 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
   for (const comment of evidence.changes) {
     if (ownStatus(comment, api.login) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
-          (!before?.snapshot.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
+          (!before?.snapshot?.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
     changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
   }
   for (const event of evidence.newEvents) {
@@ -856,11 +856,36 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
   return changes[0][0]
 }
 
+// A listing has a comment count but no comment IDs or prior bot text. Never guess which side of a tied second a reply belongs to.
+function sinceSeed(seed, evidence, rules) {
+  const floor = Date.parse(seed.updatedAt)
+  const later = value => Date.parse(value) > floor
+  const ambiguous = () => Object.assign(new Error("Check the issue history against the initial listing before continuing pickup. The intervening changes cannot be separated."), { code: "drains_seed_history_unknown" })
+  const added = evidence.added.filter(edit => later(edit.editedAt))
+  if (added.length === PAGE) throw ambiguous()
+  const earlier = evidence.comments.filter(comment => Date.parse(comment.created_at) < floor).length
+  const tied = evidence.comments.filter(comment => Date.parse(comment.created_at) === floor).length
+  if ((seed.comments !== earlier && seed.comments !== earlier + tied) ||
+      (seed.comments && evidence.comments.some(comment => !validTime(comment.created_at)))) throw ambiguous()
+  const changes = evidence.comments.filter(comment => {
+    const created = Date.parse(comment.created_at)
+    if (!seed.comments || created > floor || (created === floor && seed.comments === earlier)) return true
+    if (!later(comment.updated_at)) return false
+    if (isBot(comment) && !comment.body.includes(DRAIN_STATUS_MARKER) && !ignoredComment(comment, rules.comments)) throw ambiguous()
+    return true
+  })
+  return {
+    ...evidence, changes, added,
+    newEvents: evidence.newEvents.filter(event => later(event.created_at)),
+    newReferences: evidence.newReferences.filter(event => later(event.created_at)),
+  }
+}
+
 async function inspectPickup(api, drain, state, item, rules, seen, now) {
-  const { key, before, missing } = item
+  const { key, before, missing, seed } = item
   const { repo } = drain
   const issue = missing ? (await api.get(`/repos/${repo}/issues/${key}`)).body : item.issue
-  if (issue?.number !== item.issue.number || (item.seedId && item.seedId !== issue.id) || (missing && issue.state !== "closed") || (before && beforeTime(issue.updated_at, before.updatedAt))) {
+  if (issue?.number !== item.issue.number || (seed && seed.id !== issue.id) || (missing && issue.state !== "closed") || beforeTime(issue.updated_at, (before ?? seed)?.updatedAt)) {
     throw Object.assign(new Error(`Wait for GitHub to return the current revision of #${key}, then run drains poll again.`), { code: "drains_pickup_stale" })
   }
   const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
@@ -871,7 +896,13 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   let why = null
   if (issue.state === "closed") marker.goneAt = before?.goneAt ?? now
-  else if (state.seeded) why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+  else if (state.seeded) {
+    why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+    if (!why && before?.seedPending) why = "changed during initial inventory"
+  } else if (seed) {
+    why = await pickupChanges(api, repo, issue, seed, marker, rules, sinceSeed(seed, evidence, rules))
+    if (why) marker.seedPending = true
+  }
   if (!why) readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
   seen[key] = marker
   return why
@@ -880,18 +911,19 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
 /** Freeze membership at the first listing. Only unread members can still be part of the baseline. */
 async function seedPickups(api, drain, state, issues, rules, now) {
   const listed = new Map(issues.filter(issue => !issue.pull_request).map(issue => [String(issue.number), issue]))
-  const remaining = state.seedRemaining ?? Object.fromEntries([...listed].map(([key, issue]) => [key, issue.id]))
+  const remaining = state.seedRemaining ?? Object.fromEntries([...listed].map(([key, issue]) =>
+    [key, seedRevision(issue, digestOf(issue, drain.ignoredBodyTrailers ?? []))]))
   const seen = { ...state.seen }
-  const completed = new Set()
+  const completed = new Map()
   const deferred = []
   let held
-  for (const [key, seedId] of Object.entries(remaining)) {
+  for (const [key, revision] of Object.entries(remaining)) {
     const number = Number(key)
     const issue = listed.get(key)
     if (!held) {
       try {
-        await inspectPickup(api, drain, state, { key, seedId, issue: issue ?? { number }, missing: !issue }, rules, seen, now)
-        completed.add(key)
+        const why = await inspectPickup(api, drain, state, { key, seed: state.seedRemaining && revision, issue: issue ?? { number }, missing: !issue }, rules, seen, now)
+        completed.set(key, why)
         delete remaining[key]
         continue
       } catch (error) {
@@ -937,8 +969,12 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     if (pickups) {
       if (full && issue.updated_at > cursor) cursor = issue.updated_at
       // Recheck the earlier windows against their original snapshots, and treat arrivals as new.
-      if (seed?.completed.has(key)) seen[key] = before
-      else if (before || issue.state !== "closed") todo.push({ issue, key, before })
+      if (seed?.completed.has(key)) {
+        const why = seed.completed.get(key)
+        if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
+        delete before.seedPending
+        seen[key] = before
+      } else if (before || issue.state !== "closed") todo.push({ issue, key, before })
       continue
     }
     if (issue.state === "closed") {

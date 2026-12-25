@@ -18,7 +18,7 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["
 
 function snapshotApi(w) {
   const known = new Map()
-  const comments = number => number === 7 ? w.comments : []
+  const comments = number => w.commentsByIssue?.[number] ?? (number === 7 ? w.comments : [])
   const row = issue => ({ id: 700 + issue.number, node_id: `I_${issue.number}`, state: "open", created_at: at(0), body: "",
     comments: comments(issue.number).length, ...issue })
   const current = number => {
@@ -41,7 +41,7 @@ function snapshotApi(w) {
     timeline: async () => [],
     editPage: async (_, number) => {
       const issue = current(number)
-      const edits = w.edits ?? []
+      const edits = w.editsByIssue?.[number] ?? w.edits ?? []
       return { updatedAt: issue.updated_at, nodeId: issue.node_id, title: issue.title, body: issue.body, state: issue.state,
         total: edits.length, hasMore: false, edits: structuredClone(edits), ...w.page }
     },
@@ -79,7 +79,7 @@ async function observers() {
       assert.equal(code, 0, err)
       return JSON.parse(out)
     }
-    return { binding, configure, run, state: () => JSON.parse(readFileSync(state, "utf8"))[repo], poll: minute => run(minute, "poll"),
+    return { binding, configure, run, stateFile: state, heads: `${state}.pickup-heads.json`, state: () => JSON.parse(readFileSync(state, "utf8"))[repo], poll: minute => run(minute, "poll"),
       pollWith: (minute, openPickup) => pollDrains({ paths: { config, state }, connect: async () => api, now: Date.parse(at(minute)), openPickup }) }
   })
   w.change = (minute, title = "Fix the handle") => { w.issues = [{ number: 7, state: "open", title, body: "Broken", created_at: at(1), updated_at: at(minute) }] }
@@ -144,6 +144,16 @@ test("shared seeding resumes 625 issues across two quota windows without absorbi
   const saved = JSON.parse(readFileSync(w.paths.state))[repo]
   const held = await w.poll(1)
   w.issues[0] = { ...w.issues[0], title: "Changed while waiting", updated_at: at(20) }
+  w.issues[624] = { ...w.issues[624], title: "Unread title changed", updated_at: at(21) }
+  w.issues[623].updated_at = at(22)
+  w.issues[622] = { ...w.issues[622], body: "Automated refresh", updated_at: at(23) }
+  w.issues[621] = { ...w.issues[621], body: "Reader correction", updated_at: at(24) }
+  w.issues[620].updated_at = at(25)
+  w.editsByIssue = { 623: [bodyEdit("B1", 23, true)], 622: [bodyEdit("H1", 24)] }
+  w.commentsByIssue = {
+    624: [{ id: 51, user: { login: "reader" }, body: "Unread reply", updated_at: at(22) }],
+    621: [{ id: 52, user: { login: "updates[bot]" }, body: "<!-- ouro-drain-status -->", updated_at: at(25) }],
+  }
   w.issues.unshift({ number: 626, title: "New during seeding", updated_at: at(30) })
   const secondReads = meterWindow(w, 5000, 121)
   const second = await w.poll(61, { peer: true })
@@ -163,14 +173,101 @@ test("shared seeding resumes 625 issues across two quota windows without absorbi
   assert.equal(second.causeState[repo].freshness, "fresh")
   assert.equal([...secondReads][0], verified + 1, "resume with an unread member, independent of listing order")
   assert.deepEqual(second.errors, [])
-  assert.deepEqual(second.pickups.map(event => [event.number, event.why]).sort((a, b) => a[0] - b[0]), [[1, "title or body edited"], [626, "new issue"]])
-  assert.doesNotMatch(JSON.stringify(w.current), /Existing |Changed while waiting|New during seeding/u)
+  assert.deepEqual(second.pickups.map(event => [event.number, event.why]).sort((a, b) => a[0] - b[0]), [
+    [1, "title or body edited"], [622, "title or body edited"], [624, "comment 51 by reader"],
+    [625, "title or body edited"], [626, "new issue"],
+  ])
+  assert.doesNotMatch(JSON.stringify(w.current), /Existing |Changed while waiting|New during seeding|Unread |Automated refresh|Reader correction/u)
   const idle = meterWindow(w, 5000, 121, true)
   const unchanged = await w.poll(62, { peer: true })
   assert.deepEqual(unchanged.pickups, [])
   assert.equal(unchanged.calls, 1)
   assert.equal(idle.size, 0)
   t.diagnostic(`Initial window: ${verified} verified in ${first.calls} calls. Next: ${second.calls} calls. Idle 304: ${unchanged.calls} call.`)
+})
+
+test("a change first verified during a second incomplete seed window survives until the third", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Original title", updated_at: at(0) }))
+  meterWindow(w, 37, 60)
+  assert.deepEqual((await w.poll(0)).pickups, [])
+  assert.doesNotMatch(JSON.stringify(w.current), /Original title/u)
+  w.issues[1].title = "Caught in the second window"
+  w.issues[1].updated_at = at(5)
+  meterWindow(w, 37, 120)
+  const partial = await w.poll(61, { peer: true })
+  assert.deepEqual(partial.pickups, [])
+  assert.equal(w.current.seeded, false)
+  assert.doesNotMatch(JSON.stringify(w.current), /Caught in the second window/u)
+  meterWindow(w, 5000, 181)
+  const completed = await w.poll(121)
+  assert.deepEqual(completed.pickups.map(item => item.number), [2])
+  assert.deepEqual((await w.poll(122)).pickups, [])
+})
+
+test("an unread issue with indistinguishable comment history cannot silently complete the baseline", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Original", updated_at: at(0) }))
+  w.commentsByIssue = { 2: [{ id: 41, created_at: at(0), updated_at: at(0), user: { login: "reader" }, body: "Already there" }] }
+  meterWindow(w, 37, 60)
+  await w.poll(0)
+  w.commentsByIssue[2].push({ id: 42, created_at: at(0), updated_at: at(0), user: { login: "updates[bot]" }, body: "<!-- ouro-drain-status -->" })
+  meterWindow(w, 5000, 121)
+  const result = await w.poll(61)
+  assert.equal(result.errors.length, 1)
+  assert.deepEqual(result.pickups, [])
+  assert.equal(w.current.seeded, false)
+  assert.equal(JSON.parse(readFileSync(w.paths.state))[repo].syncedAt, undefined)
+})
+
+test("unread reports use creation history and hold an edited bot report without its original text", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(1) }))
+  const original = { id: 41, user: { login: "checks[bot]" }, body: "Passed run #61", created_at: at(0), updated_at: at(1) }
+  w.commentsByIssue = { 2: [original], 3: [original] }
+  meterWindow(w, 37, 60)
+  await w.poll(1)
+  w.issues[1].updated_at = at(2)
+  w.issues[2].updated_at = at(2)
+  w.commentsByIssue[2] = [{ ...original, body: "Passed run #62", updated_at: at(2) }]
+  w.commentsByIssue[3].push({ ...original, id: 42, body: "Passed run #63", created_at: at(2), updated_at: at(2) })
+  meterWindow(w, 5000, 121)
+  const held = await w.poll(61)
+  assert.equal(held.errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(held.pickups, [])
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2"])
+  w.commentsByIssue[2][0].body = "<!-- ouro-drain-status -->"
+  assert.deepEqual((await w.poll(62)).pickups, [])
+  assert.equal(w.current.seeded, true)
+})
+
+test("an unread changed body cannot be dismissed as bot-only behind a full window with no original edit", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Original", updated_at: at(0) }))
+  meterWindow(w, 37, 60)
+  await w.poll(0)
+  w.issues[1].body = "Automated refresh"
+  w.issues[1].updated_at = at(3)
+  w.editsByIssue = { 2: Array.from({ length: 100 }, (_, i) => bodyEdit(`B${i}`, 3, true)) }
+  meterWindow(w, 5000, 121)
+  const result = await w.poll(61)
+  assert.equal(result.errors[0]?.code, "drains_seed_history_unknown")
+  assert.equal(w.current.seeded, false)
+  assert.deepEqual(result.pickups, [])
+})
+
+test("an unread reply with missing creation time cannot displace an original comment", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Original", updated_at: at(0) }))
+  w.commentsByIssue = { 2: [{ id: 20, user: { login: "reader" }, body: "Existing", updated_at: at(0) }] }
+  meterWindow(w, 37, 60)
+  await w.poll(0)
+  w.issues[1].updated_at = at(1)
+  w.commentsByIssue[2].push({ id: 21, user: { login: "reader" }, body: "New", created_at: null, updated_at: at(1) })
+  meterWindow(w, 5000, 121)
+  assert.equal((await w.poll(61)).errors[0]?.code, "drains_seed_history_unknown")
+  w.commentsByIssue[2][1].created_at = at(1)
+  assert.equal((await w.poll(62)).pickups[0]?.why, "comment 21 by reader")
 })
 
 test("a poll that loses to a partial checkpoint cannot report its own complete inventory", async () => {
@@ -221,10 +318,18 @@ test("a malformed partial journal cannot mark an unverified issue as eligible", 
   meterWindow(w, 37, 60)
   await w.hosts[0].poll(0)
   const checkpoint = await w.journal.read()
-  assert.equal(await w.journal.swap(checkpoint, { ...checkpoint, seedRemaining: { 1: 701 } }), true)
-  const refused = await w.hosts[1].poll(61)
-  assert.equal(refused.errors[0].code, "drains_pickup_journal_invalid")
-  assert.deepEqual(refused.pickups, [])
+  for (const mismatch of [
+    { seedRemaining: { 1: checkpoint.seedRemaining[2] } }, // verified member also listed as unread
+    { seedRemaining: { 2: 702 } }, // old ID-only checkpoint lacks the original revision
+    { card: "issue-pickup:github.com/example/another" },
+    { policy: "different observer policy" },
+    { seeded: true }, // a completed inventory cannot still have unread members
+  ]) {
+    assert.equal(await w.journal.swap(await w.journal.read(), { ...checkpoint, ...mismatch }), true)
+    const refused = await w.hosts[1].poll(61)
+    assert.equal(refused.errors[0].code, "drains_pickup_journal_invalid")
+    assert.deepEqual(refused.pickups, [])
+  }
 })
 
 test("shared pickup compares adjacent bot reports by meaning but preserves human edits", async () => {
@@ -348,6 +453,128 @@ test("a shared snapshot holds a winner through truncated history and a disappear
   assert.equal((await w.poll(4, resume)).resumed.claimMarker, first.claimMarker)
 })
 
+test("interrupted verification and incomplete comment metadata leave the original winner recoverable", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const [offer] = (await w.poll(1)).pickups
+  w.set(2)
+  const current = structuredClone(w.current)
+  const resume = { resume: `${repo}#7` }
+  const get = w.api.get
+  let reads = 0
+  w.api.get = async route => {
+    if (++reads === 2) throw new Error("Interrupted after the first read")
+    return get(route)
+  }
+  const interrupted = await w.poll(2, resume)
+  assert.equal(interrupted.errors.length, 1)
+  assert.equal(interrupted.resumed, undefined)
+  assert.deepEqual(w.current, current)
+  w.api.get = get
+  const claim = { id: 43, user: { login: "maintainer" }, body: `Taking it.\n${offer.claimMarker}`, updated_at: at(2) }
+  for (const partial of [{ user: null }, { updated_at: "invalid" }, { id: null }, { body: null }]) {
+    w.comments = [{ ...claim, ...partial }]
+    const held = await w.poll(3, resume)
+    assert.equal(held.errors[0]?.code, "drains_pickup_snapshot_incomplete")
+    assert.equal(held.resumed, undefined)
+    assert.deepEqual(w.current, current)
+  }
+  w.comments = [{ ...claim, body: `<!-- internal -->\n${offer.claimMarker}` }]
+  const retry = await w.poll(4, resume)
+  assert.equal(retry.pickupState[repo][0].status, "unconfirmed")
+  assert.equal(retry.resumed.claimMarker, offer.claimMarker)
+})
+
+test("a newer observer winning during confirmation fences the stale local pickup and resume", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  let peer
+  w.afterPush = async () => {
+    delete w.afterPush
+    w.set(2)
+    w.issues[0].title = "Revised by a reader"
+    peer = await w.poll(2, { peer: true })
+  }
+  const stale = await w.poll(1)
+  assert.deepEqual(stale.pickups, [])
+  assert.equal(stale.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.equal(peer.pickups.length, 1)
+  const resume = `${repo}#7`
+  assert.equal((await w.poll(3, { resume })).resumed, undefined)
+  assert.deepEqual((await w.poll(4, { resume, peer: true })).resumed, peer.pickups[0])
+})
+
+test("another local poll finishing during the issue read wins once and keeps its recovery marker", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const get = w.api.get
+  let winner
+  w.api.get = async route => {
+    w.api.get = get
+    winner = await w.poll(2)
+    return get(route)
+  }
+  const late = await w.poll(1)
+  assert.deepEqual(late.pickups, [])
+  assert.equal(winner.pickups.length, 1)
+  const retry = await w.poll(3, { resume: `${repo}#7` })
+  assert.deepEqual(retry.resumed, winner.pickups[0])
+  assert.deepEqual(retry.pickups, [])
+})
+
+test("a closed, unconfirmed admission outlives ordinary retention without granting recovery", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.issues = [7, 8].map(number => ({ number, title: "Repair", updated_at: at(1) }))
+  const [answered] = (await w.poll(1)).pickups
+  w.comments = [{ id: 72, user: { login: "maintainer" }, body: `Fixed.\n${answered.answerMarker}`, updated_at: at(2) }]
+  w.issues = []
+  const closed = await w.poll(2)
+  assert.deepEqual(closed.pickupState[repo].map(item => item.status), ["answered", "unconfirmed"])
+  const later = await w.poll(31 * 24 * 60, { resume: `${repo}#8` })
+  assert.equal(later.resumed, undefined)
+  assert.deepEqual(later.pickups, [])
+  assert.deepEqual(later.pickupState[repo].map(item => item.number), [8])
+})
+
+test("switching a named drain in place or rebinding an existing pickup cannot start work", async () => {
+  const named = await localQueue()
+  writeFileSync(named.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", session: "original" }] }))
+  await named.poll(0)
+  named.configure()
+  named.set(1)
+  const shared = await localQueue()
+  await shared.poll(0)
+  shared.set(1)
+  shared.configure(repo, { ...shared.binding, origin: "https://github.com/example/another.git" })
+  for (const w of [named, shared]) {
+    const refused = await w.poll(1)
+    assert.equal(refused.errors[0]?.code, "drains_pickup_journal_invalid")
+    assert.deepEqual(refused.pickups, [])
+  }
+})
+
+test("a cross-reference retains its identity and a truncated timeline cannot erase it", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  const reference = { event: "cross-referenced", created_at: at(1), node_id: "R1", source: { issue: { id: 109, number: 9 } } }
+  w.api.timeline = async () => [reference]
+  assert.equal((await w.poll(1)).pickups[0]?.why, "cross-reference from example/widgets#9")
+  assert.deepEqual((await w.poll(2)).pickups, [])
+  const observed = structuredClone(w.current)
+  for (const timeline of [[], [reference, reference], [{ ...reference, node_id: undefined, source: {} }]]) {
+    w.api.timeline = async () => timeline
+    const refused = await w.poll(3)
+    assert.equal(refused.errors[0]?.code, "drains_pickup_snapshot_incomplete")
+    assert.deepEqual(w.current, observed)
+  }
+})
+
 test("a shared snapshot uses one conditional listing and no issue reads on an idle 304", async () => {
   const w = await localQueue()
   await w.poll(0)
@@ -379,6 +606,30 @@ test("a shared snapshot holds a disconnected edit window without advancing its l
   assert.deepEqual(w.current, prior)
   w.edits.unshift(bodyEdit("H0", 0))
   assert.equal((await w.poll(2)).pickups.length, 1)
+})
+
+test("a rolling edit window can advance across null and empty issue bodies only with overlapping evidence", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.issues[0].body = null
+  w.page = { body: "" }
+  w.edits = Array.from({ length: 100 }, (_, i) => bodyEdit(`old${i}`, 0))
+  assert.deepEqual((await w.poll(0)).errors, [])
+  w.page.body = null
+  w.issues[0].body = ""
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  delete w.page
+  w.set(2)
+  w.issues[0].body = "New table"
+  w.edits.shift()
+  w.edits.push(bodyEdit("B1", 2, true))
+  const bot = await w.poll(2)
+  assert.deepEqual(bot.errors, [])
+  assert.deepEqual(bot.pickups, [])
+  w.set(3)
+  w.issues[0].body = "Lost overlap"
+  w.edits = Array.from({ length: 100 }, (_, i) => bodyEdit(`new${i}`, 3, true))
+  assert.equal((await w.poll(3)).errors[0]?.code, "drains_pickup_snapshot_incomplete")
 })
 
 test("a shared snapshot cannot replace the last readable journal with an oversized record", async () => {
@@ -572,6 +823,73 @@ test("an ignored status refresh does not change the identity of a pending commen
   assert.equal(w.current.issues[7].owner, interrupted)
 })
 
+test("a stale listing cannot backdate an interrupted admission for the same comment", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(2)
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "More details", updated_at: at(1) }]
+  w.beforePush = () => { throw new Error("Interrupted before the push") }
+  await w.poll(2)
+  delete w.beforePush
+  w.set(1)
+  const older = await w.poll(3)
+  assert.deepEqual(older.pickups, [])
+  assert.equal(older.errors.length, 1)
+  w.set(2)
+  assert.equal((await w.poll(4)).pickups[0].updatedAt, at(2))
+})
+
+test("invalid issue identity or duplicate listing entries cannot produce a trusted initial checkpoint", async () => {
+  const issue = { number: 7, updated_at: at(1), title: "Existing" }
+  for (const rows of [[{ ...issue, id: null }], [issue, issue]]) {
+    const w = await localQueue()
+    w.issues = rows
+    const result = await w.poll(1)
+    assert.equal(result.errors.length, 1)
+    assert.deepEqual(result.pickups, [])
+    assert.deepEqual(w.current, seed())
+  }
+})
+
+test("a lost push reply followed by a failed issue read cannot release or discard the pending winner", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  w.afterPush = () => { throw new Error("Reply lost") }
+  await w.poll(1)
+  delete w.afterPush
+  const comments = w.api.comments
+  w.api.comments = async () => { throw new Error("Issue unavailable") }
+  const failed = await w.poll(2)
+  assert.equal(failed.errors.length, 1)
+  assert.deepEqual(failed.pickups, [])
+  w.api.comments = comments
+  assert.equal((await w.poll(3)).pickups[0].number, 7)
+  assert.deepEqual((await w.poll(4)).pickups, [])
+})
+
+test("the observer cannot publish work after a rebind during the read or a missing ref during admission", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  const original = w.current
+  w.set(1)
+  const get = w.api.get
+  w.api.get = async route => {
+    w.configure(repo, { ...w.binding, origin: "https://github.com/example/other.git" })
+    return get(route)
+  }
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  assert.equal(w.current, original)
+  w.configure()
+  w.api.get = get
+  w.beforePush = () => { w.current = null }
+  const removed = await w.poll(2)
+  assert.equal(removed.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(removed.pickups, [])
+  assert.equal(w.current, null)
+})
+
 test("the shared poll never admits a comment newer than the listed issue twice", async () => {
   const w = await localQueue()
   w.set(0)
@@ -714,6 +1032,114 @@ test("a stale clone cannot replace an observer’s verified head after a rollbac
   assert.equal(result.errors[0]?.code, "work_journal_history_mismatch")
 })
 
+test("loss or corruption of the independent head record holds even a healthy clone", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  const healthy = readFileSync(a.heads)
+  const head = w.head()
+  w.change(1)
+  for (const text of ["{}", "{", JSON.stringify({ [repo]: { head } })]) {
+    writeFileSync(a.heads, text)
+    const held = await a.poll(1)
+    assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+    assert.deepEqual(held.pickups, [])
+    assert.equal(w.head(), head)
+  }
+  writeFileSync(a.heads, healthy)
+  assert.equal((await a.poll(2)).pickups.length, 1)
+})
+
+test("a delayed reader cannot skip the checkpoint a concurrent local poll recorded", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  await a.poll(0)
+  const { openPickupJournal } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js")
+  const delayed = await openPickupJournal({ repo, account: "maintainer", pickupJournal: a.binding }, process.env, true, a.stateFile)
+  w.change(1)
+  assert.equal((await a.poll(1)).pickups.length, 1)
+  w.change(2, "A newer request")
+  assert.equal((await b.poll(2)).pickups.length, 1)
+  await assert.rejects(delayed.journal.read(), { code: "work_journal_history_mismatch" })
+  assert.deepEqual((await a.poll(3)).pickups, [])
+  assert.equal((await delayed.journal.read()).issues[7].updatedAt, at(2))
+})
+
+test("a pending owner without the matching issue change fingerprint cannot recover work", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  w.change(1)
+  assert.equal((await a.poll(1)).pickups.length, 1)
+  const head = await w.journal.read()
+  for (const change of ["a".repeat(64), undefined]) {
+    const damaged = structuredClone(head)
+    damaged.seen[7].change = change
+    assert.equal(await w.journal.swap(await w.journal.read(), damaged), true)
+    const result = await a.run(2, "poll", "--resume", `${repo}#7`)
+    assert.equal(result.errors[0]?.code, "drains_pickup_journal_invalid")
+    assert.equal(result.resumed, undefined)
+  }
+  assert.equal(await w.journal.swap(await w.journal.read(), head), true)
+  assert.equal((await a.run(3, "poll", "--resume", `${repo}#7`)).resumed.number, 7)
+})
+
+test("a rollback after a successful push withholds the pickup until the verified head returns", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  const base = w.head()
+  let admitted
+  w.change(1)
+  const { openPickupJournal } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js")
+  const lost = await a.pollWith(1, async (...args) => {
+    const opened = await openPickupJournal(...args)
+    const swap = opened.journal.swap
+    opened.journal.swap = async (...records) => {
+      const won = await swap(...records)
+      admitted = w.head()
+      git("-C", w.remote, "update-ref", w.journal.ref, base, admitted)
+      return won
+    }
+    return opened
+  })
+  assert.equal(lost.errors[0]?.code, "work_journal_history_mismatch")
+  assert.deepEqual(lost.pickups, [])
+  git("-C", w.remote, "update-ref", w.journal.ref, admitted, base)
+  assert.equal((await a.poll(2)).pickups.length, 1)
+  assert.deepEqual((await a.poll(3)).pickups, [])
+})
+
+test("a config change during final Git verification withholds a confirmed admission until restored", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  w.change(1)
+  const { openPickupJournal } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js")
+  let reads = 0
+  const held = await a.pollWith(1, async (...args) => {
+    const opened = await openPickupJournal(...args)
+    if (++reads === 2) a.configure({ ...a.binding, clone: w.hosts[1].binding.clone })
+    return opened
+  })
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(held.pickups, [])
+  a.configure()
+  assert.equal((await a.poll(2)).pickups.length, 1)
+})
+
+test("a new commit containing the original seed cannot reset an established observer", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  w.change(1)
+  assert.equal((await a.poll(1)).pickups.length, 1)
+  assert.equal(await w.journal.swap(await w.journal.read(), seed()), true)
+  const reset = await a.poll(2)
+  assert.equal(reset.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(reset.pickups, [])
+})
+
 test("a merge with a stale tree cannot restore a prior journal record", async () => {
   const w = await observers()
   const [a] = w.hosts
@@ -846,6 +1272,7 @@ test("a missing or rolled-back journal cannot admit a change, even with a fresh 
   assert.equal(await w.journal.read(), null)
   const { trustedCommit, ...untrusted } = fresh.binding
   const parse = entry => parseDrainConfig(JSON.stringify({ drains: [{ repo, account: "maintainer", ...entry }] }))
+  assert.throws(() => parse({ pickupJournal: fresh.binding, account: undefined }), /account/u)
   assert.throws(() => parse({ pickupJournal: untrusted }), /trustedCommit/u)
   assert.throws(() => parse({ pickupJournal: fresh.binding, session: "worker" }), /session/u)
 })

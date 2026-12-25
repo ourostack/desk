@@ -24,19 +24,27 @@ function pickupPin(drain) {
   return hash(JSON.stringify([cardOf(drain.repo), origin, initialCommit, drain.account.toLowerCase()]))
 }
 
+export const seedRevision = (issue, content) => ({
+  id: issue.id, updatedAt: issue.updated_at, comments: issue.comments, titleHash: hash(issue.title), digest: content,
+})
+
+const validSeedRevision = value => Number.isSafeInteger(value?.id) && value.id > 0 && timestamp(value.updatedAt) &&
+  Number.isSafeInteger(value.comments) && value.comments >= 0 && digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest)
+
 function validRecord(record, card, policy) {
   if (record?.schema !== SCHEMA || record.card !== card || !isMap(record.seen) || !isMap(record.issues)) return false
   if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
   if (record.policy !== policy) return false
   if (record.seeded === false) {
     if (Object.keys(record.issues).length || !isMap(record.seedRemaining) || !Object.keys(record.seedRemaining).length ||
-        !Object.entries(record.seedRemaining).every(([key, id]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && Number.isSafeInteger(id) && id > 0)) return false
+        !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && timestamp(value?.updatedAt) &&
     digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) && (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
-    (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot)) &&
+    (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
+    (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
-      Date.parse(record.seen[number]?.updatedAt) >= Date.parse(value.updatedAt) &&
+      digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
 }
 
@@ -91,7 +99,7 @@ export function readPickupReceipt(entry, comments, account) {
   }
 }
 
-export const sameIssueTitle = (before, title) => before.titleHash ? before.titleHash === hash(title) : before.title === title
+export const sameIssueTitle = (before, title) => before.titleHash === hash(title)
 const sharedMarker = ({ title, ...seen }) => ({ ...seen, titleHash: title === undefined ? seen.titleHash : hash(title) })
 const noOffer = state => ({ state, observation: { cycle: "failed" } })
 const publicState = issues => Object.entries(issues).map(([number, { owner, ...entry }]) => ({ number: Number(number), ...entry }))
@@ -144,8 +152,11 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, pending: [] })
     if (current.seedRemaining) state.seedRemaining = { ...current.seedRemaining }
     else delete state.seedRemaining
-    if (Object.entries(previous?.pickupAttempts ?? {}).some(([key, attempt]) =>
-      !attempt.offered && issues[key]?.owner === hash(attempt.token))) delete state.syncedAt
+    for (const [key, attempt] of Object.entries(previous?.pickupAttempts ?? {})) {
+      if (issues[key]?.owner !== hash(attempt.token)) continue
+      if (current.seen[key].change !== attempt.change) throw invalid()
+      if (!attempt.offered) delete state.syncedAt
+    }
     const observation = await poll(issues)
     if (!observation || observation.cycle === "unknown") {
       if (!state.lastError) throw invalid()
@@ -161,18 +172,16 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
       const prior = attempts[key]
       const predecessor = current.issues[key]?.owner
       const change = seen[key].change
-      if (!digest(change)) throw invalid()
       // A quiet status update can move the listing time without changing the work that this observer tried to admit.
       const retry = prior && !prior.offered && prior.predecessor === predecessor && prior.change === change
       const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
-      if (Date.parse(attempt.event.updatedAt) > Date.parse(event.updatedAt)) throw invalid()
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed" }
     }
     const next = { ...current, seeded: state.seeded, seedRemaining: state.seedRemaining, policy, seen, issues }
-    if (!state.seeded && (!state.seedRemaining || !validRecord(next, current.card, policy))) throw invalid()
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
+      if (!validRecord(next, current.card, policy)) throw invalid()
       // work-journal.js reads record.json through a 1 MiB Git output buffer, including its final newline.
       if (Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) {
         throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
