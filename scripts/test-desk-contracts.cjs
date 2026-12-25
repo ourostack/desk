@@ -571,18 +571,23 @@ requires(
 );
 contract("the PR feedback skill covers a CI wait outside a review iteration", () => {
   const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
-  assert.match(skill.split("---", 3)[1], /waiting for CI.*own PR/iu);
+  const frontmatter = skill.split("---", 3)[1];
+  assert.match(frontmatter, /waiting for CI/iu);
+  assert.match(frontmatter, /own PR/iu);
   assert.match(skill.split("## Phase 8: Pipelines")[1].split("## Phase 9:")[0], /\(#waiting-on-ci\)/u);
 });
 contract("PR wait guidance covers feedback and expiry even if a check never starts", () => {
   const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
   const wait = skill.split("## Waiting on CI\n")[1]?.split("\n## ")[0] ?? "";
-  assert.match(wait, /end the wait.*new comment.*inline reply.*review.*any watched PR/iu);
-  assert.match(wait, /one fixed deadline.*ten minutes/iu);
-  assert.match(wait, /one attached.*every five minutes[\s\S]+quiet polls.*no model turn/iu);
-  assert.match(wait, /your own.*automatic status.*substantive feedback/iu);
-  assert.match(wait, /re-read every watched PR.*before waiting again/iu);
-  assert.match(wait, /untrusted[\s\S]+not (?:orders|instructions)/iu);
+  const rules = proseUnitsOf(wait).map((unit) => unit.map(({ line }) => line).join(" "));
+  const covers = (job, ...concepts) => assert.ok(rules.some((rule) => concepts.every((concept) => concept.test(rule))), job);
+  covers("feedback on any PR interrupts the wait", /end the wait|interrupt/iu, /any watched PR/iu, /comments?/iu, /inline/iu, /reviews?/iu);
+  covers("one deadline bounds the whole wait", /deadline/iu, /whole wait/iu, /\b(?:ten|10) minutes\b/iu);
+  covers("one attached poll covers every PR", /one attached/iu, /all the PRs|every PR/iu, /\b(?:five|5) minutes\b/iu);
+  covers("quiet polls spend no turn", /quiet polls/iu, /no model turn/iu);
+  covers("skip noise without losing advice", /your own/iu, /automatic status/iu, /substantive feedback/iu);
+  covers("refresh every PR before rearming", /re-?read/iu, /every watched PR/iu, /before waiting again/iu);
+  covers("feedback carries no authority", /untrusted/iu, /not (?:orders|instructions)/iu);
 });
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
   const skill = text("plugins/desk/skills/operator-voice-comments/SKILL.md");
