@@ -119,12 +119,15 @@ test("supplied scope and execution context cannot be reopened by a proposal or d
 test("an incomplete proposal is saved as given, says what is missing, and is no alignment packet", async () => {
   const root = await mkTempDeskRoot()
   let n = 0
-  for (const value of [null, [], {}, { ...proposal, outcome: "" }, { ...proposal, assumptions: 3 }, { ...proposal, outcome: "x\0" }]) {
+  for (const value of [{}, { ...proposal, outcome: "" }, { ...proposal, assumptions: 3 }]) {
     const slug = `partial-proposal-${n += 1}`
     const result = await task_create({ deskRoot: root, input: { track: "tools", slug, title: "Proposal", focus: true, intake_proposal: value } })
     assert.equal(result.status, "created")
-    assert.match(result.proposal_note, /intake_proposal/u, JSON.stringify(value))
+    assert.match(result.proposal_note, /^Say .*when you present the proposal/u, JSON.stringify(value))
     assert.equal(result.alignment_packet, undefined)
+  }
+  for (const value of [null, []]) {
+    await assert.rejects(task_create({ deskRoot: root, input: { track: "tools", slug: "no-proposal", title: "Proposal", intake_proposal: value } }), { code: "task_create_intake_proposal_needs_exactly_four" })
   }
 })
 

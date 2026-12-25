@@ -207,11 +207,11 @@ test("task_update refuses a to_slug that cannot be a folder and never echoes the
     () =>
       moveTask({
         deskRoot: root,
-        input: { track: "main-track", slug: "old-name", to_slug: "hi there|friend" },
+        input: { track: "main-track", slug: "old-name", to_slug: "zebra crossing|friend" },
       }),
     (error) => {
       assert.match(error.message, /invalid to_slug/)
-      assertNoCandidateLeak(error.message, "hi there|friend")
+      assertNoCandidateLeak(error.message, "zebra crossing|friend")
       return true
     },
   )
@@ -327,7 +327,7 @@ test("task_update rejects a traversal-shaped to_track without quoting it", async
         input: { track: "track-a", slug: "solo-task", to_track: "../evil" },
       }),
     (error) => {
-      assert.match(error.message, /invalid to_track/)
+      assert.match(error.message, /`to_track` must be a non-empty path segment/)
       assertNoCandidateLeak(error.message, "../evil")
       return true
     },
