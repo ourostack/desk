@@ -2935,6 +2935,29 @@ test("a named ack fencing the final successor write cannot report an installed s
   assert.deepEqual(JSON.parse(readFileSync(w.paths.state))["example/widgets"], sibling)
 })
 
+for (const [condition, replacement] of [
+  ["a removed named entry", JSON.stringify({ "example/widgets": { pickupPin: "other", pickupState: [{ number: 7, runnerSave: "saved" }] } })],
+  ["a malformed state file", '{"example/widgets":{"pickupPin":"other"'],
+]) test(`${condition} fences successor reservation and installation without rewriting state`, async () => {
+  for (const install of [true, false]) {
+    const w = await archivedDrain()
+    let started = false
+    const now = { valueOf() {
+      if (started === install) writeFileSync(w.paths.state, replacement)
+      return NOW
+    } }
+    const result = w.recover(() => {
+      started = true
+      return replied("12341234-2222-3333-4444-555555555555")
+    }, { now })
+    assert.equal(started, install)
+    assert.equal(result.changed, false)
+    assert.equal(result.session, undefined)
+    assert.match(result.reason, /another process changed this drain/u)
+    assert.equal(readFileSync(w.paths.state, "utf8"), replacement)
+  }
+})
+
 async function archivedDrain() {
   const w = await world([issue(1, T(1))])
   await w.poll()

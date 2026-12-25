@@ -227,6 +227,112 @@ test("a replacement admitted before a lost reply recovers its prepared identity,
   assert.deepEqual(await w.ack(next.pickupId), saved)
 })
 
+test("overlapping local proposals cannot overwrite the admitted token even when the Git reply times out", async () => {
+  for (const lostReply of [false, true]) {
+    const { w, offer } = await pendingPickup()
+    const prepared = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    w.issues[0].title = "B"
+    w.beforePush = async next => {
+      prepared.resolve(next.issues[7].owner)
+      w.beforePush = async () => {
+        // If C enters the swap, let B win it before C reads back the result.
+        resume.resolve()
+        await first
+      }
+      await resume.promise
+    }
+    if (lostReply) w.afterPush = () => { throw new Error("Git timed out after admission") }
+    const first = w.poll(2, receipts)
+    const admitted = await prepared.promise
+    w.issues[0].title = "C"
+    const late = await w.poll(365 * 24 * 60, receipts).finally(resume.resolve)
+    await first
+    delete w.beforePush
+    delete w.afterPush
+    assert.deepEqual(late.pickups, [])
+    assert.equal(w.current.issues[7].owner, admitted)
+    w.issues[0].title = "B"
+    let winner
+    for (const minute of [3, 4, 5, 6]) {
+      const retry = await w.poll(minute, receipts)
+      assert.deepEqual(retry.errors, [])
+      assert.equal(retry.pickups.length, 1)
+      winner ??= retry.pickups[0]
+      assert.deepEqual(retry.pickups, [winner])
+    }
+    assert.equal(winner.title, "B")
+    assert.equal(winner.seenAt, new Date(at(2)).toISOString())
+    assert.notEqual(winner.pickupId, offer.pickupId)
+    assert.deepEqual(await w.ack(winner.pickupId), saved)
+  }
+})
+
+test("a new process recovers a replacement when the writer exited after Git accepted it", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  w.change(1)
+  const [original] = (await a.run(1, "poll", "--pickup-receipts")).pickups
+  w.change(2, "Replacement")
+  const runtime = new URL("../../../../../plugins/desk/mcp/src/runtime/", import.meta.url)
+  const paths = { config: a.config, state: a.stateFile }
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { pollDrains } from "${runtime}drains.js"
+    import { openPickupJournal } from "${runtime}issue-pickup.js"
+    const at = ${at.toString()}
+    const api = (${snapshotApi.toString()})({ issues: ${JSON.stringify(w.issues)}, comments: [], events: [] })
+    await pollDrains({ paths: ${JSON.stringify(paths)}, pickupReceipts: true, now: Date.parse(at(2)),
+      connect: async () => api, openPickup: async (...args) => {
+        const opened = await openPickupJournal(...args)
+        const swap = opened.journal.swap
+        opened.journal.swap = async (...changes) => process.exit(await swap(...changes) ? 0 : 1)
+        return opened
+      } })
+    process.exitCode = 2
+  `], { env: { ...w.env, GIT_ALLOW_PROTOCOL: "file" }, timeout: 30_000 })
+  const head = w.head()
+  const [replacement] = (await a.run(3, "poll", "--pickup-receipts")).pickups
+  assert.equal(replacement.title, "Replacement")
+  assert.equal(replacement.seenAt, new Date(at(2)).toISOString())
+  assert.notEqual(replacement.pickupId, original.pickupId)
+  assert.deepEqual((await a.run(4, "poll", "--pickup-receipts")).pickups, [replacement])
+  assert.equal(w.head(), head)
+})
+
+test("a malformed writer record cannot authorize a competing proposal", async () => {
+  const { w } = await pendingPickup()
+  const original = structuredClone(w.current)
+  const states = JSON.parse(readFileSync(w.paths.state))
+  states[repo].pickupWriter = { step: "interrupted", pid: 0 }
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  w.issues[0].title = "Later"
+  const result = await w.poll(2, receipts)
+  assert.deepEqual(result.pickups, [])
+  assert.equal(result.errors[0].code, "drains_pickup_journal_invalid")
+  assert.deepEqual(w.current, original)
+})
+
+test("losing a sibling swap keeps the targeted recovery hint for the saved winner only", async () => {
+  const { w, offer } = await pendingPickup()
+  assert.deepEqual(await w.ack(offer.pickupId), saved)
+  const before = (await w.poll(2, receipts)).pickupState[repo][0]
+  w.issues.push({ ...w.issues[0], number: 8, title: "Sibling" })
+  w.beforePush = async () => {
+    delete w.beforePush
+    const peer = await w.poll(3, { ...receipts, peer: true })
+    assert.equal(peer.pickups[0].number, 8)
+  }
+  const lost = await w.poll(3, receipts)
+  assert.deepEqual(lost.errors, [])
+  assert.deepEqual(lost.pickups, [])
+  const [owned, peer] = lost.pickupState[repo]
+  assert.deepEqual(owned, before)
+  assert.equal(peer.resume, undefined)
+  assert.deepEqual((await w.poll(4, check)).resumed, offer)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+})
+
 test("an unknown listing with a deferred sibling cannot publish a speculative edit or poison later polls", async () => {
   const { w, offer } = await pendingPickup()
   const read = () => JSON.parse(readFileSync(w.paths.state))[repo]

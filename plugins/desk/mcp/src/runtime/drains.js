@@ -1408,31 +1408,34 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
   const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-  let states = readDrainStates(paths.state)
-  let state = states[repo]
+  let state = readDrainStates(paths.state)[repo]
   if (!drain || drain.pickupJournal || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
-  let prior = structuredClone(state)
-  const save = () => savePolled(paths.state, { [repo]: prior }, { [repo]: state }, undefined, { partial: true })
+  let prior = JSON.stringify(state)
   const moved = { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
+  const save = result => updateStates(paths.state, (states, broken) => {
+    if (broken || JSON.stringify(states[repo]) !== prior) return { result: moved }
+    states[repo] = state
+    return { write: true, result }
+  })
   const predecessor = sessionOf(drain, state)
   if (state.targetGone.session !== predecessor) {
     delete state.targetGone
     delete state.recoverAt
-    save()
-    return { ok: true, changed: false, reason: "the configured drain session changed" }
+    return save({ ok: true, changed: false, reason: "the configured drain session changed" })
   }
   let started = state.targetGone.candidate
   if (!started) {
     let since = state.recoverAt
     if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
       since = new Date(now).toISOString()
-      if (savePolled(paths.state, states, { ...states, [repo]: { ...state, recoverAt: since } }).moved.has(repo)) return moved
+      state.recoverAt = since
+      const conflict = save()
+      if (conflict) return conflict
     }
     started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` })
-    states = { ...readDrainStates(paths.state) }
-    state = states[repo]
+    state = readDrainStates(paths.state)[repo]
     if (state?.recoverAt !== since) return { ok: true, changed: false, reason: "another process finished this start meanwhile" }
-    prior = structuredClone(state)
+    prior = JSON.stringify(state)
     state.targetGone ??= { session: predecessor }
   }
   if (started.ok) {
@@ -1441,8 +1444,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
       delete state.recoverAt
       state.targetGone.candidate = started
       state.targetGone.error = `${started.session}: ${problem}`
-      save()
-      return { ok: false, changed: false, error: state.targetGone.error }
+      return save({ ok: false, changed: false, error: state.targetGone.error })
     }
     // Wakes the app lost may still have reached the predecessor (or, after a second handoff, the session before it), so the successor's first wake says so.
     const unconfirmed = state.targetGone.unconfirmed ?? (state.successor?.to === predecessor ? state.successor.unconfirmed : undefined)
@@ -1454,8 +1456,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
   } else {
     state.targetGone.error = `starting its successor failed: ${started.error}`
   }
-  if (save().moved.has(repo)) return moved
-  return { ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) }
+  return save({ ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) })
 }
 
 // ── GitHub ──

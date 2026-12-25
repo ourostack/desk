@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import path from "node:path"
+import { asStep, claimIn, claimState, CLAIM_SEAMS } from "../factory/run-claim.js"
 import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
@@ -116,10 +117,15 @@ export function readPickupReceipt(entry, comments, account) {
 export const sameIssueTitle = (before, title) => before.titleHash === hash(title)
 const sharedMarker = ({ title, ...seen }) => ({ ...seen, titleHash: title === undefined ? seen.titleHash : hash(title) })
 const noOffer = state => ({ state, observation: { cycle: "failed" } })
-const publicState = (issues, attempts) => Object.entries(issues).map(([number, issue]) => {
+const observerPaths = paths => ["--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
+const receiptResume = ({ drain, paths }, number) => ["poll", "--pickup-receipts", "--resume", `${drain.repo}#${number}`, ...observerPaths(paths)]
+const publicState = ({ issues, seen }, attempts, context) => Object.entries(issues).map(([number, issue]) => {
   const { owner, ...entry } = issue
   const attempt = attempts[number]
-  if (attempt?.receipt && owns(attempt, issue)) entry.runnerSave = pending(attempt) ? "pending" : "saved"
+  if (attempt?.receipt && owns(attempt, issue)) {
+    entry.runnerSave = pending(attempt) ? "pending" : "saved"
+    if (seen[number].goneAt === undefined && seen[number].change === attempt.change) entry.resume = receiptResume(context, number)
+  }
   return { number: Number(number), ...entry }
 })
 
@@ -130,8 +136,6 @@ function pickupId({ drain, paths, command }, attempt, body) {
   const scope = [paths.config, paths.state, clone, ...command].map(file => foldPath(path.resolve(file)))
   return `pickup-${hash(JSON.stringify([scope, pickupPin(drain), trustedCommit, pickupPolicy(drain), attempt.token, attempt.change, attempt.event, body]))}`
 }
-
-const observerPaths = paths => ["--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
 
 function receiptOffer(context, attempt) {
   const { drain: { repo }, paths, command } = context
@@ -214,9 +218,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     if (!verified.has(event.number) && !offered) continue
     const issue = `${repo}#${key}`
     const status = state.pickupState.find(item => item.number === event.number)
-    status.resume = attempt.receipt || (!offered && pickupReceipts)
-      ? ["poll", "--pickup-receipts", "--resume", issue, ...observerPaths(context.paths)]
-      : ["poll", "--resume", issue]
+    if (!attempt.receipt) status.resume = !offered && pickupReceipts ? receiptResume(context, key) : ["poll", "--resume", issue]
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
@@ -238,8 +240,16 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
   return { offers, resumed }
 }
 
-/** Save the local candidate before pushing. Only a matching, still-open journal entry can release it through the poll's final state swap. */
-export async function pollPickup({ drain, state, stored, paths, now, env, openPickup, poll, configured, command, pickupReceipts }) {
+// The start of our own process is immutable. Other writers' PIDs must always be checked afresh.
+let ownStart
+const writer = { ...CLAIM_SEAMS, startOf: pid => ownStart ??= CLAIM_SEAMS.startOf(pid), clock: Date.now }
+
+export function pollPickup(input) {
+  return asStep(writer, claim => pollPickupStep(input, claim))
+}
+
+/** Save the writer and candidate together. A later poll must see the step end before checking which proposal Git admitted. */
+async function pollPickupStep({ drain, state, stored, paths, now, env, openPickup, poll, configured, command, pickupReceipts }, claim) {
   const { repo } = drain
   const pin = pickupPin(drain)
   const previous = stored[repo]
@@ -253,6 +263,12 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
   try {
     if (previous?.pickupPin && previous.pickupPin !== pin) throw invalid()
     if (previous?.seeded && !previous.pickupPin) throw invalid()
+    if (previous?.pickupWriter !== undefined) {
+      const active = claimIn(previous.pickupWriter)
+      if (!active || !Number.isSafeInteger(active.pid) || active.pid <= 0) throw invalid()
+      if (await claimState(active, CLAIM_SEAMS) !== "ended") return noOffer(state)
+      delete state.pickupWriter
+    }
     const { current, journal, policy } = await openPickup(drain, env, Boolean(previous?.pickupPin), paths.state)
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
@@ -293,6 +309,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed" }
     }
     const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues }
+    const pickupWriter = state.pending.length ? await claim() : undefined
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
       if (!validRecord(next, current.card, policy)) throw invalid()
@@ -301,7 +318,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
         throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
       }
       if (state.pending.length) {
-        const prepared = { ...(previous ?? { seeded: false, seen: {}, pending: [] }), pickupPin: pin, pickupAttempts: preparedAttempts }
+        const prepared = { ...(previous ?? { seeded: false, seen: {}, pending: [] }), pickupPin: pin, pickupWriter, pickupAttempts: preparedAttempts }
         const saved = savePolled(paths.state, stored, { [repo]: prepared }, undefined, { partial: true })
         if (saved.moved.has(repo)) return noOffer(saved.states[repo] ?? state)
         stored[repo] = prepared
@@ -309,7 +326,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
       if (!await journal.swap(current, next)) {
         const latest = await journal.read()
         if (!validRecord(latest, current.card, policy) || (!latest.seeded && !latest.seedRemaining)) throw invalid()
-        Object.assign(state, { pickupAttempts: preparedAttempts, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest.issues, preparedAttempts) })
+        Object.assign(state, { pickupAttempts: preparedAttempts, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, preparedAttempts, context) })
         if (!latest.seeded) {
           delete state.lastOkAt
           state.lastError = "Wait for the next poll to continue the initial issue inventory."
@@ -322,7 +339,7 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     }
     state.pending = []
     state.pickupAttempts = attempts
-    state.pickupState = publicState(issues, attempts)
+    state.pickupState = publicState(next, attempts, context)
     if (!state.seeded) return { state, observation }
     const verify = async resume => {
       const releasing = Object.entries(attempts).some(([key, attempt]) =>

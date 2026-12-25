@@ -93,6 +93,8 @@ Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js
 
 On the winner, `pickupState` shows `runnerSave: "pending"` or `"saved"` while the issue is `unconfirmed`. Other observers may not know the save state. Only an ordinary poll that reads back the marked comment can confirm the claim or answer. Receipt polls verify the account afresh and recheck open issues while a save is pending.
 
+An overlapping poll on the same observer leaves a pending journal write alone. Time passing cannot transfer it. After the writer stops, the next poll checks which change Git accepted before replacing the local offer.
+
 ### When setup stops
 
 Desk uses GitHub’s server dates before and through the first listing, not an issue’s last update, to tell old activity from new work. An older issue missing from that listing is not a new arrival. A verified reopen after the listing counts even if setup paused for quota. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
