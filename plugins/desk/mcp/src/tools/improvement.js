@@ -279,7 +279,8 @@ export async function improvement_update({ deskRoot, input, person = null, searc
     const { result, commit, left_alone: leftAlone, route_around: routeAround } = await writeCardCommitted({
       deskRoot,
       personPrefix: prefix,
-      message: (written) => withFix(`improvement: batch ${verb} ${written.updated_keys.length} card(s)`),
+      // A refused batch still commits a card an earlier write left uncommitted.
+      message: (written) => written.result === "updated" ? withFix(`improvement: batch ${verb} ${written.updated_keys.length} card(s)`) : "improvement: save cards changed earlier",
       spawnGit,
       schedulePush,
       write: () => updateCardsBatch({ deskRoot, personPrefix: prefix, leadKey: values.key, keys: batchKeys, patch, now }),
