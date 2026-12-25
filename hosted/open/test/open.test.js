@@ -69,6 +69,13 @@ test("saving the same thing twice makes one note, and two chats at once lose not
   assert.match((await one.search()).text, /all 9 notes/);
 });
 
+test("a refusal has its reason in words, and nothing an app could show in their place", async () => {
+  const { tokens } = await connect(service, person());
+  const { result } = await rpc(service, tokens.access_token, "tools/call", { name: "desk_save", arguments: { note: "tent pegs", title: "Tent pegs", about: "Tent pegs" } });
+  assert.deepEqual([result.isError, result.structuredContent], [true, undefined]);
+  assert.match(result.content[0].text, /\w+ \w+ \w+/);
+});
+
 test("nobody reaches another person's desk", async () => {
   const [sam, kit] = [await connect(service, person()), await connect(service, person())];
   const { note, version } = await sam.save({ title: "Diary", text: "Only for me: marmalade." });

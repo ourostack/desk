@@ -289,7 +289,8 @@ async function run({ name, arguments: args = {} }, context) {
 async function call(params, context) {
   const { text, code, isError = false } = await run(params, context);
   if (code) await count(context.env, context.account.ours, code);
-  return { content: [{ type: "text", text }], isError, ...(code && { structuredContent: { code } }) };
+  // Words only: some apps, such as Codex, show the model structured content instead of the words when there is any.
+  return { content: [{ type: "text", text }], isError };
 }
 
 export const api = {
