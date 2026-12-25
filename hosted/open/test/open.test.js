@@ -387,9 +387,18 @@ test("putting a desk right can be interrupted anywhere, and loses nothing", asyn
   await service.stop();
   // As left by a stop just after the repository's own commits came back, by a Desk from before each save kept its own commit.
   service.damage("quoll", (db) => db.exec("ALTER TABLE changes DROP COLUMN made; CREATE TABLE carried (path TEXT PRIMARY KEY, was TEXT, content TEXT); INSERT INTO carried VALUES ('notes/2026-01/three.md', NULL, '# Three\n\nquoll three\n'), ('notes/2026-01/three-2.md', NULL, '# Other\n\nquoll four\n'); UPDATE facts SET value = NULL WHERE name = 'open'"));
+  // And what two people added to a note that has other text by now.
+  service.damage("quoll", (db) => {
+    const { name: path } = db.prepare("SELECT name FROM notes WHERE body LIKE '%quoll one%'").get();
+    db.prepare("INSERT INTO carried VALUES (?, 'what it was', 'an older text with both')").run(path);
+    for (const [name, add] of [["Jo", "- jam"], ["Sam", "- eggs"]]) db.prepare("INSERT INTO changes (path, name, change, at) VALUES (?, ?, ?, ?)").run(path, name, JSON.stringify({ add }), Date.now());
+  });
   await service.start();
   const { text } = await sam.search();
   assert.match(text, /all 4 notes/);
+  const month = new Date().toISOString().slice(0, 7);
+  const one = (await sam.search({ note: `${month}/one` })).text;
+  assert.match(one, /quoll one\n+- jam\n- eggs/);
   await sam.save({ title: "Five", text: "quoll five" });
   assert.doesNotMatch((await sam.search()).text, /isn't safely saved/);
 });

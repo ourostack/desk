@@ -90,10 +90,18 @@ export class Desk extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS again (id INTEGER PRIMARY KEY, oid TEXT, path TEXT NOT NULL, was TEXT, content TEXT, change TEXT, name TEXT, at INTEGER, message TEXT)");
     // Every change until the repository has it, and small ones for a while after. `change` is null for a whole note, and `made` is its commit, or null when a newer one stayed instead.
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY, path TEXT NOT NULL, who TEXT, name TEXT, change TEXT, at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, made TEXT)");
-    // Desks from before each save kept its own commit.
+    // Desks from before each save kept its own commit, maybe stopped halfway through this. `ours` was the newest commit that waited, and small changes are made again only when all of a note's are small.
     const has = (name, words = "") => this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = ? AND instr(sql, ?)", name, words).toArray().length;
     if (!has("changes", "made")) this.sql.exec("ALTER TABLE changes ADD COLUMN made TEXT");
-    if (has("carried")) this.sql.exec("INSERT INTO again (path, was, content) SELECT path, was, content FROM carried; DROP TABLE carried");
+    if (has("carried")) this.ctx.storage.transactionSync(() => {
+      const ours = this.#fact("ours");
+      for (const { path, was, content } of this.sql.exec("SELECT path, was, content FROM carried").toArray()) {
+        const waiting = this.sql.exec("SELECT change, name, at FROM changes WHERE path = ? AND sent = 0 ORDER BY id", path).toArray();
+        const { name = null, at = null } = waiting.at(-1) ?? {};
+        for (const { change } of waiting.length && waiting.every((one) => one.change) ? waiting : [{ change: null }]) this.sql.exec("INSERT INTO again (oid, path, was, content, change, name, at) VALUES (?, ?, ?, ?, ?, ?, ?)", ours, path, was, content, change, name, at);
+      }
+      this.sql.exec("DROP TABLE carried");
+    });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
     this.repo = openRepo(this.sql);
@@ -515,6 +523,11 @@ export class Desk extends DurableObject {
   async #rejoin() {
     const [ours, from] = [await this.repo.head(), this.#fact("sent")];
     const news = await this.repo.after(from);
+    // Saves from before `made` was kept: each is the commit in the same place, when there are as many of both.
+    for (const { path, ids } of this.sql.exec("SELECT path, json_group_array(id) AS ids FROM changes WHERE sent = 0 AND made IS NULL GROUP BY path").toArray()) {
+      const [waiting, theirs] = [JSON.parse(ids).sort((a, b) => a - b), news.filter(({ oid, files }) => files.has(path) && !this.sql.exec("SELECT 1 FROM changes WHERE made = ? AND path = ?", oid, path).toArray().length)];
+      if (waiting.length === theirs.length) for (const [i, { oid }] of theirs.entries()) this.sql.exec("UPDATE changes SET made = ? WHERE id = ?", oid, waiting[i]);
+    }
     if (this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
     for (const { oid } of news) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
     // Before those of an earlier time that was stopped, which came after them.

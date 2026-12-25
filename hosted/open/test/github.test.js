@@ -275,6 +275,24 @@ test("small changes that waited while GitHub was out of reach are made to what i
   assert.match(show("plan-2"), /10am/);
 });
 
+test("small changes that waited in a desk from before each save kept its own commit are made to what is there too", async (t) => {
+  const { desk, repository } = await moved("sam/before", [{ title: "List", text: "- milk" }]);
+  const note = `${new Date().toISOString().slice(0, 7)}/list`;
+  const { installation } = repository;
+  repository.installation = 0;
+  await service.stop();
+  await service.start();
+  for (const add of ["- bread", "- jam"]) assert.ok((await desk.save({ note, add })).isError, "it waits");
+  edit(t, repository, add(`notes/${note}.md`, "# List\n\n- milk\n- tea\n"));
+  repository.installation = installation;
+  await service.stop();
+  service.damage("- jam", (db) => db.exec("ALTER TABLE changes DROP COLUMN made; DROP TABLE again; CREATE TABLE carried (path TEXT PRIMARY KEY, was TEXT, content TEXT)"));
+  await service.start();
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  assert.equal(git(repository.at, "show", `main:notes/${note}.md`), "# List\n\n- milk\n- tea\n- bread\n- jam");
+  assert.doesNotMatch(git(repository.at, "ls-tree", "-r", "--name-only", "main"), /list-2/);
+});
+
 test("what Desk can't take in from GitHub stays there, and nothing else stops", async (t) => {
   const { desk, repository } = await moved("sam/odd");
   // A file where the notes folder goes, while a note is waiting; then a note far too long for a chat.
