@@ -2592,40 +2592,13 @@ function notInFiles(tmp, env) {
   assert.deepEqual(wrote, [])
 }
 
-test("probe: what a click that opens a tab does", { skip: real, timeout: 300000 }, async (t) => {
-  const { tmp, env, url, page } = await realSetup()
-  const asked = []
-  page.removeAllListeners("request")
-  page.on("request", (request, response) => {
-    asked.push(request.url)
-    response.setHeader("content-type", "text/html")
-    const button = (name, to) => `<button onclick="const w = window.open('${to}'); document.title = '${name} ' + (w ? 'opened' : 'blocked')">${name}</button>`
-    response.end(request.url === "/opener" ? `<title>Opener</title>${button("Plain", "/plain")}${button("Now", "/app")}` : request.url === "/app" ? `<title>Join</title><script>location.href = "zoomus://zoom.us/join"</script>` : "<title>Other</title>")
-  })
-  const controller = web.createController({ env, tmpDir: tmp })
-  try {
-    for (const steps of [["Plain"], ["Now", "Plain"], ["launch", "Plain", "Now"], ["launch", "other", "Plain"]]) {
-      const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
-      const run = async (...args) => text(await controller.call("browser_command", { contextId, args }))
-      for (const step of steps) {
-        if (step === "launch" || step === "other") { await run("goto", `${url}/${step === "launch" ? "app" : "other"}`); continue }
-        await run("goto", `${url}/opener`)
-        asked.length = 0
-        const click = await run("click", new RegExp(`button "${step}" \\[ref=(\\w+)\\]`, "u").exec(await run("snapshot"))[1])
-        t.diagnostic(JSON.stringify({ steps, step, asked, click: click.slice(-500), tabs: await run("tab-list"), title: await run("eval", "document.title + ' ' + document.hasFocus() + ' ' + document.visibilityState"), again: await run("tab-list"), asked2: asked }))
-      }
-      await controller.call("browser_context", { action: "close", contextId })
-    }
-  } finally { await controller.closeAll(); page.closeAllConnections(); page.close() }
-})
-
-test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async () => {
+test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async (t) => {
   const { tmp, env, url, page } = await realSetup()
   page.removeAllListeners("request")
   page.on("request", (request, response) => {
     response.setHeader("content-type", "text/html")
     const link = `location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"`
-    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Now</button><button onclick="window.open('/soon')">Soon</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
+    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Now</button><button onclick="window.open('/soon')">Soon</button><button onclick="window.open('zoomus://zoom.us/join?confno=SECRET_QUERY')">Bare</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
   })
   const opened = []
   const openerSpawn = (file, args) => {
@@ -2636,7 +2609,7 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
   }
   const controller = web.createController({ env, tmpDir: tmp, openerSpawn })
   try {
-    const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    let { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
     const run = async (...args) => text(await controller.call("browser_command", { contextId, args }))
     let told = await run("goto", `${url}/app`)
     for (let tries = 0; tries < 10 && !/held back/u.test(told); tries++) told += await run("snapshot")
@@ -2651,21 +2624,22 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
 
     notInFiles(tmp, env)
 
-    // A tab the page itself opens is watched too, whether it launches at once or a moment after it loads. The browser may
-    // close it for launching at once; the launch then waits in the tab that opened it.
-    for (const [index, name] of ["Now", "Soon"].entries()) {
+    // A tab the page itself opens is watched too: one that launches at once, one that launches later, and one opened on the link
+    // itself, which the browser may close. This needs a browser of its own: on Linux, a tab that has tried a launch ignores clicks.
+    contextId = json(await controller.call("browser_context", { action: "open", browser: "fresh" })).contextId
+    for (const [index, name] of ["Now", "Soon", "Bare"].entries()) {
       await run("goto", `${url}/opener`)
       const opener = await run("snapshot")
       let popup = await run("click", new RegExp(`button "${name}" \\[ref=(\\w+)\\]`, "u").exec(opener)[1])
       for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-list")
-      assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u, name)
-      if (/in another tab\./u.test(popup)) {
-        popup = await run("tab-select", "1")
-        assert.match(popup, /The page offers a web option, the button "Join from browser"\..*run \["open-app"\]/u, name)
-      }
+      assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u, `${name}: ${popup}`)
+      const elsewhere = /in another tab\./u.test(popup)
+      t.diagnostic(`${name}: ${elsewhere ? "waits in the new tab" : "waits in the tab that opened it"}`)
+      if (elsewhere) popup = await run("tab-select", "1")
+      if (name !== "Bare") assert.match(popup, /The page offers a web option, the button "Join from browser"\..*run \["open-app"\]/u, `${name}: ${popup}`)
       assert.match(await run("open-app"), /handed the zoomus: link from 127\.0\.0\.1/u, `${name}: ${popup}`)
       assert.equal(opened.length, index + 2)
-      if (/1: /u.test(await run("tab-list"))) await run("tab-close", "1")
+      if (/- 1: /u.test(await run("tab-list"))) await run("tab-close", "1")
     }
 
     notInFiles(tmp, env)

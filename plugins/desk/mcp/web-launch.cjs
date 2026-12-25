@@ -171,6 +171,7 @@ function watchTab(page) {
   if (page.deskLaunch) return;
   var held = page.deskLaunch = holder();
   held.begun = Infinity;
+  var opener = page.opener();
   var on = {
     request: function (request) {
       if (isMainNavigation(page, request) && !externalScheme(addressOf(request.url()))) held.left();
@@ -178,16 +179,20 @@ function watchTab(page) {
     requestfailed: function (request) {
       var scheme = externalScheme(addressOf(request.url()));
       if (!scheme) return;
+      var keep = function (site) {
+        held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: request.url() });
+        mark();
+      };
       var site = siteUrl(page, request);
-      held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: request.url() });
-      mark();
+      // A tab opened on the link itself has no page of its own: the page that opened it asked.
+      if (site) keep(site);
+      else opener.then(function (from) { keep(from && siteUrl(from, request)); });
     }
   };
   page.context().deskEarly(page).forEach(function (entry) { on[entry.name](entry.request); });
   page.on("request", on.request);
   page.on("requestfailed", on.requestfailed);
   // A browser can close a tab that was opened only to launch an app. Its launch then waits in the tab that opened it.
-  var opener = page.opener();
   page.on("close", async function () {
     var from = await opener;
     if (!held.latest || !from || !from.deskLaunch) return;

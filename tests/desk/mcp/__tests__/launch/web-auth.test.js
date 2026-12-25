@@ -3856,11 +3856,15 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     await new Promise(setImmediate)
     assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
     assert.equal(ask(launchOption.TOLD).address, link)
+    const bare = opens("about:blank", [["requestfailed", link]])
+    await new Promise(setImmediate)
+    assert.deepEqual(ask(launchOption.TELL, bare), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false }, "a tab opened on the link itself names the page that opened it")
 
     const last = marks()
     page.url = () => "about:blank"
     process.env.PWTEST_DAEMON_SESSION_DIR = path.join(folder, "gone")
     attempt()
+    await new Promise(setImmediate)
     process.env.PWTEST_DAEMON_SESSION_DIR = folder
     assert.equal(marks(), last, "a mark that cannot be written stops nothing")
     assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "unknown", elsewhere: false })
