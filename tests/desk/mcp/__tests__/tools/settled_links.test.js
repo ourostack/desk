@@ -106,6 +106,62 @@ test("task_focus and desk_context put it beside a quiet card's next step and lea
   assert.equal(ended.settled_links, undefined)
 })
 
+test("a small context keeps both reminders and only whole link results that fit", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "new-pump" }
+  const file = path.join(deskRoot, "water", "new-pump", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const merged = { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") }
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l0: merged, l1: merged, l2: merged } }) })
+  const call = { deskRoot, input, gh }
+  const tiny = () => desk_context({ ...call, input: { ...input, token_budget: 200 } })
+  const write = refs => fs.writeFile(file, `---\nstatus: processing\n---\n**Next step:** Handed off to the installation worker.\n\n${refs}\n`)
+  const check = ({ task, budget, track_context }) => {
+    const { before_editing, before_handover, settled_links, frontmatter, content } = task
+    const trackChars = (track_context?.title?.length ?? 0) + (track_context?.scope?.length ?? 0) + (track_context?.excerpt?.length ?? 0)
+    const actual = JSON.stringify({ before_editing, before_handover, settled_links }).length + JSON.stringify(frontmatter).length + content.length + trackChars
+    assert.ok(actual <= 800, `${actual} characters returned for 800 available`)
+    assert.equal(budget.used_chars, actual)
+    assert.equal(budget.truncated, true)
+    assert.match(before_editing, /coordinate before editing/iu)
+    assert.match(before_handover, /what they asked for yet\.$/u)
+    assert.equal(settled_links.truncated, true)
+  }
+  const refs = "sample/pumps#11 sample/pumps#12 sample/pumps#13"
+  await write(refs)
+  const full = await desk_context(call)
+  const small = await tiny()
+  check(small)
+  assert.equal(full.task.settled_links.links.length, 3)
+  assert.equal(full.task.settled_links.truncated, undefined)
+  assert.equal(small.task.before_handover, full.task.before_handover)
+  assert.equal(small.task.before_editing, full.task.before_editing)
+  assert.ok(small.task.settled_links.links.length > 0)
+  assert.deepEqual(small.task.settled_links.links, full.task.settled_links.links.slice(0, small.task.settled_links.links.length))
+  await write(`${refs} sample/${"x".repeat(800)}#14`)
+  const partial = await tiny()
+  check(partial)
+  assert.match(partial.task.settled_links.not_checked, /check|verif/iu)
+  assert.match((await desk_context(call)).task.settled_links.not_checked, /#14/u)
+  await fs.writeFile(path.join(deskRoot, "water", "track.md"), `---\ntitle: Water\nscope: ${"pumps ".repeat(60)}\n---\n`)
+  check(await tiny())
+})
+
+test("an oversized open PR pointer still leaves room for handover and reports truncation", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const file = path.join(deskRoot, "water", "new-pump", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, `---\nstatus: processing\n---\n**Next step:** Fix sample/${"x".repeat(900)}#12.\n`)
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "fix/issue-12" } } } }) })
+  const { task, budget } = await desk_context({ deskRoot, input: { track: "water", slug: "new-pump", token_budget: 200 }, gh })
+  assert.match(task.before_editing, /coordinate before editing/iu)
+  assert.match(task.before_handover, /what they asked for yet\.$/u)
+  assert.equal(budget.truncated, true)
+  const actual = JSON.stringify({ before_editing: task.before_editing, before_handover: task.before_handover }).length + JSON.stringify(task.frontmatter).length + task.content.length
+  assert.ok(actual <= 800)
+  assert.equal(budget.used_chars, actual)
+})
+
 test("blank Git origin preserves a focused creation, its card-only notice and genuine failure on a duplicate", async () => {
   const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
   const { createFocusHolder } = await import("../../../../../plugins/desk/mcp/src/runtime/desk-session.js")

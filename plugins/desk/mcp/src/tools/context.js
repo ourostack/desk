@@ -54,6 +54,31 @@ function truncateText(text, maxChars) {
   return { text: `${text.slice(0, maxChars - marker.length).trimEnd()}${marker}`, truncated: true }
 }
 
+// Preserve the handover check and the action to take. Never cut a status in half or imply an unchecked link was verified.
+function fitNotices(notices, limit) {
+  if (JSON.stringify(notices).length <= limit) return false
+  const details = notices.settled_links
+  if (details) {
+    notices.settled_links = {
+      truncated: true,
+      note: "Increase token_budget for full link details.",
+      ...(details.not_checked ? { not_checked: "Some links could not be verified." } : {}),
+    }
+  }
+  if (JSON.stringify(notices).length > limit) {
+    notices.before_editing = "Possible overlap. Check this task and coordinate before editing."
+  }
+  const links = []
+  let remaining = limit - JSON.stringify(notices).length - ',"links":[]'.length
+  for (const link of details?.links ?? []) {
+    remaining -= JSON.stringify(link).length + (links.length ? 1 : 0)
+    if (remaining < 0) break
+    links.push(link)
+  }
+  if (links.length) notices.settled_links.links = links
+  return true
+}
+
 function parseLogEntries(raw) {
   const lines = raw.split(/\r?\n/u)
   const starts = []
@@ -193,23 +218,23 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
   const nextStep = nextStepOf(card.content)
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
-  // Keep both reminders and the card's link status whole, then fit the rest around them.
-  const wholeUsed = JSON.stringify(whole).length
-  let remaining = Math.max(0, charBudget - wholeUsed)
-
   // 1. Task card body (up to 55% of total budget).
   const cardCap = Math.floor(charBudget * 0.55)
   const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  const bodyCap = Math.max(80, Math.min(remaining - frontmatterChars, cardCap - frontmatterChars))
+  const noticesTruncated = fitNotices(whole, charBudget - frontmatterChars)
+  const wholeUsed = JSON.stringify(whole).length
+  let remaining = charBudget - wholeUsed
+  const bodyCap = Math.min(remaining, cardCap) - frontmatterChars
   const budgetedBody = truncateText(cleanBody, bodyCap)
   const cardUsed = frontmatterChars + budgetedBody.text.length
   remaining = Math.max(0, remaining - cardUsed)
 
   // 2. Parent track.md scope (up to 15% of total budget or remaining).
   const trackCap = Math.min(remaining, Math.max(160, Math.floor(charBudget * 0.15)))
-  const trackContext = await readTrackContext(deskRoot, person, track, found.trackArchived, trackCap)
-  const trackUsed = trackContext ? (trackContext.title?.length ?? 0) + (trackContext.scope?.length ?? 0) + (trackContext.excerpt?.length ?? 0) : 0
-  remaining = Math.max(0, remaining - trackUsed)
+  const parent = await readTrackContext(deskRoot, person, track, found.trackArchived, trackCap)
+  const parentChars = (parent?.title?.length ?? 0) + (parent?.scope?.length ?? 0) + (parent?.excerpt?.length ?? 0)
+  const trackContext = parentChars <= remaining ? parent : null
+  if (trackContext) remaining -= parentChars
 
   // 3. Tail of log.md (up to 60% of what remains).
   const logCap = Math.floor(remaining * 0.6)
@@ -236,9 +261,11 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = wholeUsed + cardUsed + (trackContext ? parentChars : 0) + logUsed + lessonsUsed + artifactUsed
   const anyTruncated = Boolean(
+    noticesTruncated ||
     budgetedBody.truncated ||
+    parent !== trackContext ||
     trackContext?.truncated ||
     logRaw?.truncated ||
     (lessonsRaw && lessonsRaw.not_shown > 0) ||
