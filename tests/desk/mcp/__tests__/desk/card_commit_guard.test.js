@@ -383,7 +383,7 @@ test("the pre-commit framework moving Desk's hook to pre-commit.legacy does not 
     writeFileSync(path.join(hooks, "pre-commit"), hookScript(), { mode: 0o755 })
     writeFileSync(cardPath(root), CARD)
     writeFileSync(path.join(root, "README.md"), "changed twice\n")
-    quiet(commitAll(root), "re-entry exits 0 rather than looping")
+    noted(commitAll(root), "re-entry exits 0 with the note rather than looping")
   } finally {
     removeWithRetry(root, { recursive: true, force: true })
   }
