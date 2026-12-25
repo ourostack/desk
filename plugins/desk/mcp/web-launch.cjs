@@ -127,10 +127,8 @@ function quiet(message) {
 // The driver writes every tab's console to a file, from events and, for a tab the page opened, from the messages so far.
 // Both come through its Page class, which is changed once.
 function quietConsole(pages) {
-  if (Object.prototype.hasOwnProperty.call(pages, "deskQuiet")) return;
   var emit = pages.emit;
   var consoleMessages = pages.consoleMessages;
-  pages.deskQuiet = true;
   pages.emit = function (name, message) {
     if (name === "console") quiet(message);
     return emit.apply(this, arguments);

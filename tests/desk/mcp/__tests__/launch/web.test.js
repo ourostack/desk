@@ -2592,6 +2592,33 @@ function notInFiles(tmp, env) {
   assert.deepEqual(wrote, [])
 }
 
+test("probe: what a click that opens a tab does", { skip: real, timeout: 300000 }, async (t) => {
+  const { tmp, env, url, page } = await realSetup()
+  const asked = []
+  page.removeAllListeners("request")
+  page.on("request", (request, response) => {
+    asked.push(request.url)
+    response.setHeader("content-type", "text/html")
+    const button = (name, to) => `<button onclick="const w = window.open('${to}'); document.title = '${name} ' + (w ? 'opened' : 'blocked')">${name}</button>`
+    response.end(request.url === "/opener" ? `<title>Opener</title>${button("Plain", "/plain")}${button("Now", "/app")}` : request.url === "/app" ? `<title>Join</title><script>location.href = "zoomus://zoom.us/join"</script>` : "<title>Other</title>")
+  })
+  const controller = web.createController({ env, tmpDir: tmp })
+  try {
+    for (const steps of [["Plain"], ["Now", "Plain"], ["launch", "Plain", "Now"], ["launch", "other", "Plain"]]) {
+      const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+      const run = async (...args) => text(await controller.call("browser_command", { contextId, args }))
+      for (const step of steps) {
+        if (step === "launch" || step === "other") { await run("goto", `${url}/${step === "launch" ? "app" : "other"}`); continue }
+        await run("goto", `${url}/opener`)
+        asked.length = 0
+        const click = await run("click", new RegExp(`button "${step}" \\[ref=(\\w+)\\]`, "u").exec(await run("snapshot"))[1])
+        t.diagnostic(JSON.stringify({ steps, step, asked, click: click.slice(-500), tabs: await run("tab-list"), title: await run("eval", "document.title + ' ' + document.hasFocus() + ' ' + document.visibilityState"), again: await run("tab-list"), asked2: asked }))
+      }
+      await controller.call("browser_context", { action: "close", contextId })
+    }
+  } finally { await controller.closeAll(); page.closeAllConnections(); page.close() }
+})
+
 test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async () => {
   const { tmp, env, url, page } = await realSetup()
   page.removeAllListeners("request")
