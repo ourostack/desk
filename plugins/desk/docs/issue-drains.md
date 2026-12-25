@@ -9,6 +9,21 @@ node <desk>/plugins/desk/mcp/scripts/drains.js status    # one health line per d
 node <desk>/plugins/desk/mcp/scripts/drains.js why owner/name#123   # why each wake for that issue was made
 ```
 
+## Start an agent on whatever nobody is on
+
+The drain above records what is already open without waking anyone. To start an agent on old issues as well as new ones, create a `waiting` label in the repository, put it on features that need a go, and add one [Orca](https://github.com/stablyai/orca) automation per repository:
+
+```sh
+orca automations create --name "Issues: owner/name" --trigger '3,18,33,48 * * * *' \
+  --workspace path:/absolute/path/to/checkout --provider claude --reuse-session \
+  --precheck 'gh api -X GET search/issues -f advanced_search=true -f q="repo:owner/name is:issue is:open -label:waiting -label:blocked (no:assignee OR updated:<$(date -v-1d +%F))" --jq ".items[].title" | grep .' \
+  --prompt 'You are the issue drain for owner/name. Use the desk:draining-issues skill, in a worktree of your own. Start with what hurts people most. Claim each issue as you start it, with `gh ouro-pr claim <number> --as name-drain`. Label a feature nobody has said go on `waiting`, and anything held up elsewhere `blocked`, with a comment saying what it waits for. Keep going until every open issue has someone on it or one of those labels.'
+```
+
+The search costs no model turn, and an empty one skips the run. An assigned issue comes back after a day or two without activity, in case its agent is gone. `date -v-1d` is the Mac form; on Linux use `date -d yesterday`. Orca keeps one session per repository, starts another if it closes, and skips a run while it is busy (`orca automations runs --id <id>` shows each one). Remove `waiting` to give the go.
+
+To see what nobody is on, search GitHub issues for `(repo:owner/one OR repo:owner/two) is:issue is:open no:assignee -label:waiting -label:blocked`.
+
 ## A runner that needs no checkout
 
 The `drains.js` poll and status commands refresh `drains/run.mjs` in the state folder below; `runtimes status`, `why`, `hooks list` and acknowledgement commands skip it. It is a copy of [drains-launcher.mjs](../mcp/scripts/drains-launcher.mjs), so the file at that stable path always matches the Desk that wrote it, and a new machine gets it from its first `drains.js status`. Refreshing the launcher is a private mutation, even when a status command leaves drain state untouched. The command's JSON names the installed path and its SHA-256 under `launcher`. A runner calls `node <state>/ouroboros-skills/desk/drains/run.mjs poll` instead of a path inside a Desk checkout.
@@ -182,7 +197,3 @@ If the old session resumed but stopped before recording more usage, Desk keeps i
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.
 
 Polls and acks may overlap; nothing locks. `state.json` keeps one entry per repository, and a poll saves its answer to an entry only if nobody wrote that entry while it read GitHub. An entry that did change (a delivery was acknowledged, or another poll finished first) keeps what it says, and the next poll looks at it again. The schedules, stalled and relays polls save the same way, and a relay fires a dispatch only if no other poll has written its entry since.
-
-## Moving an Ouroboros drain list
-
-Ouroboros used to poll these drains itself, from `issueDrains` in its `agent.json`. Copy that array into `config.json` as `drains` (the fields are the same) and its `issue-drains.json` state file to `state.json`; the shapes match, so the seen markers carry over and nothing wakes again. Then give Ouroboros the command to run, as Ouroboros's app-sessions documentation describes.
