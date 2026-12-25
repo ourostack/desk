@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { NO_POSIX_MODES } from "../_platform.js"
 
@@ -68,6 +67,7 @@ before(async () => {
       assert.equal(env.COPILOT_PKG_CACHE_HOME, host)
       trace.judges++
     } else {
+      trace.suiteRoot ??= path.dirname(path.dirname(options.cwd))
       const cache = env.COPILOT_PKG_CACHE_HOME
       const entry = path.join(cache, "pkg", "test", "1", "index.js")
       trace.subjects.push({ program, args, env, entry: fs.existsSync(entry) ? fs.statSync(entry) : null })
@@ -83,10 +83,8 @@ after(() => mock.reset())
 function exercise(t, mode, platform = "linux") {
   const trace = { extractions: [], subjects: [], judges: 0 }
   active = { mode, trace }
-  t.after(async () => {
+  t.after(() => {
     if (!trace.suiteRoot) return
-    const end = Date.now() + 5000
-    while (fs.existsSync(trace.suiteRoot) && Date.now() < end) await delay(10)
     assert.equal(fs.existsSync(trace.suiteRoot), false, "suite cleanup removes the extraction home and package")
   })
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform")
@@ -129,11 +127,29 @@ test("Linux subjects share a read-only package but never profiles, log paths or 
 
 test("macOS confines every subject to read-only access to the published package", async t => {
   const { run, trace } = exercise(t, "ready", "darwin")
+  const { rm } = fs
+  const refusals = []
+  let remainingCases
+  const removal = t.mock.method(fs, "rm", (directory, options, done) => {
+    if (fs.realpathSync(directory) === trace.suiteRoot) {
+      remainingCases = fs.readdirSync(directory).filter(name => name.startsWith("case-"))
+    }
+    return rm(directory, options, error => {
+      if (error) refusals.push({ syscall: error.syscall, code: error.code })
+      done(error)
+    })
+  })
   await run
   assert.equal(trace.subjects.length, 2)
   for (const { program, args, env } of trace.subjects) {
     assert.equal(program, "/usr/bin/sandbox-exec")
     assert.ok(args[1].includes(`(deny file-write* (subpath ${JSON.stringify(env.COPILOT_PKG_CACHE_HOME)}))`))
+  }
+  assert.deepEqual(refusals, [], "scratch removal failed")
+  assert.deepEqual(remainingCases, [], "suite cleanup must not race the removal of its cases")
+  // Only the subject platform is simulated. The host filesystem can still refuse a deletion on Windows.
+  for (const { arguments: [, options] } of removal.mock.calls) {
+    assert.ok(options.maxRetries > 0, "allow Node to retry transient scratch removal errors")
   }
 })
 

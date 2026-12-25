@@ -529,13 +529,13 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
   }
 }
 
-// Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
 function removeScratch(directory, isolated) {
   if (isolated) {
     isolation.removeShared(directory);
     return;
   }
-  fs.rm(directory, { recursive: true, force: true }, () => {});
+  // The isolated evidence reader copies this script but never needs the runner's cleanup helper.
+  return require("./skill-evals-scratch.cjs").removeTree(directory);
 }
 
 function limited(text, limit) {
@@ -1159,7 +1159,7 @@ async function runCaseOnce(testCase, context) {
     return await runCaseIn(testCase, context, workspace);
   } finally {
     await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
-    removeScratch(workspace.directory, context.isolated !== null);
+    await removeScratch(workspace.directory, context.isolated !== null);
   }
 }
 
@@ -1474,7 +1474,7 @@ async function runSuite(entry, context, api) {
     for (const fd of suiteContext.runtime?.directoryFds ?? []) {
       try { fs.fchmodSync(fd, 0o700); } catch { /* scratch cleanup is best effort */ } finally { fs.closeSync(fd); }
     }
-    removeScratch(template.directory, context.model !== null);
+    await removeScratch(template.directory, context.model !== null);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
