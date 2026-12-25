@@ -169,6 +169,7 @@ test("a follow-up sees another checkout on focused creation and resume, without 
   assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
   await fs.writeFile(file, `${original}\n**Next step:** Replace the filter. For comparison see sample/pumps#19.\n`)
   assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
+  await fs.writeFile(file, `${original}\n**Next step:** For comparison, see sample/pumps#19.\n`)
   assert.equal((await taskFocus({ deskRoot, input, gh: comparison })).before_editing, undefined)
   await fs.writeFile(file, original)
   for (branch of ["review/replace-filter", "work/replace-filter-tests", "main"]) {
@@ -289,14 +290,17 @@ test("only an open implementation linked to this work prompts coordination, in t
   const gh = async (args) => {
     calls++
     assert.match(args[5], /closedByPullRequestsReferences\(first: \d+\)/u)
-    return { stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: item } } }) }
+    const data = { l0: { issueOrPullRequest: item }, l1: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "fix/another" } } }
+    return { stdout: JSON.stringify({ data }) }
   }
   const call = { deskRoot, input, gh }
   const focused = await taskFocus(call)
   assert.match(focused.before_editing, /sample\/pumps#42.*coordinate/iu)
   assert.equal(calls, 1)
-  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17, using sample/pumps#19 for comparison.\n")
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17, using sample/pumps#88 for comparison.\n")
   assert.equal((await taskFocus(call)).before_editing, focused.before_editing)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: [] } }
+  assert.equal((await desk_context(call)).task.before_editing, undefined, "the only open PR is for comparison")
   item = { ...pr, number: 17 }
   assert.match((await desk_context(call)).task.before_editing, /sample\/pumps#17/u)
   item = { ...pr, number: 17, headRefName: "review/issue-17" }

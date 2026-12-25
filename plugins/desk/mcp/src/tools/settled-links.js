@@ -99,8 +99,8 @@ function beforeEditing({ card, task, links, data, local, env }) {
   const stores = cardRepos(card.data.repos)
   const keys = text => linksIn(text, card.data.repos).links.map(({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase())
   const targets = new Set(keys(next))
-  const comparisons = new Set(next.split(/(?<=[.!?;])\s+/u)
-    .filter(sentence => /\b(?:for comparison|comparison only|compare (?:with|to|against))\b/iu.test(sentence))
+  const comparisons = new Set(next.split(/(?<=[.!?;])\s+|,\s*(?=using\b|compare\b|for comparison\b)/iu)
+    .filter(clause => /\b(?:for comparison|comparison only|compare (?:with|to|against))\b/iu.test(clause))
     .map(keys).filter(refs => refs.length === 1).flat())
   const explicit = new Set(Array.from(currentText(card.content).matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b/giu), m => `${m[1].toLowerCase()}#${m[2]}`))
   const issues = []
