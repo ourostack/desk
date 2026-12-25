@@ -541,7 +541,7 @@ test("a link to a file with other names says both", { skip: isWindows }, async (
   const { root } = await setup()
   const source = path.join(root, "src")
   makeProfile(source)
-  const target = path.join(fs.realpathSync(root), "state")
+  const target = path.join(fs.realpathSync(root), "elsewhere")
   fs.renameSync(path.join(source, "Local State"), target)
   fs.linkSync(target, path.join(root, "alias"))
   fs.symlinkSync(target, path.join(source, "Local State"))
