@@ -53,7 +53,7 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 
 ## Watch without idle model turns
 
-For continuing discovery, use deterministic API polling, webhooks or another non-model detector. No new eligible issue/change means no model invocation, AI credits or tokens. A scheduled AI prompt that “checks first and exits quickly” still spends tokens; never use it for idle detection. Normal authorized issue work is not watcher overhead.
+For continuing discovery, use deterministic API polling, webhooks or another non-model detector. No new eligible issue/change means no model invocation, AI credits or tokens. A scheduled AI prompt that “checks first and exits quickly” still spends tokens; never use it for idle detection. Normal authorized issue work is not watcher overhead. If a scheduled job already wakes you for issues, leave no watch of your own running: a host may count it as busy and skip you every time.
 
 Desk ships this watcher: `node <desk>/plugins/desk/mcp/scripts/drains.js poll` records changes and prints the wakes for any always-on runner to deliver (see [issue drains](../../docs/issue-drains.md)).
 
