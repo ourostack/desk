@@ -90,9 +90,11 @@ function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = nul
   if (!Array.isArray(sources) || sources.length === 0) fail("sources must be a non-empty array");
   unique(sources, "source path");
   const entries = sources.slice().sort().map((source) => {
-    // The wording under test can live in a second checkout (--plugins-root): its plugin sources resolve there, so the
-    // fingerprint reflects the skill that actually runs, while the suite's own prompts and worlds resolve in its root.
-    const file = pluginsRoot !== null && /^plugins\//u.test(source) ? sourceFile(pluginsRoot, source, null) : sourceFile(repoRoot, source, fallbackRoot);
+    // Only private input without --plugins-root can borrow sources from the repo. With declared checkouts, a missing
+    // file must fail rather than fingerprint wording or a world the subject won't see.
+    const file = pluginsRoot === null
+      ? sourceFile(repoRoot, source, fallbackRoot)
+      : sourceFile(/^plugins\//u.test(source) ? pluginsRoot : repoRoot, source, null);
     const hash = crypto.createHash("sha256").update(normalizeSource(fs.readFileSync(file, "utf8"))).digest("hex");
     return `${source.replaceAll(path.sep, "/")}\n${hash}\n`;
   });
