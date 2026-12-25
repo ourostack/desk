@@ -429,8 +429,7 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
 
 // Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
 // schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
-function compatibleGuest(script, argv, complain) {
-  const [group, action] = argv.filter(word => !word.startsWith("-"))
+function compatibleGuest(script, group, action, complain) {
   const writesSchedule = group === "schedule" && (action === "poll" || action === "ack")
   const installs = ["poll", "status", "progress"].includes(group) ||
     (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
@@ -495,8 +494,12 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
-  if (!compatibleGuest(script, argv, complain)) return 1
-  const poll = argv.includes("poll")
+  // AX accepts leading boolean globals. A help topic or flag value named "poll" is not a poll.
+  let lead = 0
+  while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
+  const group = argv[lead], action = argv[lead + 1]
+  if (!compatibleGuest(script, group, action, complain)) return 1
+  const poll = group === "poll" || (action === "poll" && ["schedule", "stalled", "keepers", "relays", "hooks"].includes(group))
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
   if (poll) {
@@ -505,9 +508,10 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("poll-output", "the poll failed or exceeded the output limit; no wakes were printed")
       return 1
     }
+    if (!output && result.status !== 0) return result.status // The CLI already printed the error on stderr.
     let parsed
     try { parsed = JSON.parse(output) } catch {
-      const help = argv[0] === "help" || argv.includes("--help") || argv.includes("-h")
+      const help = argv.includes("--help") || argv.includes("-h")
       if (!help || !output.trim() || /^\s*[\[{]/u.test(output)) {
         complain("poll-output", "the poll did not return complete JSON; no wakes were printed. Check the poll and retry")
         return 1

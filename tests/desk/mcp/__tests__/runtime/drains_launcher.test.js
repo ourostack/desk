@@ -913,7 +913,8 @@ test("the decoded poll limit admits multibyte output and never forwards a trunca
     git: () => ({ status: 0, stdout: first }), stdout: { write: text => stdout.push(text) } })
   assert.equal(status, 0)
   assert.equal(JSON.parse(String(stdout[0])).text.length, 3600000)
-  for (const options of [{ error: { code: "ENOBUFS" }, status: null, output: '{"wakes":[' }, { output: "a".repeat(10 * 1024 * 1024 + 1) }, { output: '{"wakes":[', status: 0 }, { output: '{"wakes":[', status: 1 }, { output: "" }]) {
+  for (const options of [{ error: { code: "ENOBUFS" }, status: null, output: '{"wakes":[' }, { output: "a".repeat(10 * 1024 * 1024 + 1) },
+    { output: '{"wakes":[', status: 0 }, { output: '{"wakes":[', status: 1 }, { output: "" }, { argv: ["--json=false", "hooks", "poll"], output: '{"wakes":[' }]) {
     const result = refresh({ ...options, printed: () => assert.fail("forwarded an incomplete poll") })
     assert.equal(result.status, 1)
     assert.match(result.err.join(""), /poll-output/u)
@@ -921,16 +922,27 @@ test("the decoded poll limit admits multibyte output and never forwards a trunca
   assert.ok(existsSync(initial.log))
 })
 
-test("real poll help stays readable without treating it as a wake", async () => {
-  const { root, commit, refresh } = await copies()
-  commit("1")
-  const direct = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
-  for (const argv of [["poll", "--help"], ["help", "poll"], ["poll", "-h"]]) {
-    const help = spawnSync(process.execPath, [direct, ...argv], { env: { ...process.env, HOME: root }, encoding: "utf8" })
-    assert.equal(help.status, 0, help.stderr)
-    const printed = []
-    assert.equal(refresh({ argv, output: help.stdout, printed: text => printed.push(text) }).status, 0)
-    assert.deepEqual(printed, [help.stdout])
+test("the installed launcher preserves real poll help and CLI usage errors after global flags", async () => {
+  const { root, dir, commit, refresh, script } = await copies()
+  const sha = commit("1")
+  refresh()
+  const env = { ...process.env, HOME: root, XDG_STATE_HOME: path.join(root, "state"), DESK_DRAINS_RELEASE_URL: path.join(root, "offline") }
+  const installed = installLauncher({ env }).path
+  const direct = new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url)
+  const scripts = path.dirname(script(sha))
+  writeFileSync(script(sha), `import ${JSON.stringify(direct.href)}\n`)
+  writeFileSync(path.join(scripts, "drains-launcher.mjs"), readFileSync(installed))
+  writeFileSync(path.resolve(scripts, "../package.json"), readFileSync(new URL("../package.json", direct)))
+  for (const argv of [
+    ["--json=false", "help", "schedule", "poll"], ["poll", "--help"], ["help", "poll"], ["poll", "-h"],
+    ["--json=false", "schedule", "poll", "--help"], ["poll", "--bogus"], ["why", "--bogus", "poll"],
+  ]) {
+    const invoke = entry => spawnSync(process.execPath, [entry, ...argv], { env, encoding: "utf8" })
+    const expected = invoke(fileURLToPath(direct))
+    utimesSync(path.join(dir, "last-fetch"), new Date(), new Date())
+    const actual = invoke(installed)
+    assert.equal(expected.status, argv.includes("--bogus") ? 2 : 0, expected.stderr)
+    assert.deepEqual([actual.status, actual.stdout, actual.stderr], [expected.status, expected.stdout, expected.stderr], argv.join(" "))
   }
 })
 
