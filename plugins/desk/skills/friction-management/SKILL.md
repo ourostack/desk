@@ -26,6 +26,8 @@ When the operator asks why skill-driven work omitted something, diverged from an
 
 capture friction close to where it hurts. Pin whenever the operator teaches something about how you work, even offhand; an explicit no-write instruction for the run still wins.
 
+Pin two rules that tell you different things too: quote both, say where each one is and which you followed.
+
 When you notice a recurring rough edge:
 
 1. decide the scope (`system` via `friction_add` with `about: "system"`, else `setup`; default cross-track `_meta/_friction/`, or track-local with `track` + `theme`).

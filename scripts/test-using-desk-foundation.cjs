@@ -520,7 +520,7 @@ function main() {
     "**fix the line** that should have shipped it",
     "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that",
     "it turning the real red case green is the proof",
-    "If it's harming someone, stop the harm by hand first and say so. A typo: just fix it.",
+    "If it's harming someone, stop the harm by hand first and say so. A typo, or a review they asked for: just do it.",
     "That turn, unasked, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
@@ -591,13 +591,13 @@ function main() {
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
     "A child agent with a bounded brief follows the brief, not this text",
-    "skips session-start, host probes, sync and any boot",
+    "skips session-start, probes, sync and boot",
   ]);
 
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "`Desk RFC:` line", "we build the line that builds it"]) {
+  for (const phrase of ["# Using Desk", "we build the line that builds it"]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

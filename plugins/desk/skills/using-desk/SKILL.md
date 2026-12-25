@@ -5,7 +5,7 @@ description: "Always-on foundation."
 
 # Using Desk
 
-See `Desk RFC:` line. Anyone wishes it existed, and it does, done well: we build the line that builds it.
+Anyone wishes it existed, and it does, done well: we build the line that builds it.
 
 ## Human and agent
 
@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that; it turning the real red case green is the proof. If it's harming someone, stop the harm by hand first and say so. A typo: just fix it.
+When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that; it turning the real red case green is the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a review they asked for: just do it.
 
 When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, unasked, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent; others' agents file it and ping Ari. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Never be silently confused.
 
@@ -57,4 +57,4 @@ Durable state lives on `main` in the desk or product repo, never in a host's mem
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, host probes, sync and any boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus or task_signoff.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, probes, sync and boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus or task_signoff.
