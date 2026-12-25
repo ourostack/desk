@@ -1,5 +1,23 @@
 # desk plugin — changelog
 
+## 3.2.1514 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1370, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1513 — 2026-12-25
+
+`node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire` lets you [give up a landed legacy run without delivery credit](docs/schedules.md#give-up-one-legacy-run-without-delivery-credit). Desk checks the gate again at the next interval. Shepherd keeps the landing and all blocked copies.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1512 — 2026-12-25
+
+A [shared merge relay](docs/relays.md#running-a-relay-on-two-machines) now finishes the status comment when GitHub makes it visible after the merge. Either machine can post the edit once if the journal proves it was never sent.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1511 — 2026-12-25
 
 [Refresh the drain launcher before the first poll](docs/issue-drains.md#a-runner-that-needs-no-checkout) when upgrading. The old launcher can still remove a release a wake needs to report delivery. The updated launcher keeps that release after the poll exits and checks for matching receipts before cleanup. `prune-held` explains any missing evidence.
