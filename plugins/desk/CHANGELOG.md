@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1525 — 2026-12-25
+
+Superpowers 7.1.2: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now also asks about anything a design says will happen by itself (something notices, retries, wakes up, takes over) without saying what is running then and what sets it off. A design could promise a reminder or a recovery that nothing would ever start, and fresh readers could miss it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1524 — 2026-12-25
 
 [`friction_rollup`](mcp/src/desk/friction-rollup.js) now groups friction only on words that say what broke. Before, two entries that both said "ran", "two hours", "every" or "Claude Code" counted as one root cause, so on a real backlog of 274 entries the top clusters were unrelated snags (`setup:two-hours`, `setup:ran-subagent`, `setup:mac-every`, `setup:claude-code`) and a drain had nothing cohesive to fix. Counts, times, generic verbs and host names no longer link entries, and in a backlog of 40 or more items a word found in more than 5% of them (an operator's name, the main machine) no longer links them either. On that same backlog, each word-built cluster of three or more is now one cause: a merge queue, the shared checkout, or the active `gh` account.
