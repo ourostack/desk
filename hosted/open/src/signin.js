@@ -1,6 +1,7 @@
-// Signing in. Claude's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
+// Signing in. The app's side is Cloudflare's OAuth library; who the person is comes from Ouro's shared sign-in (Microsoft Entra), which offers
 // Apple or an emailed code. Our own pages use the same sign-in, and then remember the person for an hour.
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
+import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
 import { code, count, finishedSignIn, makeDesk, openAccount, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
@@ -9,6 +10,13 @@ import { ACCOUNT, addToClaude, ALWAYS_ALLOW, button, form, go, named, ONE_CONNEC
 const SCOPE = "openid profile email";
 const random = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: "base64url", omitPadding: true });
 const sha256 = async (value) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toBase64({ alphabet: "base64url", omitPadding: true });
+
+/** Where a sign-in may be sent. A stranger could register an app that sends someone's to their own site, so it goes only to apps we know and to the person's own computer. */
+export const redirects = createRedirectPolicy();
+export const NOT_YET = "Desk works with Claude, ChatGPT, VS Code and apps on your own computer for now";
+const APPS = { "claude.ai": "Claude", "claude.com": "Claude", "chatgpt.com": "ChatGPT", "vscode.dev": "VS Code", "insiders.vscode.dev": "VS Code" };
+/** What to call the app that asked, from where its answer goes, because an app can give itself any name. */
+const appOf = ({ redirectUri }) => APPS[new URL(redirectUri).hostname];
 
 export const front = (env) =>
   show(
@@ -23,25 +31,24 @@ export const front = (env) =>
 export async function ask(request, env) {
   const oauth = env.OAUTH_PROVIDER;
   const wanted = await oauth.parseAuthRequest(request);
-  // A stranger could register a client that sends someone's sign-in to their own site, so only Claude's own addresses are ever used.
-  if (!env.CALLBACKS.split(" ").includes(wanted.redirectUri)) return show("This app can't connect", "<p>Desk works with Claude for now.</p>", { status: 400 });
+  if (!redirects.allows(wanted.redirectUri)) return show("This app can't connect", `<p>${NOT_YET}.</p>`, { status: 400 });
   const { handle, headers } = await oauth.beginConsent(wanted);
   return show(
     "Connect your desk",
-    `<p>This lets Claude save and find notes on your private desk. You'll sign in with Apple or your email, and that opens the same desk every time. If you've signed in to Desk before, sign in the same way again.</p>` +
+    `<p>This lets ${appOf(wanted) ?? "an app on this computer"} save and find notes on your private desk. You'll sign in with Apple or your email, and that opens the same desk every time. If you've signed in to Desk before, sign in the same way again.</p>` +
       form("/authorize", [["handle", handle]], button("Continue") + button("Not now", "no", true)),
     { headers },
   );
 }
 
-/** Whether Ouro's sign-in is up, as far as we can tell from here. Only signing in needs it: Claude's own access is renewed without it. */
+/** Whether Ouro's sign-in is up, as far as we can tell from here. Only signing in needs it: an app's own access is renewed without it. */
 const answers = (env) => fetch(`${env.ENTRA_URL}/discovery/v2.0/keys`, { signal: AbortSignal.timeout(5000) }).then(({ status }) => status < 500, () => false);
 async function notWorking(env, headers, back) {
   await count(env, false, "error_sign_in_down");
-  return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If Claude already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to Claude and press <strong>Connect</strong>."}</p>`, { status: 503, headers });
+  return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If an app already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to the app you came from and connect again."}</p>`, { status: 503, headers });
 }
 
-// To Ouro's sign-in, for Claude's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js).
+// To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js).
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again } = {}) {
   if (!(await answers(env))) return notWorking(env, headers, back);
   await sentToSignIn(env);
@@ -94,15 +101,16 @@ export async function cameBack(request, env) {
     });
   }
   const known = await whoIs(env, person);
-  // Asked now, because someone else can have pressed Connect in their own Claude and left Ouro's sign-in waiting on this screen.
-  const yours = "If you didn't just press Connect in your own Claude, choose Not now.";
+  // Asked now, because someone else can have connected an app of theirs and left Ouro's sign-in waiting on this screen.
+  const app = wanted && appOf(wanted);
+  const yours = `If you didn't just ${app ? `press Connect in your own ${app}` : "connect an app on this computer"}, choose Not now.`;
   const notNow = button("Not now", "no", true);
   await count(env, known.ours ?? known.newcomer?.ours, "signed_in");
   if (known.closed) return show("This desk is closed", "<p>It was deleted, and is being erased. Within the hour you can start a new one the same way.</p>", { status: 403, headers });
   if (known.account) {
     if (back) return finish(env, null, back, known, headers);
     const { state, headers: sent } = await oauth.beginUpstream(wanted, { data: { known, at: Date.now() }, headers });
-    return show("Connect this desk to Claude?", `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. The Claude that sent you here can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
+    return show(`Connect this desk to ${app ?? "an app on this computer"}?`, `<p>It's the desk that ${named(person, "your Apple sign-in")} opens. The ${app ?? "app"} that sent you here can then find, add and change everything on it. ${yours}</p>${form(`/start?state=${encodeURIComponent(state)}`, [], button("Connect") + notNow)}`, { headers: sent });
   }
   const { taken, newcomer } = known;
   await count(env, newcomer?.ours, "signed_in_new");
@@ -117,8 +125,8 @@ export async function cameBack(request, env) {
   }
   return show(
     back ? "First, a desk of your own" : "Make your desk",
-    `<p>This makes a new, empty desk for ${named(person, "your Apple sign-in")}${back ? ". Nobody else can open it. Then you'll go on to what's being shared with you." : ` and connects it to the Claude that sent you here. Nobody else can open it. ${yours}`}</p>` +
-      (back ? "" : `<p>${ALWAYS_ALLOW} Then ask it to remember something.</p>`) +
+    `<p>This makes a new, empty desk for ${named(person, "your Apple sign-in")}${back ? ". Nobody else can open it. Then you'll go on to what's being shared with you." : ` and connects it to the ${app ?? "app"} that sent you here. Nobody else can open it. ${yours}`}</p>` +
+      (back ? "" : `<p>${app === "Claude" ? `${ALWAYS_ALLOW} Then ask it` : "Then ask it"} to remember something.</p>`) +
       form(action, [], button("Make my desk") + button("I already have one", "other", true) + (back ? "" : notNow)),
     { headers: next.headers },
   );
@@ -129,7 +137,7 @@ export async function start(request, env) {
   if (data.change) return toSignIn(env, null, headers, ACCOUNT, { change: data.change, prompt: "login" });
   const pressed = await request.formData();
   if (data.repositories) return use(env, data, pressed.get("repository"), headers);
-  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page and go back to Claude.</p>", { headers });
+  if (pressed.has("no")) return show("Nothing was connected", "<p>You can close this page.</p>", { headers });
   const inTime = Date.now() - data.at < 5 * 60_000;
   if (data.known) {
     // Signing out everywhere, or deleting the desk, takes this question back too.

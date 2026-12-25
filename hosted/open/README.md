@@ -4,7 +4,7 @@ A private desk for anyone, inside the Claude they already have. Someone adds `ht
 
 It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
-- **Sign-in** ([src/signin.js](src/signin.js)). `@cloudflare/workers-oauth-provider` is the sign-in Claude talks to. Who the person is comes from Ouro's shared sign-in (Microsoft Entra). A sign-in is tied to the browser that started it and works once, and its result is sent only to an address in `CALLBACKS`.
+- **Sign-in** ([src/signin.js](src/signin.js)). `@cloudflare/workers-oauth-provider` is the sign-in an app talks to. Who the person is comes from Ouro's shared sign-in (Microsoft Entra). A sign-in is tied to the browser that started it and works once, and its result is sent only to Claude, ChatGPT, VS Code or an app on the person's own computer ([../src/auth/redirects.js](../src/auth/redirects.js), the list desk.ouro.bot uses too).
 - **Tools** ([src/desk.actions.mts](src/desk.actions.mts), [src/tools.js](src/tools.js)). `desk_save`, `desk_search`, `space_share` and `desk_account`. After changing the declarations, run `npm run actions`.
 - **Small changes** ([src/notes.js](src/notes.js)). `add`, `find` with `text`, and `status` change one part of a note as it is now, so they need no version and two people at once both count. The same change from the same person within ten minutes is taken for one whose answer was lost, unless it was undone since. When GitHub has newer text, waiting small changes are made to that. A note with a `status` line at its top is something to do; the task cards of the Desk plugin are read the same way and keep their own words.
 - **Who and when.** The author of a save's commit is whoever saved, by the name others there know them by, and `saved` in `desk.js` keeps the last one for each note, read from the history. A commit made elsewhere counts too.
@@ -29,7 +29,7 @@ A desk or space holds 50 MB, history included, because a bigger one can't be reb
 
 | Name | Meaning |
 | --- | --- |
-| `SIGN_UPS`, `CALLBACKS`, `PUBLIC_URL` | Who can make a desk, the addresses Claude may receive a sign-in at (space-separated), and this service's address. |
+| `SIGN_UPS`, `PUBLIC_URL` | Who can make a desk, and this service's address. |
 | `ENTRA_URL`, `ENTRA_TENANT`, `ENTRA_CLIENT` | Ouro's sign-in. The `ouro-desk-open` app in each tenant is a public client that uses PKCE, so it has no secret. It asks for `openid profile email`, and its ID tokens carry the optional claim `auth_time`: only someone who signed in just now gets in, because Microsoft lets a browser it remembers straight through. |
 | `GITHUB_URL`, `GITHUB_API`, `GITHUB_APP`, `GITHUB_CLIENT` | GitHub, and the App's address name and client ID. |
 | `NEWS_URL` | Where news is posted. |
