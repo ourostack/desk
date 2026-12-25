@@ -710,7 +710,7 @@ test("task_update reports an unknown commit when dispatch times out and readback
   assert.match(await fs.readFile(path.join(root, "t", "book-flights", "task.md"), "utf8"), /kept on disk/)
 })
 
-// A card can only be committed through Desk's tools (the desk's pre-commit hook refuses a hand commit of one), so a card that
+// A card should only be committed through Desk's tools (a hand commit skips its checks), so a card that
 // already holds uncommitted changes has no other way in: task_update commits it and says what the commit took along.
 test("task_update commits a card that held unstaged changes before the write, and says the commit includes them", async () => {
   const root = await mkTempDeskRoot()

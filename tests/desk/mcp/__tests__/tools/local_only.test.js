@@ -384,7 +384,7 @@ test("recordLocalOnlyOnCards commits the card it records through Desk's commit p
   await fs.appendFile(second, "unstaged human edit\n")
   const open = { status: "processing", repos: [{ name: "greenhouse", local_path: clone, mode: "local" }] }
   const cards = [{ file: first, track: "t", slug: "ship-it", data: open }, { file: second, track: "t", slug: "other-job", data: open }]
-  // The hook that refuses a hand commit of a card is installed, as boot does before this runs: Desk's own commit must still pass it.
+  // The hook that notes a hand commit of a card is installed, as boot does before this runs: Desk's own commit must pass it quietly.
   const { installCardGuard } = await import("../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js")
   assert.equal(installCardGuard(root).state, "installed")
   assert.deepEqual(await recordLocalOnlyOnCards({ cards, deskRoot: root }), ["t/ship-it"])

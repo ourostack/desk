@@ -403,7 +403,7 @@ test("a temporary-index commit that did not land is finished with the admitted e
   assert.equal(git(root, ["diff", "--cached", "--name-only"]), "", "the shared index agrees with HEAD")
 })
 
-test("the repository's own pre-commit hook still runs: the card guard refuses a hand commit of a live task card", () => {
+test("the card guard's note doesn't stop the finish of a live card, and the finish never runs with the guard's override set", () => {
   const root = repo()
   for (const dir of ["_meta", "_archive", "greenhouse/watering-api"]) mkdirSync(path.join(root, dir), { recursive: true })
   writeFileSync(path.join(root, "_meta", "keep.md"), "x\n")
@@ -414,14 +414,11 @@ test("the repository's own pre-commit hook still runs: the card guard refuses a 
   writeFileSync(path.join(root, "greenhouse", "watering-api", "task.md"), "---\ntitle: x\nstatus: validating\n---\n\nbody\n")
   const committed = capturedFailure(root, ["greenhouse/watering-api/task.md"], "card", refused)
   const before = snapshot(root, ["greenhouse/watering-api/task.md"])
-  const answer = finish(root, ["greenhouse/watering-api/task.md"], "card", committed, { commit: true })
-  assert.equal(answer.state, "held")
-  assert.match(answer.reason, /pre-commit hook refused the commit/u)
-  assert.match(answer.reason, /task/u, "the guard's own words come through")
-  assert.deepEqual(snapshot(root, ["greenhouse/watering-api/task.md"]), before)
   const overridden = finish(root, ["greenhouse/watering-api/task.md"], "card", committed, { env: { ...env, [TOOL_COMMIT_ENV]: "1" } })
   assert.equal(overridden.state, "held", "never runs with the guard's override set")
   assert.equal(overridden.reason.includes(TOOL_COMMIT_ENV), false, "the reply never names the override, so an agent cannot copy it")
+  assert.deepEqual(snapshot(root, ["greenhouse/watering-api/task.md"]), before)
+  assert.equal(finish(root, ["greenhouse/watering-api/task.md"], "card", committed, { commit: true }).state, "finished")
 })
 
 test("the command line prints JSON and exits 0 done, 3 ready, 4 held, 5 unknown, 2 usage", async () => {
@@ -974,8 +971,8 @@ test("a commit that landed but HEAD no longer holds is worded as landed and not 
   assert.equal(words, `Desk's commit ${"1".repeat(12)} landed (timeout), but HEAD ${"2".repeat(12)} no longer holds it, so Desk cannot tell whether it is in effect; route_around reads it back and changes nothing on its own`)
 })
 
-// Desk's record of a card change it could not finish (capture-record.js). The card guard lets through only a commit made with its
-// marker, and a finish by record id is the only route that sets it: a hand-supplied capture still gets the guard's refusal.
+// Desk's record of a card change it could not finish (capture-record.js). The card guard notes any commit made without its
+// marker, and a finish by record id is the only route that sets it.
 function recordedCard(root) {
   for (const dir of ["_meta", "_archive", "greenhouse/watering-api"]) mkdirSync(path.join(root, dir), { recursive: true })
   writeFileSync(path.join(root, "_meta", "keep.md"), "x\n")
