@@ -125,17 +125,22 @@ function replayPins(git) {
 
 const pinned = (pins, batch) => pins.has(`${replayRef(batch)} ${batch.head} `)
 
-export function pinCrewReplay(git, onto, built, { commits = built.replayed, empty = built.empty, direct = false } = {}) {
-  const picks = crewChanges(git, onto, built.head)
-  const paths = batchPaths(git, onto, built.head)
-  if (!picks || !paths || picks.size + empty.length !== commits.length ||
-      paths.join("\0") !== [...picks.values()].flatMap(pick => pick.files.map(item => item.file)).join("\0")) return null
+function batchFiles(picks) {
   const files = new Map()
   for (const pick of [...picks.values()].reverse()) {
     for (const { file, before, after } of pick.files) {
       files.set(file, { file, before: files.get(file)?.before ?? before, after })
     }
   }
+  return files
+}
+
+export function pinCrewReplay(git, onto, built, { commits = built.replayed, empty = built.empty, direct = false } = {}) {
+  const picks = crewChanges(git, onto, built.head)
+  const paths = batchPaths(git, onto, built.head)
+  if (!picks || !paths || picks.size + empty.length !== commits.length ||
+      paths.join("\0") !== [...picks.values()].flatMap(pick => pick.files.map(item => item.file)).join("\0")) return null
+  const files = batchFiles(picks)
   const batch = { onto, head: built.head, commits, empty, files: [...files.values()], reservation: randomUUID(), ...(direct ? { direct } : {}) }
   git(["update-ref", "--no-deref", replayRef(batch), built.head, "0".repeat(built.head.length)], undefined, local)
   return pinned(replayPins(git), batch) ? batch : null
@@ -272,6 +277,7 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   }
   if (expected !== base) return invalid
   const receipt = checkpoint?.prefix ?? status?.publication
+  if (checkpoint != null && receipt == null) return hold("The Crew delivery record is missing its publication receipt")
   const source = receipt?.source_head
   if (source !== head && commits.has(source)) {
     // Prove the prefix exactly as if the next save had not happened. Its
@@ -358,17 +364,38 @@ function verifyCrewBatch({ root, env, git, base, head, target, branch, delivered
     const history = git(["log", "--first-parent", "--format=%T", "--no-show-signature", `${base}..${target}`], undefined, local)
     return !failed(tree) && OBJECT_ID.test(tree.stdout.trim()) && !failed(history) && history.stdout.split(/\r?\n/u).includes(tree.stdout.trim()) ? "settled" : pending
   }
-  if (!uncertain.files.length) return "published"
+  if (!uncertain.files.length) {
+    if (covered) return "published"
+    // Tool records prove authorship, not publication. A squash hides intermediate
+    // edits. Keep the older single-card rule only for records predating the field.
+    const history = missing ? theirs : upstreamChanges(git, base, target)
+    if (!history) return hold("Git could not list the full changes for each Crew save")
+    if (paths.length === touched.size || (receipt === undefined && touched.size === 1)) {
+      const batch = batchFiles(ours)
+      const squashes = [...history.values()].filter(({ files }) =>
+        files.length === batch.size && files.every(item => isDeepStrictEqual(batch.get(item.file), item)))
+      if (squashes.length === 1) return "published"
+    }
+    if (!uncertainChanges(ours, history, new Set(), []).missingProof) return "published"
+  }
   // Disjoint local saves still go through ordinary delivery.
   if (!covered && !delivered.some(id => commits.has(id))) {
     const upstream = batchPaths(git, base, target)
-    if (upstream && !upstream.some(file => touched.has(file))) return "local"
+    if (!upstream) return hold("Git could not list the files changed on the fetched Crew branch")
+    if (!upstream.some(file => touched.has(file))) return "local"
   }
   const detail = differences.length ? `Local files differ from the ${covered ? "recorded merge" : "fetched Crew files"}`
     : later.length ? "The receipt does not tie the newer upstream edits to this exact Crew tip and branch"
-    : missingProof ? missingDetail : "A local save restores earlier file contents"
+    : missingProof ? missingDetail : uncertain.files.length ? "A local save restores earlier file contents"
+    : "The files match, but the fetched history does not verify every local save"
   const result = hold(detail)
   if (recorded) result.recovery = { ...uncertain, token: `${head}:${target}` }
+  if (receipt == null) {
+    // Losing the receipt changes what needs review even when both tips stay put.
+    // A confirmation for a known batch must not set aside the whole local history.
+    result.detail += ". Without a publication receipt, Desk cannot tell which local saves reached the Crew"
+    result.recovery = { commits: [...commits], files: [...touched], token: `${head}:${target}:unverified` }
+  }
   return result
 }
 
