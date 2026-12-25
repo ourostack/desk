@@ -22,6 +22,8 @@ const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
 const INDEX = "4";
 const RETRY = 60_000;
 const TRIES = 8;
+// Someone else needs one to two seconds to fetch, put their change on top and push. This leaves them that, whichever part of it they are in.
+const ROOM = 3000;
 // How long the same small change, asked for again, is taken for one whose answer was lost.
 const REPEAT = 10 * RETRY;
 const WHOLE = 5;
@@ -60,6 +62,8 @@ export class Desk extends DurableObject {
   #copies = 0;
   #copied = 0;
   #looked = 0;
+  #saved = 0;
+  #run = 0;
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -266,6 +270,7 @@ export class Desk extends DurableObject {
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
     await this.#ready(known);
     if (this.#fact("github")) {
+      await this.#room();
       await this.#look();
       await this.#ready();
     }
@@ -316,6 +321,7 @@ export class Desk extends DurableObject {
       this.#fact("indexed", head);
     });
     const sent = await this.#send();
+    this.#saved = Date.now();
     // The repository had a newer one, which stays until they have seen it.
     if (forget && this.#note(path)) return { state: "stale", note: this.#shown(root)(this.#note(path)) };
     // Joining a repository that had moved on can have given the note another name, or made a small change to newer text.
@@ -564,8 +570,13 @@ export class Desk extends DurableObject {
     return { url: remote, authorization: `Bearer ${plaintext}`, until: Date.now() + 3_000_000 };
   }
 
-  // A repository that takes nothing from us refuses in the same way.
-  #beaten = async ({ code }) => code === "GitPushError" && (await this.repo.refs(await this.#remote())).get(MAIN) !== this.#fact("sent");
+  // Saves straight after one another land faster than anyone further away can push, and would shut them out. So after a while of those, the next one waits until it has been quiet for a moment.
+  async #room() {
+    const quiet = Date.now() - this.#saved;
+    if (quiet < ROOM && Date.now() - this.#run < ROOM) return;
+    if (quiet < ROOM) await new Promise((done) => setTimeout(done, ROOM - quiet));
+    this.#run = Date.now();
+  }
 
   // True when the repository has every commit.
   async #send() {
@@ -577,7 +588,9 @@ export class Desk extends DurableObject {
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
           // Someone else's change got there first, or it has nothing any more: take that in, and try again.
-          if (tries === TRIES || !(await this.#beaten(error)) || !(await this.#look())) throw error;
+          // A repository that takes nothing from us refuses in the same way, and is as we left it.
+          const was = this.#fact("sent");
+          if (tries === TRIES || error.code !== "GitPushError" || !(await this.#look()) || this.#fact("sent") === was) throw error;
         }
       } catch {
         this.#token = null;

@@ -390,6 +390,29 @@ test("deleting a desk leaves the repository on GitHub, and says so", async () =>
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 1);
 });
 
+test("someone further away gets their change in while Claude saves one note after another", async (t) => {
+  const { desk, repository } = await moved("sam/busy");
+  let saving = true;
+  const saves = (async () => { for (let n = 0; saving; n += 1) assert.ok(!(await desk.save({ title: `Quick ${n}`, text: `${n}` })).isError); })();
+  const copy = mkdtempSync(join(tmpdir(), "desk-hub-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  execFileSync("git", ["clone", "-q", repository.at, copy], { stdio: "ignore" });
+  for (const name of ["one", "two", "three"]) {
+    add(`${name}.md`, `# ${name}\n`)(copy);
+    let tries = 0;
+    for (let landed = false; !landed; tries += 1) {
+      assert.ok(tries < 8, `${name} was refused ${tries} times`);
+      git(copy, "pull", "-q", "--rebase", "origin", "main");
+      // How long it takes them to push after they fetched.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      try { git(copy, "push", "-q", "origin", "main"); landed = true; } catch {}
+    }
+  }
+  saving = false;
+  await saves;
+  assert.match(git(repository.at, "ls-tree", "--name-only", "main"), /one\.md[\s\S]*three\.md[\s\S]*two\.md/);
+});
+
 // GitHub says how big a repository is in KB. This one is as real as the rest, and says it is past what Desk can hold.
 const BIG = { size: 9_000_000 };
 /** A desk in a repository too big to hold: `many` notes, and 8 MB of other files. */
