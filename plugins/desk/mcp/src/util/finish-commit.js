@@ -17,8 +17,8 @@
 // With `commit: true` and a `ready` answer it builds a private temporary index (the HEAD it read plus exactly the captured
 // entries, with every leaf HEAD holds under a captured folder that the capture does not keep removed), checks the whole tree
 // it built against the capture, reads the branch and HEAD again, and makes the commit the way git commit does, with every step Git's own: the
-// pre-commit, prepare-commit-msg and commit-msg hooks through `git hook run` on that private index (so the card guard still
-// refuses a hand commit of a live task card; a hook that changes what would be committed is held), the message cleaned by
+// pre-commit, prepare-commit-msg and commit-msg hooks through `git hook run` on that private index (so the repository's
+// own hooks still have their say; a hook that changes what would be committed is held), the message cleaned by
 // `git stripspace`, the commit object by `git commit-tree` on the qualified HEAD (signed when commit.gpgSign says so). The one
 // dispatch that moves anything is `git update-ref` of the branch from exactly the qualified HEAD, a compare-and-swap: a
 // branch another writer moved after the read is refused and their commit stands, never undone (git commit itself would take

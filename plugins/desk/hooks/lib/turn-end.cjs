@@ -52,7 +52,7 @@ function main(argv = process.argv, stdin = process.stdin, io = { stdout: process
   };
   // The deadline counts from process start, so a slow node boot spends it too.
   setTimeout(() => settled ? finish("deadline") : settle("deadline"), Math.max(0, deadlineMs - process.uptime() * 1000));
-  require("./factory-end.cjs").readInput(stdin).then(payload => {
+  require("./factory-end.cjs").readInput(stdin, 500).then(payload => {
     if (payload === null) return settle("input_unavailable");
     session = payload.agentId || payload.agent_id ? null : host === "copilot" ? payload.sessionId : payload.session_id;
     const child = spawn(process.execPath, ["-e", CHILD], { stdio: ["pipe", "pipe", "ignore"], env: io.env, windowsHide: true });

@@ -37,7 +37,7 @@ test("the rule: a first sentence of at most 120 characters that starts with a ve
   assert.throws(() => assertActionable(assert, 5), /is text/u)
 })
 
-test("the pre-commit card guard's refusal opens with the fix, naming the staged card", (t) => {
+test("the pre-commit card note opens with the fix, naming the card", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-precommit-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -51,20 +51,12 @@ test("the pre-commit card guard's refusal opens with the fix, naming the staged 
   chmodSync(hook, 0o755)
   git("add", "-A")
   const result = git("commit", "-qm", "edit")
-  assert.notEqual(result.status, 0)
+  assert.equal(result.status, 0, result.stderr)
   assertActionable(assert, result.stderr, "pre-commit")
-  // The command names the repository root, so it opens the line when it fits and follows it when the root is long.
-  assert.match(result.stderr, /git -C "[^"]+" restore --staged "greenhouse\/watering-api\/task\.md"/u)
-  assert.match(firstSentence(result.stderr), /^Run (?:git -C .* restore --staged .* and call task_update for it|the command below, then call task_update for the card)/u)
+  assert.match(result.stderr, /greenhouse\/watering-api\/task\.md/u)
 })
 
-test("the pre-commit card guard puts the command in the first sentence only when the whole sentence stays within the 120-character rule", () => {
-  // The sentence is "Run <command> and call task_update for it." (33 characters around the command), so the command may be at most 87 long.
-  const limit = Number(/\$\{#unstage\}" -le (\d+)/u.exec(hookScript())?.[1])
-  assert.ok(limit + "Run  and call task_update for it.".length <= 120, `a command of ${limit} characters makes a first sentence of ${limit + 33}`)
-})
-
-test("the pre-commit and pre-push done-evidence refusals open with an actionable fix within 120 characters", (t) => {
+test("the pre-commit and pre-push done-evidence notes open with an actionable fix within 120 characters", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-done-evidence-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -79,9 +71,8 @@ test("the pre-commit and pre-push done-evidence refusals open with an actionable
   writeFileSync(prePush, prePushHookScript()); chmodSync(prePush, 0o755)
   git("add", "-A")
   const commitRes = git("commit", "-qm", "done without evidence")
-  assert.notEqual(commitRes.status, 0)
+  assert.equal(commitRes.status, 0, commitRes.stderr)
   assertActionable(assert, commitRes.stderr, "pre-commit done-evidence")
-  assert.equal(git("commit", "-qm", "done without evidence", "--no-verify").status, 0)
   const sha = git("rev-parse", "HEAD").stdout.trim()
   const pushRes = spawnSync("sh", [prePush, "origin", path.join(root, "remote.git")], {
     cwd: root,
@@ -89,7 +80,7 @@ test("the pre-commit and pre-push done-evidence refusals open with an actionable
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" },
   })
-  assert.notEqual(pushRes.status, 0)
+  assert.equal(pushRes.status, 0, pushRes.stderr)
   assertActionable(assert, pushRes.stderr, "pre-push done-evidence")
 })
 
@@ -258,7 +249,7 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
   assert.match(unknownPr.hookSpecificOutput.additionalContext, /replacement PR/u)
 })
 
-test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
+test("the pre-push open-PR force-push note opens with the fix", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-prepush-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -280,8 +271,8 @@ test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
     encoding: "utf8",
     env: { ...process.env, COPILOT_AGENT_SESSION_ID: "lint-sess" },
   })
-  assert.notEqual(res.status, 0)
-  assertActionable(assert, res.stderr, "pre-push open-PR guard")
+  assert.equal(res.status, 0, res.stderr)
+  assertActionable(assert, res.stderr, "pre-push open-PR note")
   assert.match(res.stderr, /git rm --cached/u)
 })
 
@@ -321,13 +312,12 @@ test("a shared merge relay opens both unconfirmed outcomes with the action to ta
 }))
 
 test("every file under plugins/desk that emits a denial is accounted for in this test", () => {
-  const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |unstage="git -C|echo "Desk refused this commit|new Error\(\s*`Resolve state/gmu
+  const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |new Error\(\s*`Resolve state/gmu
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
   // and its count here; a count that moves fails, so a message cannot be added or removed unnoticed.
   const expected = {
     "hooks/lib/git-guard.cjs": 4,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
-    "mcp/src/desk/card-commit-guard.js": 3,
     // Each unresolved(...) call reports one of the two unconfirmed relay outcomes above.
     "mcp/src/runtime/relays.js": 15,
     // Its `unresolved` is a sync outcome, not a denial.

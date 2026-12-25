@@ -142,7 +142,7 @@ test("the real tidy instructions finish on the selected bash and preserve litera
     assert.ok(result.stdout.includes('in the form "<what belongs>; not <what doesn\'t>".'))
     assert.ok(result.stdout.includes("a bare `git add -A`"))
     assert.ok(result.stdout.includes("the trailer `Desk-Tidy: true`"))
-    assert.ok(result.stdout.endsWith("a hand git commit is refused for them.\n"))
+    assert.ok(result.stdout.endsWith("a hand git commit skips Desk's checks on them.\n"))
   }
 })
 

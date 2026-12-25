@@ -206,15 +206,16 @@ after(async () => {
 async function terminalWorkflow(name, onGit) {
   const f = await fixture(name, { onGit, resource: true })
   const reader = await readiness(f, "workflow")
-  let guardNegative = null
+  let guardNote = null
   if (onGit) {
     const original = await io.readFile(f.card)
     const head = git(f.root, "rev-parse", "HEAD")
     await io.appendFile(f.card, "\nOwned unflagged guard probe.\n")
     git(f.root, "add", "--", path.relative(f.root, f.card))
-    const rejected = realGit("git", ["-C", f.root, "commit", "-m", "must refuse unflagged card edit"],
+    const byHand = realGit("git", ["-C", f.root, "commit", "-m", "a card edited by hand"],
       { encoding: "utf8", env: { ...process.env, DESK_TOOL_COMMIT: "", DESK_CARD_GUARD_RUNNING: "" } })
-    guardNegative = { status: rejected.status, stderr: rejected.stderr, headUnchanged: git(f.root, "rev-parse", "HEAD") === head }
+    guardNote = { status: byHand.status, stderr: byHand.stderr }
+    git(f.root, "reset", "--soft", head)
     await io.writeFile(f.card, original)
     git(f.root, "add", "--", path.relative(f.root, f.card))
   }
@@ -239,7 +240,7 @@ async function terminalWorkflow(name, onGit) {
   const retryAfter = await requests(f)
   const finalHead = onGit ? git(f.root, "rev-parse", "HEAD") : null
   return {
-    root: f.root, updated, archived, retried, guardNegative,
+    root: f.root, updated, archived, retried, guardNote,
     beforeFrontmatter: frontBefore, afterFrontmatter: frontAfter, beforeHash: digest(before), afterHash: digest(after),
     requestsBefore, requestsAfter, retryBefore, retryAfter, cleanupKeys, boot, track, link, journal,
     git: onGit ? { firstArchiveHead, finalHead, status: git(f.root, "status", "--short"),
@@ -263,7 +264,7 @@ async function terminalWorkflow(name, onGit) {
         boot.cleanup.finished.some((item) => item.due === 1),
       retryNoSecondGitCommitOrCompletion: retried.status === "already_archived" && firstArchiveHead === finalHead &&
         JSON.stringify(frontAfter) === JSON.stringify((await readCard(f.archived)).data),
-      realGuardAndPublication: !onGit || (guardNegative.status !== 0 && guardNegative.headUnchanged &&
+      realGuardAndPublication: !onGit || (guardNote.status === 0 && /Use task_update for the next change/u.test(guardNote.stderr) &&
         !archived.commit && git(f.root, "ls-tree", "-r", "--name-only", "HEAD").includes(`t/_archive/${SLUG}/task.md`)),
     },
   }

@@ -1588,7 +1588,7 @@ export async function bootOnce({
   // A failure is reported where the routes are awaited, below; this only keeps it from being an unhandled rejection meanwhile.
   pushStarted?.catch(() => {})
 
-  // The desk's own pre-commit hook (refuses a hand commit that changes a task card; see desk/card-commit-guard.js). Installing is idempotent and quiet;
+  // The desk's own pre-commit hook (prints a note on a hand commit that changes a task card; see desk/card-commit-guard.js). Installing is idempotent and quiet;
   // only a failure to install is worth a line.
   try {
     const guard = headless || root.worktree ? { state: "skipped" } : cardGuardFn(root.path, { spawnGit })

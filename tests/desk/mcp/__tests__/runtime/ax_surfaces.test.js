@@ -47,6 +47,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/util/paths.js#desk-mcp-set-the-activation~2": "its code is an exported constant (such as DESK_ROOT_UNAVAILABLE) that callers compare with; renaming it would change behavior",
   "plugins/desk/mcp/web.cjs#call-the-browser-tool-again": "a browser reply whose text names its own code, BROWSER_INTERNAL_FAILURE",
   "plugins/desk/hooks/lib/boot-checks.cjs#usage-boot-checks-cjs-compatible": "a command-line usage line: the exit status is its code",
+  "plugins/desk/mcp/src/runtime/session-trailer.js#make-sure-this-force-push": "a note beside a push that goes ahead, not a failure",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified": "a log line the turn-end hook writes",
   "plugins/desk/hooks/lib/turn-end.cjs#desk-turn-end-unverified-unknown": "a log line the turn-end hook writes",
   "plugins/desk/mcp/src/search/engine.js#meaning-based-search-is-off": "a status note, not a failure",
