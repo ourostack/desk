@@ -1156,6 +1156,8 @@ function retrySignals(headers, receivedAt) {
   return { receivedAt, exhausted: headers.get("x-ratelimit-remaining") === "0", ...(after !== null && after.trim() !== "" && Number.isFinite(Number(after)) ? { retryAfterMs: Number(after) * 1000 } : {}), ...(Number.isFinite(reset) && reset > 0 ? { resetAt: reset * 1000 } : {}) }
 }
 
+export const rateLimitMessage = (message) => /\brate limit exceeded\b|\bexceeded (?:a |the |your )?(?:secondary |api )?rate limit\b/iu.test(message)
+
 // A read held under the quota floor stops the poll the way the quota running out does, and the next poll tries again.
 function heldAsRateLimit(error) {
   if (!(error instanceof SpendHeld)) throw error
@@ -1282,7 +1284,10 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       signal: AbortSignal.timeout(30_000),
     })
     meter.total += 1
-    return { ok: response.ok, status: response.status, body: await response.json().catch(() => ({})) }
+    const body = await response.json().catch(() => ({}))
+    const throttled = response.status === 429 || (response.status === 403 && (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0" || rateLimitMessage(body?.message)))
+    const timing = throttled ? { rateLimited: true, ...retrySignals(response.headers, clock()) } : {}
+    return { ok: response.ok, status: response.status, body, ...timing }
   }
   // GraphQL has its own quota window: its headers are kept apart from the REST reading, and a failure names this API.
   const graphql = async (query, variables, { allowPartial = false } = {}) => {
