@@ -257,7 +257,7 @@ test("a finished card still reminds, whether it stays in its folder or is archiv
   await update(root, { resource: { identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" } })
   assert.equal("cleanup" in (await activeTasks(root)), false)
   assert.equal(JSON.parse(await fs.readFile(cleanupIndexPath(root), "utf8")).cards.length, 0)
-  await assert.rejects(update(root, { note: "x" }), /task does not exist/u)
+  await assert.rejects(update(root, { note: "x" }), /is in the archive/u)
   await assert.rejects(update(root, { resource: { identity: "branch:o/widgets#feat/other" }, note: "x" }), /`unarchive: true`.*is archived.*also has `note`/u)
 })
 
@@ -384,7 +384,7 @@ test("an archived card takes only a disposition on an existing row: its frontmat
   assert.equal(front(after), front(before))
   assert.deepEqual(after.split("\n").filter((line, index) => line !== before.split("\n")[index]), ["| branch:o/widgets#feat/idx | task t/chain | — | — | — | removed-and-absent: deleted |"])
   assert.equal(finalized, 0)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n" } }), /^Error: task_update: Make the same call with `unarchive: true`.*it is in the archive$/u)
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n" } }), /^Error: task_update: Make the same call with `unarchive: true`.*is in the archive$/u)
 })
 
 test("every indexed card with an open row is kept, unfinished cards are skipped before the cap, and finished cards past the cap are counted", async () => {

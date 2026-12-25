@@ -17,18 +17,19 @@ const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
  * `helpers` are task.js's own `{ relPath, stagingAllowed, stageAndCommitCard, schedulePush }`.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, values, resources, search, env, spawnGit, helpers }) {
-  const refuse = (why, { code }) => { throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring ${track}/${slug} back and change it: it is archived, and there a call only fills in the \`disposition\` and \`details\` of a resource it already lists. ${why}; nothing was changed.`), { code }) }
+  // `why` says what in this call isn't a disposition; the fix, the same for every case, opens the message.
+  const needsUnarchive = (why, { code }) => { throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring ${track}/${slug} back and change it: it is archived, and there a call only fills in the \`disposition\` and \`details\` of a resource it already lists. ${why}; nothing was changed.`), { code }) }
   const extra = Object.keys(values).filter((key) => !["track", "slug", "resource", "resources"].includes(key))
-  if (extra.length > 0) refuse(`This call also has ${extra.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_extra_fields" })
+  if (extra.length > 0) needsUnarchive(`This call also has ${extra.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_extra_fields" })
   const raw = await fs.readFile(file, "utf8")
   const front = FRONT.exec(raw)?.[0] ?? ""
   const known = readResources(raw.slice(front.length)).rows ?? []
   for (const resource of resources) {
     const other = Object.keys(resource).filter((key) => !ALLOWED.includes(key))
-    if (other.length > 0) refuse(`The resource also has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
-    if (resource.disposition === undefined) refuse("The resource has no `disposition`", { code: "task_update_archived_no_disposition" })
+    if (other.length > 0) needsUnarchive(`The resource also has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
+    if (resource.disposition === undefined) needsUnarchive("The resource has no `disposition`", { code: "task_update_archived_no_disposition" })
     const identity = rowKey(resource.identity)
-    if (!known.some((row) => rowKey(row.identity) === identity)) refuse(`${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
+    if (!known.some((row) => rowKey(row.identity) === identity)) needsUnarchive(`${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
   }
   let body = raw.slice(front.length)
   const rows = []

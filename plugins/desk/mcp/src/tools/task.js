@@ -1250,8 +1250,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   if (!(await pathExists(filePath))) {
-    const inArchive = await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))
-    throw Object.assign(new Error(`task_update: ${inArchive ? "Make the same call with `unarchive: true` to bring the task back and change it" : "Check the track and slug, then try again"}: task does not exist at ${relPath(deskRoot, filePath)}${inArchive ? ", because it is in the archive" : ""}`), { code: "task_update_task_does_not_exist_at" })
+    if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))) {
+      throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring the task back and change it: ${relPath(deskRoot, filePath)} is in the archive`), { code: "task_update_task_is_archived" })
+    }
+    throw Object.assign(new Error(
+      `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
   }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
