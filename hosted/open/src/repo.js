@@ -41,9 +41,9 @@ async function* lines(body, most = FULL) {
   }
 }
 const plainText = (bytes) => new TextDecoder().decode(bytes);
-// The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that.
-async function packOf(remote, wants, { from, part } = {}) {
-  const asked = ["no-progress", "ofs-delta", part && "filter blob:none", part && !from && "deepen 1", ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
+// The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that. `oldest` is the commit whose own history isn't here, or what was in there is taken to be here and left out.
+async function packOf(remote, wants, { from, part, oldest } = {}) {
+  const asked = ["no-progress", "ofs-delta", part && "filter blob:none", part && !from && "deepen 1", oldest && `shallow ${oldest}`, ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
   const pack = [];
   let began = false;
   let refused;
@@ -313,7 +313,10 @@ export function openRepo(sql) {
       const objects = new Set();
       let kept = 0;
       fresh.clear();
-      const download = async (from) => unpack(() => packOf(remote, [there], { part: remote.part, from }), async (oid, type, object) => {
+      const oldest = remote.part && (await at.fs.promises.readFile(`${gitdir}/shallow`, "utf8").catch(() => null))?.trim();
+      // Without that, a repository held in part is taken as it is now.
+      if (remote.part && !oldest) from = null;
+      const download = async (from) => unpack(() => packOf(remote, [there], { part: remote.part, from, oldest: from && oldest }), async (oid, type, object) => {
         const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
         const data = loose(type, object);
         await at.fs.promises.writeFile(path, data);
@@ -335,6 +338,7 @@ export function openRepo(sql) {
         take() {
           if (!there) return;
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+          if (whole && remote.part) at.fs.writeText(`${gitdir}/shallow`, `${there}\n`);
           at.fs.writeText(`${gitdir}/${MAIN}`, `${there}\n`);
         },
       };

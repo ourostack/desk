@@ -587,6 +587,19 @@ test("a repository too big to hold takes saves while others change it, and keeps
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
 });
 
+test("a folder put back as it was before a desk held in part began comes too", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/undone", 20);
+  const plan = (text) => add("track-1/task-1/task.md", `# Plan\n\n${text}\n`);
+  edit(t, repository, plan("walnut"));
+  edit(t, repository, plan("cherry"));
+  assert.match((await desk.search({ words: "cherry" })).text, /# Plan/);
+  edit(t, repository, plan("walnut"));
+  // As GitHub keeps it: it then knows everything that the desk's last commit leads back to, and takes the desk to have it.
+  git(repository.at, "repack", "-qadb");
+  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Saved\./);
+  assert.match((await desk.search({ words: "walnut" })).text, /# Plan/);
+});
+
 for (const lost of [false, true]) test(`too much came since for a desk held in part to take every commit, and a save that ${lost ? "got there, though the answer didn't come back," : "never got there"} is there once, by who made it`, { timeout: 200_000 }, async (t) => {
   const { id, repository } = await big(t, lost ? "sam/days-lost" : "sam/days", 20);
   const { github } = service;
