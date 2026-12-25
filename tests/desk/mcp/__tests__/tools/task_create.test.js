@@ -527,5 +527,6 @@ test("task_create takes steps in any order, and names a dependency that isn't th
   assert.match(await fs.readFile(path.join(root, "t", "any-order", "task.md"), "utf8"), /\| b \| — .*\n\| a \| b /u)
   await assert.rejects(create("circle", [{ id: "a", depends_on: ["b"] }, { id: "b", depends_on: ["a"] }, { id: "c" }]), { code: "task_create_steps_in_a_circle", message: /: a, b wait on each other/u })
   await assert.rejects(create("itself", [{ id: "a", depends_on: ["a"] }]), /in a circle: a -> a/u)
+  await create("none", [])
   await create("spaced", [{ id: "a", depends_on: ["b "] }, { id: " b" }])
 })

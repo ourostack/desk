@@ -508,7 +508,7 @@ async function refreshSteps(body, { deskRoot, person, env, fetchFn, ghApi, mode,
 
 // The steps of a new card, each after the ones it depends on. What waits on itself or on something that isn't a step goes last, where `applyStep` says so.
 function inOrder(steps) {
-  const idOf = (step) => (typeof step.id === "string" ? step.id.trim() : step.id)
+  const idOf = (step) => String(step.id).trim()
   const waitsOn = (step, other) => other !== step && Array.isArray(step.depends_on) && step.depends_on.some((name) => typeof name === "string" && name.trim() === idOf(other))
   const waiting = [...steps]
   const out = []

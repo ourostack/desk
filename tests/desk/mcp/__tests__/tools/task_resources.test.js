@@ -401,6 +401,10 @@ test("an archived card takes only a disposition on an existing row: its frontmat
   assert.equal(front(after), front(before))
   assert.deepEqual(after.split("\n").filter((line, index) => line !== before.split("\n")[index]), ["| branch:o/widgets#feat/idx | task t/chain | — | — | — | removed-and-absent: deleted |"])
   assert.equal(finalized, 0)
+  const same = { identity: "branch:o/widgets#feat/idx", disposition: "removed-and-absent", details: "deleted" }
+  const again = await task_update({ deskRoot: root, input: { track: "t", slug: "chain", resources: [same, same] } })
+  assert.deepEqual([again.status, again.resources.length], ["unchanged", 2])
+  assert.equal(await text(file), after)
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "chain", note: "n" } }), /^Error: task_update: Make the same call with `unarchive: true`.*is in the archive$/u)
 })
 
@@ -522,6 +526,7 @@ test("a disposition and its details join, whichever comes first", async () => {
   assert.match((await write({ disposition: "removed-and-absent" })).resource_notes[0], /^Add `details`/u)
   assert.equal((await write({ details: "ls: none" })).resource_notes, undefined)
   assert.equal(await last(), "removed-and-absent: ls: none")
+  assert.match((await write({ step: "api" })).resource_notes[0], /^Name a step on this card/u, "a card with no steps")
   await write({ details: "gone from the remote too" })
   assert.equal(await last(), "removed-and-absent: gone from the remote too")
   await write({ disposition: "removed-and-absent" })

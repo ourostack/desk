@@ -359,6 +359,14 @@ test("a step keeps its reason and its link through every order of blocking, drop
   assert.equal(await cell("a"), "x (was: the vendor (Contoso))")
 })
 
+test("a reason that ends in a bracket is only a reason, and a reopened step without evidence says no more than that", async () => {
+  const { root, file } = await newCard("## Steps\n\n" + HEAD + "\n| a | — | — | blocked | late (vendor) |\n| b | — | — | delivered | — |\n")
+  await update(root, { id: "a", state: "in progress" })
+  assert.equal((await rows(file))[0].evidence, "")
+  const reopened = await update(root, { id: "b", state: "in progress" })
+  assert.match(reopened.steps_notes.join(), /moved it from delivered to in progress\.$/u)
+})
+
 test("a reason that names another pull request stays out of the evidence", async () => {
   const { root, file } = await newCard()
   const answer = await update(root, { id: "a", repo: "widgets", state: "in progress", evidence: PR, reason: "follow-up in https://github.com/o/widgets/pull/8" })

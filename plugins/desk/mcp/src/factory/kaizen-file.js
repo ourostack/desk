@@ -142,7 +142,6 @@ const EMAIL_ADDRESS = /(?:"[^"\n]+"|[\p{L}\p{M}\p{N}._%+-]+(?:'[\p{L}\p{M}\p{N}.
  * each it rewrote.
  */
 export function rewritePrivate(text) {
-  if (typeof text !== "string") return { text, homePaths: 0, paths: 0, emails: 0 }
   let homePaths = 0
   let out = text
   for (const pattern of HOME_REWRITES) {
