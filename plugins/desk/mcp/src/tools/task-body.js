@@ -10,8 +10,8 @@
 const PROGRESS_HEADING = "## Progress log"
 const NEXT_STEP_MARKER = "**Next step:**"
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/u
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/u
-const DATED_BULLET = /^\s*[-*+]\s+\d{4}-\d{2}-\d{2}\b/u
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/u
+const DATED_LIST_ITEM = new RegExp(`${LIST_ITEM.source}\\d{4}-\\d{2}-\\d{2}\\b`, "u")
 const HEADING = /^#{1,6}\s/u
 const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
@@ -100,7 +100,7 @@ export function finishNextStep(body) {
       continue
     }
     const start = index
-    index = paragraphEnd(lines, fenced, start, DATED_BULLET)
+    index = paragraphEnd(lines, fenced, start, DATED_LIST_ITEM)
     if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
     old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
   }
@@ -213,7 +213,7 @@ export function recentProgress(body, count, cap) {
   const entries = []
   for (let index = heading + 1; index < lines.length && (fenced[index] || !/^## /u.test(lines[index])); index += 1) {
     if (fenced[index] || !LIST_ITEM.test(lines[index])) continue
-    const entry = lines[index].replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "").trim()
+    const entry = lines[index].replace(LIST_ITEM, "").trim()
     if (entry !== "") entries.push(entry.length > cap ? `${entry.slice(0, cap - 1)}…` : entry)
   }
   return entries.slice(-count)

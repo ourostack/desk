@@ -867,13 +867,15 @@ test("task_archive keeps a note that task_update appended directly below a new n
   assert.equal(result.replaced_next_step, wait)
 })
 
-test("finishing clears a multiline wait and its list only up to the first dated progress note", () => {
-  const wait = "Waiting for Alex\r\nto check:\r\n- the count\r\n- the total"
-  const history = "- 2026-11-12: Checked both.\r\n  The counts match.\r\n- 2026-11-13: Confirmed.\r\n"
-  const finished = `**Next step:** ${FINISHED_NEXT_STEP}\r\n${history}`
-  assert.deepEqual(finishNextStep(`**Next step:** ${wait}\r\n${history}`), { body: finished, replaced: "Waiting for Alex to check: - the count - the total" })
-  assert.deepEqual(finishNextStep(finished), { body: finished, replaced: null })
-})
+for (const marker of ["-", "*", "+", "1.", "1)"]) {
+  test(`finishing clears a multiline wait and its list up to the first dated ${marker} entry`, () => {
+    const wait = `Waiting for Alex\r\nto check:\r\n${marker} the count`
+    const history = `${marker} 2026-11-12: Checked it.\r\n  The counts match.\r\n- 2026-11-13: Confirmed.\r\n`
+    const finished = `**Next step:** ${FINISHED_NEXT_STEP}\r\n${history}`
+    assert.deepEqual(finishNextStep(`**Next step:** ${wait}\r\n${history}`), { body: finished, replaced: `Waiting for Alex to check: ${marker} the count` })
+    assert.deepEqual(finishNextStep(finished), { body: finished, replaced: null })
+  })
+}
 
 test("a finished card loses the list under its next step, keeps a fenced example and CRLF, and a card that was already done is archived unchanged", async () => {
   const body = "```\r\n**Next step:** an example\r\n```\r\n\r\n**Next step:** Waiting for Alex to:\r\n- accept the page\r\n- say so\r\n\r\nAfter"
