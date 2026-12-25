@@ -12,9 +12,9 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
+import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { readStates, savePolled, writeStates } from "./poll-state.js"
+import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
 import { firstReplyProblem, sessionSetup } from "./successor-setup.cjs"
@@ -95,6 +95,7 @@ export function drainPaths(options = {}) {
 }
 
 const LAUNCHER_SOURCE = fileURLToPath(new URL("../../scripts/drains-launcher.mjs", import.meta.url))
+const pickupCommand = env => [process.execPath, path.join(drainsHome({ env }), "run.mjs")]
 
 /**
  * Keeps `run.mjs` in Desk's drains folder identical to the launcher this Desk ships, the one stable path a wake runner needs.
@@ -796,14 +797,14 @@ export function quotaHold(quota, lastPollAt, now) {
 }
 
 /** Poll one drain's repository and record what changed. A failure is recorded in its state and leaves every marker where it was. */
-export async function pollDrain(drain, states, { connect, now, desk, pickups }) {
+export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
   let left = null
   let observation
   try {
-    const knownLogin = state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
-    api = await connect(drain.account, { login: knownLogin })
+    const knownLogin = !verifyLogin && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
+    api = await connect(drain.account, verifyLogin ? { verifyLogin } : { login: knownLogin })
     if (drain.pickupJournal && (!pickups || api.login?.toLowerCase() !== drain.account.toLowerCase())) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
     if (!knownLogin) {
       state.login = api.login
@@ -1160,7 +1161,10 @@ export function drainStatusLines(drains, states, now, causeState = {}) {
   return [...quotaLines(drains, states, now), ...drains.map((drain) => {
     const state = states[drain.repo]
     const session = sessionOf(drain, state)
-    const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${state?.pickupState?.filter(entry => entry.status === "unconfirmed").length ?? 0} unconfirmed)` :
+    const unconfirmed = state?.pickupState?.filter(entry => entry.status === "unconfirmed") ?? []
+    const pending = unconfirmed.filter(entry => entry.runnerSave === "pending").length
+    const saved = unconfirmed.filter(entry => entry.runnerSave === "saved").length
+    const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${unconfirmed.length} unconfirmed${pending ? `, ${pending} waiting for runner save` : ""}${saved ? `, ${saved} saved by runner` : ""})` :
       `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
     const causes = causeSummary(causeState[drain.repo])
     if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
@@ -1185,15 +1189,52 @@ export function drainReport(paths, drains, states, now, poll) {
   return { status: drainStatusLines(drains, states, now, causeState), ...(causeState && { causeState }), ...(pickupState && { pickupState }) }
 }
 
+async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume }) {
+  const [repo, key] = resume.split("#")
+  const drain = drains.find(entry => entry.repo === repo)
+  const states = readDrainStates(paths.state)
+  const state = states[repo]
+  const result = { at: new Date(now).toISOString(), wakes: [], pickups: [], status: [], errors: [] }
+  try {
+    const resumed = await checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup,
+      configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo),
+      checkIssue: async seen => {
+        const hold = state.hold || quotaHold(accountQuota(drains, states, drain.account, now), state.lastPollAt, now)
+        if (hold) throw Object.assign(new Error(`Wait for GitHub’s quota to reset, then recheck the pickup. ${hold}`), { code: "drains_rate_limited" })
+        const api = await connect(drain.account, { verifyLogin: true })
+        if (api.login?.toLowerCase() !== drain.account.toLowerCase()) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
+        const { body: issue } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
+        const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
+        const { snapshot } = await pickupSnapshot(api, repo, issue, seen, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
+        if (snapshot.proof !== seen.snapshot.proof) throw Object.assign(new Error("Run the next ordinary pickup poll to verify the changed issue before dispatch."), { code: "drains_pickup_unverified" })
+      },
+    })
+    return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
+  } catch (error) {
+    result.resumeNote = `No pickup for ${resume} was verified. Keep the saved operation and recheck it before dispatch.`
+    result.errors.push({ repo, code: error.code ?? "drains_pickup_unverified", error: result.resumeNote })
+    return result
+  }
+}
+
 /**
  * Poll every configured drain once. The markers and events are written before this returns, so a wake that is never delivered
  * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
  * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts }) {
   const drains = readDrainConfig(paths.config)
-  for (const drain of drains) if (!drain.pickupJournal && readDrainStates(paths.state)[drain.repo]?.targetGone) recover({ paths, repo: drain.repo, now })
-  const stored = readDrainStates(paths.state)
+  if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume })
+  const read = () => {
+    const states = readDrainStates(paths.state, pickupReceipts ? null : {})
+    if (!states) throw problem("desk_drains_state_invalid", "drains poll", "the observer state is unreadable", "check the file selected by --state", "restore the original state and retry the poll")
+    return states
+  }
+  let stored = read()
+  for (const drain of drains) if (!drain.pickupJournal && stored[drain.repo]?.targetGone) {
+    recover({ paths, repo: drain.repo, now })
+    stored = read()
+  }
   for (const [repo, state] of Object.entries(stored)) {
     if (state?.pickupPin && drains.some(drain => drain.repo.toLowerCase() === repo.toLowerCase() && !drain.pickupJournal)) {
       throw problem("drains_pickup_changed", "drains poll", `${repo} was using a shared pickup journal`, "check the shared observer configuration", "restore pickupJournal before running drains poll")
@@ -1211,8 +1252,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
     else if (drain.pickupJournal) {
       if (resume?.startsWith(`${drain.repo}#`)) delete polled[drain.repo].syncedAt
-      const result = await pollPickup({ drain, state: polled[drain.repo], stored, paths, now, env, openPickup,
-        poll: pickups => pollDrain(drain, polled, { connect, now, desk, pickups }),
+      const result = await pollPickup({ drain, state: polled[drain.repo], stored, paths, now, env, openPickup, pickupReceipts, command: pickupCommand(env),
+        poll: pickups => pollDrain(drain, polled, { connect, now, desk, pickups, verifyLogin: pickupReceipts }),
         configured: () => readDrainConfig(paths.config).find(entry => entry.repo === drain.repo) })
       polled[drain.repo] = result.state
       observations.set(drain.repo, result.observation)
@@ -1223,7 +1264,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const releases = await releasePickups(shared, resume)
   const { states, moved } = savePolled(paths.state, stored, polled)
   const offered = releases.filter(batch => !moved.has(batch.repo))
-  const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo].pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
+  const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
     const state = states[drain.repo]
     const events = state.pending
     const id = wakeId(drain.repo, events)
@@ -1234,8 +1275,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     const done = [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
     return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done }
   })
-  const errors = drains.filter((drain) => states[drain.repo].lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
-  const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo].calls?.total ?? 0), 0)
+  const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
+  const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo]?.calls?.total ?? 0), 0)
   const report = drainReport(paths, drains, states, now, { observations, moved, stored, wakes: [...wakes, ...offered], configured: () => readDrainConfig(paths.config) })
   for (const wake of wakes) {
     const info = report.causeState?.[wake.repo]
@@ -1262,9 +1303,18 @@ function unresumableStreak(state, session, error, now) {
 }
 
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
-export function ackWake({ paths, repo, session: expected, wake, error, now }) {
-  const states = readDrainStates(paths.state)
-  const state = states[repo]
+export function ackWake({ paths, repo, session: expected, wake, error, now, env = process.env, openPickup = openPickupJournal }) {
+  if (wake.startsWith("pickup-")) return ackPickup({ paths, repo, wake, session: expected, error, env, openPickup,
+    command: pickupCommand(env), configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) })
+  return updateStates(paths.state, states => {
+    const state = states[repo]
+    const before = JSON.stringify(state)
+    const result = ackNamed(state, paths, repo, expected, wake, error, now)
+    return { result, write: JSON.stringify(state) !== before }
+  })
+}
+
+function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state?.pickupPin) return { ok: true, changed: false, reason: "Shared pickup checks the issue itself. Run drains poll after posting the claim or answer." }
   const terminal = error && (SESSION_GONE.test(error) || OVER_CAP.test(error))
   const refused = terminal || (error && UNRESUMABLE.test(error))
@@ -1285,13 +1335,11 @@ export function ackWake({ paths, repo, session: expected, wake, error, now }) {
     if (gone && state.targetGone && state.targetGone.session === session && (state.recoverAt || state.targetGone.candidate)) state.targetGone.at = new Date(now).toISOString()
     // `unconfirmed` names the session the waiting events may have reached: the app lost those sends without saying whether they arrived.
     else if (gone) state.targetGone = { session, at: new Date(now).toISOString(), error: gone, ...(state.unresumable?.session === session ? { unconfirmed: session } : {}) }
-    writeStates(paths.state, states)
   }
   // Any delivery shows the session resumes: a run of refusals starts again from nothing, and a successor not yet started for it is called off.
   if (state && !error && state.unresumable) {
     delete state.unresumable
     if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
-    writeStates(paths.state, states)
   }
   if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
   if (wakeId(repo, state.pending) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
@@ -1305,7 +1353,6 @@ export function ackWake({ paths, repo, session: expected, wake, error, now }) {
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
     state.pending = []
   }
-  writeStates(paths.state, states)
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
 
@@ -1361,27 +1408,34 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  */
 export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
   const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
-  let states = readDrainStates(paths.state)
-  let state = states[repo]
+  let state = readDrainStates(paths.state)[repo]
   if (!drain || drain.pickupJournal || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
+  let prior = JSON.stringify(state)
+  const moved = { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
+  const save = result => updateStates(paths.state, (states, broken) => {
+    if (broken || JSON.stringify(states[repo]) !== prior) return { result: moved }
+    states[repo] = state
+    return { write: true, result }
+  })
   const predecessor = sessionOf(drain, state)
   if (state.targetGone.session !== predecessor) {
     delete state.targetGone
     delete state.recoverAt
-    writeStates(paths.state, states)
-    return { ok: true, changed: false, reason: "the configured drain session changed" }
+    return save({ ok: true, changed: false, reason: "the configured drain session changed" })
   }
   let started = state.targetGone.candidate
   if (!started) {
     let since = state.recoverAt
     if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
       since = new Date(now).toISOString()
-      if (savePolled(paths.state, states, { ...states, [repo]: { ...state, recoverAt: since } }).moved.has(repo)) return { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
+      state.recoverAt = since
+      const conflict = save()
+      if (conflict) return conflict
     }
     started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` })
-    states = { ...readDrainStates(paths.state) }
-    state = states[repo]
+    state = readDrainStates(paths.state)[repo]
     if (state?.recoverAt !== since) return { ok: true, changed: false, reason: "another process finished this start meanwhile" }
+    prior = JSON.stringify(state)
     state.targetGone ??= { session: predecessor }
   }
   if (started.ok) {
@@ -1390,8 +1444,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
       delete state.recoverAt
       state.targetGone.candidate = started
       state.targetGone.error = `${started.session}: ${problem}`
-      writeStates(paths.state, states)
-      return { ok: false, changed: false, error: state.targetGone.error }
+      return save({ ok: false, changed: false, error: state.targetGone.error })
     }
     // Wakes the app lost may still have reached the predecessor (or, after a second handoff, the session before it), so the successor's first wake says so.
     const unconfirmed = state.targetGone.unconfirmed ?? (state.successor?.to === predecessor ? state.successor.unconfirmed : undefined)
@@ -1403,8 +1456,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
   } else {
     state.targetGone.error = `starting its successor failed: ${started.error}`
   }
-  writeStates(paths.state, states)
-  return { ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) }
+  return save({ ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) })
 }
 
 // ── GitHub ──
@@ -1448,7 +1500,7 @@ export function ghCliEnv(env, platform = process.platform) {
   return cleaned
 }
 
-export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now } = {}) {
+export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now } = {}) {
   const tokenArgs = ["auth", "token", "--hostname", "github.com", ...(account ? ["--user", account] : [])]
   const cleaned = ghCliEnv(env)
   let token = ""
@@ -1604,7 +1656,8 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     }
   }
   // Who the token really is decides which comments are the drain's own, so each drain's account is resolved from the token that polls its repository.
-  const login = knownLogin || (await get("/user").then(({ body }) => String(body.login ?? ""), () => "")) || account || ""
+  const login = verifyLogin ? (await get("/user", { observe: true })).body.login :
+    knownLogin || (await get("/user").then(({ body }) => String(body.login ?? ""), () => "")) || account || ""
   return {
     login,
     // Names this login and token together without holding the token, so a refreshed credential for the same login is told apart.

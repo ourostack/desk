@@ -1,4 +1,5 @@
 // Private links: https://<this Worker>/mcp/<key> opens its person's tools with no sign-in. The key is all that opens it.
+// A link with no name opens the whole desk. The one at desk.ouro.bot is kept that way, under `github:<id>`, which is too short and has a sign no key can have: only SignedIn (index.js) asks for it.
 import { answer } from "./tools.js";
 
 const sha256 = async (value) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toHex();
@@ -13,10 +14,11 @@ async function whose(env, key) {
   const found = await env.DB.prepare("SELECT links.name AS person, accounts.* FROM links JOIN accounts ON accounts.id = account WHERE code = ? AND closed = 0").bind(await sha256(key)).first();
   if (!found) return null;
   const { person, id, ours, created, last, name, github } = found;
+  const [desk, own] = [{ id, link: Boolean(person) }, { ours, created, last, github: JSON.parse(github), byKey: true }];
+  if (!person) return { account: { ...desk, ...own, name, whole: true }, spaces: [] };
   const { results } = await env.DB.prepare("SELECT name FROM links WHERE account = ? ORDER BY name").bind(id).all();
-  const desk = { id, link: true };
   return {
-    account: { ...desk, name: person, ours, created, last, github: JSON.parse(github), root: `desks/${person}/` },
+    account: { ...desk, ...own, name: person, root: `desks/${person}/` },
     spaces: [{ ...desk, handle: "_shared", title: name ?? "Shared notes", root: "_shared/", people: results.map((one) => ({ name: one.name, you: one.name === person })) }],
   };
 }

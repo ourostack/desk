@@ -23,6 +23,7 @@ const RELEASE = /:github:ourostack\/desk:plugins\/desk@release$/u
 const COMMIT = /^[0-9a-f]{40}$/u
 const CALLBACKS = ".drains-callbacks"
 const SCHEDULE_RECEIPT = "desk-schedule-v1"
+const PICKUP_RECEIPT = "desk-pickup-v1"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
@@ -493,20 +494,22 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
 
 // Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
 // schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
-function compatibleGuest(script, group, action, complain) {
+function compatibleGuest(script, group, action, complain, pickup) {
   const writesSchedule = group === "schedule" && ["poll", "ack", "retire"].includes(action)
   const installs = ["poll", "status", "progress"].includes(group) ||
     (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
     (group === "keepers" && ["check", "identity", "poll"].includes(action)) || (group === "lanes" && action === "plan")
-  if (!writesSchedule && !installs) return true
+  if (!writesSchedule && !installs && !pickup) return true
   try {
     const scripts = path.dirname(realpathSync(script))
     const launcher = lstatSync(path.join(scripts, "drains-launcher.mjs"), { throwIfNoEntry: false })
-    if (!launcher && !writesSchedule) return true // No installer could overwrite run.mjs.
+    if (!launcher && !writesSchedule && !pickup) return true // No installer could overwrite run.mjs.
     const pkg = JSON.parse(readFileSync(path.resolve(scripts, "../package.json"), "utf8"))
-    if (launcher?.isFile() && pkg.name === "@ourostack/desk-mcp" && pkg.scheduleReceiptProtocol === SCHEDULE_RECEIPT) return true
+    if (launcher?.isFile() && pkg.name === "@ourostack/desk-mcp" && pkg.scheduleReceiptProtocol === SCHEDULE_RECEIPT &&
+        ((!pickup && !installs) || pkg.pickupReceiptProtocol === PICKUP_RECEIPT)) return true
   } catch { /* Unknown compatibility is a hold. */ }
-  if (writesSchedule) complain("schedule-held", `cannot verify ${SCHEDULE_RECEIPT} support; schedule state was left alone. Retry with the updated Desk release`)
+  if (pickup) complain("pickup-held", `cannot verify ${PICKUP_RECEIPT} support; retry with the updated Desk release`)
+  else if (writesSchedule) complain("schedule-held", `cannot verify ${SCHEDULE_RECEIPT} support; schedule state was left alone. Retry with the updated Desk release`)
   else complain("launcher-downgrade", "this copy may install an older launcher; retry with the updated Desk release")
   return false
 }
@@ -562,7 +565,9 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   let lead = 0
   while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
   const group = argv[lead], action = argv[lead + 1]
-  if (!compatibleGuest(script, group, action, complain)) return 1
+  const pickup = (group === "poll" && argv.some(arg => /^--pickup-receipts(?:=|$)/u.test(arg))) ||
+    (group === "ack" && argv.some((arg, index) => arg.startsWith("--wake=pickup-") || (argv[index - 1] === "--wake" && arg.startsWith("pickup-"))))
+  if (!compatibleGuest(script, group, action, complain, pickup)) return 1
   const poll = group === "poll" || (action === "poll" && ["schedule", "stalled", "keepers", "relays", "hooks"].includes(group))
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })

@@ -2745,6 +2745,10 @@ test("the command line says what is wrong: usage and a bad config", async () => 
   assert.equal(nowhere.code, 2)
   assert.match(nowhere.err, /^drains: .*nope/u)
   assert.match((await cli(["ack", "--repo", "a/b"])).err, /--wake/u)
+  for (const incomplete of [["--config", config], ["--state", state]]) {
+    const reply = await cli(["ack", "--repo", "a/b", "--wake", "pickup-unknown", ...incomplete])
+    assert.deepEqual(JSON.parse(reply.out), { ok: false, changed: false, reason: "unverified" })
+  }
   for (const bad of [["why"], ["why", "a/b"], ["why", "a#1"], ["why", "a/b#x"]]) assert.match((await cli(bad)).err, /why: .*owner\/name#123/u, bad.join(" "))
   writeFileSync(config, "{")
   const bad = await cli(["poll", "--config", config, "--state", state])
@@ -2902,6 +2906,56 @@ test("a drain that changes just before its start is saved is looked at again at 
   const now = { valueOf: () => { w.save({ openCount: 9 }); return NOW } }
   assert.match(w.recover(() => assert.fail("started without its key saved"), { now }).reason, /another process changed this drain/u)
   assert.equal(w.recover(() => replied("12341234-2222-3333-4444-555555555555")).changed, true)
+})
+
+test("a named ack fencing the final successor write cannot report an installed successor or undo a sibling save", async () => {
+  const w = await archivedDrain()
+  const states = JSON.parse(readFileSync(w.paths.state))
+  const sibling = { pickupPin: "other", pickupState: [{ number: 7, runnerSave: "saved", status: "unconfirmed" }] }
+  states["example/widgets"] = sibling
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  let finishing = false
+  const now = { valueOf() {
+    if (finishing) {
+      finishing = false
+      const wake = wakeId(DRAIN.repo, w.state().pending)
+      assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake, now: NOW }).changed, true)
+    }
+    return NOW
+  } }
+  const result = w.recover(() => {
+    finishing = true
+    return replied("12341234-2222-3333-4444-555555555555")
+  }, { now })
+  assert.equal(result.changed, false)
+  assert.match(result.reason, /another process changed this drain/u)
+  assert.equal(result.session, undefined)
+  assert.equal(w.state().successor, undefined)
+  assert.deepEqual(w.state().pending, [])
+  assert.deepEqual(JSON.parse(readFileSync(w.paths.state))["example/widgets"], sibling)
+})
+
+for (const [condition, replacement] of [
+  ["a removed named entry", JSON.stringify({ "example/widgets": { pickupPin: "other", pickupState: [{ number: 7, runnerSave: "saved" }] } })],
+  ["a malformed state file", '{"example/widgets":{"pickupPin":"other"'],
+]) test(`${condition} fences successor reservation and installation without rewriting state`, async () => {
+  for (const install of [true, false]) {
+    const w = await archivedDrain()
+    let started = false
+    const now = { valueOf() {
+      if (started === install) writeFileSync(w.paths.state, replacement)
+      return NOW
+    } }
+    const result = w.recover(() => {
+      started = true
+      return replied("12341234-2222-3333-4444-555555555555")
+    }, { now })
+    assert.equal(started, install)
+    assert.equal(result.changed, false)
+    assert.equal(result.session, undefined)
+    assert.match(result.reason, /another process changed this drain/u)
+    assert.equal(readFileSync(w.paths.state, "utf8"), replacement)
+  }
 })
 
 async function archivedDrain() {

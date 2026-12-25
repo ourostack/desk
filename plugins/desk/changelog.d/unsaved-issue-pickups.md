@@ -1,0 +1,1 @@
+Runners can opt into [shared pickup receipts](docs/issue-drains.md#save-a-pickup-before-dispatch). If a poll’s output gets lost, the winning observer offers the same change again until the runner records its save. The runner can recheck that offer without polling other issues. Only a marked comment on the issue confirms a claim or answer.
