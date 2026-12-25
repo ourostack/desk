@@ -27,6 +27,7 @@ Set secrets with `wrangler secret put --config hosted/cloudflare/wrangler.jsonc`
 - `DESK_CLIENT_KEY` (also set on `wrangler.hooks.jsonc`)
 - `DESK_APP_ID`, `DESK_APP_KEY_PEM`, `DESK_APP_CLIENT_ID`, `DESK_APP_CLIENT_SECRET` (for live GitHub App clone + push)
 - `CREWS` (small Crews reached by private link at `crew.ouro.bot`; see [`../README.md`](../README.md#a-small-shared-desk-by-private-link))
+- `MOVED` (the Crews in `CREWS` that the Worker without containers answers; none when it isn't set)
 - `CLOUDFLARE_API_TOKEN` (only when enabling D1-backed multi-account Entra sign-in inside the container)
 
 ## Custom domains

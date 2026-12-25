@@ -65,6 +65,13 @@ test("a link opens its person's own notes and the shared ones, with no sign-in, 
   assert.deepEqual([page.status, page.headers.get("access-control-allow-origin")], [204, "*"]);
 });
 
+test("an app that still holds the older plugin's tools is told what these take", async () => {
+  const { text, isError } = await search(keys.sam, { query: "shed", scope: "all" });
+  assert.ok(isError);
+  assert.match(text, /^Nothing was done, because desk_search has no input called query or scope\. It has [\w, ]*\bwords\b[\w, ]*\. If your list of tools says otherwise, that list is old/);
+  assert.match((await call(keys.sam, "task_update", { track: "a", slug: "b" })).text, /There is no tool called task_update\. Desk has desk_\w+, desk_\w+\./);
+});
+
 test("a key that is nobody's opens nothing", async () => {
   assert.equal((await ask(keys.gone, "tools/list")).status, 404);
   assert.equal((await ask(`${keys.sam}x`, "tools/list")).status, 404);

@@ -311,6 +311,18 @@ async function until(check, ms = 8000) {
   return check()
 }
 
+async function waitForRefreshLog(stateDir, ok) {
+  const stamp = path.join(stateDir, REFRESH_STAMP_FILE)
+  const log = path.join(stateDir, "repairs.log")
+  let record = ""
+  assert.equal(await until(() => {
+    if (!existsSync(stamp) || JSON.parse(readFileSync(stamp, "utf8")).ok !== ok || !existsSync(log)) return false
+    record = readFileSync(log, "utf8")
+    return record.endsWith("\n")
+  }), true, "expected a terminal refresh stamp and a complete repairs.log record")
+  return record
+}
+
 test("boot exits without waiting for a hung refresh; the runner kills the whole group at its own deadline and leaves no orphan", { skip: !posix }, async (t) => {
   const f = await shimmed("hang")
   t.after(() => reapProcessesUnder(f.stateDir))
@@ -332,9 +344,9 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
   await runHarness(f, 4000)
-  assert.equal(await until(() => existsSync(path.join(f.stateDir, REFRESH_STAMP_FILE)) && JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === true && existsSync(path.join(f.stateDir, "repairs.log"))), true)
+  const record = await waitForRefreshLog(f.stateDir, true)
   assert.equal(readFileSync(f.log, "utf8"), "run\n")
-  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172/u)
+  assert.match(record, /stale Desk refresh ran \(claude: claude plugin update desk@ourostack\); 3\.2\.0-alpha\.153 -> 3\.2\.0-alpha\.172\n/u)
   const missing = await shimmed("count")
   t.after(() => reapProcessesUnder(missing.stateDir))
   await fs.rm(path.join(missing.dir, "claude"))
@@ -346,15 +358,14 @@ test("a refresh that succeeds is recorded as such, and a missing command as not_
 test("a command that exits nonzero is recorded as failed", { skip: !posix }, async (t) => {
   const f = await shimmed("count")
   t.after(() => reapProcessesUnder(f.stateDir))
-  // The real runner publishes its terminal stamp before appending the repair
-  // log. Hold that actual intermediate window open,
-  // rather than relying on a lucky ordering between the two processes.
+  // After the runner publishes its terminal stamp, the log can exist before the first line is written.
   const preload = path.join(f.dir, "delay-repair-log.cjs")
   await fs.writeFile(preload, `
 const fs = require("node:fs")
 const append = fs.appendFileSync
 fs.appendFileSync = function(file, ...args) {
   if (file === ${JSON.stringify(path.join(f.stateDir, "repairs.log"))}) {
+    fs.closeSync(fs.openSync(file, "a", 0o600))
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350)
   }
   return append.call(this, file, ...args)
@@ -363,8 +374,7 @@ fs.appendFileSync = function(file, ...args) {
   f.env = { ...f.env, NODE_OPTIONS: `${f.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`.trim() }
   await fs.writeFile(path.join(f.dir, "claude"), "#!/bin/sh\nexit 3\n", { mode: 0o755 })
   await runHarness(f, 4000)
-  assert.equal(await until(() => JSON.parse(readFileSync(path.join(f.stateDir, REFRESH_STAMP_FILE), "utf8")).ok === false && existsSync(path.join(f.stateDir, "repairs.log"))), true)
-  assert.match(readFileSync(path.join(f.stateDir, "repairs.log"), "utf8"), /nonzero_exit exit 3/u)
+  assert.match(await waitForRefreshLog(f.stateDir, false), /nonzero_exit exit 3\n/u)
 })
 
 test("many agents booting together start one refresh", { skip: !posix }, async (t) => {
