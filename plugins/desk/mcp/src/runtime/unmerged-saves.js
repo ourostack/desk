@@ -15,7 +15,7 @@ import { localMember } from "../desk/crew-member.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { ghLogins } from "../desk/gh-logins.js"
 import { readToolCommits } from "../util/tool-commits.js"
-import { crewHistoryHeld, deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
+import { checkedUpstream, crewHistoryHeld, deliveryPaths, removeWorktree, replay, runner, unreadDate, upstreamOf } from "./deliver.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { batchPaths, confirmedUnpublishedError, MAX_PR_COMMITS, publicationDifferences, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest, repository } from "./pr-publication.js"
 import { redactCredentialLikeText } from "../util/redact.js"
@@ -1068,7 +1068,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
   const git = runner(spawnGit, root, { originalObjects: true })
   let list = entries(readSyncStatus({ root, env }))
   if (crewHistoryHeld(root, git)) return { ...outcome, historyHeld: true, waiting: list.map(save => save.url) }
-  const upstream = upstreamOf(git)
+  const upstream = checkedUpstream(root, spawnGit) ?? upstreamOf(git)
   const scope = ownPublicationScope({ root, env })
   let repo = null
   if (upstream !== null) {

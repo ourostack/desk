@@ -13,7 +13,8 @@ import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import { mkFakeRealRoot } from "../_fake_real_root.js"
@@ -303,6 +304,33 @@ test("Review Focus: schedulePush returns immediately, and the real detached work
 // ---------------------------------------------------------------------------
 // runPushWorker.
 // ---------------------------------------------------------------------------
+
+test("a burst of saves does not start four Git processes for each upstream check", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "new.md", "new\n", "new")
+  const real = childProcess.spawnSync
+  const counts = []
+  let calls = 0
+  // Count real process launches without turning off the worker's fast reads by passing a fake Git seam.
+  childProcess.spawnSync = (cmd, args, options) => {
+    if (cmd === "git") calls++
+    return real(cmd, args, options)
+  }
+  syncBuiltinESMExports()
+  try {
+    for (let i = 0; i < 2; i++) {
+      calls = 0
+      const result = await runPushWorker({ root: cloneA, clock: instantClock, retryDelaysMs: [] })
+      assert.equal(result.result, "ok")
+      counts.push(calls)
+    }
+  } finally {
+    childProcess.spawnSync = real
+    syncBuiltinESMExports()
+  }
+  assert.equal(git(origin, ["rev-parse", "main"]), git(cloneA, ["rev-parse", "HEAD"]))
+  assert.ok(counts[1] <= 14, `a worker with nothing left to deliver started Git ${counts[1]} times; first worker: ${counts[0]}`)
+})
 
 test("under a node:test run, runPushWorker treats a refused state folder as a non-throwing 'could not run' result, and logs it to stderr rather than staying silent", async (t) => {
   // Fix round for PR #101 (review: CHANGES NEEDED). Ruling (a) and (b) together: a refusal is a third outcome

@@ -695,6 +695,31 @@ function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback
   }
 }
 
+// A worker checks its upstream before the debounce, during settlement and after delivery. Ask Git for the
+// current branch and its tracking ref together each time. The file read only selects the two refs to ask about.
+export function checkedUpstream(root, spawnGit) {
+  if (spawnGit !== spawnSync) return null
+  let refs
+  try { refs = readUpstreamRefs(root, { forDelivery: true }) } catch { return null }
+  if (!refs) return null
+  const { branch, remote, merge, tracking } = refs
+  const local = `refs/heads/${branch}`
+  const git = runner(spawnGit, root, { originalObjects: true })
+  const result = git(["for-each-ref", "--count=2",
+    "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)%00%(symref)",
+    local, tracking])
+  if (result.status !== 0 || result.error || result.signal || result.stderr) return null
+  const expected = [
+    ["*", local, branch, refs.head, remote, merge, tracking, ""],
+    [" ", tracking, tracking.slice("refs/remotes/".length), refs.target, "", "", "", ""],
+  ]
+  if (result.stdout.replaceAll("\r\n", "\n") !== expected.map(fields => fields.join("\0") + "\n").join("")) return null
+  // With multiple merge entries for-each-ref reports the first but git config reports the last.
+  const configured = git(["config", `branch.${branch}.merge`])
+  if (configured.status !== 0 || configured.error || configured.signal || configured.stdout.trim() !== merge) return null
+  return { branch, remote, merge, tracking }
+}
+
 export function upstreamOf(git) {
   const branch = git(["symbolic-ref", "-q", "--short", "HEAD"]).stdout.trim()
   const remote = git(["config", `branch.${branch}.remote`]).stdout.trim()
@@ -737,7 +762,7 @@ export function crewHistoryHeld(root, git) {
  */
 export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
   const git = runner(spawnGit, root)
-  const upstream = known ?? upstreamOf(git)
+  const upstream = known ?? checkedUpstream(root, spawnGit) ?? upstreamOf(git)
   if (upstream === null || (acceptsUpstream && !acceptsUpstream(upstream))) return { state: "no_upstream" }
   const tip = args => {
     const read = git(args)

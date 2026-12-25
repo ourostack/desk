@@ -1,0 +1,1 @@
+When several saves reach the same desk, [background push workers](mcp/src/runtime/sync-worker.js) start fewer Git processes to check the branch and its upstream. They still ask Git for a fresh answer before and after delivery. [Unusual tracking rules or a branch that moves during the check](mcp/src/runtime/deliver.js) keep the separate reads.

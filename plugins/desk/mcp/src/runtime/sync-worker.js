@@ -60,7 +60,7 @@ import { deliveryIsPublication, recoverCardPublication } from "../util/main-publ
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, checkedUpstream, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -186,6 +186,7 @@ export async function aheadBehindCountsAsync({ root, signal }) {
 
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
 export function upstreamAbsent(root, spawnGit) {
+  if (checkedUpstream(root, spawnGit)) return false
   const remotes = run(spawnGit, root, ["remote"])
   if (remotes.status === 0 && remotes.stdout.trim() === "") return true
   if (remotes.status === 128 && /not a git repository/iu.test(String(remotes.stderr))) return true
