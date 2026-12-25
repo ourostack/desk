@@ -301,6 +301,49 @@ test("shows a note for every force-push spelling on an open PR branch and names 
   noteOf(pwshWrapper)
 })
 
+test("the force-push note says how to put each branch back", async () => {
+  const headOid = "abcdef0123456789abcdef0123456789abcdef01"
+  const other = "1111111111111111111111111111111111111111"
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-1" })
+  const openPr = [{ number: 42, url: "https://github.com/ourostack/linear-repo/pull/42", headRefName: "fix-1", headRefOid: headOid }]
+  const noteFor = (command, gh = { prs: openPr }, cwd = dir) =>
+    noteOf(decide(copilotCall(command, cwd), { host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh(gh).spawnGh }), command)
+
+  const known = noteFor("git push --force origin fix-1")
+  assert.ok(known.includes(`gh api --method PATCH repos/ourostack/linear-repo/git/refs/heads/fix-1 -f sha=${headOid} -F force=true`), known)
+  assert.match(known, /first check nobody has pushed since/u)
+  assert.match(known, /If it was rejected, nothing changed/u)
+
+  // With no commit from a PR, the note never guesses one from this clone's last fetch: GitHub's activity log has it.
+  okGit(dir, ["update-ref", "refs/remotes/origin/main", okGit(dir, ["rev-parse", "HEAD"])])
+  const main = noteFor("git push --force origin main")
+  assert.match(main, /-f sha=OLD_SHA -F force=true/u)
+  assert.ok(main.includes("gh api 'repos/ourostack/linear-repo/activity?ref=refs%2Fheads%2Fmain&per_page=1' --jq '.[0].before'"), main)
+
+  for (const command of ["git push --force origin :fix-1", "git push --force --delete origin fix-1"]) {
+    const deleted = noteFor(command)
+    assert.match(deleted, /It deletes \S+ branch fix-1/u)
+    assert.ok(deleted.includes(`--method POST repos/ourostack/linear-repo/git/refs -f ref=refs/heads/fix-1 -f sha=${headOid}`), deleted)
+  }
+
+  // A lease that no longer matches means the remote moved, so the note must not offer the new commit as the next lease.
+  const rebase = makeGraphqlPrPayload({ number: 42, headRefName: "fix-1", headRefOid: headOid, mergeMethod: "REBASE" })
+  const stale = noteFor(`git push --force-with-lease=fix-1:${other} origin fix-1`, { prs: openPr, graphql: rebase })
+  assert.match(stale, /isn't the commit in your lease, so it may hold commits you haven't seen/u)
+  assert.ok(!stale.includes(`--force-with-lease=fix-1:${headOid}`), stale)
+
+  const ghe = (await initRepo({ remoteUrl: "https://tenant.ghe.com/team/app.git" })).dir
+  assert.match(noteFor("git push --force origin main", { prs: [] }, ghe), /gh api --hostname tenant\.ghe\.com --method PATCH repos\/team\/app\//u)
+
+  assert.match(noteFor("git push --mirror origin"), /--mirror also deletes every branch on the remote that this clone doesn't have/u)
+  assert.match(noteFor("git push --force origin 'x;id'", { exitCode: 1 }), /heads\/x%3Bid /u, "a branch name can't end the command")
+
+  const many = noteFor("git push --force origin main:a main:b main:c main:d main:e", { exitCode: 1 })
+  assert.match(many, /Desk didn't look up the other 2: d, e\./u)
+
+  assert.deepEqual(decide(copilotCall("git push --force --dry-run origin fix-1", dir), { host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: openPr }).spawnGh }), {})
+})
+
 test("treats unavailable PR lookup and unresolved targets as unknown and says so", async () => {
   const { dir } = await initRepo()
 
@@ -1424,7 +1467,7 @@ test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-write
   }
 })
 
-test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-merge-queue PRs and names the exact --force-with-lease=<branch>:<head-sha> command", async () => {
+test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-merge-queue PRs and names the --force-with-lease=<branch>:<sha> command", async () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const wrongOid = "9999999999999999999999999999999999999999"
   const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
@@ -1439,7 +1482,7 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     author: "arimendelow",
   })
 
-  const exactCmd = `git push --force-with-lease=fix-2703:${headOid} origin fix-2703`
+  const nextCmd = "git push --force-with-lease=fix-2703:SHA_YOU_READ origin fix-2703"
   const unsafeCommands = [
     "git push --force origin fix-2703",
     "git push -f origin fix-2703",
@@ -1485,9 +1528,10 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
     noteOf(out, `${command}`)
     assertForcePushNote(noteOf(out))
-    assert.match(noteOf(out), new RegExp(`--force-with-lease=fix-2703:${headOid}`, "u"), `must show exact leased push for: ${command}`)
+    assert.match(noteOf(out), /--force-with-lease=fix-2703:SHA_YOU_READ/u, `must show the leased push for: ${command}`)
+    assert.ok(noteOf(out).includes(`sha=${headOid}`), `must show how to put the branch back for: ${command}`)
     if (command.includes(" origin ")) {
-      assert.ok(noteOf(out).includes(exactCmd), `must show the exact command for: ${command}`)
+      assert.ok(noteOf(out).includes(nextCmd), `must show the whole command for: ${command}`)
     }
   }
 
@@ -1522,7 +1566,7 @@ test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-me
     })
     noteOf(out)
     assertForcePushNote(noteOf(out))
-    assert.match(noteOf(out), new RegExp(`git push --force-with-lease=${longBranch}:${headOid} origin ${longBranch}`, "u"))
+    assert.match(noteOf(out), new RegExp(`git push --force-with-lease=${longBranch}:SHA_YOU_READ origin ${longBranch}`, "u"))
   }
 })
 
@@ -1593,7 +1637,7 @@ test("shows a note on shared PRs, non-rebase queues, API errors, and protected d
     }), /not present in the inspected commits/u],
     ["SQUASH merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "SQUASH" }), /squash merge queue/u],
     ["MERGE merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "MERGE" }), /merge merge queue/u],
-    ["no merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, isMergeQueueEnabled: false, mergeMethod: null }), /does not have a rebase merge queue/u],
+    ["no merge queue", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, isMergeQueueEnabled: false, mergeMethod: null }), /open PR #42 \([^)]*\) uses it\./u],
     ["GraphQL errors array with exit 0", makeGraphqlPrPayload({ number: 42, headRefName: "fix-2703", headRefOid: headOid, errors: [{ message: "FORBIDDEN" }] }), /GraphQL returned errors/u],
     ["GraphQL command failure", { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" }, /gh api graphql failed/u],
     ["GraphQL invalid JSON", "<html>503</html>", /invalid JSON/u],

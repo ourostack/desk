@@ -20,7 +20,7 @@ const pick = ({ model, reasoning_effort, context_tier }) => JSON.stringify({ mod
 function successorNote(handoff, kickoff, env) {
   const expected = expectedSetup(handoff, env);
   if (!expected) {
-    return `Make sure the predecessor's model, effort and context match these, on its own host. Desk couldn't read them here. ${VERIFY_FIRST_REPLY}`;
+    return `Make sure the predecessor's model, effort and context match what you asked for: ${pick(kickoff)}. Desk couldn't read the predecessor's here, so look on its own host. ${VERIFY_FIRST_REPLY}`;
   }
   if (!matchesSetup(expected, kickoff) || kickoff.auto_tier) {
     return `Make sure this successor should run on a different setup from the session it replaces. The predecessor's: ${pick(expected)}. Asked for: ${pick(kickoff)}${kickoff.auto_tier ? " with auto_tier" : ""}. ` +

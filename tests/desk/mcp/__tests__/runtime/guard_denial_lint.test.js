@@ -233,7 +233,7 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
   )
   assert.equal((rebaseShort.hookSpecificOutput ?? rebaseShort).permissionDecision, undefined)
   assertActionable(assert, rebaseShort.additionalContext, "git guard rebase queue short branch")
-  assert.match(rebaseShort.additionalContext, new RegExp(`--force-with-lease=fix-5810:${headOid}`, "u"))
+  assert.match(rebaseShort.additionalContext, /--force-with-lease=fix-5810:SHA_YOU_READ/u)
 
   // Rebase merge queue + single-writer open PR + unleased push (long branch) -> still opens within 120 chars.
   const longBranch = "arimendelow/very-long-branch-name-that-would-overflow-one-hundred-twenty-characters-easily"

@@ -92,6 +92,9 @@ const REBASE_QUEUE_PR_QUERY =
   "committer { user { login } email } } } " +
   "} } } }";
 const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's commits.";
+const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
+const MAX_FORCE_PUSH_BRANCHES = 3;
+const FORCE_PUSH_LOOKUP_MS = 4000;
 const HELD_FIRST_TRY = "Nothing ran yet: this note comes first because the harm can't be undone. If you still want it, send the same command again and it runs.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
@@ -112,7 +115,7 @@ const BROWSER_HOME_NOTE =
   "An alternate browser HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain.";
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
-  "It can open a dialog on the person's screen, and testing against, changing or resetting their Keychain can lose their passwords.";
+  "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
 const PLUGIN_HOME_WARNING =
   "Use a mock sign-in helper or a disposable Mac test account for plugin tests. Even read-only commands can start a sign-in helper. " +
   "A changed HOME may lack Library/Keychains and trigger a reset prompt. Never reset a person's Keychain.";
@@ -2174,7 +2177,7 @@ function resolvePushTargets(inv, parsed, ctx) {
   let hasDeletionRefspec = false;
   let pushDefaultMatching = false;
 
-  const addBranch = (branch, { isPushed = false } = {}) => {
+  const addBranch = (branch, { isPushed = false, deletes = false } = {}) => {
     if (!branch) {
       targets.push({ unknown: true, detail: "destination branch could not be determined" });
       if (isPushed) hasUnknownPushedTarget = true;
@@ -2186,7 +2189,7 @@ function resolvePushTargets(inv, parsed, ctx) {
     }
     if (seen.has(branch)) return;
     seen.add(branch);
-    targets.push({ unknown: false, branch });
+    targets.push({ unknown: false, branch, deletes });
   };
 
   const specsToCheck = parsed.globalForce ? parsed.refspecs : parsed.forcedRefspecs;
@@ -2200,6 +2203,7 @@ function resolvePushTargets(inv, parsed, ctx) {
       }
       const raw = specToken.value.startsWith("+") ? specToken.value.slice(1) : specToken.value;
       const colon = raw.indexOf(":");
+      const pushed = { isPushed: true, deletes: parsed.deleteFlag || colon === 0 };
       if (colon !== -1) {
         if (colon === 0) hasDeletionRefspec = true;
         const src = raw.slice(0, colon);
@@ -2214,30 +2218,30 @@ function resolvePushTargets(inv, parsed, ctx) {
           });
           hasUnknownPushedTarget = true;
         } else if (dst === "HEAD") {
-          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
+          addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), pushed);
         } else if (dst.startsWith("refs/tags/")) {
-          // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+          // Tags do not host pull requests, but still mark non-branch refspec so a mixed push still gets its note.
           hasNonBranchRefspec = true;
         } else if (dst.startsWith("refs/heads/")) {
-          addBranch(dst.slice("refs/heads/".length), { isPushed: true });
+          addBranch(dst.slice("refs/heads/".length), pushed);
         } else if (dst.startsWith("refs/")) {
           targets.push({ unknown: true, detail: `destination ref ${dst} is outside refs/heads/` });
           hasUnknownPushedTarget = true;
         } else {
-          addBranch(dst, { isPushed: true });
+          addBranch(dst, pushed);
         }
       } else if (raw === "HEAD") {
-        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), { isPushed: true });
+        addBranch(resolveHeadPushBranch(inv, getCurBranch(), ctx), pushed);
       } else if (raw.startsWith("refs/tags/")) {
-        // Tags do not host pull requests, but still mark non-branch refspec so multi-refspec pushes fail closed.
+        // Tags do not host pull requests, but still mark non-branch refspec so a mixed push still gets its note.
         hasNonBranchRefspec = true;
       } else if (raw.startsWith("refs/heads/")) {
-        addBranch(raw.slice("refs/heads/".length), { isPushed: true });
+        addBranch(raw.slice("refs/heads/".length), pushed);
       } else if (raw.startsWith("refs/")) {
         targets.push({ unknown: true, detail: `destination ref ${raw} is outside refs/heads/` });
         hasUnknownPushedTarget = true;
       } else {
-        addBranch(raw, { isPushed: true });
+        addBranch(raw, pushed);
       }
     }
   } else if (parsed.allFlag || parsed.branchesFlag || parsed.mirrorFlag) {
@@ -2553,71 +2557,66 @@ function shaMatchesOid(expectedSha, headRefOid) {
  */
 function inspectLeaseShape(parsed, resolved) {
   if (parsed.forceFlag) {
-    return { ok: false, problem: "the command uses --force/-f, which overrides --force-with-lease" };
+    return { ok: false };
   }
   if (parsed.forcedRefspecs.length > 0) {
-    return { ok: false, problem: "the command uses a +refspec, which overrides --force-with-lease" };
+    return { ok: false };
   }
   if (parsed.mirrorFlag) {
-    return { ok: false, problem: "the command uses --mirror instead of an explicit branch lease" };
+    return { ok: false };
   }
   if (parsed.allFlag || parsed.branchesFlag) {
-    return { ok: false, problem: "the command pushes multiple branches with --all/--branches instead of an explicit branch lease" };
+    return { ok: false };
   }
   if (parsed.deleteFlag || resolved.hasDeletionRefspec) {
-    return { ok: false, problem: "the command deletes a remote branch rather than pushing a rebased branch" };
+    return { ok: false };
   }
   if (parsed.pruneFlag) {
-    return { ok: false, problem: "the command uses --prune, which can delete other remote branches" };
+    return { ok: false };
   }
   if (resolved.pushDefaultMatching) {
-    return { ok: false, problem: "push.default=matching can push multiple branches without explicit leases" };
+    return { ok: false };
   }
   if (resolved.hasNonBranchRefspec) {
-    return { ok: false, problem: "the command mixes non-branch refspecs into a force push" };
+    return { ok: false };
   }
   if (resolved.hasUnknownPushedTarget || resolved.pushedBranches.length === 0) {
-    return { ok: false, problem: "not all pushed refs could be resolved statically" };
+    return { ok: false };
   }
   if (parsed.bareForceWithLease) {
-    return { ok: false, problem: "bare --force-with-lease omits :<expected-sha> (use --force-with-lease=<branch>:<expected-sha> with '=')" };
+    return { ok: false };
   }
   if (!parsed.forceWithLease || parsed.leaseSpecs.length === 0) {
-    return { ok: false, problem: "the command omits --force-with-lease=<branch>:<expected-sha>" };
+    return { ok: false };
   }
 
   const leaseByBranch = new Map();
   for (const spec of parsed.leaseSpecs) {
     if (spec.dynamic) {
-      return { ok: false, problem: "--force-with-lease uses a dynamic shell variable" };
+      return { ok: false };
     }
     if (!spec.hasColon || spec.extraColon || !spec.normalizedBranch) {
-      return { ok: false, problem: "--force-with-lease must use --force-with-lease=<branch>:<expected-sha>" };
+      return { ok: false };
     }
     if (!spec.expectedSha) {
-      return { ok: false, problem: `--force-with-lease=${spec.rawRef}: has an empty expected SHA` };
+      return { ok: false };
     }
     if (!HEX_SHA_RE.test(spec.expectedSha)) {
-      return { ok: false, problem: `--force-with-lease expected value ${spec.expectedSha} is not an explicit hex commit SHA` };
+      return { ok: false };
     }
     if (leaseByBranch.has(spec.normalizedBranch)) {
-      return { ok: false, problem: `duplicate --force-with-lease flags target branch ${spec.normalizedBranch}` };
+      return { ok: false };
     }
     leaseByBranch.set(spec.normalizedBranch, spec.expectedSha);
   }
 
   const pushedSet = new Set(resolved.pushedBranches);
   for (const branch of resolved.pushedBranches) {
-    if (!leaseByBranch.has(branch)) {
-      if (resolved.pushedBranches.length > 1) {
-        return { ok: false, problem: `multi-refspec push leaves branch ${branch} without an explicit --force-with-lease=${branch}:<expected-sha>` };
-      }
-      return { ok: false, problem: `--force-with-lease does not cover pushed branch ${branch}` };
-    }
+    if (!leaseByBranch.has(branch)) return { ok: false };
   }
   for (const leasedBranch of leaseByBranch.keys()) {
     if (!pushedSet.has(leasedBranch)) {
-      return { ok: false, problem: `--force-with-lease names branch ${leasedBranch}, which is not being pushed` };
+      return { ok: false };
     }
   }
 
@@ -2741,7 +2740,7 @@ function lookupPrRebaseEligibility(pr, branch, ghEnv, { spawnGh }) {
   if (prNode.isMergeQueueEnabled !== true || mergeMethod !== "REBASE") {
     const queueDetail = mergeMethod
       ? `base branch ${baseRefName || "target"} uses a ${mergeMethod.toLowerCase()} merge queue, not a rebase merge queue`
-      : `base branch ${baseRefName || "target"} does not have a rebase merge queue`;
+      : null;
     return { eligible: false, reasonKind: "non_rebase_queue", detail: queueDetail };
   }
 
@@ -2830,25 +2829,40 @@ function formatPrList(repo, prs) {
   }).join(", ");
 }
 
-/** The commit the branch was at before this push, and the command that puts it back. GitHub keeps the old commit, so no local copy is needed. */
-function undoForcePush({ inv, repo, remoteName, branch, oid }, ctx) {
-  const known = FULL_OID_RE.test(oid ?? "") ? oid : null;
-  const fetched = known ? null : gitText(inv, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteName}/${branch}`], ctx);
-  const sha = known ?? (FULL_OID_RE.test(fetched ?? "") ? fetched : null);
-  if (!sha) return "The commit it replaced is the first one in the push output's `old...new` range.";
-  const host = repo.host === "github.com" ? "" : `--hostname ${repo.host} `;
-  // A last-fetched commit can be stale, and restoring it would drop whatever was pushed since.
-  const from = known ? `Before it, the branch was at ${sha}.` : `When last fetched here, the branch was at ${sha}; the push output's \`old...new\` range has the exact commit, so use that one.`;
-  return `${from} To put it back: gh api ${host}--method PATCH repos/${repo.nwo}/git/refs/heads/${branch} -f sha=${sha} -F force=true`;
+const shellWord = (text) => (/^[\w./:=@%-]+$/u.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
+/** The command that puts one branch back. GitHub keeps the old commit, so no local copy is needed. */
+function undoForcePush({ repo, branch, oid, deletes }) {
+  const api = `gh api ${repo.host === "github.com" ? "" : `--hostname ${repo.host} `}`;
+  const sha = FULL_OID_RE.test(oid ?? "") ? oid : "OLD_SHA";
+  const command = deletes
+    ? `${api}--method POST repos/${repo.nwo}/git/refs -f ${shellWord(`ref=refs/heads/${branch}`)} -f sha=${sha}`
+    : `${api}--method PATCH ${shellWord(`repos/${repo.nwo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`)} -f sha=${sha} -F force=true`;
+  if (sha !== "OLD_SHA") return command;
+  return `${command}\n  OLD_SHA is what this prints: ${api}'repos/${repo.nwo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`).replaceAll("'", "%27")}&per_page=1' --jq '.[0].before'`;
 }
 
-function buildForcePushNote({ inv, repo, remoteName, branch, prs, why, leasedOid }, ctx) {
-  const target = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "a destination Desk couldn't work out";
-  const undo = repo && branch ? ` ${undoForcePush({ inv, repo, remoteName, branch, oid: leasedOid ?? prs?.[0]?.headRefOid }, ctx)}` : "";
-  const next = leasedOid
-    ? `Its merge queue rebases and every commit is yours, so a force push is a normal way to update it. Next time, this form can't overwrite a commit you haven't seen: git push --force-with-lease=${branch}:${leasedOid} ${remoteName || "origin"} ${branch}`
-    : "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
-  return `${FORCE_PUSH_FIRST_SENTENCE} It targets ${target}, and ${why}. A force push drops every commit the new history leaves out, other people's included, and detaches review comments from them.${undo}\n${next}`;
+const NEXT_NORMAL_PUSH =
+  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
+
+/** One note for the whole push: what each branch is, what may be lost, how to put it back, and what to do next time. */
+function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
+  const where = repo ? repo.repoArg : "a destination Desk couldn't work out";
+  const lines = entries.map(({ branch, why, deletes }) => `It ${deletes ? "deletes" : "targets"} ${where}${branch ? ` branch ${branch}` : ""}, and ${why}.`);
+  if (mirror) lines.push("--mirror also deletes every branch on the remote that this clone doesn't have.");
+  if (unchecked.length > 0) lines.push(`Desk didn't look up the other ${unchecked.length}: ${unchecked.slice(0, 5).join(", ")}${unchecked.length > 5 ? " and more" : ""}.`);
+  const undo = entries.filter((entry) => repo && entry.branch).map((entry) => undoForcePush({ repo, ...entry }));
+  const next = new Set(entries.map(({ branch, leasedOid, staleLease }) => (leasedOid
+    ? `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
+      `Its merge queue rebases and every commit is yours, so a force push is a normal way to update ${branch}. Next time, run git fetch, read what's new there, and name the commit you read, so nothing unseen is overwritten: ` +
+      `git push --force-with-lease=${shellWord(branch)}:SHA_YOU_READ ${shellWord(remoteName || "origin")} ${shellWord(branch)}`
+    : NEXT_NORMAL_PUSH)));
+  return [
+    `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
+    "If it went through, commits the new history leaves out are gone from the branch, other people's included, and review comments on them come loose. If it was rejected, nothing changed and there is nothing to undo.",
+    ...(undo.length > 0 ? [`To put it back, first check nobody has pushed since, then run:\n${undo.join("\n")}`] : []),
+    ...next,
+  ].join("\n");
 }
 
 function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
@@ -2862,25 +2876,33 @@ function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
   return false;
 }
 
-/** One note for each destination branch of a force push that others may rely on. */
-function forcePushNotes(inv, ctx) {
+/** The note for a force push that others may rely on, or null. */
+function forcePushNote(inv, ctx) {
   const parsed = parsePushArgs(inv.subArgs);
-  if (!parsed.isForcePush) return [];
+  if (!parsed.isForcePush) return null;
+  if (inv.subArgs.some(({ value }) => value === "--dry-run" || value === "-n")) return null;
 
   const resolved = resolvePushTargets(inv, parsed, ctx);
   const { repo, targets, remoteName } = resolved;
   const allowEntries = parseAllowEntries(envGet(ctx.env, "DESK_ALLOW_OPEN_PR_FORCE_PUSH", ctx.platform));
   const leaseShape = inspectLeaseShape(parsed, resolved);
-  const notes = [];
+  const entries = [];
+  const unchecked = [];
+  const started = Date.now();
   const unknown = (detail) => `Desk couldn't tell whether an open PR uses it (${detail})`;
 
   for (const target of targets) {
-    if (target.unknown || !repo) {
-      notes.push(buildForcePushNote({ inv, repo, remoteName, why: unknown(target.detail) }, ctx));
+    // The hook has 10 seconds in all, and a push of many branches must not lose its note to slow lookups.
+    if (target.branch && (entries.length >= MAX_FORCE_PUSH_BRANCHES || Date.now() - started > FORCE_PUSH_LOOKUP_MS)) {
+      unchecked.push(target.branch);
       continue;
     }
-    const { branch } = target;
-    const note = (fields) => notes.push(buildForcePushNote({ inv, repo, remoteName, branch, ...fields }, ctx));
+    if (target.unknown || !repo) {
+      entries.push({ why: unknown(target.detail) });
+      continue;
+    }
+    const { branch, deletes } = target;
+    const note = ({ prs, ...fields }) => entries.push({ branch, deletes, oid: prs?.[0]?.headRefOid, ...fields });
     if (matchingAllowEntries(allowEntries, repo, branch).some((entry) => entry.prNumber === null)) continue;
     if (isProtectedBranchName(branch)) {
       note({ why: "everyone who works on the repository builds on it" });
@@ -2901,9 +2923,10 @@ function forcePushNotes(inv, ctx) {
       continue;
     }
     const leased = leaseShape.ok && shaMatchesOid(leaseShape.leaseByBranch.get(branch), eligibility.headRefOid);
-    if (!leased) note({ prs, why: uses, leasedOid: eligibility.headRefOid });
+    if (!leased) note({ why: uses, oid: eligibility.headRefOid, leasedOid: eligibility.headRefOid, staleLease: leaseShape.ok });
   }
-  return notes;
+  if (entries.length === 0 && unchecked.length === 0) return null;
+  return buildForcePushNote(entries, { repo, remoteName, mirror: parsed.mirrorFlag, unchecked });
 }
 
 /** Parses `git add` arguments to detect `-A` / `--all` / `--no-ignore-removal` (including bundled short flags) and scoped pathspecs. */
@@ -3441,8 +3464,8 @@ function decide(payload, options = {}) {
       }
       if (first.length > 0) {
         const seen = noteSeen(payload, command, { env, homeDir });
-        if (seen === "first") return formatNoteFirst(host, [...first, ...notes].join(" "));
-        if (seen === "unknown") notes.push(...first);
+        if (seen === "first") return formatNoteFirst(host, first.join(" "));
+        if (seen === "unknown") notes.push(...first, SHOWN_LATE);
       }
     }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return answer();
@@ -3460,7 +3483,8 @@ function decide(payload, options = {}) {
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
     if (phase === "pre") {
       for (const inv of invocations) {
-        if (inv.subcommand === "push") notes.push(...forcePushNotes(inv, ctx));
+        const pushNote = inv.subcommand === "push" ? forcePushNote(inv, ctx) : null;
+        if (pushNote) notes.push(pushNote);
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
           const warning = inspectPreAdd(inv, parseAddArgs(inv.subArgs), ctx);
           if (warning) notes.push(warning);
