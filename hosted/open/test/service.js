@@ -17,6 +17,8 @@ const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new U
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
 const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+/** Where an app on the person's own computer waits for its answer. */
+export const HERE = "http://127.0.0.1:51999/answer";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWS_SECRET = "made-up-news-secret";
@@ -279,7 +281,7 @@ export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`
       else cookies.delete(name);
     }
     const to = response.headers.get("location") && new URL(response.headers.get("location"), address).href;
-    if (to?.startsWith("https://")) return { left: new URL(to) };
+    if (to?.startsWith("https://") || to?.startsWith(HERE)) return { left: new URL(to) };
     if (to) return visit(to);
     return { status: response.status, headers: response.headers, html: await response.text(), address };
   };
@@ -318,13 +320,13 @@ export async function rpc(service, token, method, params) {
 export const person = (email = `${randomUUID()}@example.com`) => ({ oid: randomUUID(), email });
 
 /** Signs `who` in from a fresh browser and a fresh client, making their desk if they have none, and returns their tools. */
-export async function connect(service, who, network) {
-  const app = await client(service);
+export async function connect(service, who, network, redirect) {
+  const app = await client(service, redirect);
   const web = browser(service, network);
   service.ouro.person = who;
   let page = await web.press(await web.visit(app.address), "Continue");
   if (page.html?.includes("Make my desk")) page = await web.press(page, "Make my desk");
-  if (page.html?.includes("Connect this desk to Claude?")) page = await web.press(page, "Connect");
+  if (page.html?.includes("Connect this desk to ")) page = await web.press(page, "Connect");
   if (!page.left) throw new Error(`Not connected: ${page.html}`);
   const tokens = await app.exchange(page.left.searchParams.get("code"));
   const call = async (name, args) => {
