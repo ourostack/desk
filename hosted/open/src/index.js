@@ -2,8 +2,10 @@
 import { env as settings } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
+import { byLink, keyIn } from "./links.js";
 import { tellSlugger } from "./news.js";
 import { pages } from "./pages.js";
+import { NOT_YET, redirects } from "./signin.js";
 import { eraseClosed, eraseEmpty } from "./spaces.js";
 import { api } from "./tools.js";
 
@@ -27,7 +29,7 @@ const signIn = {
   refreshTokenIdleTTL: 180 * DAY,
   clientRegistrationTTL: 720 * DAY,
   clientRegistrationCallback({ clientMetadata }) {
-    if (!clientMetadata.redirect_uris?.every((one) => settings.CALLBACKS.split(" ").includes(one))) return { code: "invalid_redirect_uri", description: "Desk works with Claude for now", status: 400 };
+    if (!clientMetadata.redirect_uris?.every(redirects.allows)) return { code: "invalid_redirect_uri", description: NOT_YET, status: 400 };
   },
   async tokenExchangeCallback({ grantType, props, env }) {
     if (grantType === "refresh_token" && !(await openAccount(env, props))) throw new OAuthError("invalid_grant", { description: "This desk was signed out" });
@@ -36,7 +38,10 @@ const signIn = {
 const provider = new OAuthProvider(signIn);
 
 export default {
-  fetch: (request, env, ctx) => provider.fetch(request, env, ctx),
+  fetch(request, env, ctx) {
+    const key = keyIn(new URL(request.url).pathname);
+    return key ? byLink(request, env, ctx, key) : provider.fetch(request, env, ctx);
+  },
   async scheduled(_event, env) {
     // One that fails is tried again in five minutes, and doesn't stop the others.
     const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseClosed(env, getOAuthApi(signIn, env)), eraseEmpty(env)]);

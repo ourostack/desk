@@ -78,6 +78,42 @@ export function replaceNextStep(body, text) {
   return replaced ? out.join(eol) : appendParagraph(body, paragraph, eol)
 }
 
+/** What a finished card's next step says, so an old wait never outlives the work. */
+export const FINISHED_NEXT_STEP = "None. This task is done and waits on nobody."
+/** What it says once finished work is sent back, until the agent sets the real one. */
+export const REOPENED_NEXT_STEP = "Sent back. Work out what is still wrong, then set the next step."
+
+/**
+ * A finishing card: a next step it still carries, such as a wait for someone's answer, gives way to `FINISHED_NEXT_STEP`,
+ * with any list right under it. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
+ * changed. A card with no next step gets none.
+ */
+export function finishNextStep(body) {
+  const { eol, lines, fenced } = scan(body)
+  const kept = []
+  const old = []
+  for (let index = 0; index < lines.length;) {
+    if (fenced[index] || !lines[index].startsWith(NEXT_STEP_MARKER)) {
+      kept.push(lines[index])
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    while (index < lines.length && lines[index].trim() !== "" && !HEADING.test(lines[index]) && !LABEL_LINE.test(lines[index]) && !fenced[index]) index += 1
+    if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
+    old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
+  }
+  const replaced = oneLine(old.join(" "))
+  return old.length === 0 || replaced === FINISHED_NEXT_STEP ? { body, replaced: null } : { body: kept.join(eol), replaced }
+}
+
+/** The body of a card whose finished work comes back: `FINISHED_NEXT_STEP` would now be false, so it gives way to `REOPENED_NEXT_STEP`. */
+export function reopenNextStep(body) {
+  const { eol, lines, fenced } = scan(body)
+  return lines.map((line, index) => (!fenced[index] && line === `${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}` ? `${NEXT_STEP_MARKER} ${REOPENED_NEXT_STEP}` : line)).join(eol)
+}
+
 /**
  * The body with `- <date>: <note>` added at the end of its `## Progress log` section (the first such heading outside
  * a fenced code block); the section is created at the end of the card when it is missing.
@@ -115,6 +151,48 @@ export function replaceSection(body, heading, markdown) {
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const tail = end < lines.length ? ["", ...lines.slice(end)] : [""]
   return [...lines.slice(0, start + 1), "", ...text, ...tail].join(eol)
+}
+
+const CLOSERS = "[.,;:!?)\\]\"'`*_]*"
+const STAMP = new RegExp(`^(${CLOSERS}) \\(checked \\d{4}-\\d\\d-\\d\\d: (?:[^()\\n]|\\([^()\\n]*\\))*\\)`, "u")
+const PROSE_END = new RegExp(`^${CLOSERS}(?=\\s|$)`, "u")
+
+/**
+ * The body with each `{ wrong, right, checked }` replaced where it stands, and the log entry that keeps the old text. In prose the new text says what it
+ * was checked against; inside code, a link or a table it doesn't, because the mark would break them, and the log says it. `wrong` must match once.
+ */
+export function correctBody(body, corrections, date) {
+  const { eol, lines, fenced } = scan(body)
+  const edits = corrections.map((item, index) => {
+    const field = `\`correct[${index}].wrong\``
+    const [wrong, right] = [item.wrong, item.right].map((text) => text.trim().split(/\r?\n/u).join(eol))
+    const checked = oneLine(item.checked)
+    const found = body.split(wrong).length - 1
+    if (found !== 1) throw Object.assign(new Error(`task_update: Copy ${field} exactly from the card's body, long enough to match once: it matches ${found} times (the title and other frontmatter are set with \`frontmatter\`); nothing was changed`), { code: "task_body_correct_must_match_once" })
+    if (/^#{1,6}\s/mu.test(`${wrong}\n${right}`)) throw Object.assign(new Error(`task_update: Use \`replace_section\` to change a heading: ${field} or its \`right\` holds one; nothing was changed`), { code: "task_body_correct_holds_a_heading" })
+    const at = body.indexOf(wrong)
+    const end = at + wrong.length
+    const first = body.slice(0, at).split("\n").length - 1
+    const last = first + wrong.split("\n").length - 1
+    const section = lines.slice(0, first + 1).findLast((line, row) => !fenced[row] && /^## /u.test(line)) ?? ""
+    const row = lines.slice(first, last + 1).some((line) => line.trimStart().startsWith("|"))
+    if (row && /^## (?:steps|resources)\s*$/iu.test(section)) throw Object.assign(new Error(`task_update: Use \`step\` or \`resource\` for a row of those tables: ${field} is in one; nothing was changed`), { code: "task_body_correct_is_a_table_row" })
+    const rest = body.slice(end)
+    const old = STAMP.exec(rest)
+    const close = old?.[1] ?? PROSE_END.exec(rest)?.[0]
+    const before = body.slice(body.lastIndexOf("\n", at - 1) + 1, at)
+    const inCode = fenced[last] || (`${before}${right}${close ?? ""}`.split("`").length - 1) % 2 === 1
+    const stamp = close === undefined || row || inCode ? "" : ` (checked ${date}: ${checked})`
+    return { at, end: end + (old?.[0].length ?? close?.length ?? 0), text: `${right}${close ?? ""}`.replace(/[,;:]?$/u, (mark) => `${stamp}${mark}`), log: `- Was: ${oneLine(wrong)}\n- Now: ${oneLine(right)} (checked: ${checked})` }
+  })
+  let text = body
+  let from = Infinity
+  for (const edit of [...edits].sort((left, right) => right.at - left.at)) {
+    if (edit.end > from) throw Object.assign(new Error(`task_update: Pass the \`correct\` items that touch each other as one: two of them cover the same text; nothing was changed`), { code: "task_body_corrections_overlap" })
+    text = `${text.slice(0, edit.at)}${edit.text}${text.slice(edit.end)}`
+    from = edit.at
+  }
+  return { body: text, log: ["Corrected the card.", ...edits.map((edit) => edit.log)].join("\n\n") }
 }
 
 /** Today's date in the operator's own time zone, `YYYY-MM-DD`. */

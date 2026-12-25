@@ -159,7 +159,9 @@
       "when": "After a runner delivers (or fails to deliver) an issue wake, to clear or keep that repository's waiting events",
       "effect": "write",
       "errors": [
-        { "code": "desk-drains-config-invalid", "means": "With --error, the drains config is read to start a successor session and it is malformed", "fix": "Fix the bad entry in the drains config, then rerun the done command with --error" }
+        { "code": "desk-drains-ack-target", "means": "The config is unknown, the drain is missing or its session changed, so the events stay pending", "fix": "Retry the done command with the original --config file, or repeat the original poll for the new session" },
+        { "code": "desk-drains-config-invalid", "means": "The drains config has a bad entry", "fix": "Fix the bad entry in the drains config, then rerun the done command" },
+        { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read", "fix": "Restore read permission on the config file and retry the done command" }
       ]
     },
     {
@@ -186,30 +188,30 @@
     {
       "id": "cli:drains schedule poll",
       "group": "drains-schedule",
-      "when": "A runner cycle collecting timed prompts, checking gates and alerting the owner when a schedule's session is gone",
+      "when": "Checking all owners for conflicts before collecting timed prompts for the whole collection or just the selected schedules.d file",
       "effect": "write",
       "errors": [
-        { "code": "desk-schedules-config-invalid", "means": "schedules.json is not valid JSON or one schedule entry is malformed", "fix": "Correct the schedule the message names against docs/schedules.md and poll again" },
-        { "code": "desk-schedules-config-unreadable", "means": "schedules.json is present but cannot be read, often after an owner or permission change", "fix": "Restore read access to schedules.json and poll again" }
+        { "code": "desk-schedules-config-invalid", "means": "A schedule file is malformed or two entries share a name, so no schedule ran", "fix": "Correct the named entry or keep the name in only one of the listed files, then run schedule status" },
+        { "code": "desk-schedules-config-unreadable", "means": "Desk could not read the named file or directory, so the poll left all schedules in place", "fix": "Restore the named path as a readable file or directory without links in schedules.d, then poll again" }
       ]
     },
     {
       "id": "cli:drains schedule ack",
       "group": "drains-schedule",
-      "when": "After a runner tries to deliver a scheduled prompt or an owner alert, to record the result and advance only a delivered prompt",
+      "when": "Recording delivery of a prompt or owner alert, with the poll's --config for repair advice and --state for the receipt when supplied",
       "effect": "write",
       "errors": [
-        { "code": "missing-flag", "means": "--name or --wake was left out, so the schedule keeps its current state and stays due", "fix": "Run the done command from the wake exactly as schedule poll printed it" }
+        { "code": "missing-flag", "means": "--name or --wake was left out, so the receipt was not recorded", "fix": "Run the wake's done command exactly as schedule poll printed it, including any --config and --state flags" }
       ]
     },
     {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
-      "when": "Seeing each timed prompt's next run, last delivery and gate result, or how to replace an archived destination",
+      "when": "Finding the file to edit for a timed prompt, checking its next run, last delivery or gate result, or inspecting one owner with --config while another file is broken",
       "effect": "write",
       "errors": [
-        { "code": "desk-schedules-config-invalid", "means": "A schedule entry in schedules.json is malformed, so no lines were listed", "fix": "Repair that schedule entry, then list the schedules again" },
-        { "code": "desk-schedules-config-unreadable", "means": "schedules.json cannot be read because of its owner or permissions", "fix": "Make schedules.json readable by your user and rerun schedule status" }
+        { "code": "desk-schedules-config-invalid", "means": "A malformed file or duplicate schedule name prevented the listing", "fix": "Repair the file the message names or remove the duplicate from one of the listed files, then rerun schedule status" },
+        { "code": "desk-schedules-config-unreadable", "means": "Desk could not read the named schedule file or directory", "fix": "Check the named path and its permissions. Use a real directory for schedules.d and regular files inside it, then rerun schedule status" }
       ]
     },
     {
@@ -368,7 +370,7 @@
       "when": "A scheduled run outside agent sessions that shows this host's heartbeat and lists waits, endings, unfinished ready card work, and a peer keeper that need a job",
       "effect": "write",
       "errors": [
-        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, each peer's host and pinned publicKey, each named once, and desks as a list of absolute Desk root paths, and rerun keepers check" },
+        { "code": "keepers-config-invalid", "means": "keepers.json is unreadable, repeats a host or key, or has invalid desk or delivery settings, so no peer was checked", "fix": "Repair the named setting in keepers.json, choose at most one of session and delivery, then run drains keepers check" },
         { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
         { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers check" },
         { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers check" }
@@ -377,10 +379,14 @@
     {
       "id": "cli:drains keepers poll",
       "group": "drains-keep-moving",
-      "when": "A wake runner cycle that runs the keeper check, updates this host's heartbeat, and emits at most one bounded wake for the owner session when actionable findings are unacknowledged",
+      "when": "On each scheduled run, update this host's heartbeat and list findings. Retry individual actions through the shared queue or print a bounded wake for one owner session.",
       "effect": "write",
       "errors": [
-        { "code": "keepers-config-invalid", "means": "keepers.json exists but is not valid JSON, cannot be read, has an invalid session or desks value, or names a host or public key twice, so no peer was checked", "fix": "Repair keepers.json with this host's name, optional owner session, each peer's host and pinned publicKey, and absolute desks paths, then rerun keepers poll" },
+        { "code": "keepers-config-invalid", "means": "keepers.json is unreadable, repeats a host or key, or has invalid desk or delivery settings, so no peer was checked", "fix": "Repair the named setting in keepers.json, choose at most one of session and delivery, then run drains keepers poll" },
+        { "code": "keepers-queue-path", "means": "The private queue is missing, linked or accessible to others", "fix": "Restore the shared folder (700) and regular file (600) without links, then run drains keepers poll" },
+        { "code": "keepers-queue-json", "means": "The shared queue is not valid JSON", "fix": "Repair the queue JSON without dropping entries, then run drains keepers poll" },
+        { "code": "keepers-queue-invalid", "means": "The queue has an invalid version, receipt store or finding record", "fix": "Restore the original queue and run drains keepers poll" },
+        { "code": "keepers-queue-replaced", "means": "The receipt store changed during delivery, so the poll could not record the receipts", "fix": "Restore the original queue and run drains keepers poll" },
         { "code": "keepers-identity-invalid", "means": "this host's keeper identity has unsafe permissions or is not a usable ed25519 key, so nothing was signed", "fix": "Set the key to mode 600 and its folder to 700, or replace the identity with keepers identity and re-pin it on each peer" },
         { "code": "turn-end-ledger-unreadable", "means": "The turn-end ledger folder or file cannot be read, so no ending was counted", "fix": "Repair that path or point XDG_STATE_HOME at the right state folder, then rerun keepers poll" },
         { "code": "turn-end-ledger-untrusted", "means": "The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so no ending was counted", "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then rerun keepers poll" }
@@ -691,11 +697,11 @@
     {
       "id": "cli:session-sync.js",
       "group": "desk-cli-session-start",
-      "when": "Pulling the desk's remote into the bound checkout at session start, fast-forward only, and starting delivery of local commits the remote lacks",
+      "when": "At session start, to fast-forward or follow a verified Crew squash, and start delivery of local commits the remote lacks.",
       "effect": "consequential",
       "confirm": "This may commit waiting task logs and start a background push of the desk's unpushed commits to its remote; go ahead?",
       "errors": [
-        { "code": "session-sync-unresolved", "means": "The sync did not resolve; a Desk problem block names the reason and what to look at.", "fix": "Follow the block's look line, for example git status in the desk, then let the next sync catch up." },
+        { "code": "session-sync-unresolved", "means": "The checkout could not catch up. Sync names the reason and what to inspect.", "fix": "Review the local work. If Crew sync offers --recover-crew, choose it only to keep the old history separately and switch to the fetched files." },
         { "code": "fetch-failed", "means": "git fetch of the upstream failed or timed out, so the checkout was left as it was.", "fix": "Check the network and the Git sign-in for the desk's remote, then run session-sync.js again." },
         { "code": "local-changes-in-the-way", "means": "Files the remote also changed are modified or untracked here, so the checkout stayed behind.", "fix": "Commit or move the files the block lists, then run the sync again." }
       ]
@@ -745,11 +751,13 @@
     {
       "id": "cli:sync-push.js",
       "group": "desk-cli-desk-delivery",
-      "when": "Started detached after a desk commit, to wait out the debounce and push the desk's unpushed commits to its remote",
+      "when": "After a desk commit, to push waiting commits. When Crew sync offers --recover-crew, to keep the old local tip and follow the fetched files without pushing.",
       "effect": "consequential",
-      "confirm": "This pushes the desk's local commits to its Git remote; go ahead?",
+      "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
       "errors": [
-        { "code": "sync-push-publication-blocked", "means": "The push worker could not publish; local commits are kept and nothing was forced.", "fix": "Call desk_status for the blocked reason, fix that cause, then run the recovery command the error names." },
+        { "code": "sync-push-publication-blocked", "means": "Some saves could not be published and remain on this machine.", "fix": "Call desk_status, resolve the cause and retry the push. Choose --recover-crew only to keep unpublished or unverified saves separately and switch to the fetched files." },
+        { "code": "sync-push-checkout-behind", "means": "The checkout could not follow the remote. The worker says when it verified publication.", "fix": "Retry sync. Desk keeps local edits in place and skips saves it verifies are already published." },
+        { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },
         { "code": "sync-push-unexpected-result", "means": "The worker ended in a state this command does not know.", "fix": "Call desk_status for the sync state and unpushed count, then run the recovery command the error names." },
         { "code": "busy", "means": "A push worker is already running for this desk and pushes everything, so this run ends quietly with exit 0.", "fix": "Wait for it to finish, then read desk_status to confirm the push." }
       ]

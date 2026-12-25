@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { caughtUpStatus, clearLogsPending, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -104,7 +104,7 @@ function originUrl(root, spawnGit, timeoutMs) {
 const OFFLINE = new Set(["unreachable", "auth_failed"])
 
 // Each cause's failure: what probably happened, how to look further, how to keep working and the fix. `git status` reads clean when the remote could not be asked.
-function syncFailure({ cause, root, remote, reason, paths }) {
+function syncFailure({ cause, root, remote, reason, paths, checkout }) {
   const git = (...args) => `\`git -C ${commandArgument(root)} ${args.join(" ")}\``
   const delivery = "Desk's own writes still publish from a clean copy of the remote, so keep working, and never stash, rebase or reset the shared checkout for this"
   const bug = "if it keeps happening, file a bug with desk_problem"
@@ -133,12 +133,7 @@ function syncFailure({ cause, root, remote, reason, paths }) {
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },
-    publication_unverified: {
-      probably: "Desk could not verify that every local save matches the published Crew files",
-      look: `compare the local files and commits with the fetched branch using ${git("status")} and ${git("diff", "HEAD", "@{upstream}")}`,
-      keepWorking: "preserve the local commits and drafts, and check the published files before relying on local results",
-      fix: null,
-    },
+    publication_unverified: crewSyncAdvice(checkout.detail, checkout.recovery?.token),
     moved: {
       probably: "the checkout or its fetched branch changed during sync",
       look: `run ${git("status")} before continuing`,
@@ -156,10 +151,10 @@ function syncFailure({ cause, root, remote, reason, paths }) {
   return deskFailure({ code: "session_sync_unresolved", thing: "sync", ...found, probably: `${found.probably} (${what})` })
 }
 
-function unresolved({ root, reason, cause, failed, paths = [], spawnGit, timeoutMs }) {
+function unresolved({ root, reason, cause, failed, paths = [], spawnGit, timeoutMs, checkout = {} }) {
   const remote = originUrl(root, spawnGit, timeoutMs)
   const error = firstErrorLine(failed?.stderr)
-  const diagnostic = syncFailure({ cause, root, remote, reason, paths })
+  const diagnostic = syncFailure({ cause, root, remote, reason, paths, checkout })
   return { state: "unresolved", reason, diagnostic, cause, remote, error, conflicted: paths }
 }
 
@@ -200,7 +195,7 @@ export async function syncWorkspace(options) {
   return withDelivery(options, result)
 }
 
-function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, result) {
+function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }) {
   if (result.nothingToSync !== undefined) return result
   // Nothing the remote lacks: the checkout is exactly at its upstream, which two file reads can say without starting Git.
   const refs = spawnGit === spawnSync ? readUpstreamRefs(root) : null
@@ -212,7 +207,7 @@ function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, schedul
     return result
   }
   const recorded = readSyncStatus({ root, env })
-  const left = undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
+  const left = pending ?? undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
   if (left === null || left.length === 0) {
     if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
     return result
@@ -318,14 +313,14 @@ async function runSync({
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
+  if (moved.pending) return { state: "synced", pending: moved.recovery.commits }
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
-    upstream_changed: { reason: "upstream_changed", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
   }[moved.reason]
-  if (problem) return unresolved({ root, ...problem, paths: moved.paths, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
+  if (problem) return unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
   return { state: "synced" }
 }
 

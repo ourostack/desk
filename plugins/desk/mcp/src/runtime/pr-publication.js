@@ -31,10 +31,10 @@ const LOOK_MS = 1000
  * Fetches the upstream branch. Git refuses a fetch while another worker's is moving the same branch; once that one's lock file is gone,
  * what it fetched is here to read, so the fetch counts as done. A lock file that stays was left by a Git that crashed: the refusal stands.
  */
-export function fetchUpstream({ git, upstream, timeout, clock = CLOCK }) {
+export function fetchUpstream({ git, upstream, timeout, clock = CLOCK, acceptRefRace = true }) {
   const fetched = git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], timeout)
   const said = String(fetched.stderr ?? "")
-  if (fetched.status === 0 || !said.includes("cannot lock ref")) return fetched
+  if (!acceptRefRace || fetched.status === 0 || !said.includes("cannot lock ref")) return fetched
   const lockFile = /Unable to create '(.+?\.lock)'/u.exec(said)?.[1]
   for (let look = 1; lockFile !== undefined && existsSync(lockFile); look += 1) {
     if (look === LOOKS) return fetched
@@ -142,14 +142,16 @@ export function batchPaths(git, base, head) {
   return names(git, "log", "--format=", "--no-show-signature", "-m", `${base}..${head}`)
 }
 
+export function publicationDifferences(git, head, tip, touched) {
+  const different = names(git, "diff-tree", "-r", "-t", head, tip)
+  return different === null ? null : different.filter(file => touched.has(file))
+}
+
 export function publishedChangesMatch(git, base, head, ...tips) {
   const changes = batchPaths(git, base, head)
   if (!changes?.length || !names(git, "diff-tree", "-r", base, head)?.length) return false
   const touched = new Set(changes)
-  return tips.every(tip => {
-    const different = names(git, "diff-tree", "-r", "-t", head, tip)
-    return different !== null && !different.some(file => touched.has(file))
-  })
+  return tips.every(tip => publicationDifferences(git, head, tip, touched)?.length === 0)
 }
 
 /** Publishes one immutable candidate. No upstream ref is pushed; only GitHub's exact-head merge endpoint can advance it.

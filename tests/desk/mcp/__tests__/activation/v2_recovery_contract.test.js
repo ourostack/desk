@@ -170,7 +170,7 @@ test("delivery gates do not reopen satisfied approval or require unauthorized pu
   const git = read("skills/git-hygiene/SKILL.md")
   assert.doesNotMatch(lifecycle, /resumption is operator-initiated|implementation is complete; opens PR/u)
   const humanGate = resumption.split("\n").find(line => line.startsWith("| `collaborating` |"))
-  assert.match(humanGate, /already satisfied.*resume/u)
+  assert.match(humanGate, /satisfied, correct the card and resume the recorded phase without another go/u)
   assert.doesNotMatch(git, /If the agent changed a file, it's committed and pushed/u)
   assert.match(git, /no-push.*preserve.*exact/u)
 })

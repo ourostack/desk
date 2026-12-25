@@ -45,3 +45,18 @@ test("the hourly check stays away while a desk people use is awake", async () =>
   await ask("https://desk.example/healthz", quiet);
   assert.deepEqual(sent, ["GET check"], "made-up desks don't count as people's");
 });
+
+test("a web page on another site can use a private link, and only a private link", async () => {
+  const { sent, ask } = setup();
+  const page = { origin: "https://chat.example" };
+  const asked = await ask(`https://crew.example/mcp/${KEYS.birch}`, { ...page, "access-control-request-method": "POST", "access-control-request-headers": "content-type,mcp-protocol-version,mcp-session-id" }, "OPTIONS");
+  assert.equal(asked.status, 204);
+  assert.match(asked.headers.get("access-control-allow-headers"), /^\*/);
+  assert.match(asked.headers.get("access-control-allow-methods"), /POST/);
+  assert.deepEqual(sent, [], "the browser's question wakes nobody's desk");
+  const saved = await ask(`https://crew.example/mcp/${KEYS.birch}`, page, "POST");
+  assert.equal(saved.headers.get("access-control-allow-origin"), "*");
+  assert.equal(saved.headers.get("access-control-expose-headers"), "*", "or the page never sees its session id");
+  assert.equal((await ask(`https://crew.example/mcp/${"x".repeat(32)}`, page, "POST")).headers.get("access-control-allow-origin"), "*", "a page can tell a dead link from no network");
+  for (const method of ["OPTIONS", "POST"]) assert.equal((await ask("https://desk.example/mcp", page, method)).headers.get("access-control-allow-origin"), null);
+});

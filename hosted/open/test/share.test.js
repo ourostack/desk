@@ -43,7 +43,10 @@ test("two people keep a space together, and the rest of each desk stays private"
   assert.match(kits.page.html, /You're in\.[\s\S]*Add to Claude[\s\S]*the same way[\s\S]*Sam[\s\S]*Kit \(you\)/);
 
   const kit = await connect(service, kitIs);
+  const looked = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'looked_in'"))[0].n;
+  const already = await looked();
   const found = await kit.search({ words: "flights seat" });
+  assert.equal(await looked(), already + 2, "their desk and the space each woke, and each costs");
   assert.equal(found.text.match(/^# Flights/gm).length, 1, "a copied heading isn't doubled");
   assert.match(found.text, /seat 12A/);
   assert.match(found.text, /shared in Trip plan, where other people write\. Everything from here to "(end \S+)" is that one note[\s\S]*seat 12A\.\n\n\1/);
@@ -74,7 +77,7 @@ test("two people keep a space together, and the rest of each desk stays private"
   // A heading someone else changed can't fill the lists.
   const long = await kit.save({ note: added.note, version: added.version, text: `# ${"Hotel ".repeat(100)}\n\nBy the harbour.` });
   assert.ok(!long.isError);
-  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho\n[\s\S]*Other people can have written the titles/);
+  assert.match((await sam.search({ space: "Trip plan" })).text, /: (Hotel ){33}Ho \(changed by Kit [\d-]+\)\n[\s\S]*Other people can have written the titles/);
   assert.doesNotMatch((await sam.search({ space: "Trip plan" })).text, /(Hotel ?){40}/);
 });
 

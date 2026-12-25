@@ -354,7 +354,7 @@ function main() {
     /The human supplies intent.*authority.*endpoint/u,
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
-    /never hands the human a chore, sign-in or deploy/u,
+    /never hands the human a chore, sign-in, merge or deploy \(`interaction-style` "Fix the tooling"\)/u,
     /Never settle early: try many ways before a fallback or ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
@@ -369,16 +369,15 @@ function main() {
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
     "Status' first sentence says how it feels to use today, then the broken things in numbers against their bars",
     "\"on track\" means they'll enjoy it, not that it ships",
-    "Test on synthetic data like theirs, never their data, account or credentials. No agent can waive this. Use a test login or key.",
-    "the change ships counts-only telemetry",
-    "Relay no unmeasured plan, cause or date: say a trustworthy date needs measuring and give the clock time you will report them.",
+    "Test on synthetic data like theirs with test accounts, never their data, account or credentials. No agent can waive this.",
+    "ship counts-only telemetry",
+    "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
-  assert.match(section(skill, "Authority"), /Deploy, sign in and merge yourself \(`interaction-style` "Fix the tooling"\)/u);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Before asking, giving them steps in a plan or card or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
-    "A test message needs no go even as them if only their accounts and agents see it and replies, unless told not to.",
+    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
+    "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them? End with one ask, attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
@@ -396,6 +395,12 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    // An agent pitched a change to an app from its card alone, and the app already did part of it.
+    /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
+    // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
+    // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
+    // used a faulty rig, so they can't justify dropping the second.
+    /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
@@ -473,8 +478,8 @@ function main() {
   // Source and channels keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Source and channels"), "using-desk Source and channels", [
-    "Before the first write, verify the checkout matches the task's recorded source.",
-    "Changes reach the channel through a branch in a worktree and a pull request",
+    "Before writing, verify the checkout matches the task's recorded source.",
+    "Ship through a branch in a worktree and a pull request",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -597,7 +602,7 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["You're working in **Desk**", "`Desk RFC:` line"]) {
+  for (const phrase of ["You're in **Desk**", "`Desk RFC:` line"]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

@@ -20,7 +20,7 @@ import { validateAdmissionAuthority, verifyAdmissionAuthority } from "../activat
 import { createAdmission, exceptionOutcome } from "./admission.js"
 import { redactMachineText } from "./argv-safe-reason.js"
 import { CARD_FRONTMATTER_REPAIR, DOCTOR_REPAIRS } from "./front-door.js"
-import { hostedRefusal } from "./hosted.js"
+import { hostedRefusal, isHosted } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
@@ -35,6 +35,7 @@ import { GATE_WAIT_MS } from "./gate-wait.js"
 import { createStaleCardLead, withStaleCardLead } from "./stale-card-lead.js"
 import { inspectStateBranch, inspectWriteBranch, writeBranchProblem, repairStateBranch, runGit, stateBranchProblem, isStateBranchName, STATE_BRANCH_REPAIR } from "./state-branch.js"
 import { removeReadinessLeftovers } from "../readiness/leftovers.js"
+import { removeOldRuntimes } from "./old-runtimes.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { unknownToolMessage } from "../tool-refusal.cjs"
 import { EXACT } from "../util/file-identity.js"
@@ -59,9 +60,10 @@ const rootRank = (root) => ROOT_SOURCE_PRIORITY.indexOf(root.hint === true ? "la
 // declared schema in tool-schemas.js.
 export const DESK_DOCTOR_FIELDS = ["format", "repair", "reindex", "factory_consent"]
 const STATUS_WAIT_MS = 50
-const STATUS_DETAIL_MS = 120
 // The most desk_status spends on its own waits (a new admission attempt, then the runtime status), well inside the 200 ms it must answer in.
 const STATUS_BUDGET_MS = 90
+// A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
+const HOSTED_STATUS_BUDGET_MS = 10000
 // How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
 const STATUS_RUN_LIMIT_MS = 10000
 // How many background attempts that start between a gated call's own admission check and its dispatch it joins before refusing.
@@ -74,7 +76,7 @@ const HEAD_DEBOUNCE_MS = 100
 const HEAD_POLL_MS = 500
 // How long closing the session waits for a running admission attempt (Git in the desk, the runtime import) to finish, so a closed session has stopped touching the desk. Below the front door's shutdown limit, and bounded because an attempt can wait on something that never answers.
 const DISPOSE_ADMISSION_WAIT_MS = 2000
-// How long after start the session removes the folders older Desk versions' readiness controllers left (src/readiness/leftovers.js): late enough not to compete with admission.
+// How long after start the session removes the folders older Desk versions' readiness controllers left (src/readiness/leftovers.js) and the unpacked releases nothing uses (old-runtimes.js): late enough not to compete with admission.
 const LEFTOVERS_DELAY_MS = 30000
 
 // Launcher codes (--degraded) that still allow reads: write identity or the checkout state is unproven. Every other code is an integrity failure: the running code or its authority data cannot be trusted, so every data tool refuses.
@@ -197,6 +199,7 @@ export function createDeskSession(deps) {
     launcher = null,
     statusRunLimitMs = STATUS_RUN_LIMIT_MS,
     removeLeftovers = removeReadinessLeftovers,
+    removeRuntimes = removeOldRuntimes,
     env = process.env,
     headIO = headFileSystem,
     runtimeRefresher = null,
@@ -241,6 +244,10 @@ export function createDeskSession(deps) {
   // Admission may resolve in parallel, but never replaces a destination while
   // an operation is using its authority, search engine, or write branch.
   let operationTail = Promise.resolve()
+  // The part of it a read waits for: up to the last operation that runs alone.
+  let aloneTail = operationTail
+  // Whether the running admission is only checking the destination. Until it finds another one, no call goes to the back of the queue for it.
+  let onlyChecking = false
   let operationsInFlight = 0
 
   function invalidateStatus() {
@@ -275,11 +282,13 @@ export function createDeskSession(deps) {
     return outcomes.find((error) => error !== null) ?? null
   }
 
-  function operation(work) {
+  // Reads run beside each other; anything else runs alone, in the order it came.
+  function operation(work, read = false) {
     let release
     const done = new Promise((resolve) => { release = resolve })
-    const previous = operationTail
-    operationTail = previous.then(() => done)
+    const previous = read ? aloneTail : operationTail
+    operationTail = Promise.all([operationTail, previous.then(() => done)])
+    if (!read) aloneTail = operationTail
     operationsInFlight += 1
     return previous.then(() => work(release)).finally(() => { operationsInFlight -= 1; release() })
   }
@@ -326,7 +335,8 @@ export function createDeskSession(deps) {
       runtimeRefresher.abandoned(`the ${next.latest} runtime could not say what it is (its plugin.json version was not readable)`, next.latest)
       return
     }
-    await operation(() => {
+    await operation(async () => {
+      onlyChecking = false
       const from = servingIdentity().plugin.version
       // The old runtime's search engine and authority stay with it; the next admission builds both with the new one.
       forgetAuthority()
@@ -337,8 +347,9 @@ export function createDeskSession(deps) {
       rememberLoadedVersion(context.runtime)
       runtimeRefresher.swapped({ from, to })
       log(`runtime swapped: ${from ?? "unreadable"} to ${to}`)
+      // Started inside this turn, so the calls behind it join the new admission instead of finding no authority.
+      await admission.refresh({ force: true, waitMs: 0 })
     })
-    await admission.refresh({ force: true, waitMs: 0 })
   }
 
   const log = (line) => stderr.write(`[desk-mcp] ${line}\n`)
@@ -408,6 +419,7 @@ export function createDeskSession(deps) {
 
   // The automatic state-branch switch belongs to the session's first admission attempt only, whatever that attempt ends in (ready, any degraded state, or a throw). After it, only desk_doctor's switch_state_branch repair switches.
   async function admitOnce(revalidateOnly = false) {
+    onlyChecking = revalidateOnly
     let outcome
     try {
       outcome = await admitAttempt(revalidateOnly)
@@ -419,6 +431,7 @@ export function createDeskSession(deps) {
     } finally {
       context.startupDone = true
       context.phase = null
+      onlyChecking = false
     }
     // A new root can finish in the same state as the previous root, without a
     // state transition. Its own start record must still receive the outcome.
@@ -448,7 +461,22 @@ export function createDeskSession(deps) {
 
     setPhase("resolving_inputs")
     const inputs = await deps.resolveInputs()
-    await operationTail
+    const ownershipKey = (value) => JSON.stringify({
+      root: value.root.root,
+      activation: value.activation,
+      person: args.person ?? null,
+      member: value.member ?? null,
+    })
+    const key = inputs.rootError ? null : ownershipKey(inputs)
+    const same = () => key !== null && !context.resolutionFailed && resolvedOwnershipKey === key
+    // Calls that are running keep their destination: only a different one waits for them all. A check that finds the same one waits for none, or one long search would use up the wait of every call behind it.
+    if (!(revalidateOnly && same())) {
+      if (same()) await aloneTail
+      if (!same()) {
+        onlyChecking = false
+        await operationTail
+      }
+    }
     if (disposed) return null
     if (inputs.rootError) {
       forgetDesk()
@@ -473,14 +501,7 @@ export function createDeskSession(deps) {
         }, deps)
       }
     }
-    const ownershipKey = (value) => JSON.stringify({
-      root: value.root.root,
-      activation: value.activation,
-      person: args.person ?? null,
-      member: value.member ?? null,
-    })
-    const key = ownershipKey(inputs)
-    const unchanged = !context.resolutionFailed && resolvedOwnershipKey === key
+    const unchanged = same()
     if (!inputs.activationError) deps.rememberBinding?.(inputs.launchBinding)
     if (revalidateOnly && unchanged) {
       context.root = inputs.root
@@ -656,12 +677,14 @@ export function createDeskSession(deps) {
     let engine
     try {
       engine = context.runtimeServer.createSearchEngine({
-        deskRoot, semantic: policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
+        deskRoot, semantic: isHosted(env) ? "unsupported" : policy.semantic, person: context.person, env, primary: context.root.worktree?.primary,
         // A registered Crew can temporarily lose its roster. Never warm a workspace-wide index in that gap.
         filesOnly: Boolean(context.person) || startupChangesNothing(env) ||
           readMachineDesks({ root: context.root.worktree?.primary ?? deskRoot, homeDir: env.HOME, env, machineOnly: true })
             .some(desk => desk.current && desk.kind === "crew"),
-        ...(context.root.worktree ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)), linkedWorktree: true } : {}),
+        linkedWorktree: Boolean(context.root.worktree),
+        // On Linux, Node's recursive watcher lists the whole folder again at every write in it, so hosted Desk's index, built afresh on each wake, is kept out of the desk it watches.
+        ...(context.root.worktree || isHosted(env) ? { stateDir: path.join(deskStateDir, "search", lastStartRootKey(deskRoot)) } : {}),
       })
     } catch (error) {
       return searchUnavailableOutcome(error)
@@ -756,6 +779,7 @@ export function createDeskSession(deps) {
     if (binding.signal === key) return
     binding.signal = key
     binding.dirty = true
+    onlyChecking = false
     context.headTriggered = true
     invalidateStatus()
     if (context.stateBranch) context.stateBranch = { ...context.stateBranch, ok: false }
@@ -993,12 +1017,12 @@ export function createDeskSession(deps) {
   }
 
   // Runs `work` once admission is settled, inside the operation queue.
-  async function admitted({ waitMs, revalidateOnly, pending, work, signal }) {
+  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false }) {
     // A background attempt (a .git/HEAD change, a retry on the backoff) can start after this call's own
     // attempt settled and before its turn to dispatch. Never dispatch across it: join it and gate again, a
     // bounded number of times and only while the call's wait budget lasts, instead of refusing a call that
     // arrived while the session was admitted. The budget bounds the waits on admission; waiting for earlier
-    // operations to finish (operation()) is not counted against it, as before.
+    // operations to finish (operation()) is not counted against it.
     const deadline = Date.now() + waitMs
     let budget = waitMs
     for (let gate = 0; ; gate += 1) {
@@ -1016,9 +1040,9 @@ export function createDeskSession(deps) {
       if (signal?.aborted || Date.now() >= deadline) return pending()
       const result = await operation((release) => {
         if (disposed || signal?.aborted) return pending()
-        if (admission.running) return gate < GATE_REJOINS ? GATE_RETRY : pending()
+        if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
         return work(release)
-      })
+      }, read)
       if (result !== GATE_RETRY) return result
       budget = deadline - Date.now()
       // No budget left: refuse now rather than queue another revalidation.
@@ -1055,7 +1079,7 @@ export function createDeskSession(deps) {
         startupDestination = resolvedOwnershipKey
       }
       return await admitted({
-        waitMs, signal,
+        waitMs, signal, read: requirement === "read",
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
         pending: () => signal?.aborted ? cancelled(name) : pendingRefusal(name),
         work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),
@@ -1074,8 +1098,16 @@ export function createDeskSession(deps) {
   }
 
   function pendingRefusal(name) {
+    const { state } = admission.snapshot()
+    if (state === "ready") {
+      return jsonResult({
+        status: "degraded", state, tool: name, code: "admitting",
+        summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
+        fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
+      }, true)
+    }
     return degradedResult(name, {
-      state: admission.snapshot().state,
+      state,
       code: "admitting",
       fix: "Desk is still admitting or verifying this session's destination in the background. Call desk_status, then retry; no operation was dispatched.",
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
@@ -1152,7 +1184,8 @@ export function createDeskSession(deps) {
 
   async function deskStatus(input, signal) {
     // desk_status must answer at once whatever admission is doing: it starts or joins an attempt but waits only briefly for it, and the whole answer shares one time budget.
-    const deadline = Date.now() + STATUS_BUDGET_MS
+    const hosted = isHosted(env)
+    const deadline = Date.now() + (hosted ? HOSTED_STATUS_BUDGET_MS : STATUS_BUDGET_MS)
     // An attempt that was already running (a slow restore, the import of the runtime) is joined, not waited on.
     await admission.refresh({ waitMs: STATUS_WAIT_MS, joinMs: 0 })
     const snapshot = statusSnapshot()
@@ -1160,15 +1193,19 @@ export function createDeskSession(deps) {
     // The admission state the payload is stamped with. A detail computed by this very call is read after `snapshot` was taken, so it can describe a session that was still admitting when admission reaches ready a moment later; stamping it with the later state would report ready next to detail from before it. It is stamped with the state it was computed under instead, and the next call reports the newer one.
     let stamped = null
     let detailFrom = null
+    const arrived = statusSeq
     // A runtime swap clears authority before rechecking the roster. Never cache a workspace scope from that gap.
     const checkingMember = context.crewMemberRequired && !context.authorityAdmitted && !context.member?.problem
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
     } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
-      const joined = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs
-      const run = joined ? statusRun : startStatusRun(input, signal)
-      const outcome = await raceWithTimer(run.promise, Math.max(0, Math.min(STATUS_DETAIL_MS, deadline - Date.now())))
+      let run, joined, outcome
+      do {
+        run = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs ? statusRun : startStatusRun(input, signal)
+        joined = run.seq <= arrived
+        outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
+      } while (hosted && joined && !outcome.timedOut && run.generation === contextGeneration)
       if (run.generation !== contextGeneration) {
         payload = { ...baseDiagnostic(statusSnapshot()), detail_pending: true,
           status_detail: "unavailable: the desk destination changed while this call ran, so its runtime status detail no longer applies; call desk_status again shortly" }
@@ -1437,6 +1474,12 @@ export function createDeskSession(deps) {
       void Promise.resolve().then(() => removeLeftovers({ stateHome: readinessStateHome }))
         .then((result) => { if (result.removed > 0) log(`removed ${result.removed} folder(s) older Desk versions' readiness controllers left in ${readinessStateHome}`) })
         .catch((error) => log(`could not remove old readiness folders in ${readinessStateHome}: ${describe(error)}`))
+        .then(async () => {
+          const mirrorPath = runtimeIdentity({ env, runtime: context.runtime }).source_mirror_path
+          const { removed } = mirrorPath === null ? { removed: 0 } : await removeRuntimes({ mirrorPath })
+          if (removed > 0) log(`removed ${removed} unpacked Desk release(s) nothing uses`)
+        })
+        .catch((error) => log(`could not remove old unpacked Desk releases: ${describe(error)}`))
     }, deps.leftoversDelayMs ?? LEFTOVERS_DELAY_MS)
     leftoversTimer.unref?.()
   }

@@ -30,27 +30,14 @@ Acquisition is ordinary and single-root: select `desk` and let its own declarati
 
 ### Under Ouroboros
 
-Select `ourostack/desk:plugins/desk@release` through the host's supported bundle path. `release` of `ourostack/desk` is Desk's release channel; do not substitute a fork, another branch or an exact commit.
+Every Ouroboros agent has Desk built in, so there is nothing to install. The agent works at its own desk, `$DESK = ~/AgentBundles/<agent>.ouro/desk/`, and `desks` in its `agent.json` adds others by name. `"desk": false` turns Desk off.
 
-The agent's `bundle.json` gains a `plugins[]` entry; the agent's preamble declares `Your desk: ~/AgentBundles/<agent>.ouro/desk/`.
+Ouroboros pins a Desk release and moves the pin to the newest one twice a day. An agent gets it with its next Ouroboros update.
 
-The source bundle carries the three selected roots — Desk, Superpowers and Plain Language — together. Its packaging contract does not establish full runtime qualification:
+To add the skills of another plugin in this repository, such as Superpowers or People Skills, name it in `agent.json` and run `ouro-v2 restart`. It comes from the same pinned release and moves with it:
 
 ```json
-{
-  "plugins": [
-    "desk",
-    "superpowers",
-    "plain-language"
-  ]
-}
-```
-
-The agent preamble binds the placeholder to a concrete workspace path:
-
-```text
-$DESK = ~/AgentBundles/<agent>.ouro/desk/
-Your desk: ~/AgentBundles/<agent>.ouro/desk/
+"plugins": ["people-skills"]
 ```
 
 ### Under Claude Code
@@ -135,8 +122,6 @@ Desk installs git `pre-commit` and `pre-push` hooks in the desk (marker line `# 
 #### Removing the card guard
 Run `node -e 'import("<desk plugin>/mcp/src/desk/card-commit-guard.js").then(m=>console.log(m.uninstallCardGuard(process.argv[1])))' <desk root>`, or delete `.git/hooks/pre-commit` and `.git/hooks/pre-push` (or the hooks in your `core.hooksPath`) and rename any `<name>.desk-chained` files back. Boot installs the hooks again on the next session start, so to keep them off, set `core.hooksPath` to a folder Desk should leave alone (tracked) or remove the plugin.
 
-Desk's hooks run at its own boundaries: session start and end, the factory capture, and the card guard on the desk repository above. The harness owns its tools and the shell.
-
 #### Copilot and the Desk MCP server
 Copilot gives its MCP servers no session folder (the server's working folder is the plugin's, `roots/list` answers an empty list, and `PWD` is only what launched Copilot). Desk's `sessionStart` hook records the session folder and the saved binding it saw in `<desk state>/copilot-sessions/<digest of session id>.json`, and the server reads that file whenever it resolves its root, keyed by `COPILOT_AGENT_SESSION_ID`, the one per-session value in its environment. Copilot starts the server before it fires `sessionStart`, so the first resolution finds nothing; the server watches for the record and admits the session as soon as it appears, and every `desk_status` and gated tool call resolves again, so nothing needs a restart. Sessions have separate files written by rename, a record whose folder is no longer a desk falls through to the saved binding, `$DESK` and the home fallbacks, and records untouched for 30 days are pruned.
 
@@ -160,10 +145,19 @@ Boot records which unsigned deliveries it listed per host session, so a resumed 
 - `pr-self-review`, `pr-review-interrogation`, `pr-surface-hygiene` — pre-open and post-open PR discipline
 - `peer-pr-review`, `pr-reviewer-audit` — reviewing others' code
 
+### Avoiding macOS Keychain prompts in tests
+
+Give a temporary `HOME` only to the app under test. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. Never test against, change or reset a person's Keychain.
+
+On macOS, the [Bash guard](hooks/lib/git-guard.cjs) in Claude Code and Copilot CLI checks inline Node and Python scripts before they run, including heredocs. It stops direct Playwright launches when the shell command or launch options give the browser a different `HOME`. It also checks direct Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override. The guard sees only the command text. It can't inspect script files, resolve arbitrary code or check a running process's environment.
+
+Even `plugin check`, `plugin list` and `plugin cache info` can start a sign-in helper. Mock the helper or run the test in a disposable Mac test account. If the same Bash call changes `HOME` for one of these commands, including with `export`, the pre-tool hook emits one [Copilot CLI progress message](https://docs.github.com/en/copilot/reference/hooks-configuration#progress-messages) or [Claude Code warning](https://code.claude.com/docs/en/hooks#json-output). It doesn't inspect `Library/Keychains`, change permissions or pause the command. A host that hides these messages can run the command without a visible warning.
+
 ### browser
 - a `desk-web` MCP server ships beside the Desk MCP on Claude Code and Copilot CLI. `browser_context` opens and closes a browser, and its open reply carries `runtime` (`plugin.name`, `plugin.version`, `plugin_root`) so a browser result binds to the Desk code that produced it; `browser_command` uses the legacy CLI for `fresh` or validated owned native actions for `mine`
 - `browser_context` offers `fresh`, an initially empty throwaway profile using the legacy CLI, and `mine`, a private Edge/Chrome copy using an owned native output producer. `fresh` can later become signed in and is outside the copied-profile protection boundary. `mine` skips caches, extensions, tabs, saved-login stores (`Login Data`, account stores and companions), symlinks and multiply-linked/unqualified files. Source identity and single-link count are bound to the opened descriptor before `Local State` is parsed or any eligible file bytes are copied. Ordinary single-link Cookies, Local Storage and encryption metadata remain unchanged; linked/unreadable essential files refuse the copy instead of claiming session preservation. The original profile is not changed, sync stays off, and close deletes the private copy
 - each browser is its own headless process with its own user-data folder in a private temp folder. Desk never focuses a window, attaches to or closes the person's running browser or another agent's, changes their default browser or profiles, or uses a debugging port
+- For captures on macOS, give a temporary `HOME` only to the app under test. Start `desk-web` with the account’s normal `HOME` and choose `fresh` for a temporary browser profile. Both `fresh` and `mine` return `browser_home_unsafe` before launch if Desk can’t verify the `Library/Keychains` directory under `HOME`. Desk checks only the directory, without opening a keychain.
 - `mcp/web.cjs` installs pinned `playwright-core` into Desk's state folder on the first open. `mine` uses public `launchPersistentContext` plus `mcp/web-auth.cjs`, never the native CLI tool backend or its automatic snapshot/console/artifact writers. Native DOMSnapshot values and computed editability are private producer data; all inputs, textareas, editable/unknown regions are opaque before text, JSON or artifact rendering. `[\"snapshot\",\"--save\"]` writes only an owner-named sanitized JSON file under the private `files` folder. Snapshots and screenshots redact those values; `eval`, `run-code`, raw keyboard and mouse input, storage, the console and dialogs run as the agent gives them and return their results as they are. Snapshot filename and format opt-outs are unavailable
 - The native producer reads the main document and its child frames, same-process and out-of-process, each inside its `frame` node; what was typed anywhere in the tab is scrubbed everywhere, and a frame that cannot be read at that moment shows empty and `framesOmitted` counts it. Closed or unqualified shadows are refused. `screenshot [<ref>] [--full]` saves a PNG of the tab or one element in the context's files folder, with real secrets (password and one-time-code fields, token-looking values) blurred in every frame and nothing else hidden; the tab is read before and after the picture, and a closed shadow or a child frame that fails to read refuses it. `type` focuses its target and checks before every key that the target (or the editing host inside it) still holds the focus; focus moved away before the first key is taken back once, and otherwise typing stops with `AUTH_FOCUS_MOVED`, so no key goes to the element that took it. `tab-select` brings the tab to the front, and `tab-close [<n>]` closes the selected or the named tab. Refs from the last three reads of a tab stay usable, so an agent can read twice before it acts. A navigation whose page is still loading too fast to read returns `navigated: true` with advice to `wait`. A ref is re-resolved when it is used, so a page that keeps changing elsewhere (a busy chat web app) can still be acted on: the ref acts only on the same native node, in the same frame document, with the same name, non-presentation attributes and subtree text that the snapshot read, and the browser confirms that the node's path still names it, and that each frame owner on the way still names that owner and holds the document the read found there. Otherwise the action is refused with `AUTH_SNAPSHOT_INVALIDATED`. `type`, `fill` and `press` on a node inside a rich-text editor go to its editing host, which a snapshot shows as a `textbox` named by its author label. `fill` and `type` return `typed: { verified }`, whether the field now holds the text; typed text itself stays redacted. `wait` pauses (1 to 60 seconds) or reads snapshots until text shows or goes (`--gone`), returning the last snapshot; `press <key>` without a ref presses the key on whatever has focus. A snapshot reads only what the page shows: text with no layout or hidden by CSS, and elements holding nothing shown, are left out, while a shown dropdown's options stay readable and hidden controls and private regions still read as redacted. A document that has not rendered at all (its root element has no layout, as with an unrendered frame) reads as `[not rendered]` instead, so nothing on it looks redacted. Every refusal ends with what to do instead, and none needs `eval`. Replies carry the snapshot as compact text (unnamed wrappers left out, a wrapper's ref handed to the one thing it holds) within a fixed budget: past it, controls and named lines stay, then text in page order, and the reply counts what it left out. `find <text>` returns only the lines holding that text and what contains them, and `snapshot --interactive` only refs and named controls; `snapshot --save` writes the whole tree to a file. A read is one DOMSnapshot capture, so its values, text and editing modes come from one instant and are protected by that capture alone; a page that keeps changing still reads, and a change after the capture shows in the next read. Open-shadow content remains opaque; its action bridge is unsupported. A post-action refusal explicitly says that the action may have applied. Unqualified Node options/preloads, actual active inspection and debug/file logging are refused before copy/native work; no host flags are changed. Destination-write failures are fatal rather than nonessential-source omissions. This is not universal site-echo, memory-erasure, every-renamed-store, hostile-filesystem or atomic live-profile protection, nor installed/native qualification; broader [#577](https://github.com/ourostack/desk/issues/577) acceptance remains separate
 - Older or unowned copied-profile contexts have no current native registry/handle authority and are refused, never silently attached to the CLI, scrubbed or migrated. Startup only sweeps identified stale legacy `fresh` contexts; unowned authenticated copies are retained rather than guessed at

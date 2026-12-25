@@ -121,6 +121,14 @@ test("hostedInstructions asks for everyday words, and no GitHub links, only for 
   assert.ok(text.trimEnd().endsWith(DESK_STATUS_LINE))
 })
 
+test("hostedInstructions doesn't tell the agent to hide links and paths from a private-link member whose roster row names a GitHub account", async () => {
+  const { desk, pluginRoot } = await scratchDesk({ agents: null })
+  mkdirSync(path.join(desk, "_meta"), { recursive: true })
+  writeFileSync(path.join(desk, "_meta", "desks.md"), "# Desks\n\n| alias | identity | path |\n|---|---|---|\n| sam | sam-on-github | desks/sam |\n| jo | jo-by-link | desks/jo |\n| kit | | desks/kit |\n")
+  const spoken = (person) => /may have no GitHub account/u.test(hostedInstructions({ root: desk, pluginRoot, person }))
+  assert.deepEqual(["sam", "jo", "kit", "stranger"].map(spoken), [false, true, true, true])
+})
+
 test("hostedInstructions leaves out an AGENTS.md it cannot read, and takes no paths at all", async () => {
   const { desk, pluginRoot } = await scratchDesk({ agents: null })
   mkdirSync(path.join(desk, "AGENTS.md"))
@@ -172,22 +180,6 @@ function startHosted({ desk, pluginRoot, env = { DESK_HOSTED: "1" }, admissionKi
   })
   return { input, lines, syncs, started }
 }
-
-test("the hosted entrypoint advertises the gateway's icon while ordinary sessions keep their metadata", async () => {
-  const { desk, pluginRoot } = await scratchDesk()
-  for (const [env, expected] of [
-    [{ DESK_HOSTED: "1", DESK_MCP_ICON_URL: "https://desk.example/assets/desk-logo.png" }, [{ src: "https://desk.example/assets/desk-logo.png" }]],
-    [{ DESK_HOSTED: "1" }, undefined],
-    [{ DESK_MCP_ICON_URL: "https://desk.example/assets/desk-logo.png" }, undefined],
-  ]) {
-    const { input, lines, started } = startHosted({ desk, pluginRoot, env })
-    const handle = await started
-    send(input, { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } })
-    input.end()
-    await handle.closed
-    assert.deepEqual(lines[0].result.serverInfo.icons, expected)
-  }
-})
 
 test("in hosted mode, main answers initialize with the hosted instructions at once and syncs the desk once, after the first tools/list", async () => {
   const { desk, pluginRoot } = await scratchDesk()

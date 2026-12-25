@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
   "id": "desk",
-  "version": "3.2.1487",
+  "version": "3.2.1509",
   "dependencies": [
     {
       "id": "desk",
       "kind": "substrate",
-      "version": "3.2.1487",
+      "version": "3.2.1509",
       "provenance": {
         "source": "plugins/desk/.claude-plugin/plugin.json",
         "package": "ourostack/desk"
       },
       "lock": {
-        "version": "3.2.1487",
+        "version": "3.2.1509",
         "integrity": "sha256-desk-activation-manifest-v1"
       }
     },
@@ -133,7 +133,7 @@
       "host": "ouroboros-autonomous-agent",
       "status": "supported",
       "dependency_resolution": "flattened",
-      "fallback_behavior": "bundle Desk + Superpowers + Plain Language into the agent bundle and bind $DESK to ~/AgentBundles/<agent>.ouro/desk/; alpha source packaging is not native runtime qualification",
+      "fallback_behavior": "Desk is built into Ouroboros, which binds $DESK to ~/AgentBundles/<agent>.ouro/desk/; agent.json names any other plugin of this repository",
       "capabilities": [
         "agents",
         "skills",

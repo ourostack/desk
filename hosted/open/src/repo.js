@@ -26,7 +26,9 @@ async function* upToFull(body) {
     yield part;
   }
 }
-const AUTHOR = { name: "Desk", email: "desk@users.noreply.ouro.bot" };
+// Whoever saved is the commit's author, by the name others here know them by. Their address stays out of it.
+const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
+const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
 export function openRepo(sql) {
   const at = { fs: sqlFiles(sql), gitdir };
@@ -56,12 +58,32 @@ export function openRepo(sql) {
     return kept.length ? git.writeTree({ ...at, tree: kept }) : null;
   }
 
-  // Fetches `main` into ASIDE and adds each object to this repository, noting its path in `objects`. Returns the last commit.
-  async function download({ url, authorization }, objects) {
+  // Whether `commit` is in the history of `oid`. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
+  async function reaches(oid, commit) {
+    const read = (one) => git.readCommit({ ...at, oid: one }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
+    if (!(await read(commit))) return false;
+    // Every parent, because someone who pulls before they push can have ours as the second. The set grows while it is read.
+    const seen = new Set([oid].filter(Boolean));
+    for (const one of seen) {
+      if (one === commit) return true;
+      const found = await read(one);
+      if (!found) return false;
+      for (const parent of found.commit.parent) seen.add(parent);
+    }
+    return false;
+  }
+
+  // Fetches `main` into ASIDE and adds each object to this repository, noting its path in `objects`. After the commit `from`, only what is new since comes. Returns the last commit.
+  async function download({ url, authorization }, objects, from) {
     const files = at.fs.promises;
     const aside = { fs: at.fs, gitdir: ASIDE, cache: {} };
     clear();
     await git.init({ ...aside, bare: true, defaultBranch: BRANCH });
+    if (from) {
+      const { object } = await git.readObject({ ...at, oid: from, format: "deflated" });
+      await files.writeFile(`${ASIDE}/objects/${from.slice(0, 2)}/${from.slice(2)}`, object);
+      await git.writeRef({ ...aside, ref: MAIN, value: from, force: true });
+    }
     const { fetchHead } = await git.fetch({ ...aside, http: within(120), url, ref: MAIN, remoteRef: MAIN, singleBranch: true, tags: false, headers: { authorization } });
     const packs = `${ASIDE}/objects/pack`;
     for (const pack of fetchHead ? (await files.readdir(packs)).filter((name) => name.endsWith(".pack")) : []) {
@@ -94,26 +116,41 @@ export function openRepo(sql) {
         ...objects.map(({ path }) => [path.slice(gitdir.length + 1), () => read(path)]),
       ];
     },
-    // Whether `commit` is in this desk's history. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
-    async has(commit) {
-      const read = (oid) => git.readCommit({ ...at, oid }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
-      if (!(await read(commit))) return false;
-      for (let oid = await head(); oid; ) {
-        const found = await read(oid);
-        if (!found || oid === commit) return Boolean(found);
-        oid = found.commit.parent[0];
-      }
-      return false;
-    },
+    /** Whether `commit` is in this desk's history. */
+    has: async (commit) => reaches(await head(), commit),
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
-    async commit(files, message) {
+    async commit(files, message, by) {
       const parent = await head();
       let tree = parent && (await git.readCommit({ ...at, oid: parent })).commit.tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
       tree ??= await git.writeTree({ ...at, tree: [] });
-      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: AUTHOR });
+      return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
+    },
+
+    /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back. */
+    async changes(until, each) {
+      const markdown = async (was, is, folder, found) => {
+        if (was === is) return found;
+        const [before, after] = (await Promise.all([was, is].map(entries))).map((list) => new Map(list.map((entry) => [entry.path, entry])));
+        for (const path of new Set([...before.keys(), ...after.keys()])) {
+          const [a, b] = [before.get(path), after.get(path)];
+          if (a?.oid === b?.oid) continue;
+          const inside = (one) => (one?.type === "tree" ? one.oid : null);
+          if (inside(a) || inside(b)) await markdown(inside(a), inside(b), `${folder}${path}/`, found);
+          if (path.endsWith(".md") && b?.type === "blob") found.push(folder + path);
+        }
+        return found;
+      };
+      let oid = await head();
+      for (let far = 0; oid && oid !== until && far < 2000; far += 1) {
+        const { commit } = await git.readCommit({ ...at, oid });
+        const parent = commit.parent[0];
+        const was = parent ? (await git.readCommit({ ...at, oid: parent })).commit.tree : null;
+        for (const path of await markdown(was, commit.tree, "", [])) each(path, plain(commit.author.name), commit.author.timestamp * 1000);
+        oid = parent;
+      }
     },
 
     // Sends every commit `remote` doesn't have. A long history goes `batch` commits at a time, because each push is built in memory.
@@ -155,15 +192,21 @@ export function openRepo(sql) {
     read: async (oid) => new TextDecoder().decode((await git.readBlob({ ...at, oid })).blob),
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * exactly that one, at once. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
-    async restore({ url, authorization }) {
+     * that one, at once. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
+    async restore(remote, from = null) {
       const objects = new Set();
-      const fetched = await download({ url, authorization }, objects).finally(clear);
+      // A repository that can't send only a part is asked for all of it.
+      let fetched = from && (await download(remote, objects, from).catch((error) => { if (error.name === "TimeoutError") throw error; }).finally(clear));
+      const whole = !(fetched && (await reaches(fetched, from)));
+      if (whole) {
+        objects.clear();
+        fetched = await download(remote, objects).finally(clear);
+      }
       return {
         head: fetched,
         take() {
           if (!fetched) return;
-          for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+          if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
           at.fs.writeText(`${gitdir}/${MAIN}`, `${fetched}\n`);
         },
       };

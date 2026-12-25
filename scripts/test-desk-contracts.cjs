@@ -691,7 +691,7 @@ function skillFiles(plugin) {
     .map((name) => `plugins/${plugin}/skills/${name}/SKILL.md`)
     .filter((file) => fs.existsSync(path.join(root, file)));
 }
-const unwrappedSkills = [...skillFiles("desk"), ...skillFiles("crew"), "plugins/plain-language/skills/plain-language/SKILL.md"];
+const unwrappedSkills = [...skillFiles("desk"), ...skillFiles("crew"), ...skillFiles("people-skills"), "plugins/plain-language/skills/plain-language/SKILL.md"];
 contract("the hard-wrap check covers every Desk and Crew skill", () => {
   assert.ok(skillFiles("desk").length >= 40, "expected the Desk skill set");
   assert.ok(skillFiles("crew").length >= 3, "expected the Crew skill set");

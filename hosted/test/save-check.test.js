@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { json } from "node:stream/consumers";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,17 +16,17 @@ const awake = (response) => response.writeHead(200, { "x-desk-version": "abc" })
 
 // Runs the check against a desk that sends an empty answer to its first MCP call. `health` answers when the check opens the desk, and `after`
 // the calls that follow the empty answer.
-async function cutOff(t, after, { health = awake, args = [], lastGood = false } = {}) {
+async function cutOff(t, after, { health = awake, mcp = awake, args = [], lastGood = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "save-check-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const calls = [];
   const server = createServer((request, response) => {
     calls.push(`${request.method} ${request.url}${request.headers["x-desk-check-if-quiet"] ? " if quiet" : ""}`);
-    request.resume();
     if (request.method === "DELETE") return response.writeHead(204).end();
     if (request.url === "/token") return response.end(JSON.stringify({ access_token: "made-up" }));
     if (request.url === "/mcp" && request.method === "GET") return after(response);
     if (request.url === "/healthz") return health(response);
+    if (request.url === "/mcp") return json(request).then((message) => mcp(response, message));
     awake(response);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -62,5 +63,27 @@ test("an hourly check that hears a real desk is awake leaves the made-up desks a
 test("an empty answer from a desk that nobody needed the room of is a failure", async (t) => {
   const { said, code } = await cutOff(t, (response) => response.writeHead(401).end());
   assert.match(said, /^DOWN desk-not-working: /);
+  assert.equal(code, 1);
+});
+
+test("a desk that turns away some of the connections Claude opens at once is down", async (t) => {
+  let connections = 0;
+  const mcp = (response) => {
+    if (++connections % 8 > 4) return response.writeHead(503).end();
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+  };
+  const { said, code } = await cutOff(t, awake, { mcp });
+  assert.match(said, /^DOWN desk-not-working: .*connect 8 times at once: initialize answered HTTP 503/);
+  assert.equal(code, 1);
+});
+
+test("a desk that turns away some of 24 calls sent at once is down", async (t) => {
+  const mcp = (response, message) => {
+    const refused = message.params?.arguments?.scope === "all";
+    const text = JSON.stringify(refused ? { code: "admitting" } : {});
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }], isError: refused } }));
+  };
+  const { said, code } = await cutOff(t, awake, { mcp });
+  assert.match(said, /^DOWN desk-not-working: .*24 calls at once: desk_search was refused: admitting/);
   assert.equal(code, 1);
 });

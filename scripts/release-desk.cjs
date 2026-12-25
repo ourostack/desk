@@ -113,11 +113,15 @@ function fragmentProblem(root, file, fragmentDir = FRAGMENT_DIR) {
   return null;
 }
 
-function releaseDesk({ root, date, stage = "auto" }) {
+function releaseDesk({ root, date, stage = "auto", previous }) {
   validateStage(stage);
   if (!/^\d{4}-\d{2}-\d{2}$/u.test(date)) throw new Error(`the release date must be YYYY-MM-DD: ${date}`);
   const from = readJson(root, DESK_MANIFEST).version;
-  const to = nextReleaseVersion(from, stage);
+  // A stable release from an ancestor leaves main's unverified marketplace on its old version.
+  // Replace that version in the selected tree, but continue the channel's version and notes.
+  const prior = previous !== undefined && !from.includes("-") ? /^## (\d+\.\d+\.\d+) — /u.exec(previous.slice(CHANGELOG_HEADER.length))?.[1] : from;
+  if (!prior) throw new Error("Cannot read the previous stable release from its changelog");
+  const to = nextReleaseVersion(prior, stage);
   const fragments = pendingFragments(root);
   const promoting = (stage === "rc" && from.includes("-alpha.")) || (stage === "stable" && from.includes("-"));
   if (fragments.length === 0 && !promoting) return { released: false, fragments };
@@ -128,8 +132,15 @@ function releaseDesk({ root, date, stage = "auto" }) {
     return fs.readFileSync(path.join(root, file), "utf8").trim();
   });
   const changelogPath = path.join(root, CHANGELOG);
-  const changelog = fs.readFileSync(changelogPath, "utf8");
+  let changelog = fs.readFileSync(changelogPath, "utf8");
   if (!changelog.startsWith(CHANGELOG_HEADER)) throw new Error(`${CHANGELOG} must begin with its title`);
+  if (prior !== from) {
+    const [line, patch] = [from.slice(0, from.lastIndexOf(".") + 1), from.split(".").at(-1)];
+    if (!prior.startsWith(line) || BigInt(prior.slice(line.length)) <= BigInt(patch) || !previous.startsWith(CHANGELOG_HEADER) || !previous.endsWith(changelog.slice(CHANGELOG_HEADER.length))) {
+      throw new Error("The stable release does not extend the checked changelog");
+    }
+    changelog = previous;
+  }
   const mcpVersion = readJson(root, MCP_PACKAGE).version;
   const couplingPath = path.join(root, RELEASE_COUPLING_TEST);
   if (!/const expectedReleaseDate = "\d{4}-\d{2}-\d{2}"/u.test(fs.readFileSync(couplingPath, "utf8"))) {
@@ -158,7 +169,8 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
   const options = parseArgs(argv);
-  stdout.write(`${JSON.stringify(releaseDesk({ root: path.resolve(options.root), date: options.date, stage: options.stage }), null, 2)}\n`);
+  const previous = process.env.RELEASE_PREVIOUS ? fs.readFileSync(process.env.RELEASE_PREVIOUS, "utf8") : undefined;
+  stdout.write(`${JSON.stringify(releaseDesk({ ...options, root: path.resolve(options.root), previous }), null, 2)}\n`);
   return 0;
 }
 
