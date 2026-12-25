@@ -434,11 +434,11 @@ export class Desk extends DurableObject {
   // Counts this desk once when its tries have failed for 20 minutes, until it has sent everything again. `cut_off` is when the first of them began, or 0 once it is counted.
   async #cutOff(began) {
     const since = Number(this.#fact("cut_off") ?? began);
-    const long = since && began - since >= 20 * RETRY;
-    this.#fact("cut_off", String(long ? 0 : since));
-    if (!long) return;
+    this.#fact("cut_off", String(since));
+    if (!since || began - since < 20 * RETRY) return;
     const known = await this.env.DB.prepare("SELECT ours FROM accounts WHERE id = ?").bind(this.#fact("name")).first();
-    await count(this.env, known?.ours, "cut_off");
+    // A count that fails is made again after the next try.
+    if (await count(this.env, known?.ours, "cut_off")) this.#fact("cut_off", "0");
   }
 
   // Why the repository didn't answer or take something is only counted, such as push_403, or key_403 when it gave no key to it: an error's own words can hold a name, and this Worker keeps no log.

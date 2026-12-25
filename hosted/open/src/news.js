@@ -7,7 +7,7 @@ const PEOPLE = [1, 2, 3, 5, 10, 25, 50, 100];
 const SAID = {
   people: (n) => `${n} ${n === 1 ? "person has" : "people have"} signed up`,
   saves_failing: (n) => `${n} saves today are late or failed`,
-  cut_off: (n) => `one of our own desks still can't reach its repository, after over 20 minutes${n === 1 ? "" : `. That has happened ${n} times today`}`,
+  cut_off: (n) => `one of our own desks still can't reach its repository, after over 20 minutes${n === 1 ? "" : `. That's ${n} times in one day`}`,
   sign_in_down: (n) => `Ouro sign-in did not answer ${n} times today`,
   sign_in_old: () => "a sign-in was refused as too old, even after asking again: a browser that can't get in, or someone using another person's",
   sign_in_unfinished: (n) => `${n} sign-ins in a row were started and none finished`,
@@ -33,15 +33,16 @@ export function cost({ saves, looks, bytes, signIns }) {
 
 export async function tellSlugger(env) {
   const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const month = today.slice(0, 7);
   const [people, landed, late, cut, down, old, unfinished, saves, looks, bytes, signIns, stuck, left, kept, lastKept, lost] = (
     await env.DB.batch([
       env.DB.prepare("SELECT (SELECT count(*) FROM accounts WHERE ours = 0) + (SELECT coalesce(sum(count), 0) FROM counts WHERE ours = 0 AND name = 'desk_deleted') AS n"),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name = 'save'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 0 AND name IN ('save_waiting', 'save_failed')").bind(today),
-      env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND ours = 1 AND name = 'cut_off'").bind(today),
+      env.DB.prepare("SELECT json_group_object(day, count) AS n FROM counts WHERE day >= ? AND ours = 1 AND name = 'cut_off'").bind(yesterday),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day = ? AND name = 'error_sign_in_down'").bind(today),
-      env.DB.prepare("SELECT max(day) AS n FROM counts WHERE day >= ? AND name = 'error_sign_in_old'").bind(new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)),
+      env.DB.prepare("SELECT max(day) AS n FROM counts WHERE day >= ? AND name = 'error_sign_in_old'").bind(yesterday),
       env.DB.prepare("SELECT iif(max(day) = ?, sum(count), 0) AS n FROM counts WHERE name = 'unfinished'").bind(today),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'save'").bind(`${month}-01`),
       env.DB.prepare("SELECT sum(count) AS n FROM counts WHERE day >= ? AND name = 'looked_in'").bind(`${month}-01`),
@@ -58,8 +59,8 @@ export async function tellSlugger(env) {
   const step = reached(PEOPLE, people);
   if (step) news.push([`people-${step}`, "people", people]);
   if (late >= 3 && late * 10 >= landed) news.push([`saves-${today}`, "saves_failing", late]);
-  // Real people use some of ours, such as Home.
-  if (cut) news.push([`cut-off-${today}-${cut}`, "cut_off", cut]);
+  // Real people use some of ours, such as Home. Each outage is counted once, so one just before midnight is told from yesterday's count.
+  for (const [at, n] of Object.entries(JSON.parse(cut))) news.push([`cut-off-${at}-${n}`, "cut_off", n]);
   if (down >= 3) news.push([`down-${today}`, "sign_in_down", down]);
   // One is enough: whatever a browser does to someone, it does every time. `old` is the day, so that one just before midnight counts too.
   if (old) news.push([`old-${old}`, "sign_in_old", 1]);

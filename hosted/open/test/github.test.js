@@ -283,22 +283,25 @@ test("Slugger hears once when one of our own desks is cut off for over 20 minute
   since("Long outage", 21);
   since("Short outage", 5);
   await service.start();
+  // A count that can't be made isn't lost: the next try makes it.
+  await service.rows("ALTER TABLE counts RENAME TO away");
+  await minuteLater();
+  await service.rows("ALTER TABLE away RENAME TO counts");
+  assert.equal(await cutOff(), 0);
+  await waits(long, "Coat");
   // Nobody opens either desk: the next try by itself is enough.
   await minuteLater();
   assert.equal(await cutOff(), 1);
+  assert.equal(await facts("Long outage"), "0", "it isn't counted again");
   await service.tick();
   const told = () => service.ouro.news.filter(({ what }) => what === "cut_off").map(({ event }) => event);
   assert.deepEqual(told(), ["one of our own desks still can't reach its repository, after over 20 minutes"]);
-  // The next try of the one already counted says nothing more.
-  await waits(long, "Coat");
-  await minuteLater();
-  assert.equal(await cutOff(), 1);
   service.github.state.down = false;
   for (const { desk } of [long, short]) assert.ok(!(await desk.save({ title: "Scarf", text: "Red." })).isError);
   for (const words of ["Long outage", "Short outage"]) assert.equal(await facts(words), null, "it starts afresh next time");
-  await service.rows("UPDATE counts SET count = 2 WHERE name = 'cut_off'");
+  await service.rows(`UPDATE counts SET count = 2, day = '${new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}' WHERE name = 'cut_off'`);
   await service.tick();
-  assert.equal(told()[1], "one of our own desks still can't reach its repository, after over 20 minutes. That has happened 2 times today", "a second time is told too");
+  assert.equal(told()[1], "one of our own desks still can't reach its repository, after over 20 minutes. That's 2 times in one day", "a second one is told too, and one from just before midnight");
 });
 
 test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
