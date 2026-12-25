@@ -68,7 +68,15 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 
 Scheduled prompts and alert-only notifications carry `"receipt": "desk-schedule-v1"` and a unique `id`. An unchanged retry keeps the same `id` across Desk releases. If a poll or acknowledgement sees the schedule removed or its prompt, destination, alert mode or gate changed, the old `id` cannot confirm delivery again, even if the edit is undone. A replacement for the same due slot gets a fresh `id` and keeps `occurrence`.
 
-Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` in the JSON from `schedule ack`. An error report can change state but never returns that proof. A repeated or stale acknowledgement returns `changed: false`. If the waiting offer predates this protocol or its evidence is incomplete, Desk holds it without sending a replacement. Check the delivery history and `schedule status` before acting.
+Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` in the JSON from `schedule ack`. An error report can change state but never returns that proof. A repeated or stale acknowledgement returns `changed: false`. If the waiting offer predates this protocol or its evidence is incomplete, Desk holds that offer without sending a replacement.
+
+### When an alert is held
+
+Check the delivery history and `schedule status`. **Do not resend the held alert or run its callback.** A hold is about one delivery, not the schedule. The first poll reserves a notice for `alertSession` or the keeper, naming the schedule and its last confirmed send. If there is no distinct owner, `schedule status` asks for one. A missing or uncertain receipt never triggers another notice.
+
+`when` continues on its normal interval. An unchanged report or a quiet check sends nothing. A new report gets its own due time, occurrence, queue prefix and `done` command. Use that exact command: neither its receipt nor the owner's spends the held alert. If the saved check time is missing or contradicts the report, the first poll starts a new check interval. An ungated schedule has no new finding to distinguish.
+
+Desk compares the text the recipient can see (`Why now` or the failure note, or the sanitized condition or failure for `alertOnly`), not the timestamps Desk adds. Keep that text stable for the same finding. If the old report is missing, the first check establishes a baseline. During the hold, Desk remembers each distinct report across restarts, even if delivery is uncertain or a later check goes quiet. Only confirmed non-delivery allows a later check to offer that report again. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file, separate from the original delivery record.
 
 ### Give up one legacy run without delivery credit
 
@@ -117,7 +125,7 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 `whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
-The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
+An unconfirmed offer that Desk can still verify is different from a [held alert](#when-an-alert-is-held). The runner gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Changing that text under the same occurrence could prevent the runner from confirming a delivery that already landed. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
 ## Running it from Shepherd
 

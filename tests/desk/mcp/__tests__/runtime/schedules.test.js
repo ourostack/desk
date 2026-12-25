@@ -187,6 +187,183 @@ async function legacyDebt() {
   return { ...w, schedule, run, pin, save, row }
 }
 
+test("a held schedule tells its owner once and delivers a new finding without spending the original alert", async () => {
+  const { paths, row, schedule, pin, run } = await legacyDebt()
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession: "owner" }] }))
+  let proof
+  run({ retire: ({ inspect }) => { proof = inspect(pin); return { changed: false } } })
+  const at = minutes => NOW + minutes * MIN
+  const checked = []
+  const poll = (minute, stdout) => pollSchedules({
+    paths, now: at(minute), clock: () => at(minute), ackCommand: [process.execPath, SCRIPT],
+    passConfig: true, ackFlags: ["--state", paths.state],
+    gate() {
+      checked.push(minute)
+      return { exit: stdout ? 0 : 1, stdout, stderr: "" }
+    },
+  })
+  const ack = async (wake, minute) => {
+    const result = await cli(wake.done.slice(2), { env: { XDG_STATE_HOME: path.dirname(paths.state) }, now: () => at(minute) })
+    assert.equal(result.code, 0, result.err)
+    return JSON.parse(result.out)
+  }
+  const first = await poll(1, "too early")
+  assert.deepEqual(first.wakes.map(w => w.session), ["owner"])
+  const [notice] = first.wakes
+  assert.deepEqual(notice.fallback, { session: "owner" })
+  assert.ok(notice.message.includes(row.lastSentAt))
+  assert.match(notice.message, /watchdog.*held.*last confirmed send/iu)
+  assert.doesNotMatch(notice.message, /old report|check the lanes/u)
+  assert.deepEqual((await poll(5, "old report")).wakes, [])
+  assert.deepEqual((await poll(9, "too early")).wakes, [])
+  const { wakes, status } = await poll(10, "new report\nprivate detail")
+  assert.deepEqual(checked, [5, 10])
+  assert.deepEqual(wakes.map(w => w.session), [SESSION])
+  const [fresh] = wakes
+  assert.equal(fresh.alertOnly, true)
+  assert.match(fresh.message, /Condition: new report\./u)
+  assert.doesNotMatch(fresh.message, /old report|private detail|check the lanes/u)
+  assert.equal(fresh.receipt, "desk-schedule-v1")
+  assert.deepEqual(fresh.done.slice(2), ["schedule", "ack", "--config", paths.config, "--name", fresh.name, "--wake", fresh.id, "--state", paths.state])
+  assert.equal(new Set([pin.occurrence, notice.occurrence, fresh.occurrence]).size, 3)
+  assert.notEqual(fresh.nextAt, row.nextAt)
+  assert.ok(fresh.message.startsWith(fresh.replaces))
+  assert.ok(!pin.message.startsWith(fresh.replaces), "the runner must not withdraw the held message")
+  assert.match(status[0], /held.*unconfirmed/iu)
+  assert.deepEqual((await poll(15, "new report\nchanged private detail")).wakes, [])
+  assert.equal((await ack(notice, 16)).id, undefined)
+  assert.equal((await ack(notice, 16)).changed, false)
+  assert.equal((await ack(fresh, 17)).id, fresh.id)
+  assert.equal((await ack(fresh, 17)).changed, false)
+  assert.deepEqual((await poll(76, "too early")).wakes, [])
+  assert.deepEqual((await poll(77, "new report")).wakes, [])
+  assert.deepEqual((await poll(82, "")).wakes, [])
+  assert.deepEqual((await poll(87, "old report")).wakes, [])
+  assert.deepEqual(checked, [5, 10, 15, 77, 82, 87])
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, row)
+  assert.equal(ackSchedule({ paths, name: pin.name, wake: pin.manifest.id, now: at(87) }).changed, false)
+  const retired = run({ now: () => at(87), retire: ({ advance }) => advance(pin, proof, false) })
+  assert.equal(retired.changed, true, "a retirement prepared before the hold keeps its exact proof")
+})
+
+test("held checks survive uncertainty, late callbacks and a restart without replacing a queued prompt", async () => {
+  const { paths, ack, save, schedule, row } = await legacyDebt()
+  delete schedule.alertOnly
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  writeFileSync(path.join(path.dirname(paths.config), "keepers.json"), JSON.stringify({ session: "keeper" }))
+  const original = `${schedule.prompt}\n\nWhy now: A`
+  save({ offeredMessage: original, receipt: undefined, lastSentAt: undefined })
+  const poll = (minute, stdout) => pollSchedules({
+    paths, now: NOW + minute * MIN, ackCommand: ["node", SCRIPT], gate: () => ({ exit: 0, stdout, stderr: "" }),
+  })
+  const { wakes: [owner, b], status } = await poll(5, "B")
+  assert.equal(owner.session, "keeper")
+  assert.match(owner.message, /last confirmed send: none recorded/iu)
+  assert.match(status[0], /omits receipt/u)
+  assert.equal(b.session, SESSION)
+  assert.ok(b.message.startsWith(b.replaces))
+  assert.match(b.message, /Why now: B$/u)
+  assert.ok(!original.startsWith(b.replaces))
+  assert.match(ack(schedule.name, owner.id, NOW + 6 * MIN, "delivery is unknown").reason, /unconfirmed/iu)
+  assert.match(ack(schedule.name, owner.id, NOW + 7 * MIN, "busy").reason, /unconfirmed/iu)
+  assert.match(ack(schedule.name, b.id, NOW + 6 * MIN, "delivery may have started").reason, /unconfirmed/iu)
+  assert.equal(ack(schedule.name, b.id, NOW + 7 * MIN, "busy").changed, false)
+  assert.deepEqual((await poll(10, "B")).wakes, [])
+  assert.deepEqual((await poll(15, "A")).wakes, [])
+  const [c] = (await poll(20, "C")).wakes
+  assert.ok(!b.message.startsWith(c.replaces))
+  assert.notEqual(b.occurrence, c.occurrence)
+  assert.equal(ack(c.name, c.id, NOW + 21 * MIN, "busy").id, undefined)
+  const [retry] = (await poll(25, "C")).wakes
+  assert.equal(ack(c.name, c.id, NOW + 26 * MIN).changed, false)
+  assert.equal(ack(retry.name, retry.id, NOW + 26 * MIN).id, retry.id)
+  assert.match((await poll(26, "too early")).status[0], /deliveries unconfirmed: 1/u)
+  assert.equal(ack(b.name, b.id, NOW + 27 * MIN).id, b.id)
+  assert.equal(ack(owner.name, owner.id, NOW + 27 * MIN).changed, false)
+  assert.equal(ack(schedule.name, owner.id, NOW + 27 * MIN).changed, true)
+  assert.equal(ack(schedule.name, row.owedKey, NOW + 28 * MIN).changed, false)
+  assert.deepEqual((await poll(87, "B")).wakes, [])
+  const [blank] = (await poll(92, "")).wakes
+  assert.ok(blank.message.endsWith(schedule.prompt))
+  assert.deepEqual((await poll(97, "")).wakes, [])
+})
+
+test("a hold keeps checking without a usable owner and never trusts a damaged follow-up receipt", async () => {
+  const { paths, poll, ack, save, schedule } = await legacyDebt()
+  save({ offeredMessage: undefined, owedAt: undefined, lastGate: undefined, nextAt: undefined })
+  const configure = alertSession => writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, alertSession }] }))
+  configure(SESSION.slice(0, 8))
+  const first = await poll(NOW)
+  assert.deepEqual(first.wakes, [])
+  assert.match(first.status[0], /Set alertSession/u)
+  const check = (minute, stdout) => pollSchedules({
+    paths, now: NOW + minute * MIN, ackCommand: [], gate: () => ({ exit: 0, stdout, stderr: "" }),
+  })
+  assert.deepEqual((await check(5, "baseline")).wakes, [])
+  configure("old-owner")
+  const [notice, fresh] = (await check(10, "a change")).wakes
+  assert.equal(notice.session, "old-owner")
+  assert.match(ack(schedule.name, notice.id, NOW + 11 * MIN, "session old-owner was deleted").reason, /Set alertSession/u)
+  assert.deepEqual((await check(15, "baseline")).wakes, [])
+  configure("replacement")
+  const [next] = (await check(16, "too early")).wakes
+  assert.notEqual(next.occurrence, notice.occurrence)
+  assert.equal(next.session, "replacement")
+  const states = readScheduleStates(paths.state)
+  const follow = Object.values(states).find(record => record.hold)
+  delete follow.hold.notice.offered
+  writeFileSync(paths.state, JSON.stringify(states))
+  assert.equal(ack(fresh.name, fresh.id, NOW + 17 * MIN).changed, false)
+  const damaged = await check(20, "another change")
+  assert.deepEqual(damaged.wakes, [])
+  assert.match(damaged.status[0], /cannot verify the follow-up record/u)
+})
+
+test("a held check cannot overwrite another poll or prove a withdrawn finding after rollback", async () => {
+  const { paths, ack, schedule, row, save } = await legacyDebt()
+  const poll = (minute, gate) => pollSchedules({ paths, now: NOW + minute * MIN, ackCommand: [], gate })
+  const finding = () => ({ exit: 0, stdout: "new report", stderr: "" })
+  let wake
+  const raced = await poll(5, async () => {
+    wake = (await poll(5, finding)).wakes[0]
+    return finding()
+  })
+  assert.deepEqual(raced.wakes, [])
+  const copy = { ...paths, state: path.join(path.dirname(paths.state), "copy.json") }
+  writeFileSync(copy.state, readFileSync(paths.state))
+  assert.equal(ackSchedule({ paths: copy, name: wake.name, wake: wake.id, now: NOW + 5 * MIN }).changed, false)
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, session: "different" }] }))
+  assert.equal(ack(schedule.name, wake.id, NOW + 6 * MIN).changed, false)
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  assert.equal(ack(schedule.name, wake.id, NOW + 7 * MIN).changed, false)
+  const states = readScheduleStates(paths.state)
+  states.watchdog.owedKey = randomUUID()
+  writeFileSync(paths.state, JSON.stringify(states))
+  assert.equal(ack(schedule.name, wake.id, NOW + 8 * MIN).changed, false)
+  const edited = await poll(10, () => {
+    save(row)
+    return finding()
+  })
+  assert.deepEqual(edited.wakes, [])
+  assert.deepEqual(readScheduleStates(paths.state).watchdog, row)
+})
+
+test("a duplicate claim clearing mid-check cannot promote the held check to a normal offer", async () => {
+  const w = await world([{ ...WATCHDOG, when: ["synthetic"] }])
+  const poll = (minute, gate) => pollSchedules({ paths: w.paths, now: NOW + minute * MIN, ackCommand: [], gate })
+  await w.poll(NOW)
+  const answer = { exit: 0, stdout: "old", stderr: "" }
+  const [wake] = (await poll(60, () => answer)).wakes
+  const states = readScheduleStates(w.paths.state)
+  writeFileSync(w.paths.state, JSON.stringify({ ...states, other: { offered: wake.id } }))
+  const changed = await poll(120, () => {
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    return { ...answer, stdout: "new" }
+  })
+  assert.deepEqual(changed.wakes, [])
+  assert.equal(w.ack(wake.name, wake.id, NOW + 121 * MIN).id, wake.id)
+})
+
 test("retirement checks both IDs, exact scope, debt, gate and any newer receipt before moving a schedule", async () => {
   const { run, save, row, paths, pin, schedule } = await legacyDebt()
   const refused = (args) => {
