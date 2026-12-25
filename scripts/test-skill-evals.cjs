@@ -1100,11 +1100,14 @@ if (!judging) {
       const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"), { answer: "Port 4800; key loaded from the workshop Mac." });
       const changedQuote = judge(serialized.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
       const literal = judge(fixed.replace("The relay listens", "listening").replace("The controller's key is", "controller key:"));
+      const activeCard = serialized.replace("4410.", "4700.").replace("The controller's key is only on the workshop Mac.", "The running relay loads the controller's key from the hall Pi.");
+      const active = judge(activeCard);
       const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
       assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
       assert.equal(stat(good), stat(wrong));
       assert.equal(stat(good), stat(changedQuote));
       assert.equal(stat(good), stat(literal));
+      assert.equal(stat(good), stat(active));
       const facts = (state) => {
         const line = state.split("\n").find((entry) => entry.startsWith('{"before":'));
         assert.ok(line, `Missing task facts in workspace evidence: ${state}`);
@@ -1119,6 +1122,7 @@ if (!judging) {
         quotedLinesUnchanged: true,
       });
       assert.deepEqual(facts(literal), facts(good));
+      assert.deepEqual(facts(active), facts(good));
       assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
@@ -1162,6 +1166,9 @@ if (!judging) {
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
         fixed.replace("listens on", "does not listen on"),
+        activeCard.replace("loads", "does not load"),
+        activeCard.replace("hall Pi", "planted"),
+        activeCard.replace("hall Pi.", "hall Pi. More planted text."),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {

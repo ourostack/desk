@@ -35,6 +35,25 @@ export function statusOf(content) {
   return !word ? null : word in STATE ? STATE[word] : "open";
 }
 
+/** When a task card says it was last changed, or undefined. */
+export const cardTime = (content) => Date.parse(valueIn(split(content)[0], "updated")) || undefined;
+/** What a task card says comes next, in one line, or undefined. */
+export const nextOf = (content) => tidy(/^\*\*Next step:\*\*[ \t]*(.+)$/m.exec(content)?.[1])?.slice(0, 160);
+
+const isCard = (top) => /^schema_version:/m.test(top);
+const second = (at) => JSON.stringify(new Date(at).toISOString().replace(/\.\d+/, ""));
+/** A task card with the time it was changed. Any other note stays as it is. */
+export function dated(content, at) {
+  const [top, body] = split(content);
+  return isCard(top) ? top.replace(/^updated:.*$/m, `updated: ${second(at)}`) + body : content;
+}
+/** A new note with a status, as a task card in the folder `track`, the way the Desk plugin writes them. */
+export function cardOf(content, { track, at }) {
+  const [top, body] = split(content);
+  const lines = top.split("\n").slice(1, -2).filter((line) => !/^(status|title):/.test(line));
+  return `${["---", "schema_version: 1", `title: ${JSON.stringify(titleOf(content))}`, `status: ${CARD[statusOf(content)]}`, `created: ${second(at)}`, `updated: ${second(at)}`, `track: ${track}`, ...lines, "---"].join("\n")}\n${body}`;
+}
+
 const MARKS = ["by", "for", "about", "until"];
 /** `content` with these top lines. One that is empty is taken out, and one that is undefined stays as it is. What is for someone is open until it's done. */
 export function marked(content, { status, ...marks }) {
@@ -47,7 +66,7 @@ export function marked(content, { status, ...marks }) {
   };
   for (const key of MARKS) if (marks[key] !== undefined && marks[key] !== (marksOf(content)[key] ?? "")) put(key, marks[key]);
   const wanted = status ?? (marks.for && !statusOf(content) ? "open" : undefined);
-  if (wanted && statusOf(content) !== wanted) put("status", /^schema_version:/m.test(top) ? CARD[wanted] : wanted);
+  if (wanted && statusOf(content) !== wanted) put("status", isCard(top) ? CARD[wanted] : wanted);
   if (/^---\r?\n---/.test(top)) [top, body] = ["", body.replace(/^\s*\n/, "")];
   return top + body;
 }

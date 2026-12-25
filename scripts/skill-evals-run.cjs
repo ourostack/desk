@@ -594,7 +594,8 @@ function statusReference(root, world, sources) {
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
   const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
-  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
   if (!port || Number(port[1]) > 65535 || !key) return null;
   const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
   if (!location) return null;

@@ -3,7 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
 import { githubRemote } from "./github.js";
-import { changed, contentOf, marked, marksOf, statusOf, titleOf, undone } from "./notes.js";
+import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
 import { BATCH, FULL, MAIN, openRepo } from "./repo.js";
 import { zip } from "./zip.js";
 
@@ -28,6 +28,10 @@ const ROOM = 3000;
 const REPEAT = 10 * RETRY;
 const WHOLE = 5;
 const LISTED = 100;
+// Of what is still to do, more, because what is left out could be forgotten.
+const TO_DO = 300;
+// Those changed last say what comes next. Any other says it when it is read.
+const NEXT = 30;
 // Someone's own note of how they like things. The Desk plugin reads the same one.
 const LIKES = "AGENTS.md";
 // All of it goes with every search, so it can hold only so much.
@@ -130,7 +134,8 @@ export class Desk extends DurableObject {
     const made = [];
     for (const one of all) await this.#save(one.change).then((done) => (typeof done === "function" ? made.push({ ...one, done }) : one.resolve(done)), one.reject);
     if (!made.length) return;
-    const sent = await this.#send();
+    // They are commits here by now, and the alarm sends them, whatever fails.
+    const sent = await this.#send().catch((error) => { console.error(error); return false; });
     this.#saved = Date.now();
     for (const { done, resolve, reject } of made) await done(sent).then(resolve, reject);
   }
@@ -303,7 +308,8 @@ export class Desk extends DurableObject {
 
   #shown = (root) => (note) => ({ ...note, marks: JSON.parse(note.marks ?? "{}"), name: nameOf(note.name, root), saved: this.sql.exec("SELECT name AS who, at FROM saved WHERE path = ?", note.name).toArray()[0] });
   #note = (path) => this.sql.exec("SELECT name, title, body, version, marks FROM notes WHERE name = ?", path).toArray()[0];
-  #names = (root, status = "") => this.sql.exec(`SELECT name, title, status, marks FROM notes WHERE ${HERE} AND ${WANTED} ORDER BY id DESC LIMIT ?3`, root, status, LISTED).toArray().map(this.#shown(root));
+  // The last changed first. A card says when that was, for a desk whose history isn't all here.
+  #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM notes LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY coalesce(saved.at, json_extract(marks, '$.at'), 0) DESC, id DESC LIMIT ?3`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
 
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
@@ -337,7 +343,11 @@ export class Desk extends DurableObject {
     if (old && !small && old.version !== version) return { state: "stale", note: this.#shown(root)(old) };
     if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
 
-    const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#note(`${one}.md`) || this.#due(`${one}.md`))}.md`;
+    // Something to do that goes in one of the Desk plugin's tracks is a card there, in a folder of its own.
+    const end = !old && marks.status && folder && this.#there(`${root}${folder}/track.md`) ? "/task.md" : ".md";
+    const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#there(one + end))}${end}`;
+    if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
+    else if (content) content = dated(content, Date.now());
     // Set before the commit, so a restart at any point after it still sends it. One that is sooner stays, because it goes on filling search.
     await this.ctx.storage.setAlarm(Math.min((await this.ctx.storage.getAlarm()) ?? Infinity, Date.now() + RETRY));
     const commit = () => this.repo.commit([{ path, content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${nameOf(path)}`, { name: by });
@@ -365,6 +375,7 @@ export class Desk extends DurableObject {
     };
   }
 
+  #there = (path) => this.#note(path) || this.#due(path);
   #credit = (path, name, at) => this.sql.exec("INSERT OR REPLACE INTO saved VALUES (?, ?, ?)", path, name, at);
 
   #free(name, taken) {
@@ -382,7 +393,7 @@ export class Desk extends DurableObject {
       this.sql.exec("DELETE FROM notes WHERE id = ?", old.id);
     }
     if (!note) return;
-    const { id } = this.sql.exec("INSERT INTO notes (name, title, body, version, status, marks) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", name, note.title, note.body, note.version, statusOf(note.body), JSON.stringify(marksOf(note.body))).one();
+    const { id } = this.sql.exec("INSERT INTO notes (name, title, body, version, status, marks) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", name, note.title, note.body, note.version, statusOf(note.body), JSON.stringify({ ...marksOf(note.body), at: cardTime(note.body) })).one();
     this.sql.exec("INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, note.title, note.body);
   }
 

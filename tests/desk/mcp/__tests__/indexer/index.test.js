@@ -98,6 +98,10 @@ test("archived docs keep archive metadata and every section is in the exact-word
   const summary = await rebuildIndex(root)
   assert.equal(summary.docs_indexed, 1)
 
+  // An active-only pass must neither replace archived content nor drop it as missing.
+  await w(root, "trackA/_archive/old-task/task.md", "a later edit")
+  await rebuildIndex(root, { activeOnly: true })
+
   const db = openDb(root)
   try {
     const doc = db.prepare("SELECT is_archived FROM docs WHERE path = ?").get("trackA/_archive/old-task/task.md")
