@@ -42,7 +42,7 @@ function checkoutGit(root, spawnGit) {
   return { git, read, repositoryOf, pathsBetween }
 }
 
-const recordFailure = "Check permissions on Desk's state folder. Desk could not save the checkout record and did not push."
+const recordFailure = "Check free space and write access in Desk's state folder. Desk could not save the checkout record: writing the recovery file there failed, so Desk did not push."
 const remoteFailure = (branch) => `Check git ls-remote --symref origin HEAD refs/heads/${branch}: the remote default or worktree branch differs from this checkout.`
 
 function alreadyRemote() {
