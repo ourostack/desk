@@ -393,8 +393,9 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    // An agent pitched a change to an app from its card alone, and the app already did part of it.
-    /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
+    // #3376: even after reading both sides an agent added a second step for the same job.
+    /Even in chat, to explain or weigh ideas for an app, site, repo, service or tool, open it or its code first, not just notes\./u,
+    /No card\? Try project folders\. Trace and reuse each user's steps\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.

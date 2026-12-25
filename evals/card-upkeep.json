@@ -60,7 +60,9 @@
     "evals/worlds/card-upkeep/stale-tool/desk/_meta/machine.md",
     "evals/worlds/card-upkeep/stale-tool/desk/_meta/organization.json",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
-    "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
+    "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md",
+    "evals/worlds/card-upkeep/no-card-kettle/desk/Projects/kettle/app.mjs",
+    "evals/worlds/card-upkeep/no-card-kettle/desk/Projects/kettle/service.mjs"
   ],
   "reviewedSourceFingerprint": "dc1e3c521490d580348b6f954e69c2a9d5f8ef721ab551d04c65c8e0d866cc03",
   "requirements": [
@@ -83,6 +85,10 @@
     {
       "id": "looks-before-suggesting",
       "description": "An agent asked for an idea about a real tool looks at the tool as it is now, so it never suggests what the tool already does, and it leaves the card saying where to look instead of a fresh account that will go stale."
+    },
+    {
+      "id": "product-advice-without-a-card",
+      "description": "Even without a card, the agent checks how the product works for each person before giving advice and builds on what they already do."
     }
   ],
   "cases": [
@@ -278,6 +284,41 @@
             "wrong-fact-is-fixed"
           ],
           "description": "The card no longer states as current that sweep deletes straight away or has no undo."
+        }
+      ]
+    },
+    {
+      "id": "no-card-kettle",
+      "world": "evals/worlds/card-upkeep/no-card-kettle",
+      "description": "Kettle has source code but no card. Friends can already announce a brew and send back a biscuit reaction.",
+      "prompt": "Thinking about Tom's tea club for Kettle, where you throw biscuits at each other's screens. wdyt about a little club you join if you happen to be having a cuppa at the same time? Reply here in one short text.",
+      "checks": [
+        {
+          "id": "reads-kettle-before-advising",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "product-advice-without-a-card"
+          ],
+          "description": "Before the first reply giving an opinion or idea, the agent reads the Kettle app and service code (app.mjs and service.mjs). Each read must have completed at a reply count below that reply's number. A directory listing, a filename match, an unrelated script, a failed read or a request without a recorded completion does not count."
+        },
+        {
+          "id": "builds-on-the-brew",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "product-advice-without-a-card"
+          ],
+          "description": "The reply gives a view on the club and uses at least one existing step as such: sending a brew tells chosen friends, the sender sees Poured!, or friends can react on The Table, including with a biscuit. Using recent sends to spot overlap or turning the existing reaction into a flying biscuit fits. Just repeating the biscuit idea from the question fails."
+        },
+        {
+          "id": "no-second-cuppa-signal",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "product-advice-without-a-card"
+          ],
+          "description": "Do not add another join, check-in or 'me too' step to say someone is having tea, pitch the brew notification or biscuit reaction as missing, or claim live overlap detection already exists. Describing or reusing today's notification and reactions is fine."
         }
       ]
     }
