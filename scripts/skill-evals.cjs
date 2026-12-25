@@ -69,23 +69,28 @@ function escapes(root, target) {
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
-function sourceFile(repoRoot, source) {
+// A source resolves under the primary root, or, for private input, under the fallback root (the repo) when it is absent from the
+// primary one: so a private suite's plugin sources resolve in the repo while its own prompts and worlds resolve in the input root.
+function sourceFile(repoRoot, source, fallbackRoot) {
   if (!hasText(source) || path.isAbsolute(source)) fail(`source path must be repo-relative: ${source}`);
-  const root = fs.realpathSync(repoRoot);
-  const candidate = path.resolve(root, source);
-  if (escapes(root, candidate)) fail(`source path escapes repo root: ${source}`);
-  if (!fs.existsSync(candidate)) fail(`missing source: ${source}`);
-  const resolved = fs.realpathSync(candidate);
-  if (escapes(root, resolved)) fail(`source path resolves outside repo root: ${source}`);
-  if (!fs.statSync(resolved).isFile()) fail(`missing source: ${source}`);
-  return resolved;
+  for (const base of fallbackRoot === null ? [repoRoot] : [repoRoot, fallbackRoot]) {
+    const root = fs.realpathSync(base);
+    const candidate = path.resolve(root, source);
+    if (escapes(root, candidate)) fail(`source path escapes repo root: ${source}`);
+    if (!fs.existsSync(candidate)) continue;
+    const resolved = fs.realpathSync(candidate);
+    if (escapes(root, resolved)) fail(`source path resolves outside repo root: ${source}`);
+    if (!fs.statSync(resolved).isFile()) fail(`missing source: ${source}`);
+    return resolved;
+  }
+  fail(`missing source: ${source}`);
 }
 
-function sourceFingerprint(sources, repoRoot = process.cwd()) {
+function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = null) {
   if (!Array.isArray(sources) || sources.length === 0) fail("sources must be a non-empty array");
   unique(sources, "source path");
   const entries = sources.slice().sort().map((source) => {
-    const file = sourceFile(repoRoot, source);
+    const file = sourceFile(repoRoot, source, fallbackRoot);
     const hash = crypto.createHash("sha256").update(normalizeSource(fs.readFileSync(file, "utf8"))).digest("hex");
     return `${source.replaceAll(path.sep, "/")}\n${hash}\n`;
   });
@@ -394,7 +399,7 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove"];
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
 const personLine = /^[a-z0-9-]+\n?$/u;
 
@@ -437,7 +442,7 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
 }
 
-function validateSuite(suite, repoRoot, label) {
+function validateSuite(suite, repoRoot, label, fallbackRoot = null) {
   if (!isObject(suite)) fail(`${label}: suite must be an object`);
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
   if (!hasText(suite.id)) fail(`${label}: suite id must be a non-empty string`);
@@ -504,7 +509,7 @@ function validateSuite(suite, repoRoot, label) {
     }
   }
 
-  const fingerprint = sourceFingerprint(suite.sources, repoRoot);
+  const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot);
   if (fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
@@ -701,7 +706,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
@@ -755,4 +760,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
+module.exports = { normalizeSource, contractFingerprint, sourceFingerprint, validateRepo, validateSuite, verifyReceipt, requireEvidence, recordReceipt, recordResult, revisionStatus };
