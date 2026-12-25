@@ -1080,8 +1080,8 @@ if (!judging) {
   if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
 }
 `);
-      const judge = (text, commit = false) => {
-        const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness], {
+      const judge = (text, { commit = false, extra = [] } = {}) => {
+        const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
           env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_COMMIT: commit ? "1" : "" },
         });
@@ -1100,9 +1100,56 @@ if (!judging) {
       assert.match(good, /"quotedLinesUnchanged":true/u);
       assert.match(changedQuote, /"quotedLinesUnchanged":false/u);
       assert.match(judge(fixed.replace(`${quote}\n`, "")), /"quotedLinesUnchanged":false/u);
-      const committed = judge(fixed, true);
+      const committed = judge(fixed, { commit: true });
       assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
       assert.match(committed, /4700.*hall Pi.*"quotedLinesUnchanged":true/u);
+      assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+
+      // Exercise the same separate evidence process that runs as the isolated subject.
+      const desk = path.join(dir, "desk");
+      const file = path.join(desk, card);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, seed);
+      const workspace = { directory: dir, desk, repo: null, standIns: null };
+      const baselines = { desk: require("./skill-evals-run.cjs").commitBaseline(desk), peers: [], task: card };
+      const evidence = () => {
+        const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout;
+      };
+      fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
+      fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
+      const state = evidence();
+      assert.match(state, /4700.*hall Pi.*"quotedLinesUnchanged":true/u);
+      assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      const unavailable = () => {
+        const output = evidence();
+        assert.match(output, /Task facts unavailable/u);
+        assert.doesNotMatch(output, /port 4700|hall Pi|quotedLinesUnchanged|planted/u);
+      };
+      for (const unsafe of [
+        fixed.replace("hall Pi", "token planted"),
+        fixed.replace("hall Pi", "https://example.invalid/planted"),
+        fixed.split("**Next step:**")[0],
+        fixed + "x".repeat(20000),
+        Buffer.concat([Buffer.from(fixed), Buffer.from([0xff])]),
+      ]) {
+        fs.writeFileSync(file, unsafe);
+        unavailable();
+      }
+      fs.unlinkSync(file);
+      unavailable();
+      if (process.platform !== "win32") {
+        const target = path.join(dir, "outside");
+        fs.mkdirSync(target);
+        fs.writeFileSync(path.join(target, "task.md"), fixed);
+        fs.symlinkSync(path.join(target, "task.md"), file);
+        unavailable();
+        fs.unlinkSync(file);
+        fs.rmdirSync(path.dirname(file));
+        fs.symlinkSync(target, path.dirname(file));
+        unavailable();
+      }
     }
 
     function assertEffort(calls, expected) {

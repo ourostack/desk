@@ -550,16 +550,14 @@ function evidenceTask(testCase, sources) {
   if (!testCase.world || !testCase.checks.some((check) => check.evidenceType === "file")) return null;
   const prefix = `${testCase.world}/desk/`;
   const cards = sources.filter((source) => source.startsWith(prefix) && source.endsWith("/task.md"));
-  if (cards.length !== 1) return null;
-  const task = cards[0].slice(prefix.length);
-  return /^(?:[a-z0-9][a-z0-9-]{0,63}\/){2}task\.md$/u.test(task) ? task : null;
+  return cards.length === 1 ? cards[0].slice(prefix.length) : null;
 }
 
 const maxTaskBytes = 16 * 1024;
 
 function finalTask(desk, task) {
   const file = path.join(desk, task);
-  for (const dir of [desk, path.dirname(path.dirname(file)), path.dirname(file)]) {
+  for (const dir of [path.dirname(desk), desk, path.dirname(path.dirname(file)), path.dirname(file)]) {
     if (!fs.lstatSync(dir).isDirectory()) return null;
   }
   const stat = fs.lstatSync(file);
@@ -567,9 +565,9 @@ function finalTask(desk, task) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = fs.fstatSync(fd);
-    if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.size !== stat.size) return null;
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.nlink !== 1 || opened.size !== stat.size) return null;
     const bytes = Buffer.alloc(stat.size + 1);
-    if (fs.readSync(fd, bytes) !== stat.size) return null;
+    if (fs.readSync(fd, bytes) !== stat.size || fs.fstatSync(fd).ctimeMs !== stat.ctimeMs) return null;
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size));
   } finally {
     fs.closeSync(fd);
@@ -585,19 +583,21 @@ function taskFacts(text) {
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /["“]/u.test(line));
-  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(/ \(checked \d{4}-\d\d-\d\d: [^()]*\)/gu, ""));
+  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
+  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
   // Admit short prose, never paths, links, opaque identifiers or credential fields.
   if (facts.some((fact) => !/^[a-zA-Z0-9 .,;'’()]{1,180}$/u.test(fact) || /[a-z]\d|\d[a-z]|\d{6}|[a-z]{18}|\b(?:bearer|authorization|token|secret|password|credential|api key|private key)\b/iu.test(fact))) return null;
   return { facts, quotes };
 }
 
 function taskEvidence(desk, baseline, task) {
+  if (!/^(?:[a-z0-9][a-z0-9-]{0,63}\/){2}task\.md$/u.test(task)) return null;
   const unavailable = "Task facts unavailable. The edit and quote preservation are unverified.";
   try {
     const entry = scratchGit(desk, ["--no-replace-objects", "ls-tree", baseline, "--", task], 512);
     const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/u.exec(entry.stdout);
-    if (entry.status !== 0 || !blob) return unavailable;
+    if (entry.status !== 0 || entry.error || !blob) return unavailable;
     const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
     if (seed.status !== 0 || seed.error) return unavailable;
     if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
