@@ -1,1 +1,0 @@
-Desk now checks the original branch for commits that arrived during a push. A brief detach during that check no longer triggers a false sync report. If you switch branches, Desk leaves the new branch alone.

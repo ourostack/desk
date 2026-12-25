@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1523 — 2026-12-25
+
+Desk now checks the original branch for commits that arrived during a push. A brief detach during that check no longer triggers a false sync report. If you switch branches, Desk leaves the new branch alone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1522 — 2026-12-25
 
 Runners can opt into [shared pickup receipts](docs/issue-drains.md#save-a-pickup-before-dispatch). If a poll’s output gets lost, the winning observer offers the same change again until the runner records its save. The runner can recheck that offer without polling other issues. Only a marked comment on the issue confirms a claim or answer.
