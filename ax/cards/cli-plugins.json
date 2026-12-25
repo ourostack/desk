@@ -146,10 +146,11 @@
     {
       "id": "cli:drains poll",
       "group": "drains-issues",
-      "when": "Watching GitHub issues, delivering session wakes or taking shared pickups. Use --resume on the winning observer after a lost pickup reply.",
+      "when": "Watching issues or taking shared pickups. Runners use --pickup-receipts to retry unsaved work and add --resume to recheck one saved offer before dispatch.",
       "effect": "write",
       "errors": [
         { "code": "poll-resume", "means": "The recovery request does not identify one issue", "fix": "Run drains poll --resume owner/name#123 on the original observer" },
+        { "code": "desk-drains-state-invalid", "means": "Desk cannot read the observer’s original offers", "fix": "Restore the original --state file and retry drains poll --pickup-receipts" },
         { "code": "desk-drains-config-invalid", "means": "The drains config is not valid JSON or an entry is malformed, so nothing was polled", "fix": "Correct the entry named in the message against docs/issue-drains.md and poll again" },
         { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read, usually a permissions or owner change", "fix": "Restore read permission on the config file and poll again" }
       ]
@@ -157,7 +158,7 @@
     {
       "id": "cli:drains ack",
       "group": "drains-issues",
-      "when": "After a runner delivers (or fails to deliver) an issue wake, to clear or keep that repository's waiting events",
+      "when": "After delivering a named wake or durably saving a shared pickup and its operation. Run the exact callback. A pickup save does not confirm a claim.",
       "effect": "write",
       "errors": [
         { "code": "desk-drains-ack-target", "means": "The config is unknown, the drain is missing or its session changed, so the events stay pending", "fix": "Retry the done command with the original --config file, or repeat the original poll for the new session" },

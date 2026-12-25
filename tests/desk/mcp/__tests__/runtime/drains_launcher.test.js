@@ -1109,6 +1109,20 @@ test("refreshing the launcher before its first run preserves an old copy and blo
   assert.ok(existsSync(script(first)))
 })
 
+test("a stale launcher guest cannot consume receipt polls or accept pickup saves", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = cacheOf(root, [["old", SPEC("release"), 1, true]])
+  const mcp = path.join(cache, "entries", "old", "mcp")
+  writeFileSync(path.join(mcp, "scripts", "drains-launcher.mjs"), "// previous release")
+  writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", scheduleReceiptProtocol: "desk-schedule-v1" }))
+  for (const argv of [["poll", "--pickup-receipts"], ["--json", "ack", "--repo", "example/widgets", "--wake", "pickup-old"]]) {
+    const result = run(root, cache, { argv })
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.calls, [])
+    assert.match(result.err.join(""), /pickup-held/u)
+  }
+})
+
 test("a guest must declare support for schedule receipts before touching a UUID offer", async () => {
   const { dir, commit, refresh, script } = await copies()
   const first = commit("1")
