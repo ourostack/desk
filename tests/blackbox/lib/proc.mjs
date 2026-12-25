@@ -8,14 +8,14 @@ const WINDOWS = process.platform === "win32"
 const SAMPLE_MS = WINDOWS ? 2000 : 400
 
 // Join intervals only after the host session, so neither reading the records nor waiting for workers enters a hook.
-export function workerProbe(root, lower) {
-  const dir = path.join(root, lower ? "push-below-normal" : "push-normal")
+export function workerProbe(root, grouped) {
+  const dir = path.join(root, grouped ? "push-grouped" : "push-separate")
   fs.mkdirSync(dir)
   const windows = new Map()
-  const gitPriority = { seen: 0, belowNormal: 0 }
+  const sampledGit = { push: 0, server: 0, other: 0 }
   const preload = path.join(import.meta.dirname, "worker-load.cjs").split(path.sep).join("/")
   const env = base => base.NODE_OPTIONS !== undefined ? base : ({ ...base, NODE_OPTIONS: `--require="${preload}"`,
-    DESK_BLACKBOX_WORKER_DIR: dir, DESK_BLACKBOX_LOWER_PUSH: lower ? "1" : "0" })
+    DESK_BLACKBOX_WORKER_DIR: dir, DESK_BLACKBOX_UPSTREAM_CONTROL: grouped ? "0" : "1" })
   function collect() {
     const records = []
     let incomplete = 0
@@ -29,22 +29,22 @@ export function workerProbe(root, lower) {
         const row = JSON.parse(fs.readFileSync(file, "utf8"))
         if (!["push", "server"].includes(row.role) || !Number.isFinite(row.start) || !Number.isFinite(row.end) ||
             !Array.isArray(row.intervals) || !row.intervals.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) throw new Error()
-        if (row.truncated || (row.role === "push" && typeof row.lowered !== "boolean")) incomplete++
+        if (row.truncated) incomplete++
         records.push(row)
       } catch { incomplete++ }
     }
     const pushes = records.filter(r => r.role === "push")
     const totalGitCalls = pushes.reduce((sum, r) => sum + r.intervals.length, 0)
-    const totalLowered = pushes.filter(r => r.lowered === true).length
+    const count = key => records.reduce((n, r) => n + (Number.isSafeInteger(r[key]) && r[key] > 0 ? r[key] : 0), 0)
+    const launched = count("launched"), forwarded = count("forwarded"), batches = count("batches")
     for (const [stages, [start, end]] of windows) {
-      const load = { trial: lower, pushes: pushes.length, totalLowered, totalGitCalls, gitPriority: { ...gitPriority },
-        workers: 0, lowered: 0, gitCalls: 0, gitMs: 0,
+      const load = { grouped, launched, forwarded, pushes: pushes.length, batches, totalGitCalls, sampledGit: { ...sampledGit },
+        workers: 0, gitCalls: 0, gitMs: 0,
         serverCpuUpperMs: null, serverSpanMs: 0, incomplete: incomplete + Math.max(0, files.length - 128) }
       for (const row of records) {
         if (row.end <= start || row.start >= end) continue
         if (row.role === "push") {
           load.workers++
-          if (row.lowered === true) load.lowered++
           for (const [a, b] of row.intervals) {
             if (a >= end || b <= start) continue
             load.gitCalls++
@@ -62,16 +62,17 @@ export function workerProbe(root, lower) {
       stages.load = load
     }
   }
-  return { env, windows, gitPriority, collect }
+  return { env, windows, sampledGit, collect }
 }
 
-function listProcesses(gitPriority) {
+function listProcesses(sampledGit) {
   return new Promise((resolve) => {
     if (WINDOWS) {
-      const priority = gitPriority ? " $([int]($_.Name -eq 'git.exe') * [int]$_.Priority)" : ""
+      // Only the role number crosses the pipe. This observation works even if a launcher strips NODE_OPTIONS.
+      const role = sampledGit ? String.raw` $(if ($_.Name -eq 'git.exe') {1} elseif ($_.Name -eq 'node.exe' -and $_.CommandLine -match '[\\/]scripts[\\/]sync-push[.]js(?:\x22|\s|$)') {2} else {0})` : ""
       execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        `Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize / 1024))${priority}" }`],
-      { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? [] : parse(stdout, gitPriority ? 4 : 3)))
+        `Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([math]::Round($_.WorkingSetSize / 1024))${role}" }`],
+      { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? [] : parse(stdout, sampledGit ? 4 : 3)))
     } else {
       execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => resolve(error ? [] : parse(stdout)))
     }
@@ -83,8 +84,8 @@ function parse(text, width = 3) {
 }
 
 /** RSS in KiB of `pid` and every descendant, or null when the process is gone. */
-export async function treeRssKiB(pid, gitPriority) {
-  const rows = await listProcesses(gitPriority)
+export async function treeRssKiB(pid, sampledGit, list = listProcesses) {
+  const rows = await list(sampledGit)
   const children = new Map()
   let found = false
   for (const [child, parent] of rows) {
@@ -94,6 +95,8 @@ export async function treeRssKiB(pid, gitPriority) {
   }
   if (!found) return null
   const rss = new Map(rows.map(([child, , kib]) => [child, kib]))
+  const kinds = sampledGit && new Map(rows.map(([child, , , role]) => [child, role]))
+  const workers = new Set()
   let total = 0
   const stack = [pid]
   const seen = new Set()
@@ -102,12 +105,12 @@ export async function treeRssKiB(pid, gitPriority) {
     if (seen.has(next)) continue
     seen.add(next)
     total += rss.get(next) ?? 0
-    for (const child of children.get(next) ?? []) stack.push(child)
-  }
-  if (gitPriority) for (const [child, , , priority] of rows) {
-    if (priority > 0 && seen.has(child)) {
-      gitPriority.seen++
-      if (priority < 8) gitPriority.belowNormal++
+    for (const child of children.get(next) ?? []) {
+      if (kinds) {
+        if (workers.has(next) || kinds.get(child) === 2) workers.add(child)
+        if (kinds.get(child) === 1) sampledGit[workers.has(child) ? "push" : next === pid ? "server" : "other"]++
+      }
+      stack.push(child)
     }
   }
   return total
@@ -123,7 +126,7 @@ export class RssSampler {
     const tick = async () => {
       if (this.stopped || pid === undefined) return
       this.started++
-      const kib = await treeRssKiB(pid, this.gitPriority)
+      const kib = await treeRssKiB(pid, this.sampledGit)
       this.finished++
       if (kib !== null) {
         this.samples += 1

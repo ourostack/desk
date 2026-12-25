@@ -543,7 +543,7 @@ async function deskServer(ctx, world, shared) {
     const measuredLaunch = nativeReceiptLaunch(launch, process.env)
     const session = new McpSession({ ...measuredLaunch, name: `${world.host} desk`,
       ...(shared.nativeReceiptTrace ? { nativeReceiptTrace: shared.nativeReceiptTrace.session(ctx) } : {}) })
-    if (world.workerProbe) session.rss.gitPriority = world.workerProbe.gitPriority
+    if (world.workerProbe) session.rss.sampledGit = world.workerProbe.sampledGit
     try {
       await session.handshake(world.host === "copilot" ? "github-copilot-cli" : "claude-code")
     } catch (error) {

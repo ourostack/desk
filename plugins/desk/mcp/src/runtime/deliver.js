@@ -698,6 +698,8 @@ function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback
 // A worker checks its upstream before the debounce, during settlement and after delivery. Ask Git for the
 // current branch and its tracking ref together each time. The file read only selects the two refs to ask about.
 export function checkedUpstream(root, spawnGit) {
+  // Diagnostic branch only: the first Windows dispatch repeat runs the original separate reads.
+  if (process.env.DESK_BLACKBOX_UPSTREAM_CONTROL === "1") return null
   if (spawnGit !== spawnSync) return null
   let refs
   try { refs = readUpstreamRefs(root, { forDelivery: true }) } catch { return null }

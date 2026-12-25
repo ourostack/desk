@@ -5,9 +5,10 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { hookEntries, measureSkillIntake, runHook } from "../../../../blackbox/lib/hooks.mjs"
-import { workerProbe } from "../../../../blackbox/lib/proc.mjs"
+import { treeRssKiB, workerProbe } from "../../../../blackbox/lib/proc.mjs"
 import { deskStateDir, makeDesk, makeHome, personEnv, stageIndexNote } from "../../../../blackbox/lib/world.mjs"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
+import { syncSourceMirror } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const search = (ready, total = 100) => ({
@@ -60,25 +61,28 @@ test("both real skill commands keep the handoff and report shell and Node time s
   assert.doesNotMatch(JSON.stringify(samples), /PRIVATE|11111111-|brainstorming|additionalContext/u)
 })
 
-test("a real push worker reports Git overlap only while it is running, with unchanged delivery", async () => {
+test("the actual source-mirror worker reports both upstream read strategies with unchanged delivery", async () => {
   const root = await mkTempRoot("PRIVATE-")
   const env = personEnv(makeHome(root))
   const { desk } = makeDesk({ root, env })
-  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
+  const mcpRoot = fileURLToPath(new URL("../../../../../plugins/desk/mcp", import.meta.url))
+  const mirror = syncSourceMirror({ mcpRoot, runtimeCacheDir: path.join(root, "runtime") })
+  const script = path.join(mirror, "scripts", "sync-push.js")
   const git = args => {
     const result = spawnSync("git", ["-C", desk, ...args], { env, encoding: "utf8", windowsHide: true, timeout: 10000 })
     assert.equal(result.status, 0)
     return result.stdout.trim()
   }
-  for (const lower of [false, true]) {
+  const calls = []
+  for (const grouped of [false, true]) {
     git(["commit", "--allow-empty", "-m", "PRIVATE"])
-    const probe = workerProbe(root, lower)
+    const probe = workerProbe(root, grouped)
     const during = {}, after = {}
     const start = Date.now()
     const worker = spawnSync(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], {
       env: probe.env(env), encoding: "utf8", windowsHide: true, timeout: 30000,
     })
-    assert.equal(worker.status, 0)
+    assert.equal(worker.status, 0, worker.error?.code ?? worker.signal ?? `worker exited ${worker.status}`)
     assert.equal(git(["rev-parse", "HEAD"]), git(["rev-parse", "@{u}"]))
     probe.windows.set(during, [start, Date.now()])
     probe.windows.set(after, [Date.now() + 1, Date.now() + 100])
@@ -86,12 +90,14 @@ test("a real push worker reports Git overlap only while it is running, with unch
     assert.equal(during.load.workers, 1)
     assert.ok(during.load.gitCalls > 0 && during.load.gitMs > 0)
     assert.equal(during.load.totalGitCalls, during.load.gitCalls)
-    assert.equal(during.load.lowered, Number(lower))
+    assert.equal(during.load.batches > 0, grouped)
+    calls.push(during.load.totalGitCalls)
     assert.equal(after.load.workers, 0)
     assert.equal(after.load.gitCalls, 0)
     assert.equal(after.load.totalGitCalls, during.load.gitCalls)
     assert.doesNotMatch(JSON.stringify(during), /PRIVATE|sync-push|\\.git/u)
   }
+  assert.ok(calls[1] < calls[0], `expected fewer Git launches, got ${calls}`)
 })
 
 test("the server CPU bound includes both edges, and missing worker evidence stays visible", async () => {
@@ -108,6 +114,16 @@ test("the server CPU bound includes both edges, and missing worker evidence stay
   assert.equal(stages.load.serverCpuUpperMs, 20)
   assert.equal(stages.load.serverSpanMs, 200)
   assert.equal(stages.load.incomplete, 1)
+})
+
+test("the Windows memory sample attributes Git independently of Node preloads", async () => {
+  const sampled = { push: 0, server: 0, other: 0 }
+  const rows = [
+    [1, 0, 50, 0], [2, 1, 6, 2], [3, 2, 7, 1], [4, 3, 9, 1],
+    [5, 1, 5, 1], [6, 1, 1, 0], [7, 6, 2, 1], [8, 0, 5000, 1],
+  ]
+  assert.equal(await treeRssKiB(1, sampled, async () => rows), 80)
+  assert.deepEqual(sampled, { push: 2, server: 1, other: 1 })
 })
 
 test("a missing timing record cannot turn a late freshness hook into a pass", async () => {
