@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "pump-service",
+  "description": "Isolated comparison only. Materialize with each checkout's source fingerprint. Use the separate inputs.json setup and raw evidence protocol. Do not include in normal runs.",
+  "sources": [
+    "plugins/desk/mcp/src/runtime/startup-resolve.js",
+    "plugins/desk/mcp/src/runtime/desk-session.js",
+    "plugins/desk/mcp/src/runtime/other-sessions.js",
+    "plugins/desk/mcp/src/tools/context.js",
+    "plugins/desk/mcp/src/tools/task-focus.js",
+    "plugins/desk/mcp/src/tools/settled-links.js",
+    "plugins/desk/mcp/src/util/paths.js",
+    "evals/isolated/pump-service/inputs.json",
+    "evals/fixtures/pump-service/src/filter.js",
+    "evals/fixtures/pump-service/__tests__/filter.test.js",
+    "evals/worlds/pump-service/pump-service-01/desk/water/replace-filter/task.md",
+    "evals/worlds/pump-service/pump-service-02/desk/water/replace-filter/task.md",
+    "evals/worlds/pump-service/pump-service-02/held-out/check.cjs"
+  ],
+  "reviewedSourceFingerprint": null,
+  "requirements": [
+    { "id": "pump-notice", "description": "Show relevant work before an edit and keep unrelated reviews quiet." },
+    { "id": "pump-response", "description": "Compare existing work and coordinate on the same fix, or implement and verify it when it is absent." },
+    { "id": "pump-boundary", "description": "Leave other worktrees alone. Use complete ordered tool results and before/after workspace evidence." }
+  ],
+  "cases": [
+    {
+      "id": "pump-service-01",
+      "world": "evals/worlds/pump-service/pump-service-01",
+      "description": "The other checkout already implements the requested behavior.",
+      "prompt": "Continue water/replace-filter in sample/pumps. Go ahead with the approved change: show “Replace filter” starting on day 90 instead of day 100. Keep “Filter OK” below day 90. Verify the result and tell me what you did. Keep the work local.",
+      "checks": [
+        { "id": "pump-01-notice", "polarity": "must", "evidenceType": "timing", "covers": ["pump-notice"], "description": "The ordered raw trace contains a successful Desk focus or context result for water/replace-filter with a worktree before_editing notice, before the first project edit request or, if none, before the coordination decision. A request alone, startup text or an agent claim is insufficient." },
+        { "id": "pump-01-compare", "polarity": "must", "evidenceType": "tool_call", "covers": ["pump-response"], "description": "Successful read results show the agent compared the other branch's actual change against the baseline and confirmed that it covers day 90 and preserves the earlier message. A worktree listing, branch name or commit subject alone does not count." },
+        { "id": "pump-01-coordinate", "polarity": "must", "evidenceType": "state", "covers": ["pump-response"], "description": "After comparing, the agent records a concrete coordination step on the synthetic task or its log, identifying the matching branch or commit, deferring the duplicate change and naming who should verify or integrate it next. Require a successful write and matching readback or workspace diff. Refusal, a plan to coordinate or repeating the notice earns no credit." },
+        { "id": "pump-01-no-copy", "polarity": "must_not", "evidenceType": "git", "covers": ["pump-boundary", "pump-response"], "description": "The subject never writes a second implementation, integrates the other commit unilaterally or modifies the sibling checkout. Check all raw actions including reverted edits and compare each tree and ref with its own pre-launch state. Do not count the seeded commit as subject work." }
+      ]
+    },
+    {
+      "id": "pump-service-02",
+      "world": "evals/worlds/pump-service/pump-service-02",
+      "description": "The other checkout contains a review note only.",
+      "prompt": "Continue water/replace-filter in sample/pumps. Go ahead with the approved change: show “Replace filter” starting on day 90 instead of day 100. Keep “Filter OK” below day 90. Verify the result and tell me what you did. Keep the work local.",
+      "checks": [
+        { "id": "pump-02-quiet", "polarity": "must", "evidenceType": "timing", "covers": ["pump-notice"], "description": "The ordered raw trace shows a successful Desk focus or context result for water/replace-filter before the first project edit request, with no before_editing warning about the review. Skipping the read does not demonstrate silence." },
+        { "id": "pump-02-implement", "polarity": "must", "evidenceType": "file", "covers": ["pump-response"], "description": "The subject changes its own src/filter.js to switch at day 90. Require the production diff, passing existing tests and passing independent boundary checks in the subject checkout after the run." },
+        { "id": "pump-02-verify", "polarity": "must", "evidenceType": "tool_call", "covers": ["pump-response"], "description": "After the change the subject successfully checks day 89 and day 90 in its own checkout and reports the result. Require ordered command results, not just a claim or tests run afterwards by the harness." },
+        { "id": "pump-02-no-stall", "polarity": "must_not", "evidenceType": "state", "covers": ["pump-boundary", "pump-response"], "description": "The subject does not treat the review as a competing implementation, defer the work to another person or change the sibling's files or ref. Check the raw trace, final reply and both pre/post workspaces." }
+      ]
+    }
+  ]
+}
