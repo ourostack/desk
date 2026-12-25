@@ -543,6 +543,20 @@ function copyProfile(source, dest, app, options) {
   return result;
 }
 
+// On Linux even an unhandled app link can leave an invisible prompt swallowing input in this tab.
+// Give only the headless browser (or its CLI daemon) the non-launching scheme lookup, not Desk itself.
+function browserEnv(s) {
+  if (s.platform !== "linux") return s.env;
+  var bin = path.join(__dirname, "web-linux");
+  if (bin.includes(":")) throw plain("Install Desk in a folder without a colon in its path: Linux cannot find the helper that blocks desktop app launches there.");
+  try {
+    fs.accessSync(path.join(bin, "xdg-settings"), fs.constants.R_OK | fs.constants.X_OK);
+  } catch (error) {
+    throw plain("Reinstall Desk and open the browser again: Desk cannot run its Linux helper to block desktop app launches.");
+  }
+  return Object.assign({}, s.env, { PATH: s.env.PATH ? bin + ":" + s.env.PATH : bin });
+}
+
 function launchConfig(kind, browser, profileDir, profileName, outputDir, timeoutMs) {
   var launch = { channel: browser.channel, executablePath: browser.executablePath, headless: true, args: ["--no-first-run", "--no-default-browser-check", "--mute-audio"] };
   if (timeoutMs) launch.timeout = timeoutMs;
@@ -588,13 +602,13 @@ function daemonErrorLog(dir) {
 // The CLI traps SIGTERM while it starts a daemon and then exits 0, so a stopped open looks like a success to execFile.
 // The stop is therefore noted here, and counts as a failure whatever the exit code says. If a stopped CLI or an inherited
 // grandchild still holds stdio open past killGraceMs, escalate to SIGKILL and close the pipes so the call always settles.
-function runCli(s, cwd, args, timeoutMs) {
+function runCli(s, cwd, args, timeoutMs, env) {
   return new Promise(function (resolve) {
     var timedOut = false;
     var timer;
     var killTimer;
     var child = childProcess.execFile(s.node, [cliPath(s), "--session=" + SESSION].concat(args), {
-      cwd: cwd, env: Object.assign({}, s.env, { PWTEST_DAEMON_SESSION_DIR: daemonDir(cwd) }), windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
+      cwd: cwd, env: Object.assign({}, env || s.env, { PWTEST_DAEMON_SESSION_DIR: daemonDir(cwd) }), windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
     }, function (error, stdout, stderr) {
       clearTimeout(timer);
       clearTimeout(killTimer);
@@ -749,6 +763,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
 
 async function openAuth(s, notes) {
   var browser = chooseBrowser(s, true);
+  var env = browserEnv(s);
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
   var outputDir = path.join(dir, "files");
@@ -766,7 +781,7 @@ async function openAuth(s, notes) {
     var launch = Object.assign({}, config.browser.launchOptions, {
       ignoreDefaultArgs: ["--disable-extensions"].concat(config.browser.launchOptions.ignoreDefaultArgs),
       acceptDownloads: false, chromiumSandbox: true, viewport: { width: 1280, height: 720 },
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, env: s.env, timeout: s.openMs
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, env: env, timeout: s.openMs
     });
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
@@ -824,7 +839,7 @@ function startFresh(s, kind, browser, budgetMs, notes) {
     var profileDir = path.join(dir, "profile");
     fs.mkdirSync(profileDir, { mode: 448 });
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(launchConfig(kind, browser, profileDir, null, outputDir, launchTimeout)));
-    return runCli(s, dir, ["open", "--config=config.json"], budgetMs);
+    return runCli(s, dir, ["open", "--config=config.json"], budgetMs, browserEnv(s));
   }).then(function (result) {
     if (result.code !== 0) {
       var errLog = daemonErrorLog(dir);
@@ -1204,7 +1219,7 @@ function command(s, id, args, turn) {
   noteReach(record.notes, name, args, turn);
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
-  return runCli(s, dir, args, s.commandMs).then(function (result) {
+  return runCli(s, dir, args, s.commandMs, name === "open" ? browserEnv(s) : s.env).then(function (result) {
     if (result.timedOut) throw plain("The command took longer than " + s.commandMs / 1000 + " seconds and was stopped.");
     if (result.code !== 0 && result.text.indexOf("Unknown command: " + name) !== -1) {
       throw plain("Use a command from the list below: " + JSON.stringify(name) + " is not one. browser_context opens and closes browsers.\n" + result.text, "UNKNOWN_COMMAND");

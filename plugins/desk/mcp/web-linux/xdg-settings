@@ -1,0 +1,5 @@
+#!/bin/sh
+# Chromium drops an external navigation without prompting or launching if it
+# would hand the link back to itself. No desktop settings are read or changed.
+[ "$1" = check ] && [ "$2" = default-url-scheme-handler ] || exit 1
+echo yes
