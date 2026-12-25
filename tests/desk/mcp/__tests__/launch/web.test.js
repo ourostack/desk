@@ -2577,7 +2577,7 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
   page.removeAllListeners("request")
   page.on("request", (request, response) => {
     response.setHeader("content-type", "text/html")
-    response.end(request.url === "/app" ? `<title>Join</title><button>Join from browser</button><script>location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"</script>` : "<title>Other</title>")
+    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Meet</button>` : request.url === "/app" ? `<title>Join</title><button>Join from browser</button><script>location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"</script>` : "<title>Other</title>")
   })
   const opened = []
   const openerSpawn = (file, args) => {
@@ -2600,6 +2600,29 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
     await run("goto", `${url}/other`)
     assert.match(await run("open-app"), /Nothing was opened/u)
     assert.equal(opened.length, 1)
+
+    // A tab the page itself opens is watched too.
+    await run("goto", `${url}/opener`)
+    const [, button] = /button "Meet" \[ref=(e\d+)\]/u.exec(await run("snapshot"))
+    await run("click", button)
+    let popup = await run("tab-select", "1")
+    for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1")
+    assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u)
+    assert.match(await run("open-app"), /handed the zoomus: link/u)
+    assert.equal(opened.length, 2)
+
+    // Neither Desk nor the driver leaves the link in a file. The browser's own profile holds the page's script, so it is not read.
+    const wrote = []
+    const read = (folder) => {
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name)
+        if (entry.isDirectory() && entry.name !== "profile" && !entry.name.startsWith("playwright-core-")) read(file)
+        else if (entry.isFile() && fs.readFileSync(file).includes("SECRET_QUERY")) wrote.push(file)
+      }
+    }
+    read(tmp)
+    read(env.DESK_BROWSER_STATE_DIR)
+    assert.deepEqual(wrote.map((file) => `${path.basename(file)}: ${fs.readFileSync(file, "utf8").slice(0, 500)}`), [])
   } finally {
     await controller.closeAll()
     page.closeAllConnections()

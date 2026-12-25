@@ -556,7 +556,8 @@ function launchConfig(kind, browser, profileDir, profileName, outputDir, timeout
   var config = { browserName: "chromium", isolated: false, userDataDir: profileDir, launchOptions: launch };
   // The CLI runs this module for each tab, where it keeps the app link a page last tried.
   if (kind !== "mine") config.initPage = [require.resolve("./web-launch.cjs")];
-  return { browser: config, outputDir: outputDir, allowUnrestrictedFileAccess: true };
+  // A session log, which the person's own Playwright settings can turn on, would write each answer a tab gives into a file.
+  return { browser: config, outputDir: outputDir, saveSession: false, allowUnrestrictedFileAccess: true };
 }
 
 // ---- the Playwright CLI ----
