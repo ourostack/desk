@@ -164,18 +164,20 @@ export function filterCoverageIncludeFiles({ requiredFiles, exclusions = [] }) {
 }
 
 // A move must select tests at the old path (a removed helper can break them) and measure production at the new path.
+const diffPathArgs = ["--name-only", "--no-renames", "--diff-filter=AMDT", "-z"]
+
 export function collectChangedFiles({ repoRoot, spawn = spawnSync, env = process.env }) {
   return unique([
     ...changedSinceMergeBase({ repoRoot, spawn, env }),
-    ...gitLines({ repoRoot, spawn, args: ["diff", "--name-only", "--no-renames", "--diff-filter=AMD"] }),
-    ...gitLines({ repoRoot, spawn, args: ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AMD"] }),
-    ...gitLines({ repoRoot, spawn, args: ["ls-files", "--others", "--exclude-standard"] }),
+    ...gitPaths({ repoRoot, spawn, args: ["diff", ...diffPathArgs] }),
+    ...gitPaths({ repoRoot, spawn, args: ["diff", "--cached", ...diffPathArgs] }),
+    ...gitPaths({ repoRoot, spawn, args: ["ls-files", "--others", "--exclude-standard", "-z"] }),
   ].map(normalizePath))
 }
 
 export function changedSinceMergeBase({ repoRoot, spawn = spawnSync, env = process.env }) {
   const base = resolveCoverageBase({ repoRoot, spawn, env })
-  return gitLines({ repoRoot, spawn, args: ["diff", "--name-only", "--no-renames", "--diff-filter=AMD", `${base}..HEAD`] })
+  return gitPaths({ repoRoot, spawn, args: ["diff", ...diffPathArgs, `${base}..HEAD`] })
 }
 
 export function resolveCoverageBase({ repoRoot, spawn = spawnSync, env = process.env }) {
@@ -570,8 +572,13 @@ function gitText({ repoRoot, spawn, args }) {
   return result.status === 0 ? result.stdout.trim() : ""
 }
 
-function gitLines({ repoRoot, spawn, args }) {
-  return gitText({ repoRoot, spawn, args }).split("\n").filter(Boolean)
+function gitPaths({ repoRoot, spawn, args }) {
+  const result = spawn("git", args, { cwd: repoRoot, encoding: "utf8" })
+  if (result.error || result.status !== 0) {
+    const reason = result.error?.code ?? result.error?.message ?? result.signal ?? `exit ${result.status}`
+    throw new Error(`git ${args.join(" ")} failed (${reason}); coverage cannot determine which files changed`)
+  }
+  return result.stdout.split("\0").filter(Boolean)
 }
 
 function normalizePath(file) {

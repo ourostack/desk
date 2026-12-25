@@ -70,9 +70,9 @@ function makeBaselineSpawn({
   upstream = "",
   currentBranch = "",
   diffs = {},
-  unstaged = "scratch/unstaged.js\n",
-  staged = "scratch/staged.js\n",
-  untracked = "scratch/untracked.js\n",
+  unstaged = "scratch/unstaged.js\0",
+  staged = "scratch/staged.js\0",
+  untracked = "scratch/untracked.js\0",
 } = {}) {
   const calls = []
   const spawn = (command, args) => {
@@ -506,7 +506,7 @@ test("coverage runner discovers changed files from git state and falls back from
       if (key === "rev-parse --abbrev-ref --symbolic-full-name @{upstream}") {
         return { status: 1, stdout: "", stderr: "no upstream\n" }
       }
-      if (key === "diff --name-only --no-renames --diff-filter=AMD base-main..HEAD") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMDT -z base-main..HEAD") {
         return {
           status: 0,
           stdout: [
@@ -515,18 +515,18 @@ test("coverage runner discovers changed files from git state and falls back from
             "scripts/test-desk-docs.cjs",
             "scripts/test-desk-generated-artifacts.cjs",
             "scripts/validate-desk-activation.cjs",
-          ].join("\n"),
+          ].join("\0"),
           stderr: "",
         }
       }
-      if (key === "diff --name-only --no-renames --diff-filter=AMD") {
-        return { status: 0, stdout: "plugins/desk/mcp/src/coverage/runner.js\n", stderr: "" }
+      if (key === "diff --name-only --no-renames --diff-filter=AMDT -z") {
+        return { status: 0, stdout: "plugins/desk/mcp/src/coverage/runner.js\0", stderr: "" }
       }
-      if (key === "diff --cached --name-only --no-renames --diff-filter=AMD") {
-        return { status: 0, stdout: "plugins/desk/mcp/scripts/run-coverage.js\n", stderr: "" }
+      if (key === "diff --cached --name-only --no-renames --diff-filter=AMDT -z") {
+        return { status: 0, stdout: "plugins/desk/mcp/scripts/run-coverage.js\0", stderr: "" }
       }
-      if (key === "ls-files --others --exclude-standard") {
-        return { status: 0, stdout: "tests/desk/mcp/__tests__/coverage/coverage_gate.test.js\n", stderr: "" }
+      if (key === "ls-files --others --exclude-standard -z") {
+        return { status: 0, stdout: "tests/desk/mcp/__tests__/coverage/coverage_gate.test.js\0", stderr: "" }
       }
       throw new Error(`unexpected git args: ${key}`)
     }
@@ -563,19 +563,47 @@ test("coverage runner discovers changed files from git state and falls back from
   }
 })
 
+function initFixtureGit(cwd) {
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  git("init", "-q")
+  git("config", "user.email", "t@example.com")
+  git("config", "user.name", "T")
+  git("config", "commit.gpgsign", "false")
+  return git
+}
+
+test("offline paths survive Git quoting, embedded newlines and type-only changes", async t => {
+  const { changedSinceMergeBase, collectChangedFiles } = await loadRunner()
+  const root = makeTempDir()
+  t.after(() => removeTreeSync(root))
+  const git = initFixtureGit(root)
+  const helper = "evals/offline/__tests__/helpers/link.mjs"
+  const names = ["evals/offline/__tests__/caf\u00e9.test.mjs"]
+  if (process.platform !== "win32") names.push("evals/offline/__tests__/helpers/two\nlines.mjs")
+  writeFixture(root, helper, "target.mjs")
+  git("add", "-A")
+  git("commit", "-qm", "base")
+  const options = { repoRoot: root, env: { DESK_COVERAGE_BASE_REF: git("rev-parse", "HEAD") } }
+  // Build the commit in the index so no host needs to create a symlink or a filename containing a newline.
+  const blob = git("rev-parse", `HEAD:${helper}`)
+  git("update-index", "--cacheinfo", `120000,${blob},${helper}`)
+  for (const name of names) git("update-index", "--add", "--cacheinfo", `100644,${blob},${name}`)
+  git("commit", "-qm", "change helper type and add offline paths")
+  assert.deepEqual(changedSinceMergeBase(options), [...names, helper].sort())
+  const untracked = "evals/offline/__tests__/helpers/caf\u00e9.mjs"
+  writeFixture(root, untracked, "")
+  assert.deepEqual(normalizePaths(collectChangedFiles(options)), [...names, helper, untracked].sort())
+})
+
 test("a move reports both paths but measures only the new file, committed, staged or unstaged", async () => {
   const { collectChangedFiles, collectChangedCoverageFiles } = await loadRunner()
   const tmp = makeTempDir()
   try {
-    const git = (...args) => {
-      const result = spawnSync("git", args, { cwd: tmp, encoding: "utf8" })
-      assert.equal(result.status, 0, result.stderr)
-      return result.stdout.trim()
-    }
-    git("init", "-q")
-    git("config", "user.email", "t@example.com")
-    git("config", "user.name", "T")
-    git("config", "commit.gpgsign", "false")
+    const git = initFixtureGit(tmp)
     // Enough shared content that Git's rename detection pairs each move with its source.
     const body = Array.from({ length: 40 }, (_, line) => `export const value${line} = ${line}\n`).join("")
     const names = ["committed", "staged", "unstaged"]
@@ -613,7 +641,7 @@ test("coverage runner uses DESK_COVERAGE_BASE_REF before PR, upstream and main b
     },
     upstream: "origin/v2-alpha",
     diffs: {
-      "base-event..HEAD": "plugins/desk/mcp/src/coverage/runner.js\n",
+      "base-event..HEAD": "plugins/desk/mcp/src/coverage/runner.js\0",
     },
   })
 
@@ -650,7 +678,7 @@ test("coverage runner uses GITHUB_BASE_REF origin form before local PR base", as
     },
     upstream: "origin/v2-alpha",
     diffs: {
-      "base-pr-origin..HEAD": "plugins/desk/mcp/src/readiness/controller-client.js\n",
+      "base-pr-origin..HEAD": "plugins/desk/mcp/src/readiness/controller-client.js\0",
     },
   })
 
@@ -675,7 +703,7 @@ test("coverage runner falls back from unresolved PR origin ref to local PR base"
     },
     upstream: "origin/v2-alpha",
     diffs: {
-      "base-pr-local..HEAD": "plugins/desk/mcp/src/tools/status.js\n",
+      "base-pr-local..HEAD": "plugins/desk/mcp/src/tools/status.js\0",
     },
   })
 
@@ -699,7 +727,7 @@ test("coverage runner uses configured local upstream before main fallbacks", asy
     },
     upstream: "origin/v2-alpha",
     diffs: {
-      "base-upstream..HEAD": "plugins/desk/mcp/src/tools/search.js\n",
+      "base-upstream..HEAD": "plugins/desk/mcp/src/tools/search.js\0",
     },
   })
 
@@ -722,7 +750,7 @@ test("coverage runner rejects a pushed feature branch self-upstream as a committ
     currentBranch: "user/example",
     upstream: "origin/user/example",
     diffs: {
-      "base-main..HEAD": "plugins/desk/mcp/src/coverage/runner.js\n",
+      "base-main..HEAD": "plugins/desk/mcp/src/coverage/runner.js\0",
     },
     unstaged: "",
     staged: "",
@@ -747,7 +775,7 @@ test("coverage runner falls back to origin/main and then main", async () => {
       "main": "base-main",
     },
     diffs: {
-      "base-origin-main..HEAD": "plugins/desk/mcp/src/server.js\n",
+      "base-origin-main..HEAD": "plugins/desk/mcp/src/server.js\0",
     },
   })
   assert.ok(collectChangedFiles({
@@ -765,7 +793,7 @@ test("coverage runner falls back to origin/main and then main", async () => {
       "main": "base-main",
     },
     diffs: {
-      "base-main..HEAD": "plugins/desk/mcp/src/package-metadata.js\n",
+      "base-main..HEAD": "plugins/desk/mcp/src/package-metadata.js\0",
     },
   })
   assert.ok(collectChangedFiles({
@@ -794,6 +822,24 @@ test("coverage runner fails safely when no baseline candidate resolves", async (
     () => resolveCoverageBase({ repoRoot, spawn, env: {} }),
     /coverage baseline could not be resolved safely/u,
   )
+})
+
+test("a failed Git path query cannot turn into an empty coverage selection", async () => {
+  const { collectChangedFiles } = await loadRunner()
+  for (const [fails, failure, expected] of [
+    [args => args.includes("base..HEAD"), { status: 128 }, /git diff .*base\.\.HEAD.*128/u],
+    [args => args[0] === "diff" && !args.includes("--cached") && !args.includes("base..HEAD"), { status: 128 }, /git diff .*128/u],
+    [args => args.includes("--cached"), { status: null, signal: "SIGTERM" }, /git diff --cached .*SIGTERM/u],
+    [args => args[0] === "ls-files", { status: 0, error: new Error("ENOBUFS") }, /git ls-files .*ENOBUFS/u],
+    [args => args[0] === "ls-files", { status: null, error: { code: "ENOENT" } }, /git ls-files .*ENOENT/u],
+  ]) {
+    const spawn = (_command, args) => {
+      if (args[0] === "rev-parse") return { status: 128, stdout: "" }
+      if (args[0] === "merge-base") return { status: 0, stdout: "base\n" }
+      return fails(args) ? { stdout: "", ...failure } : { status: 0, stdout: "" }
+    }
+    assert.throws(() => collectChangedFiles({ repoRoot, spawn, env: {} }), expected)
+  }
 })
 
 test("coverage runner default adapters use the current process environment", async () => {
@@ -979,13 +1025,13 @@ test("coverage runner filters documented exclusions before maintained instrument
         }
       }
       if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-      if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
+      if (key === "diff --name-only --no-renames --diff-filter=AMDT -z base..HEAD") {
         return {
           status: 0,
           stdout: [
             "plugins/desk/mcp/src/coverage/gate.js",
             "scripts/audit-work-suite-runtime.cjs",
-          ].join("\n"),
+          ].join("\0"),
           stderr: "",
         }
       }
@@ -1073,8 +1119,8 @@ test("coverage runner returns child status, coverage failures, and success codes
         return { status: testStatus, stdout: "test output", stderr: "" }
       }
       if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-      if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
-        return { status: 0, stdout: "plugins/desk/mcp/src/coverage/gate.js\n", stderr: "" }
+      if (key === "diff --name-only --no-renames --diff-filter=AMDT -z base..HEAD") {
+        return { status: 0, stdout: "plugins/desk/mcp/src/coverage/gate.js\0", stderr: "" }
       }
       return { status: 0, stdout: "", stderr: "" }
     }
@@ -1185,13 +1231,13 @@ test("coverage runner default wiring uses repo paths, temp files, and stdio", as
       }
     }
     if (key === "merge-base origin/main HEAD") return { status: 0, stdout: "base\n", stderr: "" }
-    if (key === "diff --name-only --no-renames --diff-filter=AMD base..HEAD") {
+    if (key === "diff --name-only --no-renames --diff-filter=AMDT -z base..HEAD") {
       return {
         status: 0,
         stdout: [
           "plugins/desk/mcp/scripts/run-coverage.js",
           "plugins/desk/mcp/src/coverage/runner.js",
-        ].join("\n"),
+        ].join("\0"),
         stderr: "",
       }
     }
