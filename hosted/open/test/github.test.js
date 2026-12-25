@@ -463,13 +463,21 @@ test("a repository too big to hold is filled in while it is used, and being stop
   assert.ok(!saved.isError, saved.text);
   assert.equal(git(repository.at, "show", `main:${note}`), `# Task ${missing.n}\n\nword${missing.n} everywhere\n\n- done`);
   // The rest comes with nobody asking.
-  await minuteLater();
-  const all = await desk.search({ words: "everywhere" });
-  assert.doesNotMatch(all.text, /still reading/);
+  const filled = async () => {
+    for (let tries = 0; /still reading/.test((await desk.search({ words: "everywhere" })).text); tries += 1) {
+      assert.ok(tries < 40, "still not all of it after ten seconds");
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  };
+  await filled();
   for (const n of [0, 500, 999]) assert.match((await desk.search({ words: `word${n}` })).text, new RegExp(`# Task ${n}`));
   assert.ok(downloaded() < 1_000_000, `${downloaded()} bytes came, and the files that aren't notes are 8 MB`);
   assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 1041, "everything else is still there");
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+  // More than two helpings of new notes at once: the save that finds them doesn't put the last of them off.
+  edit(t, repository, (copy) => { for (let n = 0; n < 900; n += 1) writeFileSync(join(copy, `new-${n}.md`), `# New ${n}\n\nfresh${n}\n`); git(copy, "add", "."); git(copy, "commit", "-qm", "Many"); });
+  assert.match((await desk.save({ title: "Meanwhile", text: "One more." })).text, /^Saved\./);
+  await filled();
 });
 
 test("a repository too big to hold takes saves while others change it, and keeps nothing they took out", { timeout: 200_000 }, async (t) => {

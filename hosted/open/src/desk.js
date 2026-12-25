@@ -330,8 +330,8 @@ export class Desk extends DurableObject {
     if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
 
     const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#note(`${one}.md`) || this.#due(`${one}.md`))}.md`;
-    // Set before the commit, so a restart at any point after it still sends it.
-    await this.ctx.storage.setAlarm(Date.now() + RETRY);
+    // Set before the commit, so a restart at any point after it still sends it. One that is sooner stays, because it goes on filling search.
+    await this.ctx.storage.setAlarm(Math.min((await this.ctx.storage.getAlarm()) ?? Infinity, Date.now() + RETRY));
     const commit = () => this.repo.commit([{ path, content }], `${forget ? "Forget" : old ? "Change" : "Save"} ${nameOf(path)}`, { name: by });
     const head = await commit().catch(async (error) => {
       if (!(await this.#mend(error))) throw error;
