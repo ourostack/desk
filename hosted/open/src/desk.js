@@ -45,8 +45,13 @@ const LONGEST = 1_000_000;
 /** The version of a note longer than that. It is listed with a line saying where to read it, and can only be forgotten here. */
 export const TOO_LONG = "too-long";
 const COPYING = 30 * RETRY;
+const DAY = 86_400_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
 const OLD = 20_000;
+// Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough.
+const STOPS = 5;
+/** What a desk whose repository can't be taken in fails with. */
+export const TOO_BIG = "This desk's repository is too big to open here";
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
@@ -511,13 +516,20 @@ export class Desk extends DurableObject {
 
   // Takes everything from the repository, then puts what is in `again` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
   async #restore(from = null, again = false) {
-    // One that was stopped can have left what is no longer there, so the next one takes everything and clears it away.
-    if (this.#fact("taking")) from = null;
-    this.#fact("taking", "1");
+    // How many tries in a row were stopped. One that was can have left what is no longer there, so the next one takes everything and clears it away.
+    const stops = Number(this.#fact("taking"));
+    if (stops) from = null;
+    if (stops >= STOPS && Date.now() - this.#fact("tried") < DAY) throw new Error(TOO_BIG);
     const remote = await this.#remote();
+    this.#fact("taking", String(stops + 1));
+    this.#fact("tried", String(Date.now()));
     // Once held in part, it stays so.
     const part = remote.part || this.#fact("part");
-    const { head, take, whole } = await this.repo.restore({ ...remote, part }, from);
+    const { head, take, whole } = await this.repo.restore({ ...remote, part }, from).catch((error) => {
+      // It failed without being stopped, so it says nothing about how big it is.
+      this.#fact("taking", "1");
+      throw error;
+    });
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
     // With only its newest commit here, the repository itself says which of ours it has.

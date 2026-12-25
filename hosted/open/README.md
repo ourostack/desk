@@ -25,6 +25,8 @@ It is one Cloudflare Worker, separate from the gateway at `desk.ouro.bot`.
 
 ## Limits
 
+A repository on GitHub can be far bigger. When Cloudflare has stopped a desk five times in a row while it took one in, Desk says the repository is too big and tries once a day. The five tries cost at most about $0.03, and each day after that less than a cent.
+
 A desk or space that we keep holds 50 MB, history included, because a bigger one can't be rebuilt from its second copy. One network can make 20 new desks a day, and one person 20 new spaces a day and 20 in all, so a script can't fill storage that costs money every month.
 
 ## Settings
