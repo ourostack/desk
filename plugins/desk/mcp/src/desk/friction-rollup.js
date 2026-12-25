@@ -70,7 +70,18 @@ const STOPWORDS = new Set([
   "fix", "context", "plugin", "class", "measure", "evidence", "jobs", "none", "yet", "still", "more", "some", "also",
   "other", "using", "used", "use", "only", "just", "over", "under", "instead", "without", "because", "failed", "error",
   "agent", "session", "work", "file", "files", "line", "call", "tool", "tools", "repo", "track",
+  // Narrative words: counts, times and generic verbs say how a story was told, not what broke.
+  "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "once", "twice", "again", "every",
+  "same", "new", "now", "then", "than", "there", "which", "who", "had", "has", "have", "did", "does", "got", "get",
+  "ran", "run", "runs", "running", "found", "reported", "asked", "said", "made", "itself", "own", "through",
+  "hour", "hours", "minute", "minutes", "times", "today", "pdt", "pst", "utc",
+  // Host names say where something happened, not what broke.
+  "claude", "code", "copilot", "codex", "cli",
 ])
+
+// In a large backlog, a word found in more than this share of items is too common to show a shared root cause.
+const COMMON_TOKEN_SHARE = 0.05
+const COMMON_TOKEN_MIN_ITEMS = 40
 
 function safeBaseDir(deskRoot, personPrefix) {
   if (typeof deskRoot !== "string" || !path.isAbsolute(deskRoot)) return null
@@ -679,6 +690,15 @@ export function clusterOpenFriction({
       timestamp: card.opened_at,
       isAndon: card.source === "andon",
     })
+  }
+
+  // Words that appear across a large share of a big backlog (a host, an operator's name, a common verb) can't show
+  // that two items share a root cause, so they don't count toward token matches or cluster names.
+  if (items.length >= COMMON_TOKEN_MIN_ITEMS) {
+    const docFreq = new Map()
+    for (const item of items) for (const token of item.tokens) docFreq.set(token, (docFreq.get(token) ?? 0) + 1)
+    const maxDocFreq = Math.floor(items.length * COMMON_TOKEN_SHARE)
+    for (const item of items) item.tokens = item.tokens.filter((token) => docFreq.get(token) <= maxDocFreq)
   }
 
   // Step 3: Group items by `(plugin, theme)` using known subsystem themes first, then conservative token/issue overlap.
