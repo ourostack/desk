@@ -17,12 +17,12 @@ function parse(text, invalid = {}) {
   }
 }
 
-/** The file's entries; none when it is missing or is not a JSON object. */
-export function readStates(file) {
+/** A missing file starts empty. Receipt consumers can distinguish unreadable state from a new observer. */
+export function readStates(file, invalid = {}) {
   try {
-    return parse(readFileSync(file, "utf8"))
-  } catch {
-    return {}
+    return parse(readFileSync(file, "utf8"), invalid)
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : invalid
   }
 }
 
@@ -67,9 +67,19 @@ export function savePolled(file, before, after, key, { partial = false } = {}) {
   mkdirSync(path.dirname(file), { recursive: true })
   let saved
   updateFileSync(file, (text) => {
-    const now = key ? parse(text)[key] ?? {} : parse(text)
+    const parsed = text === null ? {} : parse(text, null)
+    if (!parsed && Object.values(after).some(state => state?.pickupPin)) {
+      saved = { states: before, moved: new Set(Object.keys(after)) }
+      return null
+    }
+    const now = (key ? parsed?.[key] : parsed) ?? {}
     const moved = Object.keys(now).filter((id) => !same(now[id], before[id]))
     saved = { states: { ...(partial ? now : {}), ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
+    // Dropping a shared observer during verification must also fence the outstanding release.
+    for (const id of Object.keys(before)) if (before[id]?.pickupPin && !Object.hasOwn(now, id)) {
+      delete saved.states[id]
+      saved.moved.add(id)
+    }
     return textOf(key ? { [key]: saved.states } : saved.states)
   }, { newestWins: true })
   return saved

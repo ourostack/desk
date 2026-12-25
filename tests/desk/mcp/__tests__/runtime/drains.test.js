@@ -2745,6 +2745,10 @@ test("the command line says what is wrong: usage and a bad config", async () => 
   assert.equal(nowhere.code, 2)
   assert.match(nowhere.err, /^drains: .*nope/u)
   assert.match((await cli(["ack", "--repo", "a/b"])).err, /--wake/u)
+  for (const incomplete of [["--config", config], ["--state", state]]) {
+    const reply = await cli(["ack", "--repo", "a/b", "--wake", "pickup-unknown", ...incomplete])
+    assert.deepEqual(JSON.parse(reply.out), { ok: false, changed: false, reason: "unverified" })
+  }
   for (const bad of [["why"], ["why", "a/b"], ["why", "a#1"], ["why", "a/b#x"]]) assert.match((await cli(bad)).err, /why: .*owner\/name#123/u, bad.join(" "))
   writeFileSync(config, "{")
   const bad = await cli(["poll", "--config", config, "--state", state])
