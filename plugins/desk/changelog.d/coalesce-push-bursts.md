@@ -1,1 +1,0 @@
-Rapid saves to the same branch from one server can share a [detached push worker](mcp/src/runtime/sync-worker.js) during its initial two-second wait. Switching away and back starts a fresh worker on the next save. Later saves and immediate recovery pushes still start independently.

@@ -1,5 +1,37 @@
 # desk plugin — changelog
 
+## 3.2.1528 — 2026-12-25
+
+Rapid saves to the same branch from one server can share a [detached push worker](mcp/src/runtime/sync-worker.js) during its initial two-second wait. Switching away and back starts a fresh worker on the next save. Later saves and immediate recovery pushes still start independently.
+
+**Desk's git hooks now print a note and let the commit or push go ahead.** Committing a task card by hand, marking a card done without evidence, and force-pushing a branch others may use were refused. Each now goes through with a note that says what's missing or at stake. The done note gives the call that adds the evidence, and the force-push note gives the command that puts the branch back.
+
+Desk's MCP server now vendors Ouro UI v1.3.1373, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1527 — 2026-12-25
+
+**Desk's command hooks now show agents what matters and let the command run.** Force pushes, fast `gh` watchers, bash associative arrays and replacement sessions on a different model used to be refused. They now go ahead, with a note saying what's at stake and what to do instead; the force-push note includes the command that puts the branch back. The git hook Desk installs in each clone still refuses some force pushes; that changes separately.
+
+**Printing a credential file, or a test that can open a Mac password prompt, shows its note first.** Neither can be undone, so the first try returns the note instead of running. The same command sent again runs. Desk keeps a hash of each command that got a note this way, never its text.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1526 — 2026-12-25
+
+Desk now requires Plain Language 0.2.21, which opens with one principle: never answer a question that hasn't been asked. Defensive disclaimers, extra background and contrastive negation ("X, not Y") sit under it as three forms of the same mistake, with one test for every sentence: name the question it answers, or cut it. Concrete warnings, safety boundaries, blockers, checks that failed or are still open, corrections of something the reader was really told, and contrasts that tell two things apart are still said unasked. On 12 prompts kept out of the drafting, run eight times each on two models, unasked extras fell from 94 to 32 in 192 replies, and all 128 needed warnings stayed.
+
+**Agents that design tools for other agents are told to show, and let the agent choose.** `content-routing` now carries Ari's rule, "no handcuffs, ever - shift left", with where to put the fact an agent was missing, and it loads when an agent sets out to stop another agent's mistake. `lesson-capture` used to allow a cap, lock or gate that came with a reason; it now points to that rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1525 — 2026-12-25
+
+Superpowers 7.1.2: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now also asks about anything a design says will happen by itself (something notices, retries, wakes up, takes over) without saying what is running then and what sets it off. A design could promise a reminder or a recovery that nothing would ever start, and fresh readers could miss it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1524 — 2026-12-25
 
 [`friction_rollup`](mcp/src/desk/friction-rollup.js) now groups friction only on words that say what broke. Before, two entries that both said "ran", "two hours", "every" or "Claude Code" counted as one root cause, so on a real backlog of 274 entries the top clusters were unrelated snags (`setup:two-hours`, `setup:ran-subagent`, `setup:mac-every`, `setup:claude-code`) and a drain had nothing cohesive to fix. Counts, times, generic verbs and host names no longer link entries, and in a backlog of 40 or more items a word found in more than 5% of them (an operator's name, the main machine) no longer links them either. On that same backlog, each word-built cluster of three or more is now one cause: a merge queue, the shared checkout, or the active `gh` account.
