@@ -1337,6 +1337,7 @@ function isolatedSuite(directory, suite, context) {
       COPILOT_PROVIDER_BASE_URL: model.url,
       COPILOT_PROVIDER_WIRE_API: "responses",
       COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
       const oracle = held === null ? null : path.join(workspace.directory, "held-out");
