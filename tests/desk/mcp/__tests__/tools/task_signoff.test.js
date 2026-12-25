@@ -122,37 +122,43 @@ test("an acceptance of a delivered task writes accepted", async () => {
 })
 
 
-test("a refusal needs a reason and a return_reason, each from its list", async () => {
+test("a refusal without its reasons is recorded, and the next call fills them in", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  const file = await delivered(root, "needs-both")
-  const before = await body(file)
-  const head = headOf(root)
-  const finalize = spy()
-  const cases = [
-    [{ outcome: "refused" }, /Pass `reason` and `return_reason` with a refusal: a refusal needs `reason`, the operator's reason, one of not_what_was_asked, defect, changed_ask, incomplete, other; and a refusal needs `return_reason`, your own reading of the cause, one of agent_error, changed_ask, new_information, external/],
-    [{ outcome: "refused", reason: "bogus", return_reason: "bogus" }, /Pass `reason` and `return_reason` with a refusal/],
-    [{ outcome: "refused", reason: "defect" }, /a refusal needs `return_reason`, your own reading of the cause, one of agent_error, changed_ask, new_information, external/],
-    [{ outcome: "refused", reason: "bogus", return_reason: "agent_error" }, /a refusal needs `reason`/],
-    [{ outcome: "refused", reason: "defect", return_reason: "bogus" }, /a refusal needs `return_reason`/],
-    [{ outcome: "refused", reason: "defect", return_reason: "" }, /a refusal needs `return_reason`/],
-  ]
-  for (const [input, message] of cases) await assert.rejects(sign(root, "needs-both", input, { finalize: finalize.fn }), message)
-  assert.equal(await body(file), before, "the card bytes are unchanged")
-  assert.equal(headOf(root), head, "no commit")
-  assert.equal(finalize.calls.length, 0)
+  const file = await delivered(root, "fill-later")
+  const refuse = (input) => sign(root, "fill-later", { outcome: "refused", ...input })
+  const lastReturn = async () => parseReturn((await readFront(file)).data.returns.at(-1))
+
+  const first = await refuse({ reason: "bogus" })
+  assert.deepEqual([first.status, first.signoff], ["signed", { state: "refused", at: AT, reason: null }])
+  assert.equal(first.say, "Recorded: fill-later sent back; it is back in processing.")
+  assert.match(first.reason_note, /^Say why it was sent back, when you know: call task_signoff .*`reason` is the person's reason, one of not_what_was_asked.*`return_reason` is your own reading/u)
+  assert.equal((await readFront(file)).data.status, "processing")
+  assert.deepEqual([(await lastReturn()).reason, (await lastReturn()).refusal], ["unknown", "unknown"])
+
+  const nothingNew = await refuse({})
+  assert.deepEqual([nothingNew.status, nothingNew.say], ["unchanged", "Already recorded: fill-later sent back."])
+  assert.match(nothingNew.reason_note, /^Say why/u)
+
+  const half = await refuse({ reason: "defect" })
+  assert.deepEqual([half.status, half.signoff.reason, half.say], ["signed", "defect", "Recorded: why fill-later was sent back."])
+  assert.doesNotMatch(half.reason_note, /`reason` is/u)
+
+  const all = await refuse({ reason: "incomplete", return_reason: "agent_error" })
+  assert.deepEqual([all.signoff.reason, all.reason_note], ["defect", undefined], "a reason already given stands")
+  assert.deepEqual([(await lastReturn()).reason, (await lastReturn()).refusal], ["agent_error", "defect"])
+  assert.equal((await readFront(file)).data.returns.length, 1)
+  const again = await refuse({ reason: "defect", return_reason: "agent_error" })
+  assert.deepEqual([again.status, again.reason_note], ["unchanged", undefined])
 })
 
-test("an acceptance with a reason is refused", async () => {
+test("an acceptance with a reason is recorded without it, and says so", async () => {
   const root = await mkTempDeskRoot()
-  initGit(root)
   const file = await delivered(root, "no-reason-here")
-  const before = await body(file)
-  const head = headOf(root)
-  await assert.rejects(sign(root, "no-reason-here", { outcome: "accepted", reason: "defect" }), /task_signoff: Drop `reason` and `return_reason` from an acceptance: an acceptance takes no `reason` or `return_reason`; drop them/)
-  await assert.rejects(sign(root, "no-reason-here", { outcome: "accepted", return_reason: "agent_error" }), /task_signoff: Drop `reason` and `return_reason` from an acceptance: an acceptance takes no `reason` or `return_reason`; drop them/)
-  assert.equal(await body(file), before)
-  assert.equal(headOf(root), head)
+  const result = await sign(root, "no-reason-here", { outcome: "accepted", return_reason: "agent_error" })
+  assert.deepEqual([result.status, result.signoff.reason], ["signed", null])
+  assert.match(result.reason_note, /^Leave `reason` and `return_reason` out of an acceptance/u)
+  assert.equal((await readFront(file)).data.returns, undefined)
 })
 
 test("input that is not a track, a slug and an outcome is refused and writes nothing", async () => {

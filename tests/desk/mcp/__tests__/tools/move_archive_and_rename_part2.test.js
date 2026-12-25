@@ -132,35 +132,34 @@ test("track_update refuses when the target already exists", async () => {
   assert.ok(await exists(path.join(root, "old-track")), "source must be untouched on refusal")
 })
 
-test("track_update refuses an invalid new name and never echoes the candidate", async () => {
+test("track_update takes a new name it would word differently, and refuses one that cannot be a folder", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await mkTrack(root, "old-track", { rows: [] })
+  commitAll(root)
 
-  await assert.rejects(
-    () => renameTrack({ deskRoot: root, input: { track: "old-track", to: "misc" } }),
-    (error) => {
-      assert.match(error.message, /invalid rename_to/)
-      assertNoCandidateLeak(error.message, "misc")
-      return true
-    },
-  )
+  await assert.rejects(renameTrack({ deskRoot: root, input: { track: "old-track", to: "old|track" } }), (error) => {
+    assert.equal(error.code, "name_cannot_be_a_folder")
+    assertNoCandidateLeak(error.message, "old|track")
+    return true
+  })
   assert.ok(await exists(path.join(root, "old-track")), "source must be untouched on refusal")
+
+  const result = await renameTrack({ deskRoot: root, input: { track: "old-track", to: "misc" }, schedulePush: () => {} })
+  assert.equal(result.to, "misc")
+  assert.match(result.name_note, /doesn't say what belongs here/u)
 })
 
-test("track_update refuses a name after the desk's own git identity", async () => {
+test("track_update takes a name after the desk's own git identity and says why another name helps", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  const result = spawnSync("git", ["-C", root, "config", "user.name", "Ari Mendelow"], {
-    encoding: "utf8",
-  })
-  assert.equal(result.status, 0, result.stderr)
+  const configured = spawnSync("git", ["-C", root, "config", "user.name", "Ari Mendelow"], { encoding: "utf8" })
+  assert.equal(configured.status, 0, configured.stderr)
   await mkTrack(root, "old-track", { rows: [] })
+  commitAll(root)
 
-  await assert.rejects(
-    () => renameTrack({ deskRoot: root, input: { track: "old-track", to: "ari-mendelow" } }),
-    /invalid rename_to/,
-  )
+  const result = await renameTrack({ deskRoot: root, input: { track: "old-track", to: "ari-mendelow" }, schedulePush: () => {} })
+  assert.match(result.name_note, /a person's name/u)
 })
 
 test("track_update throws when the track does not exist", async () => {

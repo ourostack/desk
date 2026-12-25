@@ -781,8 +781,8 @@
       "when": "Making a new drawer of related jobs on the desk, editing its routing sentence, or checking that a piece of work fits an existing drawer",
       "effect": "read",
       "errors": [
-        { "code": "scope-invalid", "means": "track_create or track_update rejects a scope that is missing, spans several lines or runs past 240 characters.", "fix": "Write one line in the form <what belongs>; not <what doesn't>, at most 240 characters." },
-        { "code": "track-name-rejected", "means": "track_create and track_update reject a track named after a person or a catch-all such as misc, general or inbox.", "fix": "Name the track from the outcome its work delivers." },
+        { "code": "scope-invalid", "means": "scope_note says a track's scope is missing, had line breaks or runs past 240 characters. The track was still written.", "fix": "Write one line in the form <what belongs>; not <what doesn't>, at most 240 characters." },
+        { "code": "track-name-unclear", "means": "name_note says a track is named after a person or a catch-all such as misc, general or inbox. The track was still written.", "fix": "Name the track from the outcome its work delivers." },
         { "code": "track-missing-scope", "means": "desk_doctor reports track_missing_scope for a track made before the scope line existed.", "fix": "Add the line with track_update frontmatter.scope while tidying." },
         { "code": "operating-files-invalid", "means": "An invalid operating_files list produces track_operating_files_invalid and applies no exemptions.", "fix": "List exact names of the track folder's immediate children, with a trailing / for folders." }
       ],

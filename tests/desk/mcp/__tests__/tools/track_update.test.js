@@ -206,28 +206,12 @@ test("track_update sets a well-formed scope", async () => {
   assert.equal(data.scope, newScope)
 })
 
-test("track_update rejects an invalid scope and leaves the file untouched", async () => {
+test("track_update joins a scope with line breaks into one line and says so", async () => {
   const root = await mkTempDeskRoot()
-  await track_create({
-    deskRoot: root,
-    input: { slug: "billing-disputes", title: "T", scope: SCOPE },
-  })
-  const before = await readFront(path.join(root, "billing-disputes", "track.md"))
-
-  await assert.rejects(
-    () =>
-      track_update({
-        deskRoot: root,
-        input: {
-          slug: "billing-disputes",
-          frontmatter: { scope: "line one\nline two" },
-        },
-      }),
-    /single line/,
-  )
-
-  const after = await readFront(path.join(root, "billing-disputes", "track.md"))
-  assert.deepEqual(after.data, before.data)
+  await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "T", scope: SCOPE } })
+  const result = await track_update({ deskRoot: root, input: { slug: "billing-disputes", frontmatter: { scope: "line one\nline two" } } })
+  assert.match(result.scope_note, /had line breaks/u)
+  assert.equal((await readFront(path.join(root, "billing-disputes", "track.md"))).data.scope, "line one line two")
 })
 
 test("track_update leaves an existing badly named track's scope alone when scope isn't in the update", async () => {

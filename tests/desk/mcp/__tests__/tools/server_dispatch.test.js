@@ -143,16 +143,30 @@ test("server.callTool routes a track_update without a rename to the plain update
   assert.equal(parseResult(res).to, undefined)
 })
 
-test("task_update and track_update refuse a move or rename mixed with other fields, and change nothing", async () => {
+test("a move or rename carries the other updates in the same call, and says which half was saved when one fails", async () => {
   const root = await mkTempDeskRoot()
   await callTool({ deskRoot: root, name: "track_create", input: { slug: "old-track", title: "T", scope: "fixture scope; not anything else" } })
   await callTool({ deskRoot: root, name: "task_create", input: { track: "old-track", slug: "book-flights", title: "T" } })
-  const move = await callTool({ deskRoot: root, name: "task_update", input: { track: "old-track", slug: "book-flights", to_slug: "book-flights-now", note: "x" } })
-  assert.equal(move.isError, true)
-  assert.match(parseResult(move).message, /Send the move alone, then update: `note` cannot go with a move; nothing was changed/)
-  const rename = await callTool({ deskRoot: root, name: "track_update", input: { slug: "old-track", rename_to: "new-track", body_append: "x" } })
-  assert.equal(rename.isError, true)
-  assert.match(parseResult(rename).message, /Send the rename alone, then update: `body_append` cannot go with a rename/)
+  const call = async (name, input) => callTool({ deskRoot: root, name, input })
+  const move = await call("task_update", { track: "old-track", slug: "book-flights", to_slug: "book-flights-now", note: "Packed the bags." })
+  assert.notEqual(move.isError, true)
+  assert.deepEqual([parseResult(move).to, parseResult(move).update.path], ["old-track/book-flights-now", "old-track/book-flights-now/task.md"])
+  assert.match(await fs.readFile(path.join(root, "old-track", "book-flights-now", "task.md"), "utf8"), /Packed the bags\./u)
+
+  const half = await call("task_update", { track: "old-track", slug: "book-flights-now", to_slug: "book-flights", status: "nonsense" })
+  assert.equal(half.isError, true)
+  assert.match(parseResult(half).message, /invalid status[^]*The move is saved: the task is at old-track\/book-flights\. Send only the update again/u)
+
+  await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
+  const merged = parseResult(await call("task_update", { track: "old-track", slug: "book-trip", into_task: "book-flights", note: "Same trip." }))
+  assert.match(await fs.readFile(path.join(root, ...merged.to.split("/"), "merged-task.md"), "utf8"), /Same trip\./u)
+  await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
+  const lost = await call("task_update", { track: "old-track", slug: "book-trip", into_task: "no-such-task", note: "Same trip." })
+  assert.match(parseResult(lost).message, /the task to merge into doesn't exist[^]*The update is saved\. Send only the merge again/u)
+
+  const rename = parseResult(await call("track_update", { slug: "old-track", rename_to: "new-track", body_append: "More to say." }))
+  assert.deepEqual([rename.to, rename.update.path], ["new-track", "new-track/track.md"])
+  assert.match(await fs.readFile(path.join(root, "new-track", "track.md"), "utf8"), /More to say\./u)
   const byHandle = await callTool({ deskRoot: root, name: "track_update", input: { slug: "old-track", handle: "x", rename_to: "new-track" } })
   assert.match(parseResult(byHandle).message, /pass `handle` or `slug`, not both/)
   const bare = await callTool({ deskRoot: root, name: "track_update", input: { handle: "track-0000000000", rename_to: "new-track" } })

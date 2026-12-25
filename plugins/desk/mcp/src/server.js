@@ -42,7 +42,7 @@ import { taskFocus, findCard } from "./tools/task-focus.js"
 import { validateWriteSegment } from "./util/paths.js"
 import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
-import { taskMoveRequested, moveTaskAlone, trackRenameRequested, renameTrackAlone } from "./tools/move.js"
+import { taskMoveRequested, moveTaskWith, trackRenameRequested, renameTrackWith } from "./tools/move.js"
 import { friction_add } from "./tools/friction.js"
 import { friction_rollup } from "./tools/friction-rollup.js"
 import { improvement_open, improvement_next, improvement_update } from "./tools/improvement.js"
@@ -91,12 +91,12 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
   task_create,
-  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskAlone(args) : task_update(args)),
+  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskWith(task_update, args) : task_update(args)),
   task_archive,
   task_focus: taskFocus,
   task_signoff: taskSignoff,
   track_create,
-  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackAlone(args) : track_update(args)),
+  track_update: (args) => (trackRenameRequested(args.input) ? renameTrackWith(track_update, args) : track_update(args)),
   friction_add,
   friction_rollup,
   lesson_add,

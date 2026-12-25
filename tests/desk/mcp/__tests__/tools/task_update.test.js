@@ -967,29 +967,21 @@ test("task_update matches next-step keys loosely, compares trimmed values, and n
   assert.equal(await fs.readFile(filePath, "utf8"), before)
 })
 
-test("task_update refuses the whole blocker family and reports other next/block/wait keys it wrote but Desk never reads", async () => {
+test("task_update keeps the whole blocker family, says a blocker is read from the body, and reports other next/block/wait keys it wrote but Desk never reads", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "family", title: "T" } })
   const filePath = path.join(root, "t", "family", "task.md")
-  const before = await fs.readFile(filePath, "utf8")
   for (const key of ["blocker", "Blockers", "blocked", "blocked_by", "Blocked-On", "waiting on", "waitingOn"]) {
-    await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "family", frontmatter: { [key]: ["x"] } } }), new RegExp(`\\\`frontmatter.${key}\\\` is not read[^]*\\\`body_append\\\``), key)
+    const kept = await task_update({ deskRoot: root, input: { track: "t", slug: "family", frontmatter: { [key]: ["x"] } } })
+    assert.deepEqual(kept.ignored_frontmatter_keys, [key])
+    assert.match(kept.blocker_note, /body_append/u, key)
+    assert.deepEqual((await readFront(filePath)).data[key], ["x"])
   }
-  assert.equal(await fs.readFile(filePath, "utf8"), before)
   const plain = await task_update({ deskRoot: root, input: { track: "t", slug: "family", frontmatter: { category: "general", flavor: "x" } } })
   assert.equal(Object.hasOwn(plain, "ignored_frontmatter_keys"), false)
   const odd = await task_update({ deskRoot: root, input: { track: "t", slug: "family", frontmatter: { next_review: "soon", Blockage: "y", waits: "z", category: "c" } } })
   assert.deepEqual(odd.ignored_frontmatter_keys, ["next_review", "Blockage", "waits"])
   assert.equal((await readFront(filePath)).data.next_review, "soon")
-})
-
-test("task_update refuses `frontmatter.blocker`, which Desk would never read, and changes nothing", async () => {
-  const root = await mkTempDeskRoot()
-  await task_create({ deskRoot: root, input: { track: "t", slug: "alias-blocker", title: "T" } })
-  const filePath = path.join(root, "t", "alias-blocker", "task.md")
-  const before = await fs.readFile(filePath, "utf8")
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "alias-blocker", frontmatter: { blocker: "waiting on keys" } } }), /`frontmatter.blocker` is not read[^]*`body_append`/)
-  assert.equal(await fs.readFile(filePath, "utf8"), before)
 })
 
 test("task_update through the alias still refuses a bad status and still says `done` has no evidence", async () => {
