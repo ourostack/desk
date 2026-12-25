@@ -104,6 +104,10 @@ if (mode.startsWith("launcher")) {
     fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null }))
     fs.mkdirSync(process.env.PWTEST_DAEMON_SESSION_DIR, { recursive: true })
     fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, "app-launches"), ".")
+    const page = path.join("files", "launcher.yml")
+    if (!args[2].endsWith("/gone/app")) fs.writeFileSync(page, '- button "Join from browser" [ref=f2e4]\\n')
+    else fs.renameSync(page, page + ".old")
+    process.stdout.write("### Snapshot\\n- [Snapshot](" + page + ")\\n")
   } else if (verb === "goto") fs.writeFileSync(file, "{}")
   if (verb === "run-code") {
     if (mode === "launcher-stuck") { process.stderr.write("a dialog is open\\n"); process.exit(1) }
@@ -1766,7 +1770,7 @@ test("a fresh browser says when its page tried to open an app, and open-app open
   const nothing = text(await run("open-app"))
   assert.match(nothing, /^desk-web: Nothing was opened: .*\n- generic \[ref=e1\]/u, "the page's state comes with it")
   const held = text(await run("goto", "https://zoom.example.test/app"))
-  assert.match(held, /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\)\..*To open the app instead, run \["open-app"\]: the zoomus: link from zoom\.example\.test then opens on the person's screen, in their account\.$/u)
+  assert.match(held, /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\. To stay in the browser, click it with \["click","f2e4"\]\. To open the app instead, run \["open-app"\]: the zoomus: link from zoom\.example\.test then opens on the person's screen, in their account\.$/u)
   assert.deepEqual(opened, [], "nothing opens by itself")
   assert.doesNotMatch(text(await run("snapshot")), /held back/u, "a launch is reported once")
   assert.match(text(await run("open-app")), /^desk-web: desk-web handed the zoomus: link from zoom\.example\.test to (?:macOS|Windows|Linux) to open\. It cannot see whether the app opened/u)
@@ -1775,6 +1779,7 @@ test("a fresh browser says when its page tried to open an app, and open-app open
   await run("tab-select", "0")
   assert.equal(calls().length - asked, 2, "a change of tab asks the tab that is now in front")
 
+  assert.match(text(await run("goto", "https://zoom.example.test/gone/app")), /held back .*shows no web option desk-web can find/u, "a snapshot file that has gone leaves the launch told")
   await run("goto", "https://zoom.example.test/other")
   assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another page drops it")
   options.env.FAKE_CLI_MODE = "launcher-stuck"
@@ -2603,11 +2608,12 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
 
     // A tab the page itself opens is watched too.
     await run("goto", `${url}/opener`)
-    const [, button] = /button "Meet" \[ref=(e\d+)\]/u.exec(await run("snapshot"))
-    await run("click", button)
+    const opener = await run("snapshot")
+    assert.match(opener, /button "Meet" \[ref=\w+\]/u)
+    await run("click", /button "Meet" \[ref=(\w+)\]/u.exec(opener)[1])
     let popup = await run("tab-select", "1")
     for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1")
-    assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u)
+    assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\./u)
     assert.match(await run("open-app"), /handed the zoomus: link/u)
     assert.equal(opened.length, 2)
 

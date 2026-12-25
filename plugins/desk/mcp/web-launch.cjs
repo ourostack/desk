@@ -60,7 +60,7 @@ function webOptionIn(tree) {
 function webOptionInText(text) {
   var found = [];
   String(text).split("\n").forEach(function (line) {
-    var match = /^\s*- (link|button)\s+"((?:[^"\\]|\\.)*)".*\[ref=(e\d+)\]/u.exec(line);
+    var match = /^\s*- (link|button)\s+"((?:[^"\\]|\\.)*)".*\[ref=((?:f\d+)?e\d+)\]/u.exec(line);
     if (!match) return;
     var name = plain(match[2].replace(/\\(.)/gu, "$1"));
     if (isWebOption(name)) found.push({ ref: match[3], role: match[1], name: name, tier: 2 });

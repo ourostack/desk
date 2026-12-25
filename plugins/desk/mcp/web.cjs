@@ -1229,6 +1229,12 @@ function askTab(s, dir, code) {
   });
 }
 
+// A command other than snapshot replies with a link to the page's snapshot file; this adds what the file says.
+function withSnapshot(dir, text) {
+  var link = /\[Snapshot\]\(([^)]+)\)/u.exec(text);
+  try { return link ? text + "\n" + fs.readFileSync(path.resolve(dir, link[1]), "utf8") : text; } catch (error) { return text; }
+}
+
 // What a fresh browser's reply says about an app the page tried to open since the last one. Only a new launch in some tab,
 // or a change of tab once there was one, asks the tab.
 function heldLaunch(s, record, dir, name, text) {
@@ -1238,7 +1244,7 @@ function heldLaunch(s, record, dir, name, text) {
   return askTab(s, dir, launch.TELL).then(function (held) {
     record.launchesSeen = tried;
     if (!held) return "";
-    return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(text), opens: held }).note;
+    return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(withSnapshot(dir, text)), opens: held }).note;
   }, function () { return ""; /* the next reply asks again */ });
 }
 
