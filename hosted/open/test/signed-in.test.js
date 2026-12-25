@@ -25,7 +25,7 @@ const FILES = {
   "_meta/people.md": "# People\n\nSam knows metamarker.\n",
 };
 const git = (at, ...command) => execFileSync("git", ["-C", at, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", ...command], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
-const [signingKey, clientKey] = [randomBytes(32).toString("hex"), randomBytes(32).toString("hex")];
+const [signingKey, earlierKey, clientKey] = Array.from({ length: 3 }, () => randomBytes(32).toString("hex"));
 let service, repository, front, address, client, tokens;
 
 // What the container signed in with: the same provider, run here in Node with the same keys.
@@ -49,7 +49,7 @@ before(async () => {
   writeFileSync(config, JSON.stringify({
     name: "front", main: join(CLOUDFLARE, "worker.js"), compatibility_date: "2026-11-01", compatibility_flags: ["nodejs_compat"],
     services: [{ binding: "SIGNED_IN", service: "ouro-desk-open", entrypoint: "SignedIn" }],
-    vars: { MOVED: "home desk", CREW_HOST: "crew.example", DESK_PUBLIC_URL: "https://desk.example", DESK_ALLOWED_LOGINS: "sam", DESK_SIGNING_KEY: signingKey, DESK_CLIENT_KEY: clientKey, DESK_APP_ID: "1", DESK_APP_KEY_PEM: "x", DESK_APP_CLIENT_ID: "made-up", DESK_APP_CLIENT_SECRET: "made-up" },
+    vars: { MOVED: "home desk", DESK_VERSION: "made-up-version", DESK_SIGNING_KEY_PREVIOUS: earlierKey, DESK_SIGNING_KEY_PREVIOUS_UNTIL: new Date(Date.now() + 3_600_000).toISOString(), CREW_HOST: "crew.example", DESK_PUBLIC_URL: "https://desk.example", DESK_ALLOWED_LOGINS: "sam", DESK_SIGNING_KEY: signingKey, DESK_CLIENT_KEY: clientKey, DESK_APP_ID: "1", DESK_APP_KEY_PEM: "x", DESK_APP_CLIENT_ID: "made-up", DESK_APP_CLIENT_SECRET: "made-up" },
   }));
   front = spawn(process.execPath, [WRANGLER, "dev", "--local", "-c", config, "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--persist-to", service.store], { env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", WRANGLER_REGISTRY_PATH: join(service.store, "registry") }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let log = "";
@@ -68,8 +68,8 @@ after(async () => {
   await service?.close();
 });
 
-const seal = (kind, more = {}) => sealed(kind, { clientId: client.client_id, scopes: ["desk"], login: "sam", userId: 77, name: "Sam Birch", aud: "https://desk.example/mcp", ...more }, { key: signingKey, ttlSec: 3600 });
-const ask = (token, method, params) => fetch(`${address}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+const seal = (kind, more = {}, key = signingKey) => sealed(kind, { clientId: client.client_id, scopes: ["desk"], login: "sam", userId: 77, name: "Sam Birch", aud: "https://desk.example/mcp", ...more }, { key, ttlSec: 3600 });
+const ask = (token, method, params, path = "/mcp") => fetch(`${address}${path}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
 async function call(name, args = {}, token = tokens.access_token) {
   const answer = await ask(token, "tools/call", { name, arguments: args });
   const { result } = await answer.json();
@@ -82,10 +82,14 @@ test("an app connected before the move opens the whole desk with the sign-in it 
   assert.match(all.text, /Short answers, please/);
   assert.match(all.text, /garden\/fence\/task\.md: Mend the fence/);
   assert.match((await call("desk_search", { words: "metamarker" })).text, /_meta\/people/);
+  assert.equal((await ask(tokens.access_token, "tools/list", {}, "/mcp/")).status, 200);
+  assert.equal((await ask(seal("access", {}, earlierKey), "tools/list")).status, 200, "while a key is being changed, the one before still opens it");
   const renewed = await fetch(`${address}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id }) });
   assert.equal(renewed.status, 200, await renewed.clone().text());
   const { access_token: next, refresh_token: later } = await renewed.json();
   assert.match((await call("desk_search", { note: "LESSONS.md" }, next)).text, /Post in the morning/);
+  // As the container does, which the outage check and a deploy go by.
+  assert.equal(renewed.headers.get("x-desk-version"), "made-up-version");
   // Going back: what was renewed here still opens the container's side.
   const old = container("https://desk.example");
   assert.equal((await old.verifyAccessToken(next)).extra.userId, 77);
@@ -121,6 +125,8 @@ test("the tools offered are the ones that work here, and a new job is a card in 
   assert.match(saved.text, /^note: garden\/prune-the-roses\/task\.md$/m);
   assert.match(inMain("garden/prune-the-roses/task.md"), /^track: garden$/m);
   assert.equal(git(repository.at, "log", "-1", "--format=%an", "main"), "Sam Birch");
+  assert.match((await call("desk_save", { title: "Tell Jo", text: "Hello.", for: "Jo" })).text, /no shared spaces/);
+  assert.match((await call("desk_search", { space: "Trip" })).text, /no shared spaces/);
   assert.equal((await call("desk_save", { title: "Rose names", text: "Peace, Iceberg." })).isError, false, "a note needs no track");
 });
 
@@ -131,4 +137,9 @@ test("how they like things still saves once AGENTS.md is full", async () => {
   assert.match(saved.text, /AGENTS\.md is full/);
   assert.match(inMain("LESSONS.md"), /Post in the morning.*\n- Always use metric\./s);
   assert.equal(inMain("AGENTS.md"), LIKES.trim());
+  // Only what was added goes there: a change to the note itself never reaches the other one.
+  const long = "- ".padEnd(200, "x");
+  assert.ok((await call("desk_save", { note: "AGENTS.md", find: "# How I like things", text: "# Mine", add: long })).isError);
+  await call("desk_save", { note: "AGENTS.md", add: "- Always use Celsius.", status: "open" });
+  assert.doesNotMatch(inMain("LESSONS.md"), /^status:|xxx/m);
 });

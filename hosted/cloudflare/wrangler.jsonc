@@ -9,7 +9,7 @@
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }, { "pattern": "crew.ouro.bot", "custom_domain": true }],
   "assets": { "directory": "../public", "binding": "ASSETS" },

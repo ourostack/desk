@@ -2,8 +2,10 @@
 // same keys, so every app that is connected stays connected. Nothing is kept: ids, codes and tokens all carry what they need (../src/auth).
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
+import { createClientDocuments, readWithFetch } from "../src/auth/client-document.js";
 import { createProvider } from "../src/auth/provider.js";
 import { createRedirectPolicy } from "../src/auth/redirects.js";
+import { isSet, readKeys } from "../src/identity-config.js";
 import { createApp } from "../src/server.js";
 
 const PORT = 8080;
@@ -12,15 +14,19 @@ let made;
 function gateway(env, issuer) {
   if (made) return made;
   const resource = `${issuer}/mcp`;
+  const { signingKeys, clientKey } = readKeys(env);
+  const redirects = createRedirectPolicy(isSet(env.DESK_REDIRECTS) ? env.DESK_REDIRECTS : undefined);
+  const log = (message) => console.log(`auth: ${message}`);
   const provider = createProvider({
-    signingKeys: [{ key: env.DESK_SIGNING_KEY }],
-    clientKey: env.DESK_CLIENT_KEY || env.DESK_SIGNING_KEY,
+    signingKeys,
+    clientKey,
     issuer,
     resource,
     github: { clientId: env.DESK_APP_CLIENT_ID, clientSecret: env.DESK_APP_CLIENT_SECRET },
     allowedLogins: env.DESK_ALLOWED_LOGINS.split(",").map((login) => login.trim()),
-    redirects: createRedirectPolicy(env.DESK_REDIRECTS || undefined),
-    log: (message) => console.log(`auth: ${message}`),
+    redirects,
+    clientDocuments: createClientDocuments({ redirects, log, ownHost: new URL(issuer).hostname, read: readWithFetch }),
+    log,
   });
   createServer(createApp({ provider, githubCallback: provider.githubCallback, issuer, resource })).listen(PORT);
   return (made = { provider, app: httpServerHandler({ port: PORT }) });
@@ -30,8 +36,13 @@ function gateway(env, issuer) {
 export async function signedIn(request, env, ctx, issuer) {
   const { provider, app } = gateway(env, issuer);
   const token = /^Bearer +(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  const person = token && new URL(request.url).pathname === "/mcp" && (await provider.verifyAccessToken(token).catch(() => null))?.extra.userId;
-  if (!person) return app.fetch(request, env, ctx);
+  const person = token && /^\/mcp\/?$/i.test(new URL(request.url).pathname) && (await provider.verifyAccessToken(token).catch(() => null))?.extra.userId;
+  if (!person) {
+    const answer = await app.fetch(request, env, ctx);
+    const named = new Response(answer.body, answer);
+    named.headers.set("x-desk-version", env.DESK_VERSION ?? "unknown");
+    return named;
+  }
   const sent = new Request(request);
   sent.headers.delete("authorization");
   sent.headers.set("x-desk-person", `github:${person}`);

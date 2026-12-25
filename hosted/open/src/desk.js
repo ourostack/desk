@@ -476,7 +476,7 @@ export class Desk extends DurableObject {
     const put = (path, oid, body) => {
       const [title, long] = [titleOf(body), body.length > LONGEST];
       this.ctx.storage.transactionSync(() => {
-        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
       });
     };

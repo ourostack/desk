@@ -56,7 +56,8 @@ function find({ account, spaces }, note = "") {
   const space = spaces.find(({ handle }) => note.startsWith(`${handle}/`));
   return space ? [space, note.slice(space.handle.length + 1)] : [account, note];
 }
-function noSpace({ spaces }, name, nothing) {
+function noSpace({ account, spaces }, name, nothing) {
+  if (account.whole) return refuse("space_missing", `${nothing} This desk has no shared spaces. Leave space out.`);
   const same = spacesCalled(spaces, name);
   if (same.length) return refuse("space_missing", `${nothing} They share ${same.length} spaces called ${same[0].title}. Use the name in brackets, and ask them which if you can't tell:\n${same.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}`);
   return refuse("space_missing", `${nothing} They aren't in a shared space called ${name}. ${spaces.length ? `Theirs are:\n${spaces.map(({ title, handle }) => `- ${title} (${handle})`).join("\n")}` : "They don't share any yet; space_share starts one."}`);
@@ -143,6 +144,7 @@ async function save(given, context) {
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   let whom = args.for?.trim();
   if (whom) {
+    if (account.whole) return refuse("needs_space", "Nothing was saved. for tells someone they share with, and this desk has no shared spaces. Leave for out, and use about for who it is about.");
     if (!place.handle) return refuse("needs_space", `Nothing was saved. for tells someone else, and this would be on their own desk, where nobody else looks. ${spaces.length ? `If they want that person to know, call desk_save again with one of these as space:\n${spaces.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}` : "They don't share a space with anyone yet; space_share starts one."} If nobody needs telling, leave for out.`);
     whom = personIn(place, whom);
     if (!whom) return refuse("person_missing", `Nothing was saved, because ${place.title} doesn't have exactly one person called ${args.for.trim()}. In it: ${place.people.map((one) => one.name).join(", ")}. Use a name from there, or leave for out.`);
@@ -151,7 +153,7 @@ async function save(given, context) {
   const marks = Object.fromEntries(Object.entries({ status, for: whom, about: subject?.replace(/\s+/g, " ").trim(), until }).filter(([, value]) => value !== undefined));
   let kept = await keep(context, place, { ...args, marks, folder, note: note || undefined });
   // How they like things goes with every search, so it can only be so long. The rest has a note of its own, where the plugin puts it too.
-  const spilled = kept.state === "wordy" && account.whole && args.add ? await keep(context, place, { ...args, marks, note: LESSONS }) : null;
+  const spilled = kept.state === "wordy" && account.whole && args.add && !args.find ? await keep(context, place, { add: args.add, note: LESSONS }) : null;
   if (spilled && ["saved", "waiting", "again"].includes(spilled.state)) kept = spilled;
   const { state, name, version, others, was, whom: told, ...rest } = kept;
   const shared = place.people?.length > 1 ? ` Everyone in ${place.title} can see it.` : place.handle ? ` It's in ${place.title}, which nobody else has joined yet.` : place.link ? " It's in their own part. The others' links can't open it, but whoever looks after the desk can." : "";

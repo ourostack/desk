@@ -20,7 +20,7 @@ import { createLinksApp, memberAuthor } from "./links.js";
 import { createRelay } from "./relay.js";
 import { createApp, createDeepHealth } from "./server.js";
 import { serveTokens } from "./token-socket.js";
-import { ISO_TIME, isSet, keySetting, readIdentity } from "./identity-config.js";
+import { isSet, readIdentity, readKeys } from "./identity-config.js";
 
 export const NOT_SET_UP = "Hosted Desk is not set up yet: its GitHub App is missing.";
 const APP_SETTINGS = ["DESK_APP_ID", "DESK_APP_KEY_FILE", "DESK_APP_CLIENT_ID", "DESK_APP_CLIENT_SECRET"];
@@ -33,29 +33,6 @@ const PASSED_THROUGH = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"
 const SHIM_DIR = fileURLToPath(new URL("../bin", import.meta.url));
 
 const log = (message) => process.stderr.write(`desk-hosted: ${message}\n`);
-
-// The signing-key ring and the client key (spec item 15). Codes and tokens
-// are sealed with DESK_SIGNING_KEY; during a rollover DESK_SIGNING_KEY_PREVIOUS
-// is still accepted until DESK_SIGNING_KEY_PREVIOUS_UNTIL (an ISO time). Client
-// ids are sealed with DESK_CLIENT_KEY, which falls back to DESK_SIGNING_KEY
-// only while there is no previous key: that is how the gateway ran before, and
-// a rotation that silently re-keyed clients would void every registration.
-function readKeys(env) {
-  const signing = keySetting(env, "DESK_SIGNING_KEY");
-  if (!signing) throw new Error("DESK_SIGNING_KEY must be set: it signs every code and token.");
-  const previous = keySetting(env, "DESK_SIGNING_KEY_PREVIOUS");
-  const client = keySetting(env, "DESK_CLIENT_KEY");
-  const signingKeys = [{ key: signing }];
-  if (previous) {
-    const until = env.DESK_SIGNING_KEY_PREVIOUS_UNTIL;
-    if (!ISO_TIME.test(until ?? "") || Number.isNaN(Date.parse(until))) {
-      throw new Error("DESK_SIGNING_KEY_PREVIOUS needs DESK_SIGNING_KEY_PREVIOUS_UNTIL, the ISO time until which it is accepted.");
-    }
-    if (!client) throw new Error("DESK_SIGNING_KEY_PREVIOUS is set but DESK_CLIENT_KEY is not; set DESK_CLIENT_KEY to the key that sealed today's clients.");
-    signingKeys.push({ key: previous, until: Date.parse(until) });
-  }
-  return { signingKeys, clientKey: client ?? signing, clientKeyFrom: client ? "DESK_CLIENT_KEY" : "DESK_SIGNING_KEY" };
-}
 
 // What the gateway logs about its keys at start, which key operations compare
 // with their own reads: fingerprints only, never a key. `client-from` names
