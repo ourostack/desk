@@ -231,13 +231,13 @@
     {
       "id": "hook:desk copilot preToolUse copilot-lane-model.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot creates a lane or archives a session: checks a successor against its predecessor's usage, fills missing lane defaults or warns about schedules still using the session",
+      "when": "Before Copilot creates a lane or archives a session: tells the creator when a successor's setup differs from its predecessor's usage, fills missing lane defaults or warns about schedules still using the session",
       "effect": "write",
       "errors": [
         {
           "code": "successor-setup",
-          "means": "Desk could not verify the predecessor's setup or the kickoff requested different settings.",
-          "fix": "Follow fleet-stewardship to verify and pass the model, effort and context for this handoff."
+          "means": "Desk could not read the predecessor's setup, or the kickoff asked for different settings. The successor starts on what was asked for.",
+          "fix": "If the difference wasn't a choice, start another successor with the predecessor's setup and archive this one before it takes over work."
         },
         {
           "code": "model-defaulted",
@@ -630,7 +630,7 @@
     {
       "id": "hook:desk claude PreToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Claude Code runs Bash or PowerShell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
+      "when": "Before Claude Code runs Bash or PowerShell: shows notes on force pushes to protected or open-PR branches, credential printing, sign-in prompts, fast CI watchers and git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
         {
@@ -640,18 +640,23 @@
         },
         {
           "code": "macos-keychain-prompt",
-          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS.",
-          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account."
+          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS, which can open a password prompt for the person. The first try returns this note instead of running.",
+          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. To run it anyway, send the same command again."
         },
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
+          "means": "The command force-pushed a protected branch or a branch an open pull request uses, without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
-          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so the note says Desk couldn't tell whether an open pull request uses the branch. The push runs.",
+          "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
+        },
+        {
+          "code": "credential-print",
+          "means": "The command prints a file that holds passwords or tokens, such as ~/.npmrc or .env. The first try returns this note instead of running, because a printed secret stays in the transcript.",
+          "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {
           "code": "staging-warning",
@@ -688,7 +693,7 @@
     {
       "id": "hook:desk copilot preToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Copilot CLI runs bash or powershell: guards force pushes on protected or open-PR branches (allowing single-writer rebase-queue leases) and warns on git add -A symlinks or node_modules",
+      "when": "Before Copilot CLI runs bash or powershell: shows notes on force pushes to protected or open-PR branches, credential printing, sign-in prompts, fast CI watchers and git add -A symlinks or node_modules",
       "effect": "write",
       "errors": [
         {
@@ -698,18 +703,23 @@
         },
         {
           "code": "macos-keychain-prompt",
-          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS.",
-          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account."
+          "means": "An inline Bash script changes Playwright's HOME or calls native Keychain item APIs directly from Python on macOS, which can open a password prompt for the person. The first try returns this note instead of running.",
+          "fix": "Keep the browser's normal HOME and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. To run it anyway, send the same command again."
         },
         {
           "code": "open-pr-force-push",
-          "means": "The command force-pushes a protected branch or open-PR branch without a single-writer rebase-queue lease or DESK_ALLOW_OPEN_PR_FORCE_PUSH allowance.",
-          "fix": "Use the exact --force-with-lease=<branch>:<head-sha> push on rebase-queue single-writer PRs, push normally, open a replacement PR, or set DESK_ALLOW_OPEN_PR_FORCE_PUSH."
+          "means": "The command force-pushed a protected branch or a branch an open pull request uses, without a single-writer rebase-queue lease. It runs, and this note arrives with its result.",
+          "fix": "Check that nobody's commits were dropped; the note has the command that puts the branch back. Next time push normally, or open a replacement PR."
         },
         {
           "code": "open-pr-status-unknown",
-          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so Desk refused it instead of assuming no open pull request exists.",
-          "fix": "Use a normal commit and push, or verify the destination and have the operator set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch>."
+          "means": "The force push's destination repository, branch, or open-PR lookup could not be verified, so the note says Desk couldn't tell whether an open pull request uses the branch. The push runs.",
+          "fix": "Check the branch for an open pull request and for dropped commits. Next time push normally."
+        },
+        {
+          "code": "credential-print",
+          "means": "The command prints a file that holds passwords or tokens, such as ~/.npmrc or .env. The first try returns this note instead of running, because a printed secret stays in the transcript.",
+          "fix": "Ask the tool for one setting, such as npm config get registry. To print the file anyway, send the same command again."
         },
         {
           "code": "staging-warning",

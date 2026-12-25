@@ -1,4 +1,4 @@
-// Every denial Desk shows an agent opens with the fix. Hosts cut a denial at about one line (Copilot's UI showed one line of a
+// Every denial or note Desk shows an agent opens with the fix. Hosts cut a denial at about one line (Copilot's UI showed one line of a
 // real denial on 2026-10-01, so the agent never saw the fix and spent turns on it), so the first sentence is at most 120
 // characters and starts with an imperative verb or the command to run; the reason follows it. This test builds every denial
 // the code can produce, from representative inputs and the exported message constants, and applies that rule. A new guard
@@ -138,33 +138,33 @@ test("the turn-end gate's correction opens with the fix", () => scratch(async ct
   assert.equal(judge(null, { tools: [], wakes: [] }, 0).ok, false)
 }))
 
-test("the git guard's associative-array refusal opens with the fix", () => {
+test("the git guard's associative-array note opens with the fix", () => {
   const out = decideGitGuard({ tool_name: "Bash", tool_input: { command: "declare -A seen; seen[x]=1" } }, { host: "claude", phase: "pre" })
-  assert.equal(out.hookSpecificOutput.permissionDecision, "deny")
-  assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.hookSpecificOutput.additionalContext, "git guard associative array")
 })
 
-test("macOS shell guard opens each Keychain prompt refusal with the safe alternative", () => {
+test("macOS shell guard opens each Keychain prompt note with the safe alternative", () => {
   for (const command of [`HOME=./scratch node -e 'chromium.launch()'`, `python3 -c 'import Security; Security.SecItemAdd(item, None)'`]) {
     const out = decideGitGuard({ toolName: "bash", toolArgs: { command } }, { platform: "darwin" })
-    assert.equal(out.permissionDecision, "deny")
-    assertActionable(assert, out.permissionDecisionReason, "macOS Keychain prompt")
+    assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+    assertActionable(assert, out.additionalContext, "macOS Keychain prompt")
   }
 })
 
-test("the git guard's fast CI-watcher refusal opens with the fix", () => {
+test("the git guard's fast CI-watcher note opens with the fix", () => {
   const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "gh run watch 123" } }, { host: "copilot", phase: "pre" })
-  assert.equal(out.permissionDecision, "deny")
-  assertActionable(assert, out.permissionDecisionReason, "git guard CI watcher interval")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.additionalContext, "git guard CI watcher interval")
 })
 
-test("the git guard's credential-file refusal opens with the fix", () => {
+test("the git guard's credential-file note opens with the fix", () => {
   const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "cat ~/.npmrc" } }, { host: "copilot", phase: "pre" })
-  assert.equal(out.permissionDecision, "deny")
-  assertActionable(assert, out.permissionDecisionReason, "git guard credential file")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.additionalContext, "git guard credential file")
 })
 
-test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push refusals open with the fix", () => {
+test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push notes open with the fix", () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const spawnGit = (args) => {
     const joined = args.join(" ")
@@ -212,9 +212,9 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(openPr.permissionDecision, "deny")
-  assertActionable(assert, openPr.permissionDecisionReason, "git guard non-rebase open PR force push")
-  assert.match(openPr.permissionDecisionReason, /replacement PR/u)
+  assert.equal((openPr.hookSpecificOutput ?? openPr).permissionDecision, undefined)
+  assertActionable(assert, openPr.additionalContext, "git guard non-rebase open PR force push")
+  assert.match(openPr.additionalContext, /replacement PR/u)
 
   // Rebase merge queue + single-writer open PR + unleased push (short branch) -> opens with exact leased command <= 120 chars.
   const rebaseShort = decideGitGuard(
@@ -231,9 +231,9 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(rebaseShort.permissionDecision, "deny")
-  assertActionable(assert, rebaseShort.permissionDecisionReason, "git guard rebase queue short branch")
-  assert.match(rebaseShort.permissionDecisionReason, new RegExp(`--force-with-lease=fix-5810:${headOid}`, "u"))
+  assert.equal((rebaseShort.hookSpecificOutput ?? rebaseShort).permissionDecision, undefined)
+  assertActionable(assert, rebaseShort.additionalContext, "git guard rebase queue short branch")
+  assert.match(rebaseShort.additionalContext, new RegExp(`--force-with-lease=fix-5810:${headOid}`, "u"))
 
   // Rebase merge queue + single-writer open PR + unleased push (long branch) -> still opens within 120 chars.
   const longBranch = "arimendelow/very-long-branch-name-that-would-overflow-one-hundred-twenty-characters-easily"
@@ -251,16 +251,16 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(rebaseLong.permissionDecision, "deny")
-  assertActionable(assert, rebaseLong.permissionDecisionReason, "git guard rebase queue long branch")
+  assert.equal((rebaseLong.hookSpecificOutput ?? rebaseLong).permissionDecision, undefined)
+  assertActionable(assert, rebaseLong.additionalContext, "git guard rebase queue long branch")
 
   // Protected default branch (`main`).
   const protectedMain = decideGitGuard(
     { toolName: "bash", toolArgs: { command: `git push --force-with-lease=main:${headOid} origin main` }, cwd: process.cwd() },
     { host: "copilot", phase: "pre", env: {}, spawnGit, spawnGh: () => ({ status: 0, stdout: "[]", stderr: "" }) },
   )
-  assert.equal(protectedMain.permissionDecision, "deny")
-  assertActionable(assert, protectedMain.permissionDecisionReason, "git guard protected branch")
+  assert.equal((protectedMain.hookSpecificOutput ?? protectedMain).permissionDecision, undefined)
+  assertActionable(assert, protectedMain.additionalContext, "git guard protected branch")
 
   // Unknown PR status.
   const unknownPr = decideGitGuard(
@@ -273,9 +273,9 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       spawnGh: () => ({ status: 1, stdout: "", stderr: "network unreachable" }),
     },
   )
-  assert.equal(unknownPr.hookSpecificOutput.permissionDecision, "deny")
-  assertActionable(assert, unknownPr.hookSpecificOutput.permissionDecisionReason, "git guard unknown PR force push")
-  assert.match(unknownPr.hookSpecificOutput.permissionDecisionReason, /replacement PR/u)
+  assert.equal((unknownPr.hookSpecificOutput ?? unknownPr).permissionDecision, undefined)
+  assertActionable(assert, unknownPr.hookSpecificOutput.additionalContext, "git guard unknown PR force push")
+  assert.match(unknownPr.hookSpecificOutput.additionalContext, /replacement PR/u)
 })
 
 test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
@@ -305,12 +305,12 @@ test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
   assert.match(res.stderr, /git rm --cached/u)
 })
 
-test("a successor refusal opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {
+test("a successor note opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {
   const request = { toolName: "create_session", toolArgs: { kickoff: { prompt: `Succeeds: ${ID}`, model: "different" } } }
   const check = () => {
     const result = decideLaneModel(request, { env: ctx.env })
-    assert.equal(result.permissionDecision, "deny")
-    assertActionable(assert, result.permissionDecisionReason, "successor setup")
+    assert.equal(result.permissionDecision, undefined)
+    assertActionable(assert, result.additionalContext, "successor setup")
   }
   check()
   const dir = path.join(ctx.env.COPILOT_HOME, "session-state", ID)
@@ -347,7 +347,6 @@ test("every file under plugins/desk that emits a denial is accounted for in this
   const expected = {
     "hooks/lib/delivery-stop.cjs": 1,
     "hooks/lib/git-guard.cjs": 4,
-    "hooks/lib/lane-model.cjs": 1,
     "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
     "mcp/src/desk/card-commit-guard.js": 3,

@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { decide, FORCE_PUSH_FIRST_SENTENCE, ASSOC_ARRAY_DENIAL, WATCH_INTERVAL_DENIAL, CREDENTIAL_PRINT_DENIAL } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
+import { decide, FORCE_PUSH_FIRST_SENTENCE, HELD_FIRST_TRY, ASSOC_ARRAY_NOTE, WATCH_INTERVAL_NOTE, CREDENTIAL_PRINT_NOTE } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
 const hookScript = path.join(plugin, "hooks", "git-guard.cjs")
@@ -202,11 +202,27 @@ function fakeGh({ prs = [], upstreamPrs = {}, repoMeta = { fork: false }, graphq
   return { spawnGh, calls, callEnvs }
 }
 
-function assertVisibleForcePushLead(reason) {
-  const [lead] = reason.split("\n")
-  assert.ok(lead.length <= 120, `first line too long (${lead.length} characters)`)
-  assert.match(lead, /^(?:Use a normal push|Run .*--force-with-lease)/u)
-  assert.match(lead, /nothing ran\./iu)
+/** The note beside a command that goes ahead. A `permissionDecision` would refuse it, or skip the person's own permission prompt. */
+function noteOf(out, label) {
+  const shown = out.hookSpecificOutput ?? out
+  assert.equal(shown.permissionDecision, undefined, `must go ahead: ${label}`)
+  assert.equal(typeof shown.additionalContext, "string", `must show a note: ${label}`)
+  return shown.additionalContext
+}
+
+/** The first try returns the note instead of the result; the same command from the same agent then runs. */
+function assertNoteFirst(payload, options, note, label) {
+  const first = decide(payload, options)
+  const shown = first.hookSpecificOutput ?? first
+  assert.equal(shown.permissionDecision, "deny", label)
+  assert.match(shown.permissionDecisionReason, note, label)
+  assert.ok(shown.permissionDecisionReason.endsWith(HELD_FIRST_TRY), label)
+  assert.deepEqual(decide(payload, options), {}, `the same command again must run: ${label}`)
+}
+
+function assertForcePushNote(note) {
+  assert.ok(note.startsWith(FORCE_PUSH_FIRST_SENTENCE), note)
+  assert.doesNotMatch(note, /nothing ran|refused/iu)
 }
 
 test("hooks.json and copilot-hooks.json register git-guard.cjs for PreToolUse and PostToolUse on shell tools", () => {
@@ -218,7 +234,7 @@ test("hooks.json and copilot-hooks.json register git-guard.cjs for PreToolUse an
   assert.ok(copilot.hooks.postToolUse.some((h) => h.matcher === "bash|powershell|Bash|PowerShell" && h.bash.includes("git-guard.cjs\" copilot post")))
 })
 
-test("refuses every force-push spelling on an open PR branch and names git rm --cached plus new commit and normal push", async () => {
+test("shows a note for every force-push spelling on an open PR branch and names git rm --cached plus new commit and normal push", async () => {
   const { dir } = await initRepo()
   okGit(dir, ["remote", "add", "upstream", "git@github.com:ourostack/ouro-ui.git"])
   const openPr = [{ number: 5810, url: "https://github.com/ourostack/ouro-ui/pull/5810", headRefName: "fix-5810" }]
@@ -256,12 +272,12 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
   for (const command of spellings) {
     const { spawnGh, calls } = fakeGh({ prs: openPr })
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny", `must deny: ${command}`)
-    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must open with fix: ${command}`)
-    assertVisibleForcePushLead(out.permissionDecisionReason)
-    assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route: ${command}`)
-    assert.match(out.permissionDecisionReason, /git rm --cached/u, `must name git rm --cached for stray files: ${command}`)
-    assert.match(out.permissionDecisionReason, /#5810/u, `must name open PR: ${command}`)
+    noteOf(out, `${command}`)
+    assert.ok(noteOf(out).startsWith(FORCE_PUSH_FIRST_SENTENCE), `must open with fix: ${command}`)
+    assertForcePushNote(noteOf(out))
+    assert.match(noteOf(out), /replacement PR/u, `must name replacement-PR route: ${command}`)
+    assert.match(noteOf(out), /git rm --cached/u, `must name git rm --cached for stray files: ${command}`)
+    assert.match(noteOf(out), /#5810/u, `must name open PR: ${command}`)
     assert.equal(calls.length, 2, `must query gh pr list + batched graphql once for: ${command}`)
     assert.ok(calls[0].includes("ourostack/ouro-ui"), `must resolve repo for: ${command}`)
     assert.ok(calls[0].includes("fix-5810"), `must resolve branch for: ${command}`)
@@ -275,36 +291,36 @@ test("refuses every force-push spelling on an open PR branch and names git rm --
     host: "claude", phase: "pre", env: {}, spawnGh,
   })
   assert.equal(claudeOut.hookSpecificOutput.hookEventName, "PreToolUse")
-  assert.equal(claudeOut.hookSpecificOutput.permissionDecision, "deny")
-  assertVisibleForcePushLead(claudeOut.hookSpecificOutput.permissionDecisionReason)
-  assert.match(claudeOut.hookSpecificOutput.permissionDecisionReason, /git rm --cached/u)
+  noteOf(claudeOut)
+  assertForcePushNote(noteOf(claudeOut))
+  assert.match(noteOf(claudeOut), /git rm --cached/u)
 
   const pwshWrapper = decide(copilotCall(`pwsh -Command "git push -f origin fix-5810"`, dir, "powershell"), {
     host: "copilot", phase: "pre", env: {}, spawnGh,
   })
-  assert.equal(pwshWrapper.permissionDecision, "deny")
+  noteOf(pwshWrapper)
 })
 
-test("treats unavailable PR lookup and unresolved targets conservatively as unknown and refuses", async () => {
+test("treats unavailable PR lookup and unresolved targets as unknown and says so", async () => {
   const { dir } = await initRepo()
 
   // gh returns non-zero exit code.
   const errOut = decide(copilotCall("git push --force origin fix-5810", dir), {
     host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ exitCode: 1, stdout: "", stderr: "not logged in" }).spawnGh,
   })
-  assert.equal(errOut.permissionDecision, "deny")
-  assertVisibleForcePushLead(errOut.permissionDecisionReason)
-  assert.match(errOut.permissionDecisionReason, /open-PR status is unknown/u)
-  assert.match(errOut.permissionDecisionReason, /git rm --cached/u)
+  noteOf(errOut)
+  assertForcePushNote(noteOf(errOut))
+  assert.match(noteOf(errOut), /couldn't tell whether an open PR uses it/u)
+  assert.match(noteOf(errOut), /git rm --cached/u)
 
   // gh returns invalid JSON.
   const badJson = decide(copilotCall("git push --force-with-lease origin fix-5810", dir), {
     host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ exitCode: 0, stdout: "<html>502</html>" }).spawnGh,
   })
-  assert.equal(badJson.permissionDecision, "deny")
-  assert.match(badJson.permissionDecisionReason, /invalid JSON/u)
+  noteOf(badJson)
+  assert.match(noteOf(badJson), /invalid JSON/u)
 
-  // Dynamic shell variable in branch or cd target -> unknown -> refused without assuming no PR.
+  // Dynamic shell variable in branch or cd target -> unknown, without assuming no PR.
   for (const command of [
     'git push --force origin "$BRANCH"',
     'cd "$REPO_DIR" && git push -f',
@@ -313,25 +329,25 @@ test("treats unavailable PR lookup and unresolved targets conservatively as unkn
   ]) {
     const { spawnGh, calls } = fakeGh({ prs: [] })
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny", `must fail closed on unknown: ${command}`)
+    noteOf(out, `${command}`)
     assert.equal(calls.length, 0)
   }
 
-  // Non-GitHub / local remote cannot be queried for PRs -> unknown -> refused.
+  // Non-GitHub / local remote cannot be queried for PRs -> unknown.
   const localRepo = await initRepo({ remoteUrl: path.join(path.dirname(dir), "local-bare.git") })
   const localOut = decide(copilotCall("git push --force origin fix-5810", localRepo.dir), {
     host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: [] }).spawnGh,
   })
-  assert.equal(localOut.permissionDecision, "deny")
-  assert.match(localOut.permissionDecisionReason, /open-PR status is unknown/u)
+  noteOf(localOut)
+  assert.match(noteOf(localOut), /couldn't tell whether an open PR uses it/u)
 
-  // Detached HEAD without explicit destination branch -> unknown -> refused.
+  // Detached HEAD without explicit destination branch -> unknown.
   const headSha = okGit(dir, ["rev-parse", "HEAD"])
   okGit(dir, ["checkout", "-q", "--detach", headSha])
   const detachedOut = decide(copilotCall("git push --force origin HEAD", dir), {
     host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: [] }).spawnGh,
   })
-  assert.equal(detachedOut.permissionDecision, "deny")
+  noteOf(detachedOut)
 })
 
 test("allows normal non-force pushes, confirmed no-open-PR force pushes, and exact operator-scoped allowances only", async () => {
@@ -378,7 +394,7 @@ test("allows normal non-force pushes, confirmed no-open-PR force pushes, and exa
   const prMismatch = decide(copilotCall("git push --force origin fix-5810", dir), {
     host: "copilot", phase: "pre", env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:fix-5810#9999" }, spawnGh: fakeGh({ prs: openPr }).spawnGh,
   })
-  assert.equal(prMismatch.permissionDecision, "deny")
+  noteOf(prMismatch)
 
   // Wildcards, blanket booleans, wrong repo/branch, and inline shell env self-grants are all rejected.
   for (const [envVal, cmd] of [
@@ -392,23 +408,23 @@ test("allows normal non-force pushes, confirmed no-open-PR force pushes, and exa
     const out = decide(copilotCall(cmd, dir), {
       host: "copilot", phase: "pre", env: envVal ? { DESK_ALLOW_OPEN_PR_FORCE_PUSH: envVal } : {}, spawnGh: fakeGh({ prs: openPr }).spawnGh,
     })
-    assert.equal(out.permissionDecision, "deny", `must reject allowance ${envVal} for ${cmd}`)
+    noteOf(out, `must reject allowance ${envVal} for ${cmd}`)
   }
 
-  // Multi-branch force push: branch 1 allowed, branch 2 has an open PR -> denied.
+  // Multi-branch force push: branch 1 allowed, branch 2 has an open PR -> note.
   const multiOut = decide(copilotCall("git push --force origin safe-branch fix-5810", dir), {
     host: "copilot",
     phase: "pre",
     env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:safe-branch" },
     spawnGh: fakeGh({ prs: openPr }).spawnGh,
   })
-  assert.equal(multiOut.permissionDecision, "deny")
+  noteOf(multiOut)
 
   // GHE remote resolution and GHE-scoped allowance.
   const gheRepo = await initRepo({ remoteUrl: "https://tenant.ghe.com/corp/app.git", branch: "feat" })
   const { spawnGh: gheGh, calls: gheCalls } = fakeGh({ prs: [{ number: 12, headRefName: "feat" }] })
   const gheDeny = decide(copilotCall("git push -f origin feat", gheRepo.dir), { host: "copilot", phase: "pre", env: {}, spawnGh: gheGh })
-  assert.equal(gheDeny.permissionDecision, "deny")
+  noteOf(gheDeny)
   assert.ok(gheCalls[0].includes("tenant.ghe.com/corp/app"))
 
   const gheAllow = decide(copilotCall("git push -f origin feat", gheRepo.dir), {
@@ -619,10 +635,10 @@ test("prepares host-scoped gh auth and ~/.local/bin PATH for microsoft.ghe.com o
       },
       spawnGh,
     })
-    assert.equal(denied.permissionDecision, "deny")
-    assert.ok(!denied.permissionDecisionReason.includes(secret), "token value must never appear in denial")
-    assert.ok(!denied.permissionDecisionReason.includes("SECRETREQ123"), "expiring SSO URL must be redacted")
-    assert.match(denied.permissionDecisionReason, /<redacted-sso-url>/u)
+    noteOf(denied)
+    assert.ok(!noteOf(denied).includes(secret), "token value must never appear in the note")
+    assert.ok(!noteOf(denied).includes("SECRETREQ123"), "expiring SSO URL must be redacted")
+    assert.match(noteOf(denied), /<redacted-sso-url>/u)
   }
 
   // 8. End-to-end live POSIX subprocess: ~/.local/bin/gh wrapper wins even when bundled gh precedes it or ~/.local/bin is missing from PATH.
@@ -668,7 +684,7 @@ test("prepares host-scoped gh auth and ~/.local/bin PATH for microsoft.ghe.com o
   }
 })
 
-test("probes same-host upstream repositories on fork pushes (local remotes and GitHub fork parent) and fails closed on upstream errors", async () => {
+test("probes same-host upstream repositories on fork pushes (local remotes and GitHub fork parent) and says so on upstream errors", async () => {
   const branch = "arimendelow/context-management-and-team-workspace"
   const upstreamPr = {
     number: 35309,
@@ -680,7 +696,7 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
     },
   }
 
-  // 1. Fork remote + local upstream remote (`origin` = bic/lobster): fork has 0 PRs, upstream has #35309 -> REFUSED naming upstream PR URL!
+  // 1. Fork remote + local upstream remote (`origin` = bic/lobster): fork has 0 PRs, upstream has #35309 -> note naming the upstream PR URL.
   {
     const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })
     okGit(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
@@ -696,10 +712,10 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
       env: {},
       spawnGh,
     })
-    assert.equal(out.permissionDecision, "deny")
-    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE))
-    assert.match(out.permissionDecisionReason, /microsoft\.ghe\.com\/bic\/lobster#35309/u)
-    assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
+    noteOf(out)
+    assert.ok(noteOf(out).startsWith(FORCE_PUSH_FIRST_SENTENCE))
+    assert.match(noteOf(out), /microsoft\.ghe\.com\/bic\/lobster#35309/u)
+    assert.match(noteOf(out), /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
     // Stopped immediately on finding upstream PR via local remote: 1 fork pr list + 1 upstream pulls API call + 1 batched GraphQL eligibility check (no extra fork metadata call).
     assert.equal(calls.length, 3)
     assert.ok(calls[1].includes("microsoft.ghe.com"))
@@ -730,10 +746,10 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
       env: { DESK_ALLOW_OPEN_PR_FORCE_PUSH: `microsoft.ghe.com/bic/lobster:${branch}#99999` },
       spawnGh: fakeGh({ prs: [], upstreamPrs: { "bic/lobster": [upstreamPr] } }).spawnGh,
     })
-    assert.equal(wrongPr.permissionDecision, "deny")
+    noteOf(wrongPr)
   }
 
-  // 2. Standalone fork clone (NO local upstream remote): discovers parent via GitHub fork metadata and refuses!
+  // 2. Standalone fork clone (NO local upstream remote): discovers parent via GitHub fork metadata.
   {
     const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git", branch })
     const { spawnGh, calls } = fakeGh({
@@ -747,12 +763,12 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
       env: {},
       spawnGh,
     })
-    assert.equal(out.permissionDecision, "deny")
-    assert.match(out.permissionDecisionReason, /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
+    noteOf(out)
+    assert.match(noteOf(out), /https:\/\/microsoft\.ghe\.com\/bic\/lobster\/pull\/35309/u)
     assert.equal(calls.length, 4)
   }
 
-  // 3. Fork of a fork: parent has 0 PRs, source has open PR -> REFUSED naming source PR!
+  // 3. Fork of a fork: parent has 0 PRs, source has open PR -> note naming the source PR.
   {
     const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/arimendelow/lobster.git", branch })
     const { spawnGh } = fakeGh({
@@ -761,8 +777,8 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
       repoMeta: { fork: true, parent: { full_name: "mid/lobster" }, source: { full_name: "root/lobster" } },
     })
     const out = decide(copilotCall(`git push --force origin ${branch}`, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny")
-    assert.match(out.permissionDecisionReason, /microsoft\.ghe\.com\/root\/lobster#77/u)
+    noteOf(out)
+    assert.match(noteOf(out), /microsoft\.ghe\.com\/root\/lobster#77/u)
   }
 
   // 4. Fork push where NEITHER fork NOR upstream has an open PR -> ALLOWED (and upstream is not probed twice when also in parent metadata).
@@ -802,7 +818,7 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
     assert.deepEqual(out, {})
   }
 
-  // 6. Upstream probe error and fork metadata error BOTH fail closed!
+  // 6. Upstream probe error and fork metadata error both say the status is unknown.
   {
     const { dir } = await initRepo({ remoteUrl: "https://microsoft.ghe.com/bic/lobster.git", branch })
     okGit(dir, ["remote", "add", "fork", "https://microsoft.ghe.com/arimendelow/lobster.git"])
@@ -815,8 +831,8 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
         upstreamPrs: { "bic/lobster": { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" } },
       }).spawnGh,
     })
-    assert.equal(upFail.permissionDecision, "deny")
-    assert.match(upFail.permissionDecisionReason, /open-PR status is unknown.*bic\/lobster/u)
+    noteOf(upFail)
+    assert.match(noteOf(upFail), /couldn't tell whether an open PR uses it.*bic\/lobster/u)
 
     const metaFail = decide(copilotCall(`git push --force fork ${branch}`, dir), {
       host: "copilot",
@@ -828,8 +844,8 @@ test("probes same-host upstream repositories on fork pushes (local remotes and G
         repoMeta: { status: 1, stdout: "", stderr: "HTTP 503 Service Unavailable" },
       }).spawnGh,
     })
-    assert.equal(metaFail.permissionDecision, "deny")
-    assert.match(metaFail.permissionDecisionReason, /open-PR status is unknown.*fork metadata/u)
+    noteOf(metaFail)
+    assert.match(noteOf(metaFail), /couldn't tell whether an open PR uses it.*fork metadata/u)
   }
 })
 
@@ -866,7 +882,7 @@ test("git add -A warns on symlinks and node_modules (including scoped forms) wit
     `git -C "${path.join(dir, "sub")}" add -A -- .`,
   ]) {
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: gitEnv })
-    assert.equal(out.permissionDecision, "allow", `must warn without denying: ${command}`)
+    noteOf(out, command)
     assert.match(out.additionalContext, /node_modules path/u, `must flag node_modules for: ${command}`)
     assert.match(out.additionalContext, /Nothing was unstaged or deleted/u)
     if (madeSymlink) {
@@ -930,14 +946,13 @@ test("git-guard.cjs CLI entry handles Copilot and Claude payloads end-to-end and
   const env = { ...gitEnv }
   delete env.DESK_ALLOW_OPEN_PR_FORCE_PUSH
 
-  // End-to-end deny via real hook subprocess (unknown local remote).
+  // End-to-end note via real hook subprocess (unknown local remote).
   const denied = invokeHook(["copilot", "pre"], copilotCall("git push --force origin fix-5810", dir), { env })
-  assert.equal(denied.out.permissionDecision, "deny")
-  assert.match(denied.out.permissionDecisionReason, /git rm --cached/u)
+  assert.match(noteOf(denied.out), /git rm --cached/u)
 
-  // End-to-end Claude format deny via real hook subprocess.
+  // End-to-end Claude format note via real hook subprocess.
   const claudeDenied = invokeHook(["claude", "pre"], claudeCall("git push --force-with-lease origin fix-5810", dir), { env })
-  assert.equal(claudeDenied.out.hookSpecificOutput.permissionDecision, "deny")
+  assertForcePushNote(noteOf(claudeDenied.out))
 
   // End-to-end allow for non-force push and non-shell tools.
   assert.deepEqual(invokeHook(["copilot", "pre"], copilotCall("git push -u origin HEAD", dir), { env }).out, {})
@@ -952,8 +967,7 @@ test("git-guard.cjs CLI entry handles Copilot and Claude payloads end-to-end and
     chmodSync(path.join(fakeBin, "gh"), 0o755)
     const liveEnv = { ...env, PATH: `${fakeBin}:${env.PATH ?? ""}` }
     const liveDeny = invokeHook(["copilot", "pre"], copilotCall("git push --force-with-lease origin fix-5810", ghRepo.dir), { env: liveEnv })
-    assert.equal(liveDeny.out.permissionDecision, "deny")
-    assert.match(liveDeny.out.permissionDecisionReason, /#5810/u)
+    assert.match(noteOf(liveDeny.out), /#5810/u)
 
     const liveAllow = invokeHook(["copilot", "pre"], copilotCall("git push --force-with-lease origin fix-5810", ghRepo.dir), {
       env: { ...liveEnv, DESK_ALLOW_OPEN_PR_FORCE_PUSH: "ourostack/ouro-ui:fix-5810" },
@@ -968,7 +982,7 @@ test("git-guard.cjs CLI entry handles Copilot and Claude payloads end-to-end and
   assert.match(oversized.stderr, /input_too_large.*262144 bytes/u)
 })
 
-test("refuses bash associative arrays in Claude Code pre-tool calls only, since its parser stalls on them", () => {
+test("shows a note for bash associative arrays in Claude Code pre-tool calls only, since its parser stalls on them", () => {
   const claude = (command, opts = {}) => decide({ tool_name: opts.tool ?? "Bash", tool_input: { command } }, { host: "claude", phase: opts.phase ?? "pre" })
   for (const command of [
     "declare -A seen",
@@ -979,8 +993,7 @@ test("refuses bash associative arrays in Claude Code pre-tool calls only, since 
     "for p in 1 2; do\n  declare -A s\ndone",
   ]) {
     const out = claude(command)
-    assert.equal(out.hookSpecificOutput?.permissionDecision, "deny", command)
-    assert.equal(out.hookSpecificOutput.permissionDecisionReason, ASSOC_ARRAY_DENIAL)
+    assert.equal(noteOf(out, command), ASSOC_ARRAY_NOTE)
   }
   for (const command of ["declare -a list", "declare -r X=1", "local -i n=0", "echo declared -A", "ls -A", "grep -A 3 foo file"]) {
     assert.deepEqual(claude(command), {}, command)
@@ -1001,7 +1014,8 @@ Security.SecItemDelete(query)
 Security.SecItemAdd(item, None)
 PY`
 
-test("macOS shell guard stops inline Playwright launches with a browser HOME override before execution", () => {
+test("macOS shell guard shows its note before an inline Playwright launch with a browser HOME override, then lets it run", async () => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("note-first-") }
   for (const command of [
     edgeCapture,
     edgeCapture.replace("<<'NODE'", "<<'NODE' > capture.log"),
@@ -1014,16 +1028,14 @@ test("macOS shell guard stops inline Playwright launches with a browser HOME ove
     `python3 -c 'p.chromium.launch(env={"HOME": scratch})'`,
   ]) {
     const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
-    const result = decide(payload, { platform: "darwin" })
-    assert.equal(result.permissionDecision, "deny", command)
-    assert.match(result.permissionDecisionReason, /normal HOME.*temporary profile/iu)
-    assert.match(result.permissionDecisionReason, /temporary HOME.*only.*app/iu)
+    assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*normal HOME.*temporary profile)(?=.*temporary HOME.*only.*app)/isu, command)
     assert.deepEqual(decide(payload, { platform: "linux" }), {})
     assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
   }
 })
 
-test("macOS shell guard catches direct inline native Keychain probes even without HOME", () => {
+test("macOS shell guard shows its note before a direct inline native Keychain probe even without HOME, then lets it run", async () => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("note-first-") }
   for (const command of [
     keychainProbe,
     `python3 -c 'import os, Security; Security.SecItemAdd(item, None)'`,
@@ -1035,10 +1047,7 @@ test("macOS shell guard catches direct inline native Keychain probes even withou
     `python3.9 -c 'import ctypes; sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security"); sec.SecItemDelete(query)'`,
   ]) {
     const payload = { ...claudeCall(command), agent_id: "reviewer" }
-    const result = decide(payload, { platform: "darwin" }).hookSpecificOutput
-    assert.equal(result?.permissionDecision, "deny", command)
-    assert.match(result.permissionDecisionReason, /mock.*disposable Mac test account/iu)
-    assert.match(result.permissionDecisionReason, /never.*reset/iu)
+    assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*mock.*disposable Mac test account)(?=.*never.*reset)/isu, command)
     assert.deepEqual(decide(payload, { platform: "win32" }), {})
     assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
   }
@@ -1076,8 +1085,8 @@ test("macOS shell guard leaves app isolation, fresh profiles, inert examples and
   assert.deepEqual(decide(claudeCall(keychainProbe, undefined, "PowerShell"), { platform: "darwin" }), {})
 })
 
-test("macOS shell guard reads child events through both shipped hooks without running their command", () => {
-  const env = { ...process.env, DESK_HOOKS_CURRENT: "0" }
+test("macOS shell guard reads child events through both shipped hooks without running their command", async () => {
+  const env = { ...process.env, DESK_HOOKS_CURRENT: "0", XDG_STATE_HOME: await mkTempRoot("note-first-") }
   const copilot = invokeHook(["copilot", "pre"], { ...copilotCall(edgeCapture), agentId: "child", parentAgentId: "root" }, { env })
   const claude = invokeHook(["claude", "pre"], { ...claudeCall(keychainProbe), agent_id: "child" }, { env })
   if (process.platform === "darwin") {
@@ -1118,9 +1127,10 @@ test("macOS plugin inspections warn once about an indirect sign-in helper withou
   }
 })
 
-test("macOS plugin advice stays quiet for unrelated tests, unchanged HOME and examples, and yields to denials", () => {
+test("macOS plugin advice stays quiet for unrelated tests, unchanged HOME and examples, and yields to notes about the command itself", async () => {
+  const env = { XDG_STATE_HOME: await mkTempRoot("note-first-") }
   const offline = () => ({ status: 1, stdout: "", stderr: "" })
-  const inspect = (command) => decide(copilotCall(command), { platform: "darwin", homeDir: "/fixture/normal", env: {}, spawnGit: offline, spawnGh: offline })
+  const inspect = (command) => decide(copilotCall(command), { platform: "darwin", homeDir: "/fixture/normal", env, spawnGit: offline, spawnGh: offline })
   for (const command of [
     `HOME=./scratch node --test plugin.test.js`,
     `export HOME="$PWD/home"; node --test`,
@@ -1137,16 +1147,16 @@ test("macOS plugin advice stays quiet for unrelated tests, unchanged HOME and ex
   assert.deepEqual(decide(claudeCall(pluginCheck, undefined, "PowerShell"), { platform: "darwin" }), {})
   assert.equal(inspect(`${pluginCheck}\n${edgeCapture}`).permissionDecision, "deny")
   assert.equal(inspect(`${pluginCheck}\n${keychainProbe}`).permissionDecision, "deny")
-  assert.equal(inspect(`${pluginCheck}\ngit push --force origin main`).permissionDecision, "deny")
+  assertForcePushNote(noteOf(inspect(`${pluginCheck}\ngit push --force origin main`)))
 })
 
-test("refuses gh CI watchers that poll faster than once a minute, on every host and shell", () => {
+test("shows a note for gh CI watchers that poll faster than once a minute, on every host and shell", () => {
   const hosts = [
     (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),
     (command) => decide({ toolName: "bash", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
     (command) => decide({ toolName: "powershell", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
   ]
-  const denied = [
+  const noted = [
     "gh run watch 123",
     "gh run watch 123 --exit-status",
     "gh run watch 123 -i 20",
@@ -1169,23 +1179,49 @@ test("refuses gh CI watchers that poll faster than once a minute, on every host 
     "git commit -m \"gh run watch 1\"",
   ]
   for (const run of hosts) {
-    for (const command of denied) {
+    for (const command of noted) {
       const out = run(command)
-      const reason = out.hookSpecificOutput?.permissionDecisionReason ?? out.permissionDecisionReason
-      assert.equal(reason, WATCH_INTERVAL_DENIAL, command)
+      assert.equal(noteOf(out, command), WATCH_INTERVAL_NOTE)
     }
     for (const command of allowed) assert.deepEqual(run(command), {}, command)
   }
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "gh run watch 1" } }, { host: "copilot", phase: "post" }), {})
 })
 
-test("refuses commands that print a credential file, on every host and shell", () => {
+test("shows the credential note first, then runs the same command, separately for each agent", async () => {
+  const state = await mkTempRoot("note-first-")
+  const env = { XDG_STATE_HOME: state }
+  const note = /passwords and tokens/u
+  const command = "cat .env.local"
+  assertNoteFirst(claudeCall(command), { env }, note, "main agent")
+  assertNoteFirst({ ...claudeCall(command), agent_id: "helper" }, { env }, note, "its subagent")
+  assertNoteFirst({ ...claudeCall(command), session_id: "sess-2" }, { env }, note, "another session")
+  assertNoteFirst(claudeCall("cat ~/.npmrc"), { env }, note, "another command")
+  assertNoteFirst(copilotCall("cat ~/.netrc"), { env }, note, "Copilot")
+
+  // Only a hash is kept, so no command text is stored.
+  const dir = path.join(state, "ouroboros-skills", "desk", "notes-shown")
+  const kept = readdirSync(dir)
+  assert.equal(kept.length, 5)
+  for (const name of kept) {
+    assert.match(name, /^[0-9a-f]{64}$/u)
+    assert.equal(readFileSync(path.join(dir, name), "utf8"), "")
+  }
+
+  // When the hook can't tell whether the note was shown, the command runs with the note beside it.
+  const unwritable = path.join(state, "a-file")
+  writeFileSync(unwritable, "")
+  assert.equal(noteOf(decide(claudeCall(command), { env: { XDG_STATE_HOME: unwritable } })), CREDENTIAL_PRINT_NOTE)
+  assert.equal(noteOf(decide({ ...claudeCall(command), session_id: undefined }, { env })), CREDENTIAL_PRINT_NOTE)
+})
+
+test("shows a note for commands that print a credential file, on every host and shell", () => {
   const hosts = [
     (command) => decide({ tool_name: "Bash", tool_input: { command } }, { host: "claude", phase: "pre" }),
     (command) => decide({ toolName: "bash", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
     (command) => decide({ toolName: "powershell", toolArgs: { command } }, { host: "copilot", phase: "pre" }),
   ]
-  const denied = [
+  const noted = [
     "cat ~/.npmrc",
     "cat /Users/microsoft/.npmrc",
     "cat \"$HOME/.npmrc\"",
@@ -1222,15 +1258,14 @@ test("refuses commands that print a credential file, on every host and shell", (
     "sed 's/.npmrc/x/' notes.md",
   ]
   for (const run of hosts) {
-    for (const command of denied) {
+    for (const command of noted) {
       const out = run(command)
-      const reason = out.hookSpecificOutput?.permissionDecisionReason ?? out.permissionDecisionReason
-      assert.equal(reason, CREDENTIAL_PRINT_DENIAL, command)
+      assert.equal(noteOf(out, command), CREDENTIAL_PRINT_NOTE)
     }
     for (const command of allowed) assert.deepEqual(run(command), {}, command)
   }
   const powershell = decide({ toolName: "powershell", toolArgs: { command: "Get-Content $env:USERPROFILE\\.npmrc" } }, { host: "copilot", phase: "pre" })
-  assert.equal(powershell.permissionDecisionReason, CREDENTIAL_PRINT_DENIAL)
+  assert.equal(noteOf(powershell), CREDENTIAL_PRINT_NOTE)
   assert.deepEqual(decide({ toolName: "bash", toolArgs: { command: "cat ~/.npmrc" } }, { host: "copilot", phase: "post" }), {})
 })
 
@@ -1343,21 +1378,21 @@ test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-write
     })
     assert.deepEqual(bothOk, {})
 
-    // Second open PR has a different headRefOid -> fail closed!
+    // Second open PR has a different headRefOid -> note.
     const pr43Moved = makeGraphqlPrPayload({ number: 43, headRefName: "fix-2703", headRefOid: prevOid, mergeMethod: "REBASE" })
     const movedOut = decide(copilotCall(`git push --force-with-lease=fix-2703:${headOid} origin fix-2703`, dir), {
       host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: twoPrs, graphqlByNumber: { 42: pr42, 43: pr43Moved } }).spawnGh,
     })
-    assert.equal(movedOut.permissionDecision, "deny")
-    assert.match(movedOut.permissionDecisionReason, /different head commit SHAs/u)
+    noteOf(movedOut)
+    assert.match(noteOf(movedOut), /different head commit SHAs/u)
 
-    // Second open PR targets a non-rebase queue -> fail closed!
+    // Second open PR targets a non-rebase queue -> note.
     const pr43Squash = makeGraphqlPrPayload({ number: 43, headRefName: "fix-2703", headRefOid: headOid, mergeMethod: "SQUASH" })
     const squashOut = decide(copilotCall(`git push --force-with-lease=fix-2703:${headOid} origin fix-2703`, dir), {
       host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: twoPrs, graphqlByNumber: { 42: pr42, 43: pr43Squash } }).spawnGh,
     })
-    assert.equal(squashOut.permissionDecision, "deny")
-    assert.match(squashOut.permissionDecisionReason, /squash merge queue/u)
+    noteOf(squashOut)
+    assert.match(noteOf(squashOut), /squash merge queue/u)
   }
 
   // Multi-refspec push where BOTH branches have valid matching leases and pass rebase-queue verification -> ALLOWED.
@@ -1389,7 +1424,7 @@ test("allows explicit --force-with-lease=<branch>:<expected-sha> on single-write
   }
 })
 
-test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue PRs and names the exact --force-with-lease=<branch>:<head-sha> command", async () => {
+test("shows a note for unleased, mismatched, or unsafe force pushes on rebase-merge-queue PRs and names the exact --force-with-lease=<branch>:<head-sha> command", async () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const wrongOid = "9999999999999999999999999999999999999999"
   const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
@@ -1448,15 +1483,15 @@ test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue
       return { status: 0, stdout: JSON.stringify({ fork: false }), stderr: "" }
     }
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny", `must deny unsafe command: ${command}`)
-    assertVisibleForcePushLead(out.permissionDecisionReason)
-    assert.match(out.permissionDecisionReason, new RegExp(`--force-with-lease=fix-2703:${headOid}`, "u"), `must show exact leased push for: ${command}`)
+    noteOf(out, `${command}`)
+    assertForcePushNote(noteOf(out))
+    assert.match(noteOf(out), new RegExp(`--force-with-lease=fix-2703:${headOid}`, "u"), `must show exact leased push for: ${command}`)
     if (command.includes(" origin ")) {
-      assert.ok(out.permissionDecisionReason.split("\n")[0].includes(exactCmd), `must lead with exact command for: ${command}`)
+      assert.ok(noteOf(out).includes(exactCmd), `must show the exact command for: ${command}`)
     }
   }
 
-  // Space-separated `--force-with-lease <branch>:<sha>` (with or without `--repo=...`) is parsed by real Git as a bare unleased flag -> REFUSED with `=` hint!
+  // Space-separated `--force-with-lease <branch>:<sha>` (with or without `--repo=...`) is parsed by real Git as a bare unleased flag -> note with the `=` hint.
   for (const spacedCmd of [
     `git push --force-with-lease fix-2703:${headOid} origin fix-2703`,
     `git push --repo=https://github.com/ourostack/linear-repo.git --force-with-lease fix-2703:${headOid}`,
@@ -1466,8 +1501,8 @@ test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue
     const spaced = decide(copilotCall(spacedCmd, dir), {
       host: "copilot", phase: "pre", env: {}, spawnGh,
     })
-    assert.equal(spaced.permissionDecision, "deny", `must refuse space-separated lease: ${spacedCmd}`)
-    assert.match(spaced.permissionDecisionReason, /requires '='/u, `must give '=' hint for: ${spacedCmd}`)
+    noteOf(spaced, `${spacedCmd}`)
+    assert.match(noteOf(spaced), /requires '='/u, `must give '=' hint for: ${spacedCmd}`)
   }
 
   // Long branch name: first sentence stays <= 120 chars and exact command appears on the next line.
@@ -1485,13 +1520,13 @@ test("refuses unleased, mismatched, or unsafe force pushes on rebase-merge-queue
     const out = decide(copilotCall(`git push --force origin ${longBranch}`, longRepo), {
       host: "copilot", phase: "pre", env: {}, spawnGh: fakeGh({ prs: longPr, graphql: longGraphql }).spawnGh,
     })
-    assert.equal(out.permissionDecision, "deny")
-    assertVisibleForcePushLead(out.permissionDecisionReason)
-    assert.match(out.permissionDecisionReason, new RegExp(`Command: git push --force-with-lease=${longBranch}:${headOid} origin ${longBranch}`, "u"))
+    noteOf(out)
+    assertForcePushNote(noteOf(out))
+    assert.match(noteOf(out), new RegExp(`git push --force-with-lease=${longBranch}:${headOid} origin ${longBranch}`, "u"))
   }
 })
 
-test("fails closed on shared PRs, non-rebase queues, API errors, and protected default branches with replacement-PR guidance", async () => {
+test("shows a note on shared PRs, non-rebase queues, API errors, and protected default branches with replacement-PR guidance", async () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const prevOid = "1111111111111111111111111111111111111111"
   const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/linear-repo.git", branch: "fix-2703" })
@@ -1568,26 +1603,25 @@ test("fails closed on shared PRs, non-rebase queues, API errors, and protected d
   for (const [label, graphqlResponse, expectedReason] of failCases) {
     const { spawnGh } = fakeGh({ prs: openPr, graphql: graphqlResponse })
     const out = decide(copilotCall(leasedCmd, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny", `must fail closed for: ${label}`)
-    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead for: ${label}`)
-    assert.match(out.permissionDecisionReason, expectedReason, `reason mismatch for: ${label}`)
-    assert.match(out.permissionDecisionReason, /replacement PR/u, `must name replacement-PR route for: ${label}`)
-    assert.match(out.permissionDecisionReason, /DESK_ALLOW_OPEN_PR_FORCE_PUSH/u, `must name env override for: ${label}`)
+    noteOf(out, `${label}`)
+    assert.ok(noteOf(out).startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead for: ${label}`)
+    assert.match(noteOf(out), expectedReason, `reason mismatch for: ${label}`)
+    assert.match(noteOf(out), /replacement PR/u, `must name replacement-PR route for: ${label}`)
   }
 
-  // Protected default branches `main` and `master` are ALWAYS refused even with `--force-with-lease=<branch>:<sha>` and zero open PRs!
+  // Protected default branches `main` and `master` always get the note, even with `--force-with-lease=<branch>:<sha>` and zero open PRs!
   for (const protectedBranch of ["main", "master"]) {
     const { spawnGh, calls } = fakeGh({ prs: [] })
     const out = decide(copilotCall(`git push --force-with-lease=${protectedBranch}:${headOid} origin ${protectedBranch}`, dir), {
       host: "copilot", phase: "pre", env: {}, spawnGh,
     })
-    assert.equal(out.permissionDecision, "deny", `must refuse protected branch ${protectedBranch}`)
-    assert.match(out.permissionDecisionReason, /protected default branch/u)
-    assert.equal(calls.length, 0, `must refuse ${protectedBranch} immediately without querying PRs`)
+    noteOf(out, `${protectedBranch}`)
+    assert.match(noteOf(out), /everyone who works on the repository builds on it/u)
+    assert.equal(calls.length, 0, `${protectedBranch} without querying PRs`)
   }
 })
 
-test("ignores quoted heredoc bodies on non-executing commands while preserving fail-closed inspection for shell execution, unquoted substitutions, and trailing commands (#2708)", async () => {
+test("ignores quoted heredoc bodies on non-executing commands while still inspecting shell execution, unquoted substitutions, and trailing commands (#2708)", async () => {
   const { dir } = await initRepo({ remoteUrl: "https://github.com/ourostack/desk.git", branch: "fix-2708" })
   const openPr = [{ number: 2708, url: "https://github.com/ourostack/desk/pull/2708", headRefName: "fix-2708" }]
 
@@ -1717,8 +1751,8 @@ test("ignores quoted heredoc bodies on non-executing commands while preserving f
   )
 
   // 2. Shell-executed heredocs, pipes to shells, eval/substitution captures, unquoted substitutions, trailing commands,
-  //    and unterminated / malformed heredocs MUST STILL BE DENIED fail-closed.
-  const deniedCommands = [
+  //    and unterminated / malformed heredocs must still get the note.
+  const notedCommands = [
     // Direct shell & interpreter execution.
     "bash <<'EOF'\ngit push --force origin fix-2708\nEOF",
     "sh <<'EOF'\ngit push --force origin fix-2708\nEOF",
@@ -1805,10 +1839,10 @@ test("ignores quoted heredoc bodies on non-executing commands while preserving f
     "gh api -X PATCH repos/ourostack/desk/issues/comments/1 -F body=@- <<'A' <<B\n`git push --force`\nA\n$(git push --force origin fix-2708)\nB",
   ]
 
-  for (const command of deniedCommands) {
+  for (const command of notedCommands) {
     const { spawnGh } = fakeGh({ prs: openPr })
     const out = decide(copilotCall(command, dir), { host: "copilot", phase: "pre", env: {}, spawnGh })
-    assert.equal(out.permissionDecision, "deny", `must deny fail-closed: ${command}`)
-    assert.ok(out.permissionDecisionReason.startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead: ${command}`)
+    noteOf(out, `${command}`)
+    assert.ok(noteOf(out).startsWith(FORCE_PUSH_FIRST_SENTENCE), `must start with actionable lead: ${command}`)
   }
 })

@@ -1,31 +1,25 @@
 "use strict";
 
-// PreToolUse / PostToolUse git guard for Copilot CLI and Claude Code:
-//   1. Refuses force pushes (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, `+refspec`)
-//      to protected default branches (`main`/`master`) or any branch with an open PR — or whose open-PR status is
-//      unknown — unless either:
-//        (a) the operator explicitly authorized that exact `<owner>/<repo>:<branch>` (or `<host>/<owner>/<repo>:<branch>`)
-//            in `DESK_ALLOW_OPEN_PR_FORCE_PUSH`, or
-//        (b) the command is a clean explicit `--force-with-lease=<branch>:<expected-sha>` push covering every pushed
-//            branch, targeting a non-protected open-PR branch whose base branch has a verified `REBASE` merge queue,
-//            whose remote PR commits are all verified as exclusively the authenticated pusher's, and whose remote PR
-//            `headRefOid` matches `<expected-sha>` (fail-closed on any ambiguity or API error).
-//      Refusals name the exact `--force-with-lease=<branch>:<head-sha>` command when eligible, or accurate normal-push,
-//      replacement-PR, and operator-override routes when refused.
-//   2. Warns (without blocking, unstaging, or deleting anything) when `git add -A` / `git add --all` (including scoped
-//      forms) introduces a symlink (mode `120000`) or a `node_modules` path component.
-//   3. Refuses, in Claude Code only, a Bash command that declares a bash associative array (`declare -A`, `local -A`):
-//      Claude Code's shell safety parser can't rule out rm in those expansions and stops the session on a false
-//      "Dangerous rm operation not ruled out" prompt, even with bypass permissions on (six stalls, 2026-11-07 to 11-20).
-//   4. Refuses `gh run watch` and `gh pr checks --watch` with no `--interval` or one under 60 seconds. Their defaults (3 and
-//      10 seconds) let a few parallel watchers drain the account's shared GitHub API quota for every agent on it
-//      (2026-10-01 and 2026-11-29: core quota at 0, every gh call failing with HTTP 403).
-//   5. On macOS, refuses inline Bash scripts that give Playwright a different HOME or call native Keychain APIs.
-//      Warns when a plugin inspection might start a sign-in helper under a changed HOME.
+// PreToolUse / PostToolUse notes for shell commands in Copilot CLI and Claude Code. It shows the agent what it needs to know
+// and lets it choose (Ari: "no handcuffs, ever - shift left"; `content-routing`, "Show, and let them choose"). The command goes
+// ahead and the note arrives beside its result, so each note also says how to undo what ran:
+//   1. A force push to main or master, to a branch with an open PR, or when that can't be looked up. A clean
+//      `--force-with-lease=<branch>:<sha>` push to a single-writer PR on a rebase merge queue gets no note, nor does a branch
+//      named in DESK_ALLOW_OPEN_PR_FORCE_PUSH.
+//   2. `git add -A` that stages a symlink (mode 120000) or a `node_modules` path.
+//   3. In Claude Code only, a bash associative array (`declare -A`, `local -A`): its safety parser has stopped sessions on a
+//      false "Dangerous rm operation not ruled out" prompt (six stalls, 2026-11-07 to 11-20).
+//   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
+//      (2026-10-01 and 2026-11-29).
+//   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+// Two notes come before the command, because their harm can't be undone: printing a credential file, and on macOS an inline
+// script that gives a browser a different HOME or calls the Keychain directly. The first try returns the note and the same
+// command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -97,38 +91,36 @@ const REBASE_QUEUE_PR_QUERY =
   "authors(first: 10) { totalCount pageInfo { hasNextPage } nodes { user { login } } } " +
   "committer { user { login } email } } } " +
   "} } } }";
-const FORCE_PUSH_FIRST_SENTENCE = "Use a normal push or open a replacement PR from a fresh branch instead of force-pushing.";
-const SHELL_COMMAND_NOT_RUN = "Nothing ran.";
-const SEPARATE_STEPS = "If you meant to commit or run preflight checks first, do that separately.";
+const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's commits.";
+const HELD_FIRST_TRY = "Nothing ran yet: this note comes first because the harm can't be undone. If you still want it, send the same command again and it runs.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
-const ASSOC_ARRAY_DENIAL =
-  'Keep seen keys in a file (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
-  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, so it stops this session on a false " +
-  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on. Use a seen-file, jq or a python3 script.';
+const ASSOC_ARRAY_NOTE =
+  'Keep seen keys in a file next time (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
+  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, and has stopped sessions on a false " +
+  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on, until a person answered it. A seen-file, jq or a python3 script avoids it.';
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
-const WATCH_INTERVAL_DENIAL =
+const WATCH_INTERVAL_NOTE =
   "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time. " +
-  "Their defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an hour per watcher, and a few parallel " +
-  "watchers have drained the account's shared quota, failing every agent's gh calls with HTTP 403. " +
-  `Desk refuses watch intervals under ${MIN_WATCH_INTERVAL_SECONDS} seconds.`;
+  "This watch started at the speed you gave it. The defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an " +
+  "hour per watcher, and a few parallel watchers have drained the account's shared quota, failing every agent's gh calls " +
+  "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
-const BROWSER_HOME_DENIAL =
+const BROWSER_HOME_NOTE =
   "Keep the browser's normal HOME and use a fresh temporary profile. Give a temporary HOME only to the app under test. " +
-  "An alternate browser HOME can open a macOS Keychain reset dialog. Nothing ran.";
-const KEYCHAIN_TEST_DENIAL =
+  "An alternate browser HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain.";
+const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
-  "Never test against, change or reset a person's Keychain. Nothing ran.";
+  "It can open a dialog on the person's screen, and testing against, changing or resetting their Keychain can lose their passwords.";
 const PLUGIN_HOME_WARNING =
   "Use a mock sign-in helper or a disposable Mac test account for plugin tests. Even read-only commands can start a sign-in helper. " +
   "A changed HOME may lack Library/Keychains and trigger a reset prompt. Never reset a person's Keychain.";
 
-const CREDENTIAL_PRINT_DENIAL =
+const CREDENTIAL_PRINT_NOTE =
   "Ask the tool for one setting instead, such as npm config get registry or git config --get remote.origin.url. " +
   "Files like ~/.npmrc, ~/.netrc, .git-credentials and .env hold passwords and tokens, and printing them puts the secret " +
-  "into the session transcript; agents leaked a package-feed password this way at least five times despite written rules. " +
-  "Desk refuses commands that print a credential file.";
+  "into the session transcript; agents leaked a package-feed password this way at least five times.";
 const CREDENTIAL_READERS = new Set([
   "cat", "head", "tail", "less", "more", "bat", "batcat", "nl", "strings", "xxd", "od", "hexdump", "base64", "tac",
   "grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "type", "get-content", "gc", "select-string", "sls",
@@ -2112,7 +2104,7 @@ function resolveHeadPushBranch(inv, curBranch, ctx) {
 
 /**
  * Resolves the destination repository and every destination branch targeted by a force push.
- * Any unresolvable directory, remote, or branch yields an `unknown` target so the guard fails closed.
+ * Any unresolvable directory, remote, or branch yields an `unknown` target so the note says what could not be looked up.
  */
 function resolvePushTargets(inv, parsed, ctx) {
   const emptyResolved = (detail) => ({
@@ -2404,7 +2396,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
       "--repo", repo.repoArg,
       "--head", branch,
       "--state", "open",
-      "--json", "number,url,headRefName,headRepositoryOwner,headRepository,isCrossRepository",
+      "--json", "number,url,headRefName,headRefOid,headRepositoryOwner,headRepository,isCrossRepository",
     ],
     { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: ghEnv },
   );
@@ -2426,6 +2418,7 @@ function lookupDestinationOpenPrs(repo, branch, ghEnv, { spawnGh }) {
       number: pr.number,
       url: pr.url || pr.html_url || null,
       headRefName: pr.headRefName || pr.head?.ref || branch,
+      headRefOid: pr.headRefOid || pr.head?.sha || null,
       repo,
     }));
   return matching.length > 0
@@ -2837,48 +2830,25 @@ function formatPrList(repo, prs) {
   }).join(", ");
 }
 
-function buildLeasedPushGuidanceDenial({ repo, remoteName, branch, prs, headRefOid, leaseProblem }) {
-  const targetLabel = `${repo.repoArg} branch ${branch}`;
-  const prList = formatPrList(repo, prs);
-  const remoteLabel = remoteName || "origin";
-  const remoteToken = /\s/u.test(remoteLabel) ? JSON.stringify(remoteLabel) : remoteLabel;
-  const cmd = `git push --force-with-lease=${branch}:${headRefOid} ${remoteToken} ${branch}`;
-  const directLead = `Run ${cmd}. ${SHELL_COMMAND_NOT_RUN}`;
-  const detail =
-    `${SEPARATE_STEPS} Desk refused this force push to ${targetLabel} (open PR ${prList}) because ${leaseProblem}. ` +
-    `This open PR targets a rebase merge queue and all its commits are yours, so retry with that exact --force-with-lease=<branch>:<head-sha> command matching remote HEAD ${headRefOid}.`;
-  if (directLead.length <= 120 && !/\.(?:\s|$)/u.test(cmd)) {
-    return `${directLead}\n${detail}`;
-  }
-  return `Run the leased push command below with --force-with-lease=<branch>:<head-sha>. ${SHELL_COMMAND_NOT_RUN}\nCommand: ${cmd}\n${detail}`;
+/** The commit the branch was at before this push, and the command that puts it back. GitHub keeps the old commit, so no local copy is needed. */
+function undoForcePush({ inv, repo, remoteName, branch, oid }, ctx) {
+  const known = FULL_OID_RE.test(oid ?? "") ? oid : null;
+  const fetched = known ? null : gitText(inv, ["rev-parse", "--verify", "-q", `refs/remotes/${remoteName}/${branch}`], ctx);
+  const sha = known ?? (FULL_OID_RE.test(fetched ?? "") ? fetched : null);
+  if (!sha) return "The commit it replaced is the first one in the push output's `old...new` range.";
+  const host = repo.host === "github.com" ? "" : `--hostname ${repo.host} `;
+  // A last-fetched commit can be stale, and restoring it would drop whatever was pushed since.
+  const from = known ? `Before it, the branch was at ${sha}.` : `When last fetched here, the branch was at ${sha}; the push output's \`old...new\` range has the exact commit, so use that one.`;
+  return `${from} To put it back: gh api ${host}--method PATCH repos/${repo.nwo}/git/refs/heads/${branch} -f sha=${sha} -F force=true`;
 }
 
-function buildForcePushDenial({ repo, branch, prs, unknownDetail, reasonKind, detail }) {
-  const targetLabel = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "an unresolved destination";
-  const refusal = `${FORCE_PUSH_FIRST_SENTENCE} ${SHELL_COMMAND_NOT_RUN}\n${SEPARATE_STEPS} Desk refused this force push to ${targetLabel}`;
-  const allowExample = repo && branch ? `${repo.repoArg}:${branch}` : "<owner>/<repo>:<branch>";
-  const routes =
-    `For a normal update, merge the base branch or add a forward commit and push (to remove a stray committed file without rewriting history, run git rm --cached <path>, commit, and push). ` +
-    `When history must stay linear, cut a fresh branch from the base branch, cherry-pick your own commits onto it, and open a replacement PR linking back to the old PR. ` +
-    `If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH="${allowExample}" (server branch protections still apply).`;
-
-  if (reasonKind === "protected_branch") {
-    const prNote = prs && prs.length > 0 ? ` (open PR ${formatPrList(repo, prs)})` : "";
-    return `${refusal}${prNote} because ${detail}, and protected default branches cannot be force-pushed. ${routes}`;
-  }
-  if (prs && prs.length > 0) {
-    const prList = formatPrList(repo, prs);
-    let why = `open PR ${prList} uses that branch`;
-    if (reasonKind === "non_rebase_queue" && detail) {
-      why = `open PR ${prList} uses that branch and ${detail}`;
-    } else if (reasonKind === "shared_pr" && detail) {
-      why = `open PR ${prList} uses that branch and its commits are not verified as exclusively yours (${detail})`;
-    } else if (reasonKind === "verification_failed" && detail) {
-      why = `open PR ${prList} uses that branch and rebase-merge-queue eligibility could not be verified (${detail})`;
-    }
-    return `${refusal} because ${why}. ${routes}`;
-  }
-  return `${refusal} because open-PR status is unknown (${unknownDetail}), and an unknown status is never treated as having no open PR. ${routes}`;
+function buildForcePushNote({ inv, repo, remoteName, branch, prs, why, leasedOid }, ctx) {
+  const target = repo && branch ? `${repo.repoArg} branch ${branch}` : repo ? repo.repoArg : "a destination Desk couldn't work out";
+  const undo = repo && branch ? ` ${undoForcePush({ inv, repo, remoteName, branch, oid: leasedOid ?? prs?.[0]?.headRefOid }, ctx)}` : "";
+  const next = leasedOid
+    ? `Its merge queue rebases and every commit is yours, so a force push is a normal way to update it. Next time, this form can't overwrite a commit you haven't seen: git push --force-with-lease=${branch}:${leasedOid} ${remoteName || "origin"} ${branch}`
+    : "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
+  return `${FORCE_PUSH_FIRST_SENTENCE} It targets ${target}, and ${why}. A force push drops every commit the new history leaves out, other people's included, and detaches review comments from them.${undo}\n${next}`;
 }
 
 function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
@@ -2892,76 +2862,48 @@ function prAllowedByEntries(allowEntries, destRepo, pr, branch) {
   return false;
 }
 
-function checkForcePush(inv, ctx) {
+/** One note for each destination branch of a force push that others may rely on. */
+function forcePushNotes(inv, ctx) {
   const parsed = parsePushArgs(inv.subArgs);
-  if (!parsed.isForcePush) return null;
+  if (!parsed.isForcePush) return [];
 
   const resolved = resolvePushTargets(inv, parsed, ctx);
-  const { repo, targets } = resolved;
+  const { repo, targets, remoteName } = resolved;
   const allowEntries = parseAllowEntries(envGet(ctx.env, "DESK_ALLOW_OPEN_PR_FORCE_PUSH", ctx.platform));
   const leaseShape = inspectLeaseShape(parsed, resolved);
+  const notes = [];
+  const unknown = (detail) => `Desk couldn't tell whether an open PR uses it (${detail})`;
 
   for (const target of targets) {
     if (target.unknown || !repo) {
-      return buildForcePushDenial({ repo, branch: null, prs: null, unknownDetail: target.detail });
-    }
-    const matches = matchingAllowEntries(allowEntries, repo, target.branch);
-    if (matches.some((entry) => entry.prNumber === null)) {
+      notes.push(buildForcePushNote({ inv, repo, remoteName, why: unknown(target.detail) }, ctx));
       continue;
     }
-    if (isProtectedBranchName(target.branch)) {
-      return buildForcePushDenial({
-        repo,
-        branch: target.branch,
-        prs: null,
-        unknownDetail: null,
-        reasonKind: "protected_branch",
-        detail: `branch ${target.branch} is a protected default branch`,
-      });
+    const { branch } = target;
+    const note = (fields) => notes.push(buildForcePushNote({ inv, repo, remoteName, branch, ...fields }, ctx));
+    if (matchingAllowEntries(allowEntries, repo, branch).some((entry) => entry.prNumber === null)) continue;
+    if (isProtectedBranchName(branch)) {
+      note({ why: "everyone who works on the repository builds on it" });
+      continue;
     }
-    const lookup = lookupOpenPrs(inv, repo, target.branch, ctx);
+    const lookup = lookupOpenPrs(inv, repo, branch, ctx);
     if (lookup.state === "no_open_pr") continue;
-    if (lookup.state === "open_pr") {
-      if (lookup.prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, target.branch))) {
-        continue;
-      }
-      const eligibility = inspectRebaseQueueEligibility(repo, target.branch, lookup.prs, ctx);
-      if (eligibility.eligible) {
-        if (!leaseShape.ok) {
-          return buildLeasedPushGuidanceDenial({
-            repo,
-            remoteName: resolved.remoteName,
-            branch: target.branch,
-            prs: lookup.prs,
-            headRefOid: eligibility.headRefOid,
-            leaseProblem: leaseShape.problem,
-          });
-        }
-        const expectedSha = leaseShape.leaseByBranch.get(target.branch);
-        if (!shaMatchesOid(expectedSha, eligibility.headRefOid)) {
-          return buildLeasedPushGuidanceDenial({
-            repo,
-            remoteName: resolved.remoteName,
-            branch: target.branch,
-            prs: lookup.prs,
-            headRefOid: eligibility.headRefOid,
-            leaseProblem: `expected lease SHA ${expectedSha} does not match remote PR HEAD ${eligibility.headRefOid}`,
-          });
-        }
-        continue;
-      }
-      return buildForcePushDenial({
-        repo,
-        branch: target.branch,
-        prs: lookup.prs,
-        unknownDetail: null,
-        reasonKind: eligibility.reasonKind,
-        detail: eligibility.detail,
-      });
+    if (lookup.state !== "open_pr") {
+      note({ why: unknown(lookup.detail) });
+      continue;
     }
-    return buildForcePushDenial({ repo, branch: target.branch, prs: null, unknownDetail: lookup.detail });
+    const { prs } = lookup;
+    if (prs.every((pr) => prAllowedByEntries(allowEntries, repo, pr, branch))) continue;
+    const uses = `open PR ${formatPrList(repo, prs)} uses it`;
+    const eligibility = inspectRebaseQueueEligibility(repo, branch, prs, ctx);
+    if (!eligibility.eligible) {
+      note({ prs, why: eligibility.detail ? `${uses} (${eligibility.detail})` : uses });
+      continue;
+    }
+    const leased = leaseShape.ok && shaMatchesOid(leaseShape.leaseByBranch.get(branch), eligibility.headRefOid);
+    if (!leased) note({ prs, why: uses, leasedOid: eligibility.headRefOid });
   }
-  return null;
+  return notes;
 }
 
 /** Parses `git add` arguments to detect `-A` / `--all` / `--no-ignore-removal` (including bundled short flags) and scoped pathspecs. */
@@ -3154,7 +3096,9 @@ function inspectPostAdd(inv, parsedAdd, hasLaterCommit, ctx) {
   return formatStagingWarning({ ...findings, verb: "staged" });
 }
 
-function formatDeny(host, reason) {
+/** Shows a note before the command runs. Only for harm that can't be undone; the same command sent again runs. */
+function formatNoteFirst(host, note) {
+  const reason = `${note} ${HELD_FIRST_TRY}`;
   if (host === "claude") {
     return {
       hookSpecificOutput: {
@@ -3167,15 +3111,32 @@ function formatDeny(host, reason) {
   return { permissionDecision: "deny", permissionDecisionReason: reason };
 }
 
-function formatWarning(host, phase, warning) {
-  if (host === "claude") {
-    return phase === "pre"
-      ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: warning } }
-      : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warning } };
+/** A note beside a command that goes ahead. It carries no "allow", which would skip the person's own permission prompt. */
+function formatNote(host, phase, note) {
+  return host === "claude"
+    ? { hookSpecificOutput: { hookEventName: phase === "pre" ? "PreToolUse" : "PostToolUse", additionalContext: note } }
+    : { additionalContext: note };
+}
+
+/**
+ * Whether this agent has been shown the note for this exact command: "first" when it hasn't (and now has), "seen" when it has,
+ * "unknown" when that can't be told. The marker holds a hash, so the command itself is never written down.
+ */
+function noteSeen(payload, command, { env, homeDir }) {
+  try {
+    const session = payload.session_id ?? payload.sessionId;
+    if (typeof session !== "string" || session === "") return "unknown";
+    const agent = payload.agent_id ?? payload.agentId ?? "main";
+    const configured = env.XDG_STATE_HOME;
+    const state = configured && path.isAbsolute(configured) ? configured : path.join(homeDir, ".local", "state");
+    const dir = path.join(state, "ouroboros-skills", "desk", "notes-shown");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const key = createHash("sha256").update(JSON.stringify([session, agent, command])).digest("hex");
+    fs.closeSync(fs.openSync(path.join(dir, key), "wx", 0o600));
+    return "first";
+  } catch (error) {
+    return error?.code === "EEXIST" ? "seen" : "unknown";
   }
-  return phase === "pre"
-    ? { permissionDecision: "allow", additionalContext: warning }
-    : { additionalContext: warning };
 }
 
 function shellSegments(command) {
@@ -3416,7 +3377,7 @@ function inspectMacKeychain(command, home) {
     const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
     const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
     const override = !inherits && assignment.value !== `HOME=${home}`;
-    // Only simple shell assignments persist. Inferred state can warn, never deny a later command.
+    // Only simple shell assignments persist. Inferred state can warn, never hold a later command.
     if (name === "export" || (!argv.length && tokens.every((t) => ENV_ASSIGN_RE.test(t.value)))) {
       if (!inherits && !["|", "|&", "&"].includes(separator)) changedHome = override;
       continue;
@@ -3428,8 +3389,8 @@ function inspectMacKeychain(command, home) {
     const source = inlineSource(argv.slice(1), heredocs, python);
     if (!source) continue;
     const code = scriptTokens(source, python);
-    if (python && callsNativeKeychain(code)) return { denial: KEYCHAIN_TEST_DENIAL };
-    if (overridesBrowserHome(code, override, home)) return { denial: BROWSER_HOME_DENIAL };
+    if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
+    if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
   }
   return { warn };
 }
@@ -3442,10 +3403,8 @@ function postToolFailed(payload) {
 }
 
 /**
- * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
- * for bash associative arrays that stall Claude Code's shell safety parser, for fast gh CI watchers, and for commands
- * that print a credential file into the transcript or risk a macOS Keychain prompt.
- * Returns `{}` when no guard applies.
+ * Answers a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload with the notes that apply to its command (see the
+ * top of this file). Returns `{}` when none does.
  */
 function decide(payload, options = {}) {
   try {
@@ -3461,29 +3420,34 @@ function decide(payload, options = {}) {
 
     const command = args.command;
     const isPowerShell = /powershell$/iu.test(toolName);
-    if (host === "claude" && phase === "pre" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) {
-      return formatDeny(host, ASSOC_ARRAY_DENIAL);
-    }
-    if (phase === "pre" && /\bgh\b/iu.test(command) && hasFastGhWatch(command)) {
-      return formatDeny(host, WATCH_INTERVAL_DENIAL);
-    }
-    if (phase === "pre" && /rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) {
-      return formatDeny(host, CREDENTIAL_PRINT_DENIAL);
-    }
+    const env = options.env ?? process.env;
     const platform = options.platform ?? process.platform;
+    const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
+    const notes = [];
     let advisory = {};
-    if (phase === "pre" && !isPowerShell && platform === "darwin" &&
-        (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
-      const { denial, warn } = inspectMacKeychain(command, options.homeDir ?? (options.env ?? process.env).HOME);
-      if (denial) return formatDeny(host, denial);
-      // Display only. An explicit "allow" could bypass approval, and other denials must still win.
-      if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+    const answer = () => (notes.length > 0 ? formatNote(host, phase, notes.join("\n\n")) : advisory);
+
+    if (phase === "pre") {
+      if (host === "claude" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) notes.push(ASSOC_ARRAY_NOTE);
+      if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
+
+      const first = [];
+      if (/rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) first.push(CREDENTIAL_PRINT_NOTE);
+      if (!isPowerShell && platform === "darwin" &&
+          (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
+        const { noteFirst, warn } = inspectMacKeychain(command, options.homeDir ?? env.HOME);
+        if (noteFirst) first.push(noteFirst);
+        if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+      }
+      if (first.length > 0) {
+        const seen = noteSeen(payload, command, { env, homeDir });
+        if (seen === "first") return formatNoteFirst(host, [...first, ...notes].join(" "));
+        if (seen === "unknown") notes.push(...first);
+      }
     }
-    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return advisory;
+    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return answer();
     if (phase === "post" && postToolFailed(payload)) return {};
 
-    const env = options.env ?? process.env;
-    const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const initialCwd = typeof payload.cwd === "string" && payload.cwd.trim() !== "" ? payload.cwd : process.cwd();
     const ctx = {
       env,
@@ -3494,38 +3458,27 @@ function decide(payload, options = {}) {
     };
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
-    if (invocations.length === 0) return advisory;
-
     if (phase === "pre") {
       for (const inv of invocations) {
-        if (inv.subcommand === "push") {
-          const denial = checkForcePush(inv, ctx);
-          if (denial) return formatDeny(host, denial);
-        }
-      }
-      const warnings = [];
-      for (const inv of invocations) {
+        if (inv.subcommand === "push") notes.push(...forcePushNotes(inv, ctx));
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
           const warning = inspectPreAdd(inv, parseAddArgs(inv.subArgs), ctx);
-          if (warning) warnings.push(warning);
+          if (warning) notes.push(warning);
         }
       }
-      if (warnings.length > 0) return formatWarning(host, "pre", warnings.join("\n"));
-      return advisory;
+      return answer();
     }
 
     // phase === "post": catches `git add -A` when preceded by commands in the same shell call that may have created files.
-    const warnings = [];
     for (let i = 0; i < invocations.length; i += 1) {
       const inv = invocations[i];
       if (inv.subcommand === "add" && inv.precededByOtherCommand) {
         const hasLaterCommit = invocations.slice(i + 1).some((later) => later.subcommand === "commit");
         const warning = inspectPostAdd(inv, parseAddArgs(inv.subArgs), hasLaterCommit, ctx);
-        if (warning) warnings.push(warning);
+        if (warning) notes.push(warning);
       }
     }
-    if (warnings.length > 0) return formatWarning(host, "post", warnings.join("\n"));
-    return {};
+    return answer();
   } catch {
     return {};
   }
@@ -3566,7 +3519,8 @@ module.exports = {
   main,
   decide,
   FORCE_PUSH_FIRST_SENTENCE,
-  ASSOC_ARRAY_DENIAL,
-  WATCH_INTERVAL_DENIAL,
-  CREDENTIAL_PRINT_DENIAL,
+  HELD_FIRST_TRY,
+  ASSOC_ARRAY_NOTE,
+  WATCH_INTERVAL_NOTE,
+  CREDENTIAL_PRINT_NOTE,
 };

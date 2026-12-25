@@ -13,14 +13,20 @@ const SESSION_TOOL = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_
 const text = (value) => (typeof value === "string" && value.trim() !== "" ? value.trim() : null);
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-function checkSuccessor(handoff, kickoff, env) {
+const VERIFY_FIRST_REPLY = "After the first reply, call get_session with the successor's full ID. Verify actual model, effort and context before transferring work or retiring its predecessor.";
+const pick = ({ model, reasoning_effort, context_tier }) => JSON.stringify({ model, reasoning_effort, context_tier });
+
+/** What a successor's creator needs to know. The session starts either way, on the setup it was given. */
+function successorNote(handoff, kickoff, env) {
   const expected = expectedSetup(handoff, env);
-  const deny = permissionDecisionReason => ({ permissionDecision: "deny", permissionDecisionReason });
-  if (!expected) return deny("Use the predecessor's host to verify its root usage, reasoning effort and context. Do not substitute a lane default.");
-  if (!matchesSetup(expected, kickoff) || kickoff.auto_tier) {
-    return deny(`Use the verified setup in kickoff and omit auto_tier. Expected ${JSON.stringify(expected)}. A creator's model choice is not an operator override. See fleet-stewardship.`);
+  if (!expected) {
+    return `Make sure the predecessor's model, effort and context match these, on its own host. Desk couldn't read them here. ${VERIFY_FIRST_REPLY}`;
   }
-  return { permissionDecision: "allow", additionalContext: "After the first reply, call get_session with the successor's full ID. Verify actual model, effort and context before transferring work or retiring its predecessor." };
+  if (!matchesSetup(expected, kickoff) || kickoff.auto_tier) {
+    return `Make sure this successor should run on a different setup from the session it replaces. The predecessor's: ${pick(expected)}. Asked for: ${pick(kickoff)}${kickoff.auto_tier ? " with auto_tier" : ""}. ` +
+      `A replacement once ran on a smaller model without anyone choosing that. If this wasn't a choice, start another with the predecessor's setup and no auto_tier, and archive this one before it takes over work. ${VERIFY_FIRST_REPLY}`;
+  }
+  return VERIFY_FIRST_REPLY;
 }
 
 /** `create_session`, or the same tool under a server prefix (`app-create_session`, `app/create_session`). */
@@ -68,9 +74,8 @@ function decide(payload, options = {}) {
     if (text(kickoff.mode) === null) kickoff.mode = DEFAULT_LANE_MODE;
     const handoff = succession(kickoff.prompt);
     if (handoff) {
-      const decision = checkSuccessor(handoff, kickoff, options.env);
-      if (decision.permissionDecision === "allow" && kickoff.mode !== args.kickoff.mode) decision.modifiedArgs = { ...args, kickoff };
-      return decision;
+      const additionalContext = successorNote(handoff, kickoff, options.env);
+      return kickoff.mode === args.kickoff.mode ? { additionalContext } : { permissionDecision: "allow", modifiedArgs: { ...args, kickoff }, additionalContext };
     }
     const explicitModel = text(kickoff.model);
     const defaults = laneDefaults(options);
