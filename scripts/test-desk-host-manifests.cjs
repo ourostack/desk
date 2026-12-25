@@ -484,7 +484,7 @@ async function checkStartupComposition({ repoRoot, mcpRoot, errors, checked }) {
     for (const phrase of [
       "The human supplies intent",
       "The agent owns execution",
-      "must not be silently confused",
+      "never be silently confused",
     ]) {
       const count = countOccurrences(startup, phrase);
       if (count !== 1) {

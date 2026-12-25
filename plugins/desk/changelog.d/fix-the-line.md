@@ -1,0 +1,5 @@
+**Agents fix the line, and know why.** When something you asked for is late or broken, an agent used to go round the app itself, write the list of fixes and push them through. The always-on foundation now tells it to first change what should have caught the problem without anyone, and to count the real case turning green as the proof. Someone being harmed still gets help first, by hand, and a one-off slip is just fixed. It also says what the line is for: anyone wishes something existed, and it does.
+
+What a model keeps finding becomes a check in code. A tool made for agents shows what matters and lets them choose, instead of stopping them. The foundation is the same number of words as before.
+
+**"Where are we on X" is answered about X.** [`session-start`](skills/session-start/SKILL.md) now tells an agent to answer first about the last thing you asked it for on that subject, an open conversation or decision included, before any card of the same name. "Status" still gives the whole list.
