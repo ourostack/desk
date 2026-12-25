@@ -184,6 +184,45 @@ test("a same-count reader edit in the listing second cannot be adopted as old wi
   assert.equal((await w.poll(62)).errors[0]?.code, "drains_seed_history_unknown")
 })
 
+test("a trusted journal reconciliation covers only the held revision, not the next reader change", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.change(1)
+  w.window = { from: at(1), through: at(1) }
+  w.firstListing = structuredClone(w.issues)
+  w.issues[0].body = "Correction at the boundary"
+  w.edits = [bodyEdit("H", 1)]
+  assert.equal((await a.poll(1)).errors[0]?.code, "drains_seed_history_unknown")
+  const before = await w.journal.read()
+  const held = before.seedRemaining[7].held
+  assert.equal(held?.snapshot.issueId, 707)
+  assert.doesNotMatch(JSON.stringify(before), /Correction|Fix the handle|Broken/u)
+  w.change(2)
+  w.issues[0].body = "Correction at the boundary"
+  w.comments = [{ id: 42, user: { login: "reader" }, body: "Another detail", updated_at: at(2) }]
+  assert.deepEqual((await b.poll(2)).pickups, [])
+  assert.deepEqual(await w.journal.read(), before)
+  // The operator has independently accounted for work only through the frozen snapshot.
+  const after = structuredClone(before)
+  after.seen[7] = held
+  delete after.seedRemaining[7]
+  assert.equal(await w.journal.swap(before, after), true)
+  const resumed = await b.poll(3)
+  assert.deepEqual(resumed.errors, [])
+  assert.deepEqual(resumed.pickups.map(item => item.why), ["comment 42 by reader"])
+  assert.deepEqual((await a.poll(4)).pickups, [])
+})
+
+test("a complete history of only bot edits stays quiet even within the listing second", async () => {
+  const w = await unreadAtBoundary()
+  w.issues[1].body = "Bot report"
+  w.editsByIssue = { 2: [bodyEdit("B", 1, true)] }
+  const next = await w.poll(61)
+  assert.deepEqual(next.errors, [])
+  assert.deepEqual(next.pickups, [])
+  assert.equal(w.current.seeded, true)
+})
+
 test("priority and assignment newly present in the listing second use the original field state", async () => {
   for (const [field, value, event, reason] of [
     ["labels", { name: "priority" }, "labeled", "labeled priority"],
@@ -201,10 +240,16 @@ test("priority and assignment newly present in the listing second use the origin
 
 test("old activity at an issue's update time stays quiet, as does a later bot-only body refresh", async () => {
   const w = await unreadAtBoundary(w => {
-    w.issues[1].labels = [{ name: "priority" }]
+    w.issues[1].labels = ["priority"]
     w.commentsByIssue = { 2: [{ id: 11, user: { login: "reader" }, body: "Already edited", created_at: at(0), updated_at: at(1) }] }
   }, at(10))
   w.api.issueEvents = async (_, number) => number === 2 ? [{ id: 12, event: "labeled", label: { name: "priority" }, created_at: at(1) }] : []
+  const get = w.api.get
+  w.api.get = async route => {
+    const result = await get(route)
+    if (result.body.number === 2) result.body.labels = [{ name: "priority" }]
+    return result
+  }
   w.issues[1].updated_at = at(12)
   w.issues[1].body = "Bot refresh"
   w.editsByIssue = { 2: [bodyEdit("H", 1), bodyEdit("B", 12, true)] }
@@ -229,6 +274,33 @@ test("a second membership pass finds C after A closes between pages, and later o
   const later = await w.poll(6)
   assert.deepEqual(later.pickups, [])
   assert.ok(w.current.seen[5]?.snapshot)
+})
+
+test("an old issue missed on the first pass with intervening activity keeps its verified evidence for reconciliation", async () => {
+  const w = await localQueue()
+  w.window = { from: at(1), through: at(1) }
+  w.firstListing = []
+  w.set(2)
+  const held = await w.poll(2)
+  assert.equal(held.errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(held.pickups, [])
+  assert.equal(w.current.seeded, false)
+  const revision = w.current.seedRemaining[7].held
+  assert.equal(revision?.snapshot.issueId, 707)
+  w.set(3)
+  assert.equal((await w.poll(3, { peer: true })).errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(w.current.seedRemaining[7].held, revision)
+})
+
+test("a previously closed issue absent from both passes can return on a verified post-inventory reopen", async () => {
+  const w = await localQueue()
+  w.window = { from: at(1), through: at(1) }
+  await w.poll(1)
+  w.set(2)
+  w.events = [{ id: 12, event: "reopened", created_at: at(2) }]
+  const next = await w.poll(2)
+  assert.deepEqual(next.pickups.map(item => item.why), ["reopened"])
+  assert.deepEqual((await w.poll(3, { peer: true })).pickups, [])
 })
 
 test("a missing or backward server observation cannot seed work", async () => {
@@ -294,7 +366,7 @@ test("a field change cannot become baseline before its event or while the final 
 })
 
 test("seed pagination brackets both membership passes with uncached server dates and rejects page clock regressions", async () => {
-  const read = async dates => {
+  const read = async (dates, firstPage = []) => {
     let calls = 0
     const api = await connectGithub("maintainer", {
       login: "maintainer", spawn: () => ({ status: 0, stdout: "synthetic" }),
@@ -304,7 +376,7 @@ test("seed pagination brackets both membership passes with uncached server dates
         const date = dates[calls++]
         if (date !== null) headers.date = new Date(date).toUTCString()
         if (calls === 2) headers.link = '<https://example.invalid/>; rel="next"'
-        return Response.json([], { headers })
+        return Response.json(calls === 2 ? firstPage : [], { headers })
       },
     })
     const first = await api.seedListing(repo)
@@ -318,6 +390,7 @@ test("seed pagination brackets both membership passes with uncached server dates
   assert.equal(Date.parse(result.second.through), Date.parse(at(4)))
   await assert.rejects(read([at(1), at(3), at(2)]), { code: "drains_seed_time_unknown" })
   await assert.rejects(read([at(1), null]), { code: "drains_seed_time_unknown" })
+  await assert.rejects(read([at(1), at(2), at(4), at(5)], [{ number: 7, updated_at: at(3), created_at: at(0) }]), { code: "drains_seed_time_unknown" })
 })
 
 test("shared seeding resumes 625 issues across two quota windows without absorbing new work", async t => {
@@ -507,6 +580,8 @@ test("a malformed partial journal cannot mark an unverified issue as eligible", 
   for (const mismatch of [
     { seedRemaining: { 1: checkpoint.seedRemaining[2] } }, // verified member also listed as unread
     { seedRemaining: { 2: 702 } }, // old ID-only checkpoint lacks the original revision
+    { seedRemaining: { 2: { ...checkpoint.seedRemaining[2], held: checkpoint.seen[1] } } },
+    { seedWindow: { from: at(2), through: at(1) } },
     { card: "issue-pickup:github.com/example/another" },
     { policy: "different observer policy" },
     { seeded: true }, // a completed inventory cannot still have unread members

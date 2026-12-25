@@ -31,10 +31,13 @@ export const seedRevision = (issue, content) => ({
   assignees: issue.assignees.map(user => seedField(user.login)).sort(),
 })
 
-const validSeedRevision = value => Number.isSafeInteger(value?.id) && value.id > 0 && timestamp(value.updatedAt) &&
-  Number.isSafeInteger(value.comments) && value.comments >= 0 && digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) &&
+const validContent = value => timestamp(value?.updatedAt) && digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest)
+const validSeedRevision = value => Number.isSafeInteger(value?.id) && value.id > 0 && validContent(value) &&
+  Number.isSafeInteger(value.comments) && value.comments >= 0 &&
   Array.isArray(value.labels) && value.labels.every(digest) && Array.isArray(value.assignees) && value.assignees.every(digest) &&
-  (value.heldProof === undefined || digest(value.heldProof))
+  (value.unlisted === undefined || value.unlisted === true) &&
+  (value.held === undefined || (validContent(value.held) && validSnapshot(value.held.snapshot) &&
+    value.held.snapshot.issueId === value.id && Date.parse(value.held.updatedAt) >= Date.parse(value.updatedAt)))
 
 export const validSeedWindow = window => timestamp(window?.from) && timestamp(window.through) && Date.parse(window.from) <= Date.parse(window.through)
 
@@ -43,11 +46,11 @@ function validRecord(record, card, policy) {
   if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
   if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
   if (record.seeded === false) {
-    if (Object.keys(record.issues).length || !isMap(record.seedRemaining) || (!Object.keys(record.seedRemaining).length && Object.keys(record.seen).length) ||
+    if (Object.keys(record.issues).length || !isMap(record.seedRemaining) ||
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
-  return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && timestamp(value?.updatedAt) &&
-    digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) && (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
+  return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && validContent(value) &&
+    (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&

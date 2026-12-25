@@ -70,7 +70,7 @@ node <desk>/plugins/desk/mcp/scripts/drains.js status
 node <desk>/plugins/desk/mcp/scripts/drains.js poll --resume example/widgets#7
 ```
 
-1. The first shared poll records each open issue’s identity, update time, title and body fingerprints, and comment count. If GitHub limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
+1. The first shared poll records each open issue’s identity, update time, comment count and fingerprints of its title, body, labels and assignees. Desk checks membership again in case issues moved between pages. If GitHub limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that first listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
 2. On a change, one observer gets a `pickups` entry. Follow its `message` in the [issue drain](../skills/draining-issues/SKILL.md) you are already running. Read the issue, check ownership and recheck the request before acting. A quiet poll needs no worker turn.
 3. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
 4. Check `pickupState` in `poll` or `status`. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. Each new pickup has its own markers, even for another reply in the same second. A reopen counts even when the maintainer removes a `drain:` label alongside it.
@@ -82,7 +82,15 @@ An unchanged listing (HTTP 304) costs one GitHub request with a cached login. Fo
 
 When a bot edits its own report, shared pickup compares it with the previous version of that comment. A new run number or duration stays quiet. A change from passing to failing, or back again, counts. Human edits still count even when only a number changes.
 
-`drains_seed_history_unknown` means Desk cannot separate earlier activity from a change during setup. For example, the original comment count may split a group of replies posted in the same second, or a bot may have edited a report before Desk could read its original text. Check the issue history before continuing. Desk keeps the original listing and offers no work while that uncertainty remains.
+### When setup stops
+
+Desk uses GitHub’s server dates before and through the first listing, not an issue’s last update, to tell old activity from new work. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
+
+`drains_seed_history_unknown` means Desk cannot separate earlier activity from a change during setup. For example, a reader may have edited a comment in the second it was listed. Desk keeps the first listing. If the evidence is incomplete it retries the read; if two histories fit the same evidence it saves the verified snapshot under `seedRemaining[number].held`. A later status update, a different observer and time passing cannot clear that hold.
+
+Only the trusted journal operator can reconcile a held snapshot. Stop all observers. Verify the pinned origin and latest linear history, then use the existing work journal’s `read()` to get `before`. Check the original issue, edit and comment history against the first listing and the exact held revision. Account for any work through that revision on the issue. If you cannot verify the boundary or the work, leave it held. Never substitute the latest revision or reset the queue.
+
+Once verified, copy `before` to `after`, move **only** that issue’s `held` snapshot into `after.seen[number]` and remove its entry from `after.seedRemaining`. Keep `seeded: false` and the remaining map, even if empty. Require `await journal.swap(before, after)` to return `true` and read back the same record before restarting observers. If the head changed, stop and recheck. The next poll checks membership again and compares later changes with the reconciled snapshot.
 
 If an issue's reads disagree or its edit history no longer overlaps the previous check, Desk keeps the previous evidence and any pending attempt. Check the reported issue and retry the poll when its history is available. An unseen change that disappears between polls cannot be recovered from identical snapshots. If the repository's snapshot exceeds the journal's 1 MiB limit, `drains_pickup_journal_full` stops publication. Keep the existing journal and reconcile outstanding pickups before switching delivery.
 

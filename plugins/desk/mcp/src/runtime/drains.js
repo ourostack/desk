@@ -877,12 +877,16 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     const source = event.source.issue
     changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
   }
+  return pickupReason(issue, before, marker, changes)
+}
+
+function pickupReason(issue, before, marker, changes) {
   if (!changes.length) return null
   marker.change = createHash("sha256").update(JSON.stringify([issue.id, before?.change, changes.map(item => JSON.stringify(item)).sort()])).digest("hex")
   return changes[0][0]
 }
 
-const seedUnknown = proof => Object.assign(new Error("Check the issue history against the initial listing before continuing pickup. The intervening changes cannot be separated."), { code: "drains_seed_history_unknown", proof })
+const seedUnknown = held => Object.assign(new Error("Check the issue history against the initial listing before continuing pickup. The intervening changes cannot be separated."), { code: "drains_seed_history_unknown", held })
 
 // A row's update time is not the time we saw it. Events in the server observation interval need independent evidence.
 function sinceSeed(seed, evidence, rules, current, window) {
@@ -890,11 +894,12 @@ function sinceSeed(seed, evidence, rules, current, window) {
   const through = Date.parse(window.through)
   const later = value => Date.parse(value) > through
   const tiedToRead = value => Date.parse(value) >= from && Date.parse(value) <= through
-  const hold = () => seedUnknown(evidence.snapshot.proof)
-  const added = evidence.added.filter(edit => later(edit.editedAt))
-  if (added.length === PAGE) throw seedUnknown()
+  const hold = () => seedUnknown({ updatedAt: current.updatedAt, titleHash: current.titleHash, digest: current.digest, snapshot: evidence.snapshot })
+  if (seed.unlisted) throw hold()
+  const added = evidence.added.filter(edit => Date.parse(edit.editedAt) >= from)
+  if (added.length === PAGE) throw hold()
   if (seed.digest !== current.digest && seed.titleHash === current.titleHash &&
-      (evidence.added.some(edit => tiedToRead(edit.editedAt) && !botEdit(edit)) || (!added.length && tiedToRead(seed.updatedAt)))) throw hold()
+      (added.some(edit => tiedToRead(edit.editedAt) && !botEdit(edit)) || (!added.length && tiedToRead(seed.updatedAt)))) throw hold()
   const earlier = evidence.comments.filter(comment => Date.parse(comment.created_at) < from).length
   const tied = evidence.comments.filter(comment => tiedToRead(comment.created_at)).length
   if (seed.comments && evidence.comments.some(comment => !validTime(comment.created_at))) throw seedUnknown()
@@ -960,11 +965,10 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   else if (state.seeded) {
     // An old issue missed by both pages must not become a new arrival merely by showing up later.
     if (!before && !beforeTime(state.seedWindow.through, issue.created_at)) {
-      if (!beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown(evidence.snapshot.proof)
-      seen[key] = marker
-      return null
-    }
-    why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+      const reopens = evidence.newEvents.filter(event => event.event === "reopened" && beforeTime(state.seedWindow.through, event.created_at))
+      if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown()
+      why = pickupReason(issue, before, marker, reopens.map(event => ["reopened", event.id]))
+    } else why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
     if (!why && before?.seedPending) why = "changed during initial inventory"
   } else if (seed) {
     const current = seedRevision(issue, marker.digest)
@@ -985,9 +989,7 @@ async function seedPickups(api, drain, state, issues, rules, now) {
   for (const [key, issue] of listed) {
     if (seen[key] || remaining[key] || beforeTime(state.seedWindow.through, issue.created_at)) continue
     const revision = project(issue)
-    if (!beforeTime(issue.updated_at, state.seedWindow.from)) {
-      revision.heldProof = createHash("sha256").update(JSON.stringify(revision)).digest("hex")
-    }
+    if (!beforeTime(issue.updated_at, state.seedWindow.from)) revision.unlisted = true
     remaining[key] = revision
   }
   const completed = new Map()
@@ -998,13 +1000,13 @@ async function seedPickups(api, drain, state, issues, rules, now) {
     const issue = listed.get(key)
     if (!held) {
       try {
-        if (revision.heldProof) throw seedUnknown()
+        if (revision.held) throw seedUnknown()
         const why = await inspectPickup(api, drain, state, { key, seed: revision, issue: issue ?? { number }, missing: !issue }, rules, seen, now)
         completed.set(key, why)
         delete remaining[key]
         continue
       } catch (error) {
-        if (error.code === "drains_seed_history_unknown" && error.proof) remaining[key] = { ...revision, heldProof: error.proof }
+        if (error.code === "drains_seed_history_unknown" && error.held) remaining[key] = { ...revision, held: error.held }
         if (error.code !== "drains_rate_limited" && !error.rateLimited) {
           deferred.push({ number, message: error.message, code: error.code })
           continue
@@ -1617,7 +1619,9 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
         const result = await get(`${route}&per_page=${PAGE}&page=${page}`, observe)
         if (!validTime(result.observedAt) || beforeTime(result.observedAt, through)) throw seedClockError()
         through = result.observedAt
-        issues.push(...result.body.filter(issue => !issue.pull_request))
+        const rows = result.body.filter(issue => !issue.pull_request)
+        if (rows.some(issue => beforeTime(through, issue.updated_at))) throw seedClockError()
+        issues.push(...rows)
         if (!result.next) return { issues, from, through }
       }
     },
