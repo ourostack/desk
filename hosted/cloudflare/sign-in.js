@@ -38,7 +38,10 @@ export async function signedIn(request, env, ctx, issuer) {
   const token = /^Bearer +(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   const person = token && /^\/mcp\/?$/i.test(new URL(request.url).pathname) && (await provider.verifyAccessToken(token).catch(() => null))?.extra.userId;
   if (!person) {
-    const answer = await app.fetch(request, env, ctx);
+    // The gateway limits tries by the last address in this header. Cloudflare doesn't set it for a Worker, and a caller can make one up.
+    const asked = new Request(request);
+    asked.headers.set("x-forwarded-for", request.headers.get("cf-connecting-ip") ?? "unknown");
+    const answer = await app.fetch(asked, env, ctx);
     const named = new Response(answer.body, answer);
     named.headers.set("x-desk-version", env.DESK_VERSION ?? "unknown");
     return named;
