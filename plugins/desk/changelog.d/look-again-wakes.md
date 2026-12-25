@@ -1,0 +1,1 @@
+An untouched issue no longer misses its [look-again time](docs/issue-drains.md#review-a-wait). The drain asks for review once per time, including when several machines share pickup. The hold stays in place. `status` points out missing or invalid times.
