@@ -14,8 +14,7 @@ const MAX_INPUT = 1024 * 1024;
 // The stable code printed when a session's facts could not be handed to the worker.
 const FACTS_NOT_RECORDED = "facts_not_recorded";
 
-// The limit only guards against a host that never closes the pipe. At 150 ms a busy Windows machine ran past it and the session's facts were lost.
-async function readInput(stream, timeoutMs = 1000) {
+async function readInput(stream, timeoutMs = 150) {
   return new Promise((resolve) => {
     let bytes = 0;
     const chunks = [];

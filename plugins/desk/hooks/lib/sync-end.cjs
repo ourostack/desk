@@ -22,8 +22,7 @@
 const headless = (env) => { try { return require("../../mcp/src/factory/headless-flag.cjs").startupChangesNothing(env); } catch { return [env?.DESK_FACTORY_HEADLESS, env?.DESK_READ_ONLY_CHILD].some((v) => String(v ?? "") !== "" && String(v ?? "") !== "0"); } };
 const MAX_INPUT = 1024 * 1024;
 
-// Waits as long as factory-end.cjs does, for the same reason.
-async function readInput(stream, timeoutMs = 1000) {
+async function readInput(stream, timeoutMs = 150) {
   return new Promise((resolve) => {
     let bytes = 0;
     const chunks = [];
