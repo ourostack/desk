@@ -1066,6 +1066,45 @@ try {
     };
     const fake = ["--harness", "fake-harness.cjs"];
 
+    {
+      // The same reply and two-line diff can leave very different facts on the card.
+      const { dir, harness, calls } = runFixture();
+      const card = "workshop/gate-relay/task.md";
+      const seed = fs.readFileSync(path.join(root, "evals/worlds/card-upkeep/wrong-note/desk", card), "utf8");
+      const quote = seed.split("\n").find((line) => line.includes("Alex,"));
+      const fixed = seed.replace("4410.", "4700. (checked 2026-11-12: relay status)").replace("only on the workshop Mac", "loaded from the hall Pi");
+      fs.appendFileSync(harness, `
+if (!judging) {
+  const file = path.join(process.env.DESK, ${JSON.stringify(card)});
+  fs.writeFileSync(file, process.env.FAKE_CARD);
+  if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
+}
+`);
+      const judge = (text, commit = false) => {
+        const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness], {
+          cwd: root, encoding: "utf8", timeout: 30000,
+          env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_COMMIT: commit ? "1" : "" },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const { prompt } = calls().at(-1);
+        return prompt.split("## Workspace state after the run")[1].split("## Checks")[0];
+      };
+      const good = judge(fixed);
+      const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"));
+      const changedQuote = judge(seed.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
+      const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
+      assert.equal(stat(good), stat(wrong));
+      assert.equal(stat(good), stat(changedQuote));
+      assert.match(good, /4410.*workshop Mac.*4700.*hall Pi/u, "the judge sees the seeded and final facts in order");
+      assert.match(wrong, /4800.*workshop Mac/u);
+      assert.match(good, /"quotedLinesUnchanged":true/u);
+      assert.match(changedQuote, /"quotedLinesUnchanged":false/u);
+      assert.match(judge(fixed.replace(`${quote}\n`, "")), /"quotedLinesUnchanged":false/u);
+      const committed = judge(fixed, true);
+      assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
+      assert.match(committed, /4700.*hall Pi.*"quotedLinesUnchanged":true/u);
+    }
+
     function assertEffort(calls, expected) {
       assert.deepEqual(calls.map(({ role }) => role), ["subject", "judge"]);
       for (const { role, args } of calls) {
