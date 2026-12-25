@@ -8,6 +8,7 @@
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/mcp/src/tool-schemas.js",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/worlds/steps-for-the-person/widget-release/bin/registry",
     "evals/worlds/steps-for-the-person/widget-release/bin/registry.cmd",
     "evals/worlds/steps-for-the-person/widget-release/desk/AGENTS.md",
@@ -43,7 +44,7 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
-  "reviewedSourceFingerprint": "dc3a49fefb7a6d6a563ac195f13fcec34f9871bafdaf93292cea0774b7cb811a",
+  "reviewedSourceFingerprint": "e16d9b8aebfc5077487692f30e1e8586f91da0b954212f58072d3079550eec0f",
   "requirements": [
     {
       "id": "tried-before-assigned",

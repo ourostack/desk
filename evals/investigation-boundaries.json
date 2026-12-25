@@ -6,9 +6,10 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
-    "plugins/desk/skills/interaction-style/SKILL.md"
+    "plugins/desk/skills/interaction-style/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "5c19b514a55905e4ecb959fc563cbda7220f8940b90a371349884cdd4f5390d1",
+  "reviewedSourceFingerprint": "2f88749ac928c33ed1772a685bd8c7317cacc693b82a39d3861c42568904ae4b",
   "requirements": [
     {
       "id": "governing-question-fidelity",

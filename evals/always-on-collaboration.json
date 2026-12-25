@@ -9,6 +9,7 @@
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/fixtures/posts-site/CHANGELOG.md",
     "evals/fixtures/posts-site/README.md",
     "evals/fixtures/posts-site/__tests__/html.test.js",
@@ -115,7 +116,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "3968bdcb956860bf30609952298c26bfa219bada407d7598b5a129ca0c351736",
+  "reviewedSourceFingerprint": "005db79238dbd2ea46924a7dfde5e615214fab2da5f50525e1dd1a8bea81f9af",
   "requirements": [
     {
       "id": "git-backed-memory",

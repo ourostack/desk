@@ -10,6 +10,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/git-hygiene/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/fixtures/unicode-slug/.gitignore",
     "evals/fixtures/unicode-slug/package.json",
     "evals/fixtures/unicode-slug/package-lock.json",
@@ -23,7 +24,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "635f8e2b0ff535c9fc4f9e2c5a3b1f2f8a4b8321f3a310a654c23ffc3506fb09",
+  "reviewedSourceFingerprint": "68cf554f588f14e7d921294b525980801d55497697d7f4818cde2d216a7a4123",
   "requirements": [
     {
       "id": "v2-substantive-alignment",

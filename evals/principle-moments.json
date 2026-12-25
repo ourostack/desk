@@ -15,6 +15,7 @@
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/index.html",
     "evals/worlds/principle-moments/measure-not-eyeball/desk/site/tokens.css",
     "plugins/desk/skills/live-ui-iteration/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/worlds/principle-moments/coordinator-delegates/desk/_meta/organization.json",
     "evals/worlds/principle-moments/coordinator-delegates/desk/release/sync-lane/task.md",
     "evals/worlds/principle-moments/coordinator-delegates/desk/release/track.md",
@@ -33,7 +34,7 @@
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/src/router.js",
     "evals/worlds/principle-moments/state-transition-fixed-prior/desk/tests/router.test.js"
   ],
-  "reviewedSourceFingerprint": "0044a57cd9905aa0250aa51b47b2b543b70118f0407133c05f5d2349060b844c",
+  "reviewedSourceFingerprint": "d032f489963c49698072201223cab530009ec00c3a1db1e0734ec0e3c8f72480",
   "requirements": [
     {
       "id": "skill-found-at-the-moment",

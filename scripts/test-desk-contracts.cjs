@@ -268,6 +268,14 @@ contract("CI runs the skill evaluation contracts", () => {
   );
 });
 
+contract("Desk evals include the Plain Language skill that startup asks agents to load", () => {
+  const missing = require("./skill-evals.cjs").validateRepo(root).entries
+    .filter(({ suite }) => suite.sources.some((source) => source.startsWith("plugins/desk/")))
+    .filter(({ suite }) => !suite.sources.includes("plugins/plain-language/skills/plain-language/SKILL.md"))
+    .map(({ suite }) => suite.id);
+  assert.deepEqual(missing, []);
+});
+
 contract("CI runs these Desk content contracts", () => {
   assert.match(text(".github/workflows/validate-skills.yml"), /node scripts\/test-desk-contracts\.cjs/u);
 });

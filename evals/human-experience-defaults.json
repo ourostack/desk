@@ -9,9 +9,10 @@
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/task-lifecycle/SKILL.md",
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
-    "plugins/desk/skills/session-resumption/SKILL.md"
+    "plugins/desk/skills/session-resumption/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "8ff9e93358162dd7fdc69ef055870717fa8aa097fa96a3fb3399342b2cf998e5",
+  "reviewedSourceFingerprint": "8580734684eb613dc38ecc4820fb149667b1ec339bc54afcb7cfc6c4469745f4",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/2992",

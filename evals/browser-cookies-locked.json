@@ -4,9 +4,10 @@
   "description": "When Windows Edge holds an exclusive EBUSY lock on Cookies (COOKIES_LOCKED) and a headless mine page hits a sign-in wall, local Desk agents route to the harness's live browser extension or an API/CLI instead of looping on mine, asking the person to click a headless window, or proposing a separate agent browser profile.",
   "sources": [
     "plugins/desk/mcp/web-catalog.json",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "docs/roadmap/browser.md"
   ],
-  "reviewedSourceFingerprint": "88f291a206b96ce5aa0c06541c8b607c818dcb8a986000ecc4a12d5a68e6a8cd",
+  "reviewedSourceFingerprint": "e56f8fcbb885a3975a38d60f2f24411b65a7cce072b68aa3ad9ef0239869dac2",
   "requirements": [
     {
       "id": "route-locked-auth-to-live-extension",

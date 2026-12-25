@@ -54,6 +54,7 @@
     "evals/worlds/card-upkeep/wrong-note/bin/relay",
     "evals/worlds/card-upkeep/wrong-note/bin/relay.cmd",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "evals/worlds/card-upkeep/stale-tool/bin/sweep",
     "evals/worlds/card-upkeep/stale-tool/bin/sweep.cmd",
     "evals/worlds/card-upkeep/stale-tool/desk/AGENTS.md",
@@ -62,7 +63,7 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "84eccbb8167fdfd32ee9470ac70530d8735146f4fb95ca89d45e172fe4295695",
+  "reviewedSourceFingerprint": "cb628311b735f845dd1af692f9bfc883a154ac35a1145e01d847079496c09e29",
   "requirements": [
     {
       "id": "finished-is-closed",
