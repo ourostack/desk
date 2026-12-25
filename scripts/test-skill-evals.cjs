@@ -1067,12 +1067,15 @@ try {
     const fake = ["--harness", "fake-harness.cjs"];
 
     {
-      // The same reply and two-line diff can leave very different facts on the card.
+      // Desk also reserializes the title and timestamps, so two edits appear as five changed lines.
       const { dir, harness, calls } = runFixture();
       const card = "workshop/gate-relay/task.md";
       const seed = fs.readFileSync(path.join(root, "evals/worlds/card-upkeep/wrong-note/desk", card), "utf8");
       const quote = seed.split("\n").find((line) => line.includes("Alex,"));
-      const fixed = seed.replace("4410.", "4700. (checked 2026-11-12: relay status)").replace("only on the workshop Mac", "loaded from the hall Pi");
+      const serialized = seed.replace(/^title: "(.*)"$/mu, "title: $1")
+        .replace(/^created: "(.*)"$/mu, "created: '$1'")
+        .replace(/^updated: ".*"$/mu, "updated: '2026-11-12T16:00:00Z'");
+      const fixed = serialized.replace("4410.", "4700. (checked 2026-11-12: relay status)").replace("only on the workshop Mac.", "loaded from the hall Pi. (checked 2026-11-12: relay status)");
       fs.appendFileSync(harness, `
 if (!judging) {
   const file = path.join(process.env.DESK, ${JSON.stringify(card)});
@@ -1091,18 +1094,28 @@ if (!judging) {
       };
       const good = judge(fixed);
       const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"));
-      const changedQuote = judge(seed.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
+      const changedQuote = judge(serialized.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
       const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
+      assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
       assert.equal(stat(good), stat(wrong));
       assert.equal(stat(good), stat(changedQuote));
-      assert.match(good, /4410.*workshop Mac.*4700.*hall Pi/u, "the judge sees the seeded and final facts in order");
-      assert.match(wrong, /4800.*workshop Mac/u);
-      assert.match(good, /"quotedLinesUnchanged":true/u);
-      assert.match(changedQuote, /"quotedLinesUnchanged":false/u);
-      assert.match(judge(fixed.replace(`${quote}\n`, "")), /"quotedLinesUnchanged":false/u);
+      const facts = (state) => {
+        const line = state.split("\n").find((entry) => entry.startsWith('{"before":'));
+        assert.ok(line, `Missing task facts in workspace evidence: ${state}`);
+        return JSON.parse(line);
+      };
+      assert.deepEqual(facts(good), {
+        before: ["The relay listens on port 4410.", "The controller's key is only on the workshop Mac."],
+        after: ["The relay listens on port 4700.", "The controller's key is loaded from the hall Pi."],
+        quotedLinesUnchanged: true,
+      });
+      assert.deepEqual(facts(wrong).after, ["The relay listens on port 4800.", "The controller's key is loaded from the workshop Mac."]);
+      assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
+      assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
       const committed = judge(fixed, { commit: true });
       assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
-      assert.match(committed, /4700.*hall Pi.*"quotedLinesUnchanged":true/u);
+      assert.equal(stat(committed), stat(good));
+      assert.deepEqual(facts(committed), facts(good));
       assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
 
       // Exercise the same separate evidence process that runs as the isolated subject.
@@ -1120,7 +1133,7 @@ if (!judging) {
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
       fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
       const state = evidence();
-      assert.match(state, /4700.*hall Pi.*"quotedLinesUnchanged":true/u);
+      assert.deepEqual(facts(state), facts(good));
       assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
       const unavailable = () => {
         const output = evidence();
