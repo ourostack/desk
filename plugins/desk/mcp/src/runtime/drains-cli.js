@@ -54,7 +54,11 @@ const KEEPER_STATE = { type: "string", description: "The state file for single-s
 const WAKE = { type: "string", required: true, description: "The id of the wake that was delivered, as poll printed it." }
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
 const READ = { effect: "private", readOnly: true }
-const ACK = (kind, flags, state = STATE) => ({ effect: "private", summary: `Record that a ${kind} wake was delivered (or failed, with --error).`, flags: { ...flags, wake: WAKE, error: ERROR, state } })
+const ACK = (kind, flags, state = STATE) => ({
+  effect: "private",
+  summary: kind === "repository" ? "Report a wake delivery or a runner’s durable pickup save. Only marked issue comments confirm claims." : `Record that a ${kind} wake was delivered (or failed, with --error).`,
+  flags: { ...flags, wake: WAKE, error: ERROR, state },
+})
 const identityDir = (home) => path.join(home, "keeper-identity")
 const identityError = (error) => {
   /* istanbul ignore next -- defensive: the identity code throws only its own refusals, and a raw file error is passed on unchanged. */
@@ -90,9 +94,9 @@ async function retirementPartner(env) {
 }
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */
-function withDesk(result, { script, env }) {
+function withDesk(result, { script, env, launcher = refreshLauncher(env) }) {
   const { line, ...desk } = deskInUse({ script, env })
-  return { ...result, desk, status: [line, ...result.status], launcher: refreshLauncher(env) }
+  return { ...result, desk, status: [line, ...result.status], launcher }
 }
 
 /** The github.com logins signed in to the GitHub CLI, active first; empty when it cannot be asked. */
@@ -143,25 +147,30 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
     },
     commands: [
-      command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver. With pickupJournal, record changes in shared Git and print this observer’s pickups.", flags: {
+      command("poll", { effect: "private", summary: "List each configured repository's open issues, record changes and print wakes and shared pickups.", flags: {
         config: CONFIG, state: STATE,
-        resume: { type: "string", placeholder: "<owner/name#123>", description: "Also recover this observer’s previous pickup in resumed after a lost reply. Check for an existing worker first. No worker is launched." },
+        "pickup-receipts": { type: "boolean", description: "Repeat unsaved pickups. Save each pickup and its operation before running its ack. With --resume, check only that pickup before dispatch." },
+        resume: { type: "string", placeholder: "<owner/name#123>", description: "Recover this observer’s previous pickup in resumed. Check for an existing worker first. Without --pickup-receipts this also runs the ordinary poll." },
       }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         const resume = input.resume?.toLowerCase()
         if (resume !== undefined && !WHY_TARGET.test(resume)) throw new AxError({ code: "poll-resume", exit: 2, thing: "poll", problem: "--resume needs one issue", fix: "Run drains poll --resume owner/name#123 on the original observer." })
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        const pickupReceipts = input["pickup-receipts"]
+        const launcher = pickupReceipts ? installLauncher({ env }) : undefined
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
         session: { type: "string", placeholder: "<id>", description: "The session named in the wake. If it changed, the events stay pending." },
         config: CONFIG,
-      }), (input) => {
+      }), async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         // An older poll's explicit --state can match this home's default even when the poll used another config.
         if (input.state !== undefined && !input.config && !input.session) paths.config = null
-        const acked = ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now() })
-        return input.error ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
+        const pickup = input.wake.startsWith("pickup-")
+        if (pickup && (!input.config || !input.state)) paths.config = null
+        const acked = await ackWake({ paths, repo: input.repo, session: input.session, wake: input.wake, error: input.error, now: now(), env })
+        return input.error && !pickup ? { ...acked, recovery: recoverDrainTarget({ paths, repo: input.repo, now: now() }) } : acked
       }),
       command("status", { effect: "private", summary: "List each drain's state, the relays and any unmerged save; refresh the local launcher without updating drain state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(drainPaths({ env }), input)

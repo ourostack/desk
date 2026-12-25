@@ -30,7 +30,7 @@ For a `file` check on one seeded `<track>/<task>/task.md`, the judge can compare
 
 ### Cases about logins and accounts
 
-`--isolated` (macOS, with passwordless `sudo`) runs each subject where it holds no login and can reach none. If the machine can't do that, the run stops before the first case. The subject runs as the macOS user `nobody` inside a `sandbox-exec` profile that covers everything it starts: its shell, file tools, MCP servers, hooks and subagents. It writes only in its case, can't read anyone's files or another process's environment, and has no network except the model. A separate process holds your Copilot login in memory and forwards model calls only; it refuses tools that would run on the model's servers, such as web search, and removes the login from any reply. The judge still runs as you, with its tools denied.
+`--isolated` (macOS, with passwordless `sudo`) runs each subject where it holds no login and can reach none. If the machine can't do that, the run stops before the first case. The subject runs as the macOS user `nobody` inside a `sandbox-exec` profile that covers everything it starts: its shell, file tools, MCP servers, hooks and subagents. It writes only in its case, can't read anyone's files or another process's environment, and reaches no network but the model and one loopback port of its own: it may serve a page on that port (its `$PORT`) and fetch it, so a case can require a live preview, while every other local port — another host service, another subject's server — the local network and the internet all stay closed. A separate process holds your Copilot login in memory and forwards model calls only; it refuses tools that would run on the model's servers, such as web search, and removes the login from any reply. The judge still runs as you, with its tools denied.
 
 Isolated results aren't comparable with ordinary ones: Copilot runs offline there, so it has no web tools, and Desk's search matches exact words only. Compare isolated runs with isolated runs.
 
@@ -92,3 +92,13 @@ The preview's feedback storage, installation, and rollback have separate runtime
 ## Fixed offline alpha tooling
 
 The [offline tooling](offline/README.md) adds versioned generic fixtures, role-separated materialization, bounded sealed evidence, pure report admission, committed artifact inventories and an executable `offline validate` / `offline compare` interface. Those static commands remain SDK-free and do not claim a scored evaluation. The native subject/judge producer is not yet admitted: `offline run` returns an explicit unavailable qualification result rather than using a mock or arbitrary shell runner. Historical preview receipts and the legacy CLI/library contracts remain unchanged.
+
+## Hook evidence for isolated attempts
+
+With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.
+
+Each `sessionStart` or `postToolUse` skill row pairs one hook start and end. `skill` keeps the requested spelling, such as `start-task` or `desk:start-task`, only when it matches the copied skill tree. `success` describes the hook, `skillSuccess` the skill load, and `context` whether the hook returned context. A successful hook with no output has `context: false`. `call` groups hooks for one skill call. `deskIntake` identifies the intake marker in returned context. `standingAuthority` checks for the complete standing grant from the fixture in Desk’s startup context. No grant text is saved.
+
+`failedSkills` lists only calls with a matching failed execution and no hook. They have `skillSuccess: false` and no hook result. The reader keeps at most 64 rows in total. When locating the session it skips only a real `.session-operation-locks` directory without an `events.jsonl` entry.
+
+`null` means unknown or unavailable, including when no grant was seeded. A missing, unsafe, ambiguous or incomplete session log gives `status: unknown`. For `reason: ambiguous`, `ambiguity` names only the first failed check. For example, `multiple_state_entries` means the reader found a second entry, which need not be a second session. No conflicting values or partial rows are saved. These observations do not prove what the model saw or affect grading. Keep the other raw files private.

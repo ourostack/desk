@@ -1,5 +1,35 @@
 # desk plugin — changelog
 
+## 3.2.1524 — 2026-12-25
+
+[`friction_rollup`](mcp/src/desk/friction-rollup.js) now groups friction only on words that say what broke. Before, two entries that both said "ran", "two hours", "every" or "Claude Code" counted as one root cause, so on a real backlog of 274 entries the top clusters were unrelated snags (`setup:two-hours`, `setup:ran-subagent`, `setup:mac-every`, `setup:claude-code`) and a drain had nothing cohesive to fix. Counts, times, generic verbs and host names no longer link entries, and in a backlog of 40 or more items a word found in more than 5% of them (an operator's name, the main machine) no longer links them either. On that same backlog, each word-built cluster of three or more is now one cause: a merge queue, the shared checkout, or the active `gh` account.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1523 — 2026-12-25
+
+Desk now checks the original branch for commits that arrived during a push. A brief detach during that check no longer triggers a false sync report. If you switch branches, Desk leaves the new branch alone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1522 — 2026-12-25
+
+Runners can opt into [shared pickup receipts](docs/issue-drains.md#save-a-pickup-before-dispatch). If a poll’s output gets lost, the winning observer offers the same change again until the runner records its save. The runner can recheck that offer without polling other issues. Only a marked comment on the issue confirms a claim or answer.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1521 — 2026-12-25
+
+When Desk builds a new search index in the background, a slow first document commit no longer holds up `desk_status` and other requests.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1520 — 2026-12-25
+
+If you move or archive a task while Desk starts, search now shows it only in its new folder. Searches outside the archive still answer without waiting for Desk to finish reading it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1519 — 2026-12-25
 
 If another change reaches `main` while `task_update` is saving a card in a linked worktree, Desk can send the same commit for review when the changes are unrelated. If Desk stops before pushing, the reply shows how to check `main` and publish the saved commit if it’s missing, without repeating the update. An unconfirmed write no longer prompts for signoff or archiving.

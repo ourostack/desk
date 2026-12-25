@@ -166,7 +166,8 @@ async function readReal() {
   const track = "desk-plugin";
   const slug = (await step("the real desk, list its cards", gh(`repos/arimendelow/desk/contents/${track}`, "--jq", '[.[] | select(.type == "dir" and (.name | test("^[a-z]"))) | .name][0]'))).trim();
   const [call] = await step("the real desk, sign in", open({}, {}));
-  await step("the real desk, read a card", call("desk_context", { track, slug }));
+  // Once it has moved to the Worker without containers, it has that one's tools (../cloudflare/sign-in.js).
+  await step("the real desk, read a card", call("desk_context", { track, slug }).catch(() => call("desk_search", { note: `${track}/${slug}/task.md` })));
 }
 
 // Why what is live isn't main of a day ago, or undefined when it is.

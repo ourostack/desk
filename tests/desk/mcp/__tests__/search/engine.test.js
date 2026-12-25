@@ -1,6 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { EventEmitter } from "node:events"
+import { EventEmitter, once } from "node:events"
+import { syncBuiltinESMExports } from "node:module"
+import threads, { MessageChannel } from "node:worker_threads"
 import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { StatementSync } from "node:sqlite"
@@ -457,13 +459,121 @@ test("closing waits for a startup search without reopening the archive", async (
   assert.equal(archive.reads(), 1)
 })
 
-test("warm reads the desk into the index before the first search", async (t) => {
+test("warm commits a new index off the answering thread before the first search", async (t) => {
   const deskRoot = await desk({ "cars/task-a/task.md": CAR })
+  const file = indexDbPath(path.join(deskRoot, ".state"))
+  const exec = Database.prototype.exec
+  let foregroundCommits = 0
+  t.mock.method(Database.prototype, "exec", function (sql) {
+    if (this.name === file && sql === "COMMIT") foregroundCommits++
+    return exec.call(this, sql)
+  })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
   assert.equal(engine.warm(), undefined)
   await engine.settled()
+  const reader = new Database(file, { readonly: true })
+  try {
+    assert.deepEqual(reader.prepare("SELECT path FROM docs").pluck().all(), ["cars/task-a/task.md"])
+  } finally {
+    reader.close()
+  }
+  assert.equal(foregroundCommits, 0, "a slow background commit would hold up a pending status reply")
   assert.equal(engine.searchStatus().state, "exact_words_only")
   assert.deepEqual((await engine.lexical({ query: "car" })).results.map((result) => result.path), ["cars/task-a/task.md"])
+})
+
+// Pause the worker after it has read a real archive file, before its transaction. The server stays free to search.
+async function holdWarmArchive(t, deskRoot, file) {
+  const { Worker } = threads
+  const { port1, port2 } = new MessageChannel()
+  const started = once(port1, "message")
+  const gate = `
+    {
+      const { gate, target } = require("node:worker_threads").workerData
+      const fs = require("node:fs").promises
+      const read = fs.readFile
+      fs.readFile = async (file, ...args) => {
+        const contents = await read(file, ...args)
+        if (file === target) {
+          gate.postMessage("paused")
+          const [action] = await require("node:events").once(gate, "message")
+          gate.close()
+          if (action === "exit") process.exit(0)
+        }
+        return contents
+      }
+    }
+  `
+  const patched = t.mock.method(threads, "Worker", function (source, options) {
+    if (options.workerData?.deskRoot !== deskRoot) return new Worker(source, options)
+    return new Worker(gate + source, {
+      ...options, workerData: { ...options.workerData, gate: port2, target: path.join(deskRoot, file) }, transferList: [port2],
+    })
+  })
+  syncBuiltinESMExports()
+  let expired = false
+  const deadline = setTimeout(() => { expired = true; resume() }, 10000)
+  const resume = (action = "resume") => { clearTimeout(deadline); port1.postMessage(action) }
+  t.after(() => {
+    resume()
+    port1.close()
+    port2.close()
+    patched.mock.restore()
+    syncBuiltinESMExports()
+    assert.equal(expired, false, "the archive must stay paused until the test releases it")
+  })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  engine.warm()
+  assert.deepEqual(await Promise.race([started, engine.settled()]), ["paused"])
+  return { engine, resume }
+}
+
+test("a warm archive read lets active moves and a dotted folder restore keep their latest contents", async (t) => {
+  const old = "food/_archive/old.md"
+  const deskRoot = await desk({ [`${old}/task.md`]: SOUP, [`${old}/recipe.md`]: SOUP, "food/first/task.md": CAR, "food/finish/task.md": CAR })
+  const { engine, resume } = await holdWarmArchive(t, deskRoot, `${old}/recipe.md`)
+  const hits = async (query, scope) => (await engine.lexical({ query, scope })).results.map(r => r.path).sort()
+  const move = async (from, to) => {
+    await fs.rename(path.join(deskRoot, from), path.join(deskRoot, to))
+    engine.noteChange(from)
+    engine.noteChange(`${to}/task.md`)
+  }
+  await move(old, "food/restored")
+  assert.deepEqual(await hits("soup"), ["food/restored/recipe.md", "food/restored/task.md"])
+  await move("food/first", "food/latest")
+  await move("food/finish", "food/_archive/finish")
+  await writeFile(deskRoot, "food/restored/recipe.md", GARDEN)
+  engine.noteChange("food/restored/recipe.md")
+  assert.deepEqual(await hits("car"), ["food/latest/task.md"])
+  assert.deepEqual(await hits("flowers"), ["food/restored/recipe.md"])
+  resume()
+  await engine.settled()
+  // Inspect committed rows before a later search can repair stale data by rescanning.
+  const reader = new Database(indexDbPath(path.join(deskRoot, ".state")), { readonly: true })
+  try {
+    assert.deepEqual(reader.prepare("SELECT path FROM docs ORDER BY path").pluck().all(),
+      ["food/latest/task.md", "food/restored/recipe.md", "food/restored/task.md"])
+    assert.match(reader.prepare("SELECT text FROM chunks JOIN docs ON docs.id = chunks.doc_id WHERE path = 'food/restored/recipe.md'").pluck().get(), /Flowers/)
+  } finally {
+    reader.close()
+  }
+  assert.deepEqual(await hits("soup", "all"), ["food/restored/task.md"])
+  assert.deepEqual(await hits("flowers"), ["food/restored/recipe.md"])
+  assert.deepEqual(await hits("car", "archived"), ["food/_archive/finish/task.md"])
+})
+
+test("a warm worker that exits before its final commit cannot mark a partial index ready", async (t) => {
+  const archived = "food/_archive/old/task.md"
+  const deskRoot = await desk({ "food/current/task.md": CAR, [archived]: SOUP })
+  const { engine, resume } = await holdWarmArchive(t, deskRoot, archived)
+  const result = engine.lexical({ query: "soup", scope: "all" })
+  resume("exit")
+  await assert.rejects(result, { code: "index_worker_stopped" })
+  const recovery = engine.lexical({ query: "soup", scope: "all" })
+  const closing = engine.close()
+  assert.deepEqual((await recovery).results.map(row => row.path), [archived])
+  await closing
+  assert.equal(existsSync(indexDbPath(path.join(deskRoot, ".state")) + "-wal"), false)
 })
 
 test("a desk that cannot be read fails the search that needed it, and a background start swallows the failure", async (t) => {
@@ -962,16 +1072,19 @@ test("Git already ignores .state/ when the index file appears in it", async (t) 
   await searching
 })
 
-test("on a desk read for the first time, a search outside the archive answers before the archive is in", async (t) => {
+for (const warm of [false, true]) {
+test(`on a desk read for the first time${warm ? " in the background" : ""}, a search outside the archive answers before the archive is in`, async (t) => {
   const files = { "food/task-a/task.md": SOUP }
   for (let i = 0; i < 120; i++) files[`food/_archive/old-${i}/task.md`] = SOUP
   const engine = engineFor(t, await desk(files), { semantic: "unsupported" })
+  if (warm) engine.warm()
   const answered = []
   const search = (scope) => engine.lexical({ query: "soup", scope, limit: 50 }).then(({ results }) => { answered.push([scope, results.length]) })
   await Promise.all([search("all"), search("active"), search(undefined)])
   // The two outside the archive may answer in either order.
   assert.deepEqual(answered.map(([, found]) => found), [1, 1, 50])
 })
+}
 
 test("a search finds what was saved while the desk is still being read for the first time, without waiting for the archive", async (t) => {
   const files = { "food/task-a/task.md": SOUP }

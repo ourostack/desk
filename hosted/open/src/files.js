@@ -1,6 +1,6 @@
-// The part of Node's fs that isomorphic-git uses, kept in a Durable Object's own database. A file is stored in parts, because one
-// row can't hold a large Git pack.
-const PART = 1_000_000;
+// The part of Node's fs that isomorphic-git uses, kept in a Durable Object's own database. A file is stored in small parts: finding any
+// row reads the whole of each one it is compared with, so parts of 1 MB made every lookup beside them slow (measured 2026-12-25).
+const PART = 32_000;
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 
 export function sqlFiles(sql) {

@@ -2,7 +2,7 @@
 import { addWay, closeDesk, code, count, keepOneWay, opens, signOut, waysIn, whyNot } from "./accounts.js";
 import { ACCOUNT, back, button, escapeHtml, form, go, named, show } from "./html.js";
 import { askToMove, how, move, whereItIs } from "./move.js";
-import { FORGET, toSignIn, whoIsHere } from "./signin.js";
+import { byPerson, FORGET, toSignIn, whoIsHere } from "./signin.js";
 import { spacesOf } from "./spaces.js";
 
 const DOWNLOAD = button("Download a copy", "copy", true);
@@ -20,7 +20,7 @@ export async function account(request, env) {
   if (pressed.has("here")) return show("You're signed out here", `<p>Claude can still open your desk wherever it's connected.</p><p><a class="ouro-button ouro-button-secondary" href="${ACCOUNT}">Sign in again</a></p>`, { headers: new Headers({ "set-cookie": FORGET }) });
   // They may have pressed Delete twice, and the first press did it.
   if (!person && pressed.has("yes")) return show("You're signed out of this page", `<p>If you just deleted your desk, it's being erased. If not, nothing changed, so sign in and try again.</p>${form(ACCOUNT, [], button("Sign in"))}`);
-  if (!person) return ["add", "one", "copy", "github", "ours", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
+  if (!person) return ["add", "one", "copy", "github", "ours", "delete"].some((one) => pressed.has(one)) ? signInFirst() : toSignIn(env, null, undefined, ACCOUNT, { prompt: "login", person: byPerson(request) });
   if (pathname === `${ACCOUNT}/desk.zip`) {
     const link = { ...Object.fromEntries(searchParams), step: "copy" };
     return (await passes(env, person.id, link)) ? copy(env, person) : show("This download has run out", `<p>It works for five minutes. Ask for another one.</p>${form(ACCOUNT, [], DOWNLOAD + back)}`, { status: 410 });

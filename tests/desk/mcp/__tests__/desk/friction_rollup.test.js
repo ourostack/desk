@@ -236,6 +236,33 @@ test("clustering never chains loosely similar entries into one catch-all, and a 
   assert.notEqual(body.clusters[0].theme, "hook-session")
 })
 
+test("clusters form on what broke, not on host names, counts, generic verbs or words common across a large backlog", () => {
+  const nowIso = NOW.toISOString()
+  const entry = (index, title) => ({ path: "_meta/friction.md", index, hash: `g${index}`, raw: title, title, timestamp: nowIso, card_key: null, plugin: "setup", friction_class: "other", signal: null, error_codes: [], linked_urls: [] })
+  const small = clusterOpenFriction({
+    entries: [
+      entry(0, "Claude Code ran two hours on a stuck lantern"),
+      entry(1, "Claude Code ran two hours before quartz broke"),
+      entry(2, "Copilot CLI ran two hours while pelican waited"),
+    ],
+    openCards: [],
+    now: NOW,
+  })
+  assert.deepEqual(small.clusters.map((c) => c.count), [1, 1, 1], "sharing only a host, a count and a verb is no shared cause")
+
+  // 43 unrelated entries all mention the operator's Mac and a login; two more also share a real cause.
+  const filler = Array.from({ length: 43 }, (_, i) => entry(i, `mac login widget${i}`))
+  const big = clusterOpenFriction({
+    entries: [...filler, entry(43, "mac keychain dialog popped on login"), entry(44, "mac keychain dialog popped during probe")],
+    openCards: [],
+    now: NOW,
+  })
+  const keychain = big.clusters.find((c) => c.friction_refs.some((r) => r.index === 43))
+  assert.deepEqual(keychain.friction_refs.map((r) => r.index).sort((a, b) => a - b), [43, 44])
+  assert.equal(keychain.theme, "dialog-keychain")
+  assert.equal(Math.max(...big.clusters.map((c) => c.count)), 2, "words common across the backlog link nothing else")
+})
+
 test("threshold fallbacks: backlog overflow promotes top cluster, age >= 72h triggers drain_due, and andon ranks first", async () => {
   const deskRoot = await mkTempRoot("desk-thresholds-")
   await fs.mkdir(path.join(deskRoot, "_meta"), { recursive: true })
