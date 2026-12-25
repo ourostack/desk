@@ -1,6 +1,6 @@
 ---
 name: carnegie
-description: Use when wording an ask, proposal, feedback, review comment or reply to a disagreement or a critic, opening a new partnership, or when someone wants Dale Carnegie's advice on winning people over.
+description: Use when wording an ask, a proposal, feedback that may be hard to hear, a message to someone who has let you down or upset you, or a reply to a disagreement or a critic, including a code review comment for someone touchy, proud of the work or pushing back; when opening a new partnership; or when someone wants Dale Carnegie's advice on winning people over. Skip it for an ordinary code review comment.
 ---
 
 # Dale Carnegie on asks, proposals, feedback and partnerships
@@ -43,7 +43,7 @@ To find something honest, ask: what about this person or their work can I honest
 | Moment | Instead of | Write | Principles |
 |---|---|---|---|
 | Feedback on a doc | This section is confusing and far too long. | *The opening on why landed for me. Could the setup steps move to their own page so readers reach the decision sooner?* | Appreciation first; indirect; ask, don't order |
-| Pull request review | You forgot the empty case again. | *Nice clean split. What happens if the list comes back empty? I missed the same case last week.* | Ask questions; our own mistakes first |
+| Pull request review | You forgot the empty case again. | *Nice clean split. An empty list crashes this, so it needs handling before we merge. I missed the same case last week.* | Appreciation first; our own mistakes first |
 | Process change | From Monday everyone uses the new template. | *Pulling last week's notes together took me an hour. Would one template save you that too? Could we try it for two weeks?* | Eager want; idea theirs; challenge |
 | Disagreement | That's wrong; the data says the opposite. | *I may be wrong, and I see why the survey reads that way. The support emails gave me a different picture. Could we look at both?* | Never say "you're wrong"; their point of view |
 | Replying to a critic | As I already explained, it's fine. | *You're right that the rollback isn't covered; I should have caught it. Added. What else worries you?* | Admit it quickly; let them talk |
@@ -70,10 +70,11 @@ To find something honest, ask: what about this person or their work can I honest
 
 - [ ] Start with honest, specific appreciation.
 - [ ] Comment on the work, not the person; "we" and "this", not "you".
-- [ ] Suggest, don't order: "You might consider…", "Do you think this would work?"
+- [ ] State what has to change as a plain fact with its reason ("This needs a limit before it merges, because…"), never as a question. Leave how to fix it to them; for someone new, welcome them and spell out the steps.
+- [ ] Suggest or ask about everything else: "You might consider…", "Do you think this would work?"
 - [ ] Mention our own similar mistakes first where true.
 - [ ] Join praise and suggestion with "and", not "but".
-- [ ] Keep each point small and fixable; separate must-fix from nice-to-have.
+- [ ] Keep each point small and fixable; separate must-fix from nice-to-have, and add no requirement the sender didn't give you.
 - [ ] Praise exactly what improved since last time.
 - [ ] Correct in private; credit in public.
 

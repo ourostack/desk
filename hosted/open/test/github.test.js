@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -196,6 +196,29 @@ test("what was saved during a failed download goes to GitHub with what changed t
   assert.equal(git(repository.at, "fsck", "--full"), "");
 });
 
+test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
+  const { desk, repository } = await moved("sam/list", [{ title: "List", text: "- [ ] milk\n- [ ] eggs" }, { title: "Bins", text: "Tuesday." }, { title: "Plan", text: "Leave at 9am." }]);
+  const month = new Date().toISOString().slice(0, 7);
+  const { installation } = repository;
+  const away = async (is) => { repository.installation = is ? 0 : installation; await service.stop(); await service.start(); };
+  await away(true);
+  const { note } = await desk.search({ note: `${month}/list` });
+  for (const change of [{ note, add: "- [ ] bread" }, { note, find: "[ ] milk", text: "[x] milk" }, { note: `${month}/bins`, status: "done" }, { note: `${month}/plan`, find: "9am", text: "10am" }]) assert.ok((await desk.save(change)).isError, "it waits");
+  edit(t, repository, (copy) => {
+    for (const [path, text] of [["list", "# List\n\n- [ ] milk\n- [ ] eggs\n- [ ] tea\n"], ["bins", "# Bins\n\nWednesday.\n"], ["plan", "# Plan\n\nLeave at 11am.\n"]]) writeFileSync(join(copy, `notes/${month}/${path}.md`), text);
+    git(copy, "commit", "-qam", "From my computer");
+  });
+  await away(false);
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  const show = (path) => git(repository.at, "show", `main:notes/${month}/${path}.md`);
+  assert.equal(show("list"), "# List\n\n- [x] milk\n- [ ] eggs\n- [ ] tea\n- [ ] bread");
+  assert.equal(show("bins"), "---\nstatus: done\n---\n\n# Bins\n\nWednesday.");
+  assert.match((await desk.search({ note })).text, /^last saved: /m);
+  // The piece it was to replace is gone, so both are kept.
+  assert.match(show("plan"), /11am/);
+  assert.match(show("plan-2"), /10am/);
+});
+
 test("what Desk can't take in from GitHub stays there, and nothing else stops", async (t) => {
   const { desk, repository } = await moved("sam/odd");
   // A file where the notes folder goes, while a note is waiting; then a note far too long for a chat.
@@ -220,6 +243,30 @@ test("what Desk can't take in from GitHub stays there, and nothing else stops", 
   assert.match((await desk.call("space_share", { title: "Ours", notes: ["long"] })).text, /^Nothing was shared, because long is too long/);
   assert.equal(git(repository.at, "cat-file", "-s", "main:notes/long.md"), "9350014");
   assert.match((await desk.search({ words: "pen" })).text, /Red/);
+});
+
+test("every Markdown file in the repository is a note, in whatever folder it is", async (t) => {
+  const { desk, repository } = await moved("sam/files");
+  edit(t, repository, (copy) => {
+    mkdirSync(join(copy, "house/boiler"), { recursive: true });
+    mkdirSync(join(copy, "2026-12"));
+    writeFileSync(join(copy, "house/boiler/README.md"), "# Boiler\n\nThe engineer is Wrenfield. Parts are in [parts](parts.md).\n");
+    writeFileSync(join(copy, "house/boiler/parts.md"), "# Parts\n\nA valve.\n");
+    writeFileSync(join(copy, "house/list.json"), '{"Wrenfield": 1}');
+    git(copy, "add", ".");
+    git(copy, "commit", "-qm", "From my computer");
+  });
+  await minuteLater();
+  const found = await desk.search({ words: "Wrenfield" });
+  assert.match(found.text, /^note: house\/boiler\/README\.md$/m);
+  assert.doesNotMatch(found.text, /list\.json/);
+  const [, version] = /^version: (\S+)$/m.exec(found.text);
+
+  const changed = await desk.save({ note: "house/boiler/README.md", version, text: "# Boiler\n\nThe engineer is Okafor." });
+  assert.ok(!changed.isError, changed.text);
+  assert.equal(git(repository.at, "show", "main:house/boiler/README.md"), "# Boiler\n\nThe engineer is Okafor.");
+  assert.equal(git(repository.at, "show", "main:house/list.json"), '{"Wrenfield": 1}', "a file that isn't a note stays");
+  assert.match((await desk.search({ note: "house/boiler/parts.md" })).text, /A valve/);
 });
 
 test("a tag called main isn't taken for the branch", async (t) => {

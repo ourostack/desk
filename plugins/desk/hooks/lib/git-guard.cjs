@@ -20,6 +20,8 @@
 //   4. Refuses `gh run watch` and `gh pr checks --watch` with no `--interval` or one under 60 seconds. Their defaults (3 and
 //      10 seconds) let a few parallel watchers drain the account's shared GitHub API quota for every agent on it
 //      (2026-10-01 and 2026-11-29: core quota at 0, every gh call failing with HTTP 403).
+//   5. On macOS, refuses inline Bash scripts that give Playwright a different HOME or call native Keychain APIs.
+//      Warns when a plugin inspection might start a sign-in helper under a changed HOME.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -111,6 +113,16 @@ const WATCH_INTERVAL_DENIAL =
   "Their defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an hour per watcher, and a few parallel " +
   "watchers have drained the account's shared quota, failing every agent's gh calls with HTTP 403. " +
   `Desk refuses watch intervals under ${MIN_WATCH_INTERVAL_SECONDS} seconds.`;
+
+const BROWSER_HOME_DENIAL =
+  "Keep the browser's normal HOME and use a fresh temporary profile. Give a temporary HOME only to the app under test. " +
+  "An alternate browser HOME can open a macOS Keychain reset dialog. Nothing ran.";
+const KEYCHAIN_TEST_DENIAL =
+  "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
+  "Never test against, change or reset a person's Keychain. Nothing ran.";
+const PLUGIN_HOME_WARNING =
+  "Use a mock sign-in helper or a disposable Mac test account for plugin tests. Even read-only commands can start a sign-in helper. " +
+  "A changed HOME may lack Library/Keychains and trigger a reset prompt. Never reset a person's Keychain.";
 
 const CREDENTIAL_PRINT_DENIAL =
   "Ask the tool for one setting instead, such as npm config get registry or git config --get remote.origin.url. " +
@@ -394,7 +406,7 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false } = {}) {
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false } = {}) {
   const statements = [];
   let current = [];
   let currentHeredocs = [];
@@ -407,15 +419,19 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
   let inToken = false;
   let tokenDynamic = false;
   let tokenQuoted = false;
+  let outputRedirect = false;
   let quote = null;
 
   const pushToken = () => {
     if (!inToken) return;
-    current.push({ value: token, dynamic: tokenDynamic });
+    const word = { value: token, dynamic: tokenDynamic };
+    if (outputRedirect) word.outputRedirect = true;
+    current.push(word);
     token = "";
     inToken = false;
     tokenDynamic = false;
     tokenQuoted = false;
+    outputRedirect = false;
   };
 
   const pushStatement = (separator = null) => {
@@ -540,6 +556,8 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       continue;
     }
 
+    // Mark the operator before stripping quotes: >"file name" redirects, but ">file" is an argument.
+    if (markOutputRedirects && ch === ">" && !tokenQuoted && /^\d*$/u.test(token)) outputRedirect = true;
     if (ch === "&") {
       if (!isPowerShell && inToken && (token.endsWith(">") || token.endsWith("<"))) {
         token += "&";
@@ -547,6 +565,7 @@ function tokenizeStatements(input, { isPowerShell = false } = {}) {
       }
       if (!isPowerShell && !inToken && next === ">") {
         inToken = true;
+        outputRedirect = markOutputRedirects;
         token = "&>";
         i += 1;
         continue;
@@ -3275,6 +3294,146 @@ function printsCredentialFile(command, isPowerShell) {
   return false;
 }
 
+// Inspect only code supplied to the interpreter. Never open a script, run a command or look up a Keychain.
+function inlineSource(args, heredocs, python) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i].value;
+    if (args[i].outputRedirect) {
+      if (OUTPUT_REDIR_STANDALONE_RE.test(arg)) i++;
+      continue;
+    }
+    if (python ? arg === "-c" : arg === "-e" || arg === "--eval") return args[i + 1]?.value;
+    if (!python && arg.startsWith("--eval=")) return arg.slice(7);
+    if (!python && arg === "--input-type") { i++; continue; }
+    if (arg === "-") break;
+    if (python ? !/^-[BIOSsEu]+$/u.test(arg) : !/^--input-type=(?:module|commonjs)$/u.test(arg)) return;
+  }
+  return heredocs.at(-1)?.body;
+}
+
+// Keep quoted literals as single tokens so examples, strings and comments cannot become calls.
+function scriptTokens(source, python) {
+  const pattern = python
+    ? /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\w+|\S/gu
+    : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/gu;
+  return (source.match(pattern) ?? []).filter((t) => python ? !t.startsWith("#") : !/^\/[/*]/u.test(t));
+}
+
+function callsNativeKeychain(tokens) {
+  const items = ["SecItemCopyMatching", "SecItemAdd", "SecItemUpdate", "SecItemDelete"];
+  const bound = new Set();
+  const bind = (name) => items.forEach((item) => bound.add(`${name}.${item}`));
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i];
+    if (word === "from" || word === "import") {
+      // Consume a whole `from package.module import` prefix, even for a non-native Security double.
+      if (word === "from") {
+        let end = i + 1;
+        while (tokens[end] === ".") end++;
+        if (tokens[end] === "import") { i = end; continue; }
+        while (tokens[end + 1] === ".") end += 2;
+        if (tokens[end + 1] !== "import") continue;
+        const native = end === i + 1 && tokens[end] === "Security";
+        i = end + 1;
+        if (!native) continue;
+      }
+      for (let j = tokens[i + 1] === "(" ? i + 2 : i + 1; j < tokens.length; j += 2) {
+        const start = j;
+        while (tokens[j + 1] === ".") j += 2;
+        const alias = tokens[j + 1] === "as";
+        const local = alias ? tokens[j + 2] : tokens[j];
+        if (word === "import") {
+          if (start === j && tokens[j] === "Security") bind(local);
+        } else if (tokens[j] === "*") items.forEach((item) => bound.add(item));
+        else if (items.includes(tokens[j])) bound.add(local);
+        if (alias) j += 2;
+        if (tokens[j + 1] !== ",") break;
+      }
+      continue;
+    }
+    const name = tokens[i - 1] === "." ? `${tokens[i - 2]}.${word}` : word;
+    if (tokens[i + 1] === "(" && bound.has(name)) return true;
+    if (tokens[i + 1] === "=" && tokens[i + 2] !== "=") {
+      // A reassigned function or module can be a test double.
+      bound.delete(name);
+      for (const item of items) bound.delete(`${name}.${item}`);
+      const loader = tokens[i + 2] === "ctypes" ? i + 4 : i + 2;
+      if (tokens[loader] === "CDLL" && tokens[loader + 1] === "(" && /\/Security\.framework\/Security["']$/u.test(tokens[loader + 2])) {
+        bind(name);
+      }
+    }
+  }
+  return false;
+}
+
+function browserHomeOverride(tokens, start, prefixOverride, home) {
+  const value = tokens[start];
+  if (home && (value === `"${home}"` || value === `'${home}'`) && [",", "}"].includes(tokens[start + 1])) return false;
+  const inherited = (tokens.slice(start, start + 5).join("") === "process.env.HOME" && [",", "}"].includes(tokens[start + 5])) ||
+    (/^os\.environ\[(?:"HOME"|'HOME')\]$/u.test(tokens.slice(start, start + 6).join("")) && [",", "}"].includes(tokens[start + 6]));
+  return !inherited || prefixOverride;
+}
+
+function overridesBrowserHome(tokens, prefixOverride, home) {
+  // Follow launch → options → env, so an app's spawn options in the same script don't count.
+  const scopes = [];
+  const launches = [];
+  const doubles = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const word = tokens[i];
+    const scope = scopes.at(-1);
+    if (tokens[i + 1] === "=" && ["{", "Mock", "MagicMock"].includes(tokens[i + 2])) doubles.add(word);
+    if (word === "(" && /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) &&
+        tokens[i - 2] === "." && /^(?:chromium|firefox|webkit)$/u.test(tokens[i - 3]) && !doubles.has(tokens[i - 3])) {
+      scopes.push("launch");
+      launches.push(prefixOverride);
+    } else if (word === "{" && (scope === "options" || scope === "launch") &&
+        /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
+      scopes.push("env");
+    } else if (word === "{" || word === "[" || word === "(") {
+      scopes.push(scope === "launch" && word === "{" ? "options" : "other");
+    } else if (word === "}" || word === "]" || word === ")") {
+      if (scopes.pop() === "launch" && launches.pop()) return true;
+    } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
+      launches[launches.length - 1] = browserHomeOverride(tokens, i + 2, prefixOverride, home);
+    }
+  }
+  return false;
+}
+
+function isPluginInspection(name, argv) {
+  if (!/^plugins?$/u.test(argv[1]?.value) || SAFE_PATH_TOOL_NAMES.has(name) || EXEC_COMMANDS.has(name) || EXEC_COMMAND_RE.test(name)) return false;
+  return ["check", "list"].includes(argv[2]?.value) || (argv[2]?.value === "cache" && argv[3]?.value === "info");
+}
+
+function inspectMacKeychain(command, home) {
+  let changedHome = false;
+  let warn = false;
+  for (const { tokens, heredocs, separator } of tokenizeStatements(command, { markOutputRedirects: true }).statements) {
+    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const name = baseCommandName(argv[0]?.value);
+    const assignments = name === "export" ? argv.slice(1) : tokens.slice(0, tokens.length - argv.length);
+    const assignment = assignments.findLast((t) => t.value.startsWith("HOME="));
+    const inherits = !assignment || (assignment.dynamic && ["HOME=$HOME", "HOME=${HOME}"].includes(assignment.value));
+    const override = !inherits && assignment.value !== `HOME=${home}`;
+    // Only simple shell assignments persist. Inferred state can warn, never deny a later command.
+    if (name === "export" || (!argv.length && tokens.every((t) => ENV_ASSIGN_RE.test(t.value)))) {
+      if (!inherits && !["|", "|&", "&"].includes(separator)) changedHome = override;
+      continue;
+    }
+    if ((inherits ? changedHome : override) && isPluginInspection(name, argv)) warn = true;
+
+    const python = /^python(?:\d+(?:\.\d+)*)?$/u.test(name);
+    if (!python && name !== "node") continue;
+    const source = inlineSource(argv.slice(1), heredocs, python);
+    if (!source) continue;
+    const code = scriptTokens(source, python);
+    if (python && callsNativeKeychain(code)) return { denial: KEYCHAIN_TEST_DENIAL };
+    if (overridesBrowserHome(code, override, home)) return { denial: BROWSER_HOME_DENIAL };
+  }
+  return { warn };
+}
+
 function postToolFailed(payload) {
   if (payload?.toolResult?.resultType === "failure" || payload?.toolResult?.isError === true) return true;
   if (payload?.tool_response?.is_error === true || payload?.is_error === true) return true;
@@ -3285,7 +3444,7 @@ function postToolFailed(payload) {
 /**
  * Evaluates a Claude Code or Copilot CLI `PreToolUse`/`PostToolUse` payload for git force-push and staging rules,
  * for bash associative arrays that stall Claude Code's shell safety parser, for fast gh CI watchers, and for commands
- * that print a credential file into the transcript.
+ * that print a credential file into the transcript or risk a macOS Keychain prompt.
  * Returns `{}` when no guard applies.
  */
 function decide(payload, options = {}) {
@@ -3311,11 +3470,19 @@ function decide(payload, options = {}) {
     if (phase === "pre" && /rc|cred|\.env/iu.test(command) && printsCredentialFile(command, isPowerShell)) {
       return formatDeny(host, CREDENTIAL_PRINT_DENIAL);
     }
-    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return {};
+    const platform = options.platform ?? process.platform;
+    let advisory = {};
+    if (phase === "pre" && !isPowerShell && platform === "darwin" &&
+        (command.includes("SecItem") || (command.includes("HOME") && (command.includes("launch") || command.includes("plugin"))))) {
+      const { denial, warn } = inspectMacKeychain(command, options.homeDir ?? (options.env ?? process.env).HOME);
+      if (denial) return formatDeny(host, denial);
+      // Display only. An explicit "allow" could bypass approval, and other denials must still win.
+      if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
+    }
+    if (!/\bgit(?:\.exe)?\b/iu.test(command)) return advisory;
     if (phase === "post" && postToolFailed(payload)) return {};
 
     const env = options.env ?? process.env;
-    const platform = options.platform ?? process.platform;
     const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const initialCwd = typeof payload.cwd === "string" && payload.cwd.trim() !== "" ? payload.cwd : process.cwd();
     const ctx = {
@@ -3327,7 +3494,7 @@ function decide(payload, options = {}) {
     };
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
-    if (invocations.length === 0) return {};
+    if (invocations.length === 0) return advisory;
 
     if (phase === "pre") {
       for (const inv of invocations) {
@@ -3344,7 +3511,7 @@ function decide(payload, options = {}) {
         }
       }
       if (warnings.length > 0) return formatWarning(host, "pre", warnings.join("\n"));
-      return {};
+      return advisory;
     }
 
     // phase === "post": catches `git add -A` when preceded by commands in the same shell call that may have created files.

@@ -143,6 +143,14 @@ test("the git guard's associative-array refusal opens with the fix", () => {
   assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
 })
 
+test("macOS shell guard opens each Keychain prompt refusal with the safe alternative", () => {
+  for (const command of [`HOME=./scratch node -e 'chromium.launch()'`, `python3 -c 'import Security; Security.SecItemAdd(item, None)'`]) {
+    const out = decideGitGuard({ toolName: "bash", toolArgs: { command } }, { platform: "darwin" })
+    assert.equal(out.permissionDecision, "deny")
+    assertActionable(assert, out.permissionDecisionReason, "macOS Keychain prompt")
+  }
+})
+
 test("the git guard's fast CI-watcher refusal opens with the fix", () => {
   const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "gh run watch 123" } }, { host: "copilot", phase: "pre" })
   assert.equal(out.permissionDecision, "deny")

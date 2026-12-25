@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md) now use the poll's custom config when recording a refused wake. If the drain is missing or its session changed, Desk keeps the events pending and explains how to retry.

@@ -2,6 +2,7 @@
 import { env as settings } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
+import { byLink, keyIn } from "./links.js";
 import { tellSlugger } from "./news.js";
 import { pages } from "./pages.js";
 import { eraseClosed, eraseEmpty } from "./spaces.js";
@@ -36,7 +37,10 @@ const signIn = {
 const provider = new OAuthProvider(signIn);
 
 export default {
-  fetch: (request, env, ctx) => provider.fetch(request, env, ctx),
+  fetch(request, env, ctx) {
+    const key = keyIn(new URL(request.url).pathname);
+    return key ? byLink(request, env, ctx, key) : provider.fetch(request, env, ctx);
+  },
   async scheduled(_event, env) {
     // One that fails is tried again in five minutes, and doesn't stop the others.
     const done = await Promise.allSettled([tellSlugger(env), forgetOld(env), eraseClosed(env, getOAuthApi(signIn, env)), eraseEmpty(env)]);
