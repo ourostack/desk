@@ -1,1 +1,0 @@
-The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now shows how to have an agent start by itself on every open issue nobody is on, old ones included. It takes one Orca automation per repository, and checking an empty queue costs no model turn. The steps for moving a drain list out of Ouroboros are gone, because that move is finished.

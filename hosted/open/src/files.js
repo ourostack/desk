@@ -16,12 +16,14 @@ export function sqlFiles(sql) {
       if (!data) return;
     }
   };
-  const stat = async (path) => {
+  const look = (path) => {
     const { size, parts } = sql.exec("SELECT sum(length(data)) AS size, count(*) AS parts FROM files WHERE path = ?", path).one();
     if (!parts) throw fail("ENOENT", path);
     const isFile = size !== null;
     return { mode: isFile ? 0o100644 : 0o40000, size: size ?? 0, mtimeMs: 0, ctimeMs: 0, ino: 0, uid: 0, gid: 0, dev: 0, isFile: () => isFile, isDirectory: () => !isFile, isSymbolicLink: () => false };
   };
+  const stat = async (path) => look(path);
+  // Each of these reads or replaces a file with no `await` in the middle. A search reads while a save writes, and no lock keeps them apart (no-lock.js).
   return {
     /** Writes at once, for use in a transaction. */
     writeText: (path, text) => put(path, new TextEncoder().encode(text)),
@@ -29,7 +31,7 @@ export function sqlFiles(sql) {
       stat,
       lstat: stat,
       async readFile(path, options) {
-        const { size } = await stat(path);
+        const { size } = look(path);
         const bytes = new Uint8Array(size);
         let at = 0;
         for (const { data } of sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path)) {
