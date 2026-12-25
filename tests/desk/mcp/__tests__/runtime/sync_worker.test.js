@@ -1127,7 +1127,7 @@ for (const change of ["detach", "switch branches", "unset upstream", "switch at 
   if (final) {
     assert.equal(git(cloneA, ["log", "-1", "--format=%s", "other"]), "seed\n")
     assert.equal(git(cloneA, ["status", "--porcelain", "--", "demo/log.md"]), "?? demo/log.md\n")
-    await fs.rm(path.join(cloneA, "demo"), { recursive: true })
+    await removeTree(path.join(cloneA, "demo"))
   }
   if (change === "detach") assert.equal(git(cloneA, ["branch", "--show-current"]), "")
   if (change === "unset upstream") git(cloneA, ["branch", "--set-upstream-to=origin/main"])
