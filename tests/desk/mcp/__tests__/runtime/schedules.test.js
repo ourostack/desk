@@ -789,10 +789,28 @@ test("a refused alert waits for a replacement owner and never uses a runner's un
   assert.equal(w.ack("watchdog", retry.id, due + 3 * MIN).changed, true)
 })
 
+test("an archived session still alerts the keeper owner with a retired card restarter setting", async () => {
+  for (const mode of ["observe", "act"]) {
+    const w = await world()
+    writeFileSync(path.join(w.dir, "keepers.json"), JSON.stringify({
+      session: " owner ", desks: [w.dir], reconcile: { mode, routes: [["fixture"]] },
+    }))
+    await w.poll(NOW)
+    const due = NOW + 60 * MIN
+    const [prompt] = (await w.poll(due)).wakes
+    w.ack("watchdog", prompt.id, due, "session cfb84353 is archived")
+    const blocked = await w.poll(due + MIN)
+    assert.deepEqual(blocked.wakes.map(wake => wake.session), ["owner"], mode)
+    assert.match(blocked.wakes[0].message, /archived/u)
+    assert.deepEqual((await w.poll(due + 2 * MIN)).wakes, [])
+  }
+})
+
 test("without a distinct keeper, saved refusals wait for an explicitly designated recipient", async () => {
   for (const [error, keeper] of [
     ["session cfb84353 was deleted", undefined],
     ["session cfb84353 is archived", JSON.stringify({ session: SESSION })],
+    ["session cfb84353 is archived", JSON.stringify({ session: "owner", desks: ["relative"], reconcile: { mode: "act", routes: [["fixture"]] } })],
     ['session "Builds" (12345678, project-session cfb84353) is archived; fallback unavailable (no owner)', undefined],
     [`Failed to send message: invalid argument: session ${SESSION} was deleted.`, "{"],
     ["no such session: cfb84353", JSON.stringify({ session: "cfb84353" })],

@@ -13,7 +13,7 @@ import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines
 import { hostLanes, planLanes } from "./lanes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
-import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
+import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig, readKeeperDefaults } from "./keepers.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
@@ -260,7 +260,7 @@ function drainsCli({ script, env, now, connect, listProcesses, signedIn, fetchHo
       command("lanes plan", { ...READ, summary: "List each lane on this host that would end because a pushed done card says its work is finished and nothing in it is unsaved, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
         let desks = input.desk
         // An unreadable keepers.json leaves only pull requests as proof, which the status line below says.
-        if (!desks) try { desks = readKeeperConfig(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
+        if (!desks) try { desks = readKeeperDefaults(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
         const found = await lanes.listProcesses()
         const { cards, problems } = await lanes.readCards(desks)
         const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems, readText: lanes.readText })

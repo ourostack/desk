@@ -10,7 +10,7 @@ import { constants, lstatSync, readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { readKeeperConfig } from "./keepers.js"
+import { readKeeperDefaults } from "./keepers.js"
 import { foldPath, samePath } from "./native-path.js"
 import { readStates, recordReceipt, savePolled } from "./poll-state.js"
 
@@ -341,7 +341,7 @@ function alertDestination(paths, schedule) {
   try {
     const dir = path.dirname(paths.config)
     const home = isOwnerFile(paths.config) ? path.dirname(dir) : dir
-    return schedule.alertSession ?? readKeeperConfig(path.join(home, "keepers.json")).session
+    return schedule.alertSession ?? readKeeperDefaults(path.join(home, "keepers.json")).session
   } catch {
     return null
   }

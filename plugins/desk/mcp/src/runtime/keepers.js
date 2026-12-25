@@ -377,22 +377,25 @@ export function keeperPaths(options) {
   return { config: path.join(home, "keepers.json"), state: path.join(home, "keepers-state.json") }
 }
 
-function checkLegacyReconcile(setting) {
+function checkLegacyReconcileShape(setting) {
   if (setting === undefined) return
+  if (!["off", "observe", "act"].includes(setting?.mode)) throw { keepersConfigInvalid: "Remove the reconcile section or set reconcile.mode to off" }
+  for (const key of ["launch", "restart"]) {
+    if (setting[key] !== undefined && typeof setting[key] !== "boolean") throw { keepersConfigInvalid: `Set reconcile.${key} to true or false` }
+  }
+}
+
+function checkLegacyReconcile(setting) {
   if (setting?.mode === "observe" || setting?.mode === "act") {
     throw {
       keepersConfigInvalid: `reconcile.mode is ${setting.mode}, but the card restarter was removed`,
       keepersConfigFix: "Remove the reconcile section from keepers.json, then run drains keepers check again.",
     }
   }
-  if (setting?.mode !== "off") throw { keepersConfigInvalid: "Remove the reconcile section or set reconcile.mode to off" }
-  for (const key of ["launch", "restart"]) {
-    if (setting[key] !== undefined && typeof setting[key] !== "boolean") throw { keepersConfigInvalid: `Set reconcile.${key} to true or false` }
-  }
+  checkLegacyReconcileShape(setting)
 }
 
-/** `keepers.json` can name one session or a shared delivery queue. A peer with an `ssh` alias is read over ssh instead of Git. */
-export function readKeeperConfig(file) {
+function readKeeperFile(file) {
   try {
     const raw = JSON.parse(readFileSync(file, "utf8"))
     const peers = Array.isArray(raw.peers) ? raw.peers.filter((p) => typeof p?.host === "string") : []
@@ -401,13 +404,26 @@ export function readKeeperConfig(file) {
     if (raw.desks !== undefined && (!Array.isArray(raw.desks) || raw.desks.some((d) => typeof d !== "string" || !path.isAbsolute(d)))) throw { keepersConfigInvalid: "desks must be a list of absolute Desk root paths" }
     if (raw.session !== undefined && (typeof raw.session !== "string" || raw.session.trim() === "")) throw { keepersConfigInvalid: "session must be a non-empty session id" }
     if (raw.delivery !== undefined) checkDeliveryConfig({ ...raw, host })
-    checkLegacyReconcile(raw.reconcile)
-    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.delivery === undefined ? {} : { delivery: raw.delivery }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
+    return { host, repo: typeof raw.repo === "string" ? raw.repo : null, peers, reconcile: raw.reconcile, ...(raw.desks === undefined ? {} : { desks: raw.desks }), ...(raw.session === undefined ? {} : { session: raw.session.trim() }), ...(raw.delivery === undefined ? {} : { delivery: raw.delivery }), ...(typeof raw.context === "string" && raw.context ? { context: raw.context } : {}) }
   } catch (error) {
     if (error?.code === "ENOENT") return { host: null, repo: null, peers: [] }
     if (error.keepersConfigInvalid) throw error
     throw { keepersConfigInvalid: error.message } // an unreadable config must not read as "no peers", which would switch off the peer check
   }
+}
+
+/** Schedule alerts and lane plans share these defaults even when the keeper itself needs a config change. */
+export function readKeeperDefaults(file) {
+  const { desks, session, reconcile } = readKeeperFile(file)
+  checkLegacyReconcileShape(reconcile)
+  return { desks, session }
+}
+
+/** `keepers.json` can name one session or a shared delivery queue. A peer with an `ssh` alias is read over ssh instead of Git. */
+export function readKeeperConfig(file) {
+  const { reconcile, ...config } = readKeeperFile(file)
+  checkLegacyReconcile(reconcile)
+  return config
 }
 
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
