@@ -259,8 +259,6 @@ test("lesson_add checks its input", async () => {
   await assert.rejects(() => lesson_add({ deskRoot: root, input: personal(undefined, "y") }), /topic/u)
   await assert.rejects(() => lesson_add({ deskRoot: root, input: personal(" . ", "y") }), /topic/u)
   await assert.rejects(() => lesson_add({ deskRoot: root, input: personal("x", 3) }), /body/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: personal("x\ny", "y") }), /one line/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: personal("x", "first\n\nsecond") }), /one line/u)
   assert.equal(await exists(path.join(root, "AGENTS.md")), false)
 })
 
@@ -337,18 +335,41 @@ function frictionSpy(answer) {
   return { calls, addFriction }
 }
 
-test("lesson_add desk refuses a lesson with no owner, or an owner nothing has", async () => {
+test("lesson_add desk records a lesson whose owner it can't place, and says why and where a reader finds it", async () => {
   const root = await mkTempDeskRoot()
-  const { calls, addFriction } = frictionSpy({})
-  const desk = (owner) => ({ scope: "desk", topic: "Rule", body: "Do it.", owner })
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: desk(undefined), addFriction }), /owner/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: desk("somewhere"), addFriction }), /owner/u)
+  const { calls, addFriction } = frictionSpy({ path: "_meta/_friction/x.md", improvement: "opened", improvement_path: "_meta/improvement/x.md" })
   const scan = () => ({ dirs: [] })
-  await assert.rejects(() => lesson_add({ deskRoot: root, scan, input: desk("skill:desk:no-such-skill"), addFriction }), /the desk plugin has no skill named no-such-skill/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: desk("tool:no_such_tool"), addFriction }), /no_such_tool/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, scan, input: desk("skill:elsewhere:x"), addFriction }), /no plugin named elsewhere is installed for any host on this machine \(installed: desk\)/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, scan, input: desk("skill:Bad:x"), addFriction }), /owner/u)
-  assert.equal(calls.length, 0)
+  const add = (owner) => lesson_add({ deskRoot: root, scan, input: { scope: "desk", topic: "Rule", body: "Do it.", owner }, addFriction })
+  for (const [owner, plugin, why] of [
+    [undefined, "desk", "no owner was given"],
+    ["somewhere", "desk", "somewhere isn't a skill"],
+    ["the pre-commit\nhook", "desk", "the pre-commit hook isn't a skill"],
+    ["tool:no_such_tool", "desk", "Desk has no tool named no_such_tool"],
+    ["skill:desk", "desk", "skill:desk isn't a skill"],
+    ["skill:Bad:x", "desk", "skill:Bad:x isn't a skill"],
+    ["skill:desk:Bad Name", "desk", "the desk plugin has no skill named Bad Name"],
+    ["skill:desk:no-such-skill", "desk", "the desk plugin has no skill named no-such-skill"],
+    ["skill:elsewhere:x", "elsewhere", "no plugin named elsewhere is installed on this machine (installed: desk)"],
+  ]) {
+    const result = await add(owner)
+    assert.deepEqual([result.status, result.in_effect], ["routed", false], owner)
+    assert.ok(result.owner_note.startsWith("Use skill:<plugin>:<skill>, tool:<tool name>, brief or foundation"), owner)
+    assert.ok(result.owner_note.includes(why), `${result.owner_note} / ${why}`)
+    assert.ok(result.owner_note.endsWith(`finds the lesson in _meta/_friction/x.md and _meta/improvement/x.md, under the ${plugin} plugin.`), result.owner_note)
+    assert.equal(calls.at(-1).input.plugin, plugin)
+    assert.equal(calls.at(-1).input.friction_class, "other")
+  }
+  assert.equal((await add("brief")).owner_note, undefined)
+})
+
+test("lesson_add desk: a lesson with an owner nothing has reaches the desk's friction and an improvement card", async () => {
+  const root = await mkTempDeskRoot()
+  const env = { XDG_STATE_HOME: path.join(await mkTempDeskRoot(), "state") }
+  const result = await lesson_add({ deskRoot: root, env, scan: () => ({ dirs: [] }), input: { scope: "desk", topic: "Say what a hook skipped", body: "Print it.", owner: "the pre-commit hook" } })
+  assert.equal(result.status, "routed")
+  assert.match(await fs.readFile(path.join(root, result.path), "utf8"), /Lesson for `the pre-commit hook`: \*\*Say what a hook skipped\.\*\* Print it\./u)
+  if (result.improvement === "opened") assert.ok(await exists(path.join(root, result.improvement_path)))
+  assert.ok(result.owner_note.includes(result.path))
 })
 
 async function fixturePlugin(name, manifest) {
@@ -490,9 +511,9 @@ test("lesson_add desk maps each kind of owner to its plugin and friction class",
   assert.deepEqual(calls.map((call) => [call.input.plugin, call.input.friction_class]), [
     ["desk", "mcp_tool"], ["desk", "skill"], ["desk", "skill"], ["desk", "skill"], ["ms-desk", "skill"], ["superpowers", "skill"], ["pwf", "skill"],
   ])
-  await assert.rejects(() => lesson_add({ deskRoot: root, scan, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:superpowers:no-such" }, addFriction }), /the superpowers plugin has no skill named no-such/u)
+  assert.match((await lesson_add({ deskRoot: root, scan, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:superpowers:no-such" }, addFriction })).owner_note, /the superpowers plugin has no skill named no-such/u)
   for (const [owner, plugin] of [["skill:pwf:removed", "pwf"], ["skill:desk:stale-only", "desk"]]) {
-    await assert.rejects(() => lesson_add({ deskRoot: root, scan, input: { scope: "desk", topic: "Rule", body: "Do it.", owner }, addFriction }), new RegExp(`the ${plugin} plugin has no skill named`, "u"))
+    assert.match((await lesson_add({ deskRoot: root, scan, input: { scope: "desk", topic: "Rule", body: "Do it.", owner }, addFriction })).owner_note, new RegExp(`the ${plugin} plugin has no skill named`, "u"))
   }
 })
 
@@ -607,7 +628,7 @@ async function otherHosts() {
   return home
 }
 
-test("lesson_add desk accepts a skill of a plugin installed for any host on this machine, its newest version, and never a made-up one", async () => {
+test("lesson_add desk accepts a skill of a plugin installed for any host on this machine, its newest version, and says when one is made up", async () => {
   const root = await mkTempDeskRoot()
   const home = await otherHosts()
   const { calls, addFriction } = frictionSpy({ improvement: "opened" })
@@ -616,13 +637,13 @@ test("lesson_add desk accepts a skill of a plugin installed for any host on this
   for (const owner of ["skill:ms-desk:using-ms-desk", "skill:claude-only:from-claude", "skill:copilot-only:from-copilot", "skill:codex-only:from-codex"]) assert.equal((await desk(owner)).owner, owner)
   assert.deepEqual(calls.map((call) => call.input.plugin), ["ms-desk", "claude-only", "copilot-only", "codex-only"])
   // The newest install of a plugin is the one that counts.
-  await assert.rejects(() => desk("skill:ms-desk:removed-since"), /the ms-desk plugin has no skill named removed-since/u)
-  // A plugin no host has installed is refused, with how to file a lesson for a real one.
-  await assert.rejects(() => desk("skill:made-up:thing"), /^Error: lesson_add: Install the plugin for any host and record the lesson again: no plugin named made-up is installed for any host on this machine \(installed: claude-only, codex-only, copilot-only, desk, ms-desk\)\. If made-up is a real plugin, install it here for any host and record the lesson again, or file the lesson in that plugin's own repository, through its pull requests or issues\.$/u)
+  assert.match((await desk("skill:ms-desk:removed-since")).owner_note, /the ms-desk plugin has no skill named removed-since/u)
+  // A plugin no host has installed is recorded under its own name, and the answer lists what is installed.
+  assert.match((await desk("skill:made-up:thing")).owner_note, /no plugin named made-up is installed on this machine \(installed: claude-only, codex-only, copilot-only, desk, ms-desk\)/u)
   // CODEX_HOME, COPILOT_HOME and CLAUDE_CONFIG_DIR move those hosts' folders.
   const moved = await mkTempDeskRoot()
   await fs.rename(path.join(home, ".codex"), path.join(moved, "codex"))
-  await assert.rejects(() => desk("skill:codex-only:from-codex"), /no plugin named codex-only/u)
+  assert.match((await desk("skill:codex-only:from-codex")).owner_note, /no plugin named codex-only/u)
   assert.equal((await lesson_add({ deskRoot: root, env: { HOME: home, CODEX_HOME: path.join(moved, "codex") }, scan, addFriction, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:codex-only:from-codex" } })).owner, "skill:codex-only:from-codex")
 })
 
@@ -659,11 +680,16 @@ test("lesson_add personal tells search what changed", async () => {
   assert.deepEqual(changed, ["LESSONS.md"])
 })
 
-test("lesson_add refuses a topic with no word in it and a skill owner that is not a skill name", async () => {
+test("lesson_add joins a lesson of several lines into one and says so once", async () => {
   const root = await mkTempDeskRoot()
   await assert.rejects(() => lesson_add({ deskRoot: root, input: personal("!!!", "y") }), /topic/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:desk:Bad Name" }, addFriction: async () => ({}) }), /owner/u)
-  await assert.rejects(() => lesson_add({ deskRoot: root, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:desk" }, addFriction: async () => ({}) }), /owner/u)
+  const input = personal("Two\nwords", "first\r\n\r\n  second")
+  const result = await lesson_add({ deskRoot: root, input })
+  assert.equal(result.status, "added")
+  assert.match(result.line_note, /^Split several rules/u)
+  assert.match(await fs.readFile(path.join(root, "LESSONS.md"), "utf8"), /\*\*Two words\.\*\* first second \(/u)
+  const again = await lesson_add({ deskRoot: root, input })
+  assert.deepEqual([again.status, again.line_note], ["unchanged", undefined])
 })
 
 test("lesson_add personal: desk_search finds the lesson right after it is written, in the desk's LESSONS.md and in a person's own", async (t) => {
@@ -694,8 +720,8 @@ test("lesson_add desk reads other hosts' plugins within bounds, and skips regist
     await fs.mkdir(path.join(installs, `p${i}`), { recursive: true })
     await fs.writeFile(path.join(installs, `p${i}`, "plugin.json"), JSON.stringify({ name: `p${i}` }), "utf8")
   }
-  const refused = await lesson_add({ deskRoot: root, env: { USERPROFILE: home }, scan, addFriction, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:made-up:x" } }).catch((error) => error.message)
-  const installed = /\(installed: ([^)]*)\)/u.exec(refused)[1].split(", ")
+  const refused = await lesson_add({ deskRoot: root, env: { USERPROFILE: home }, scan, addFriction, input: { scope: "desk", topic: "Rule", body: "Do it.", owner: "skill:made-up:x" } })
+  const installed = /\(installed: ([^)]*)\)/u.exec(refused.owner_note)[1].split(", ")
   assert.equal(installed.filter((name) => /^p\d+$/u.test(name)).length, 512)
 })
 
@@ -723,9 +749,9 @@ test("lesson_add desk follows a linked plugin folder once, skips a dangling link
   await plugin(path.join(market, "huge"), "huge", JSON.stringify({ name: "huge", pad: "x".repeat(70 * 1024) }))
   const desk = (env, owner) => lesson_add({ deskRoot: root, env, scan, addFriction, input: { scope: "desk", topic: "Rule", body: "Do it.", owner } })
   assert.equal((await desk({ HOME: home }, "skill:linked:rule")).owner, "skill:linked:rule")
-  await assert.rejects(() => desk({ HOME: home }, "skill:huge:rule"), /no plugin named huge is installed for any host on this machine \(installed: desk, linked\)/u)
+  assert.match((await desk({ HOME: home }, "skill:huge:rule")).owner_note, /no plugin named huge is installed on this machine \(installed: desk, linked\)/u)
   // A home folder that is not absolute reads no host's folders.
-  await assert.rejects(() => desk({ HOME: "relative-home" }, "skill:linked:rule"), /no plugin named linked/u)
+  assert.match((await desk({ HOME: "relative-home" }, "skill:linked:rule")).owner_note, /no plugin named linked/u)
   // With neither HOME nor USERPROFILE set, the account's home folder is read.
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
   process.env.HOME = home

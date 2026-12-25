@@ -36,21 +36,19 @@ function repoRoot({ deskRoot, repo, spawnGit }) {
 
 /**
  * Where the lesson came from, checked against the default branch checked out in `tree` (which holds only AGENTS.md and
- * CLAUDE.md, so the check reads Git's objects). A team decision lives in the repository's decision records, so where the
- * default branch keeps `_shared/decisions/`, `source` must name one of its files. Elsewhere it names who said it, where
- * and when, with the date as YYYY-MM-DD.
+ * CLAUDE.md, so the check reads Git's objects), as `{ source, note? }`. A team decision lives in the repository's decision
+ * records, so where the default branch keeps `_shared/decisions/`, a source that names none of its files gets a note.
+ * Elsewhere one without a date does: a reader needs who said it, where and when.
  */
 function sourceOf(tree, source, spawnGit) {
   const kind = (rel) => runGit(["cat-file", "-t", `HEAD:${rel}`], { cwd: tree, spawnGit }).stdout
   if (kind("_shared/decisions") === "tree") {
     const rel = path.posix.normalize(source.replace(/\\/gu, "/"))
-    if (!rel.startsWith("_shared/decisions/") || kind(rel) !== "blob") {
-      throw new Failed("source", "this repository keeps team decisions in _shared/decisions/ on its default branch, so `source` must be the path of the decision record there that this lesson comes from (record and merge the decision first)")
-    }
-    return rel
+    if (rel.startsWith("_shared/decisions/") && kind(rel) === "blob") return { source: rel }
+    return { source, note: "Record the decision in _shared/decisions/, merge it, then call lesson_add again with its path as `source`. This repository keeps team decisions there, and yours names none on its default branch." }
   }
-  if (!DATE.test(source)) throw new Failed("source", "`source` must say who said this, where and when, with the date as YYYY-MM-DD (for example \"Ari in the team channel, 2026-10-26\")")
-  return source
+  if (DATE.test(source)) return { source }
+  return { source, note: "Say who said this, where and when in `source`, with the date as YYYY-MM-DD. Yours has no date, so a teammate can't look it up; call lesson_add again with the same topic to replace the line." }
 }
 
 /** Who the lesson is attributed to: the session's person, else the clone's Git user name. */
@@ -73,15 +71,16 @@ function claudeLoads(dir) {
   }
 }
 
-// The lesson written on top of the default branch as it is now. Null when that branch already holds this exact line.
+// The lesson written on top of the default branch as it is now: `unprinted` when it falls past what session start prints, and
+// `unchanged` when that branch already holds this exact line.
 async function writeLesson(tree, line, topic) {
   const file = path.join(tree, "AGENTS.md")
   const current = existsSync(file) ? await fs.readFile(file, "utf8") : ""
   const { text, replaced } = withLesson(current, line, topic)
-  if (text === current) return null
-  if (!printedPart(text).includes(line)) throw new Failed("size", "the lesson would fall after the first 16 KB of the repository's AGENTS.md, which is what Desk's session start prints; shorten that file first")
+  const unprinted = !printedPart(text).includes(line)
+  if (text === current) return { unprinted, unchanged: true }
   await fs.writeFile(file, text, "utf8")
-  return { replaces: replaced ? lessonLine(current, topic) : undefined }
+  return { unprinted, replaces: replaced ? lessonLine(current, topic) : undefined }
 }
 
 // Who wrote a lesson line, from its attribution "(<who>, <date>; <source>)".
@@ -104,21 +103,29 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
   const result = { scope: "team", repo: origin, path: "AGENTS.md", section: SECTION, in_effect: false }
   // Whether Claude Code loads the lesson, read from the checkout each build was made on.
   let claude = false
+  let unprinted = false
   const loaders = () => {
     result.claude_code_loads = claude
-    return crew ? "every teammate's Desk session start prints it" : `Copilot CLI and Codex load it in ${result.repo}${claude ? ", and Claude Code does too, through CLAUDE.md" : "; Claude Code does not, because this repository's CLAUDE.md does not import AGENTS.md (add a line `@AGENTS.md` to it)"}`
+    if (unprinted) result.size_note = "Shorten AGENTS.md, or move this lesson higher in it. The lesson falls after the first 16 KB, and Desk's session start prints no further."
+    result.in_effect = !(crew && unprinted)
+    return !result.in_effect ? "no session start prints it yet" : crew ? "every teammate's Desk session start prints it" : `Copilot CLI and Codex load it in ${result.repo}${claude ? ", and Claude Code does too, through CLAUDE.md" : "; Claude Code does not, because this repository's CLAUDE.md does not import AGENTS.md (add a line `@AGENTS.md` to it)"}`
   }
   // The line the latest build replaces, if any, kept with whether it landed while the pull request was open.
   let late = false
   let line
+  let sourceNote
   const write = async (tree, rebuilt) => {
     if (!rebuilt) {
-      line = `${lead(topic)} ${body} (${author}, ${today()}; ${sourceOf(tree, cited, spawnGit)})`
+      const from = sourceOf(tree, cited, spawnGit)
+      line = `${lead(topic)} ${body} (${author}, ${today()}; ${from.source})`
       result.line = line
+      sourceNote = from.note
     }
     claude = crew || claudeLoads(tree)
     const built = await writeLesson(tree, line, topic)
-    if (built === null) return null
+    unprinted = built.unprinted
+    if (built.unchanged) return null
+    if (sourceNote !== undefined) result.source_note = sourceNote
     delete result.replaces
     if (built.replaces !== undefined) result.replaces = built.replaces
     late = rebuilt
@@ -154,7 +161,9 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
   }
   if (outcome.status === "unchanged") {
     const who = loaders()
-    return { ...result, status: "unchanged", in_effect: true, message: `Already in effect: the default branch of ${result.repo} holds this exact line. ${who}.` }
+    const state = result.in_effect ? "Already in effect" : "Already there, but not in effect"
+    result.message = `${state}: the default branch of ${result.repo} holds this exact line. ${who}.`
+    return { ...result, status: "unchanged" }
   }
   if (outcome.status === "pr_open") {
     const why = outcome.reason
@@ -165,5 +174,6 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
   // Someone else's lesson on the same topic is gone now; say so, so it can be taken up with them.
   const owner = result.replaces === undefined ? undefined : authorOfLine(result.replaces)
   const replaced = owner === undefined || owner === author ? "" : ` It replaced ${owner}'s lesson on this topic${late ? ", merged while this pull request was open" : ""}: ${result.replaces}`
-  return { ...result, status: "merged", in_effect: true, message: `In effect: merged in ${result.pr}. ${who}, from each session that starts after the merge.${replaced}` }
+  result.message = `${result.in_effect ? "In effect" : "Not in effect"}: merged in ${result.pr}. ${who}${result.in_effect ? ", from each session that starts after the merge" : ""}.${replaced}`
+  return { ...result, status: "merged" }
 }
