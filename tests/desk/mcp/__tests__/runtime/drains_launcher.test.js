@@ -38,7 +38,8 @@ function run(root, cache, extra = {}) {
     env: { XDG_STATE_HOME: path.join(root, "state"), AGENCY_PLUGIN_CACHE: cache, ...extra.env },
     home: root,
     git: Object.hasOwn(extra, "git") ? extra.git : offline,
-    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status } },
+    spawn: (...args) => { calls.push(args); return { status: extra.status === undefined ? 0 : extra.status, stdout: extra.output } },
+    stdout: { write: (text) => extra.printed?.(text) },
     stderr: { write: (text) => err.push(text) },
     execPath: "/node",
     now: extra.now ?? (() => new Date("2026-11-13T22:00:00Z")),
@@ -532,6 +533,239 @@ test("a selected release stays intact until its runner exits, then the next refr
   utimesSync(path.join(dir, "last-fetch"), old, old)
   assert.equal(run(root, cache, { env, git: undefined, now: () => new Date() }).status, 0)
   assert.equal(existsSync(selected), false, "an idle refresh reclaims the unused release")
+})
+
+async function copies() {
+  const root = await mkTempRoot("desk-launcher-")
+  const dir = path.join(root, "state", "ouroboros-skills", "desk", "drains")
+  const records = path.join(root, "Library", "Caches", "shepherd", "remote-wakes")
+  const script = (sha) => path.join(dir, "releases", sha, "plugins", "desk", "mcp", "scripts", "drains.js")
+  let head
+  const commit = digit => (head = digit.repeat(40))
+  const git = (args) => {
+    if (args[0] === "clone") {
+      const file = script(path.basename(args.at(-1)))
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, "throw Error('the callback must not run')")
+    }
+    return { status: 0, stdout: head }
+  }
+  const refresh = (options = {}) => run(root, path.join(root, "none"), { git, ...options })
+  return { dir, records, commit, refresh, script }
+}
+
+test("pruning keeps open callbacks after the runner exits, including a blocked replacement behind an acknowledged pin", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  mkdirSync(records, { recursive: true })
+  const file = path.join(records, "offer.json")
+  const offer = (sha) => ({ occurrence: "slot", runner: "test", phase: "pending", done: ["/node", script(sha), "schedule", "ack", "--wake", "private-token"] })
+  const slot = { version: 2, occurrence: "slot", owner: "test", pin: offer(first), held: [] }
+  const save = () => writeFileSync(file, JSON.stringify(slot))
+  save()
+  const second = commit("2")
+  const r = refresh()
+  assert.ok(existsSync(script(first)), "pruning must leave the exact callback executable")
+  assert.equal(r.calls[0][1][0], script(second))
+  assert.match(r.err.join(""), /callback/u)
+  assert.doesNotMatch(readFileSync(r.log, "utf8"), /private-token/u)
+  slot.pin.phase = "landed"
+  slot.pin.landedAt = "2026-12-01T11:59:00Z"
+  slot.held.push({ ...offer(second), blocked: true })
+  save()
+  const spare = commit("3")
+  refresh()
+  commit("4")
+  refresh()
+  assert.deepEqual([first, second, spare].map(sha => existsSync(script(sha))), [true, true, false])
+  slot.pin.phase = "acked"
+  slot.pin.ackedAt = "2026-12-01T12:00:00Z"
+  save()
+  refresh()
+  assert.deepEqual([first, second].map(sha => existsSync(script(sha))), [false, true])
+  slot.held = []
+  save()
+  refresh()
+  assert.equal(existsSync(script(second)), false)
+  assert.equal(readFileSync(file, "utf8"), JSON.stringify(slot))
+})
+
+test("a poll protects its copy before printing, even before Shepherd has written any record", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const done = ["/node", script(first), "schedule", "ack", "--wake", "private-token"]
+  const manifest = { id: "private-token", occurrence: "one", message: "private-message" }
+  const other = { ...manifest, id: "another", occurrence: "two" }
+  const secondDone = [...done.slice(0, -1), other.id]
+  const output = JSON.stringify({ wakes: [{ ...manifest, done }, { ...other, done: secondDone }] })
+  const printed = []
+  refresh({ output, printed: text => printed.push(String(text)) })
+  assert.deepEqual(printed, [output])
+  const next = commit("2")
+  const result = refresh()
+  assert.equal(result.calls[0][1][0], script(next))
+  assert.ok(existsSync(script(first)))
+  assert.match(result.err.join(""), /callback/u)
+  assert.doesNotMatch(readFileSync(result.log, "utf8"), /private-token/u)
+  mkdirSync(records, { recursive: true })
+  const ack = (command, wake) => writeFileSync(path.join(records, `${wake.occurrence}.json`), JSON.stringify({
+    version: 2, owner: "test", occurrence: wake.occurrence, held: [],
+    pin: { runner: "test", occurrence: wake.occurrence, manifest: wake, done: command, phase: "acked", landedAt: "2026-12-01T11:59:00Z", ackedAt: "2026-12-01T12:00:00Z" },
+  }))
+  ack(secondDone, other)
+  refresh()
+  assert.ok(existsSync(script(first)), "one confirmed callback cannot release another")
+  ack(["/node", script(next), ...done.slice(2)], manifest)
+  refresh()
+  assert.ok(existsSync(script(first)), "legacy offers require the exact original command")
+  ack(done, manifest)
+  refresh()
+  assert.equal(existsSync(script(first)), false, "the next refresh can reclaim a settled release")
+})
+
+test("a schedule receipt settles the same UUID on another release, never a different offer", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", message: "wake" }
+  const done = (sha, key) => ["/node", script(sha), "schedule", "ack", "--name", "example", "--wake", key]
+  const output = JSON.stringify({ wakes: [{ ...manifest, done: done(first, id) }] })
+  refresh({ output })
+  const next = commit("2")
+  mkdirSync(records, { recursive: true })
+  for (const key of ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", id]) {
+    writeFileSync(path.join(records, "offer.json"), JSON.stringify({
+      version: 2, owner: "test", occurrence: "one", held: [],
+      pin: { runner: "test", occurrence: "one", manifest: { ...manifest, id: key }, done: done(next, key), phase: "acked", landedAt: "2026-12-01T11:59:00Z", ackedAt: "2026-12-01T12:00:00Z" },
+    }))
+    refresh()
+    assert.equal(existsSync(script(first)), key !== id)
+  }
+})
+
+test("a missing history, a writer or a damaged record holds cleanup without a fetch failure", async (t) => {
+  const { dir, records, commit, refresh, script } = await copies()
+  const old = "a".repeat(40)
+  mkdirSync(path.dirname(script(old)), { recursive: true })
+  writeFileSync(script(old), "historical")
+  const first = commit("1")
+  const initial = refresh()
+  assert.equal(readFileSync(script(old), "utf8"), "historical")
+  assert.match(initial.err.join(""), /prune-held/u)
+  const second = commit("2")
+  mkdirSync(records, { recursive: true })
+  for (const [name, value] of [["offer.json.lock", ""], ["offer.json", "{"], ["offer.json", '{"version":2,"pin":null}'], ["offer.json", '{"version":2,"occurrence":"x","owner":"test","pin":{},"held":[]}']]) {
+    const file = path.join(records, name)
+    writeFileSync(file, value)
+    const result = refresh()
+    assert.equal(result.calls[0][1][0], script(second))
+    assert.equal(result.status, 0)
+    assert.match(result.err.join(""), /prune-held/u)
+    assert.doesNotMatch(result.err.join(""), /fetch-failed/u)
+    assert.ok(existsSync(script(first)))
+    unlinkSync(file)
+  }
+  const read = fs.readdirSync
+  t.mock.method(fs, "readdirSync", (file, ...args) => {
+    if (file === records) throw Object.assign(new Error("private"), { code: "EACCES" })
+    return read(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const denied = refresh()
+  assert.ok(existsSync(script(first)))
+  assert.match(denied.err.join(""), /prune-held/u)
+  assert.doesNotMatch(denied.err.join(""), /private|fetch-failed/u)
+  assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), second)
+})
+
+test("a runner entering after the idle check cannot republish a release about to be pruned", async (t) => {
+  const { dir, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const next = commit("2")
+  let peer
+  const remove = fs.rmSync
+  t.mock.method(fs, "rmSync", (file, ...args) => {
+    if (file === path.join(dir, "releases", first)) {
+      peer = refresh({ git: () => ({ status: 0, stdout: first }) })
+    }
+    return remove(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const published = refresh()
+  assert.equal(published.status, 0)
+  assert.equal(peer.calls[0][1][0], script(next))
+  assert.equal(readFileSync(path.join(dir, "last-fetch"), "utf8"), next)
+  assert.ok(existsSync(script(next)))
+  assert.equal(existsSync(script(first)), false)
+})
+
+test("a peer that already published and exited before the runner scan owns last-fetch", async (t) => {
+  const { dir, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const next = commit("2")
+  const stamp = path.join(dir, "last-fetch")
+  const rename = fs.renameSync
+  let peer
+  t.mock.method(fs, "renameSync", (from, to) => {
+    rename(from, to)
+    if (to === stamp && readFileSync(stamp, "utf8") === next) peer = refresh({ git: () => ({ status: 0, stdout: first }) })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.equal(refresh().calls[0][1][0], script(next))
+  assert.equal(peer.calls[0][1][0], script(first))
+  assert.equal(readFileSync(stamp, "utf8"), first)
+  assert.ok(existsSync(script(first)))
+})
+
+test("a legacy bare pin and a pre-snapshot callback stay intact; a cleanup error does not roll back publication", async (t) => {
+  const { dir, records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  mkdirSync(records, { recursive: true })
+  const old = path.join(dir, "desk-release", "plugins", "desk", "mcp", "scripts", "drains.js")
+  mkdirSync(path.dirname(old), { recursive: true })
+  writeFileSync(old, "before snapshots")
+  writeFileSync(path.join(records, "legacy.json"), JSON.stringify({ occurrence: "one", runner: "test", phase: "pending", done: ["/node", script(first), "ack"] }))
+  const spare = commit("2")
+  refresh()
+  assert.ok(existsSync(script(first)))
+  assert.ok(existsSync(old))
+  const remove = fs.rmSync
+  t.mock.method(fs, "rmSync", (file, ...args) => {
+    if (file === path.join(dir, "releases", spare)) throw new Error("private directory")
+    return remove(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const third = commit("3")
+  const result = refresh()
+  assert.equal(result.calls[0][1][0], script(third))
+  assert.match(result.err.join(""), /prune-held/u)
+  assert.doesNotMatch(result.err.join(""), /private|fetch-failed/u)
+})
+
+test("a callback that could not be protected is not published", async (t) => {
+  const { commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const write = fs.writeFileSync
+  t.mock.method(fs, "writeFileSync", (file, ...args) => {
+    if (file.includes(".drains-callbacks")) throw new Error("private")
+    return write(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const output = JSON.stringify({ wakes: [{ done: ["/node", script(first), "ack", "--wake", "private"] }] })
+  const result = refresh({ output, printed: () => assert.fail("printed an unprotected callback") })
+  assert.equal(result.status, 1)
+  assert.match(result.err.join(""), /callback-unrecorded/u)
+  assert.doesNotMatch(readFileSync(result.log, "utf8"), /private/u)
 })
 
 test("a release that cannot be copied preserves the previous complete release and reports the failure", async () => {

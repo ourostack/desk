@@ -1,0 +1,1 @@
+The drain launcher keeps the release a wake needs to report delivery, even after the poll exits. If a release predates callback tracking or lacks a matching receipt, `prune-held` explains why it stayed. Other unused copies can still be removed.
