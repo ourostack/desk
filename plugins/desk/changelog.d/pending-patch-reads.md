@@ -1,0 +1,1 @@
+When Git needs file contents to check which saves are still local, Desk now uses the same account selection it uses for a fetch. If Git still cannot compare the changes, Desk leaves the count unknown and stops before replaying or pushing.

@@ -2147,11 +2147,13 @@ test("a delivery keeps the delivered entries another writer records while it pus
   assert.equal(delivered.length, 3, "the two pushed commits and the other writer's entry, each once")
 })
 
-test("boot adds nothing when the pending list cannot be read", async () => {
+test("boot asks the worker to verify an unreadable pending list without claiming a count", async () => {
   const { desk } = await mkShared()
   await commit(desk, "tasks/a.md", "a\n", "a")
   const unreadable = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 1, stdout: "", stderr: "" }))
-  const result = await syncWorkspace({ root: desk, env: process.env, spawnGit: unreadable, scheduleDelivery: () => assert.fail("nothing to deliver") })
+  const started = []
+  const result = await syncWorkspace({ root: desk, env: process.env, spawnGit: unreadable, scheduleDelivery: request => started.push(request.root) })
+  assert.deepEqual(started, [desk])
   assert.equal("unpushed" in result, false)
 })
 
