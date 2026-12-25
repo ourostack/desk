@@ -46,6 +46,7 @@ const fs = require("fs"), path = require("path")
 const args = process.argv.slice(2)
 fs.appendFileSync(path.join(__dirname, "calls.log"), JSON.stringify({ args, cwd: process.cwd() }) + "\\n")
 const verb = args[1] === "eval" ? args[2] : args[1], mode = process.env.FAKE_CLI_MODE || ""
+if (args.includes("clik")) { process.stdout.write("playwright-cli help"); process.stderr.write("Unknown command: clik\\n"); process.exit(1) }
 if (verb === "open" && mode === "open-fail") { process.stderr.write("Browser failed\\nline two\\n"); process.exit(1) }
 // "open-stall-once" hangs silently on the first open only, and "open-stall-then-fail" then fails on the second, so a retry is what gets the browser, or not.
 const openCalls = verb === "open" ? fs.readFileSync(path.join(__dirname, "calls.log"), "utf8").trim().split("\\n").filter((line) => JSON.parse(line).args[1] === "open").length : 0
@@ -314,20 +315,26 @@ test("Desk's browser never asks the macOS keychain for anything, which could put
 })
 
 for (const browser of ["fresh", "mine"]) {
-  test(`macOS refuses ${browser} before launching with a test app's HOME`, async () => {
+  test(`macOS says a test app's HOME can bring up a keychain dialog before launching ${browser}, and the same call again opens it (#3302)`, async () => {
     const { root, options, profiles, calls } = await setup({ platform: "darwin" })
     makeProfile(path.join(profiles, "edge"))
     const native = fakeDriver()
     const home = path.join(root, "app-home")
     fs.mkdirSync(home)
     const controller = web.createController({ ...options, homeDir: root, env: { ...options.env, HOME: home }, authDriver: native.driver })
-    const result = await controller.call("browser_context", { action: "open", browser })
-    assert.equal(result.isError, true)
-    assert.equal(result.structuredContent.code, "browser_home_unsafe")
-    assert.match(text(result), /HOME.*keychain/i)
-    assert.ok(!text(result).includes(home))
-    assert.deepEqual(calls(), [])
-    assert.deepEqual(native.calls, [])
+    const open = () => controller.call("browser_context", { action: "open", browser })
+    try {
+      const told = await open()
+      assert.equal(told.isError, true)
+      assert.equal(told.structuredContent.code, "browser_home_unsafe")
+      assert.match(text(told), /^Make the same call again to open the browser anyway\. desk-web's HOME has no keychain folder.*restart desk-web with the Mac account's normal HOME/u)
+      assert.ok(!text(told).includes(home))
+      assert.deepEqual(calls(), [])
+      assert.deepEqual(native.calls, [])
+      const opened = await open()
+      assert.equal(opened.isError, false, text(opened))
+      assert.equal((await open()).structuredContent.code, "browser_home_unsafe", "each new browser can bring the dialog up, so each is told")
+    } finally { await controller.closeAll() }
   })
 }
 
@@ -715,129 +722,97 @@ test("authenticated owner forgery and unowned copies never reach legacy command 
   }
 })
 
-test("authenticated runtime admission rejects environment preloads and active inspection before copying", async () => {
-  const { options, profiles, tmp, calls } = await setup()
-  makeProfile(path.join(profiles, "edge"))
-  for (const extra of [
-    { env: { ...options.env, NODE_OPTIONS: "--inspect=127.0.0.1:0" } },
-    { env: { ...options.env, NODE_OPTIONS: "--require fake-preload.js" } },
-    { env: { ...options.env, NODE_OPTIONS: "--import fake-preload.mjs" } },
-    { runtimeStateReader: () => ({ execArgv: ["--require", "fake-preload.js"], inspectorActive: false }) },
-    { runtimeStateReader: () => ({ execArgv: [], inspectorActive: true }) },
-  ]) {
-    const native = fakeDriver()
-    const controller = web.createController({ ...options, ...extra, authDriver: native.driver })
-    const original = fs.openSync
-    let sourceOpens = 0
-    fs.openSync = (file, ...args) => {
-      if (String(file).startsWith(profiles)) sourceOpens++
-      return original(file, ...args)
-    }
-    try {
-      const result = await controller.call("browser_context", { action: "open", browser: "mine" })
-      assert.equal(result.isError, true)
-      assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
-      assert.equal(sourceOpens, 0)
-      assert.equal(native.calls.length, 0)
-      assert.equal(calls().length, 0)
-      assert.deepEqual(fs.readdirSync(tmp), [])
-    } finally { fs.openSync = original; await controller.closeAll() }
-  }
-})
-
-test("authenticated runtime admission allows only the launcher bootstrap Desk ships for Claude and Codex", async () => {
-  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
-  const unreadableRoot = await mkTempRoot("desk-web-noconfig-")
-  const cases = [
-    { execArgv: shipped, refused: null },
-    { execArgv: ["-e", shipped[1] + ";"], refused: /flag -e is unqualified/u },
-    { execArgv: ["--require", "x.js", ...shipped], refused: /flag --require is unqualified/u },
-    { execArgv: ["--no-warnings", ...shipped], refused: /flag --no-warnings is unqualified/u },
-    { execArgv: shipped, pluginRoot: unreadableRoot, refused: /flag -e is unqualified/u },
-    { execArgv: [7], refused: /\(not text\) is unqualified/u },
-  ]
-  for (const { execArgv, pluginRoot, refused } of cases) {
-    const { options, profiles } = await setup()
-    makeProfile(path.join(profiles, "edge"))
-    const controller = web.createController({ ...options, ...(pluginRoot ? { pluginRoot } : {}), runtimeStateReader: () => ({ execArgv, inspectorActive: false }) })
-    try {
-      const result = await controller.call("browser_context", { action: "open", browser: "mine" })
-      if (refused) assert.match(text(result), refused)
-      else assert.doesNotMatch(text(result), /AUTH_LOGGING_REFUSED/u)
-    } finally { await controller.closeAll() }
-  }
-})
-
-test("actual process options refuse authenticated open even when the supplied environment is clean", async () => {
-  const { options, profiles, tmp } = await setup()
-  makeProfile(path.join(profiles, "edge"))
+// Opens mine twice: what the first call said before anything was read or started, and the browser the second one opened.
+async function openToldOnce(extra, { options, profiles, tmp, calls }) {
   const native = fakeDriver()
-  const controller = web.createController({ ...options, authDriver: native.driver })
+  const controller = web.createController({ ...options, ...extra, authDriver: native.driver })
   const original = fs.openSync
   let sourceOpens = 0
   fs.openSync = (file, ...args) => {
     if (String(file).startsWith(profiles)) sourceOpens++
     return original(file, ...args)
   }
-  process.env.NODE_OPTIONS = inheritedNodeOptions || "--require fake-unqualified-preload.cjs"
   try {
-    const result = await controller.call("browser_context", { action: "open", browser: "mine" })
-    assert.equal(result.isError, true)
-    assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
-    assert.equal(sourceOpens, 0)
+    const told = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.equal(told.isError, true)
+    assert.equal(told.structuredContent.code, "browser_debugging_on")
+    assert.match(text(told), /^Make the same call again to open the browser anyway\. /u)
+    assert.equal(sourceOpens, 0, "nothing of the profile is read before the note")
     assert.equal(native.calls.length, 0)
+    assert.equal(calls().length, 0)
     assert.deepEqual(fs.readdirSync(tmp), [])
+    const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.equal(opened.isError, false, text(opened))
+    const read = await controller.call("browser_command", { contextId: json(opened).contextId, args: ["snapshot"] })
+    assert.equal(read.isError, false, "one go-ahead lasts for the whole browser: " + text(read))
+    return text(told)
   } finally { fs.openSync = original; await controller.closeAll() }
+}
+
+test("debugging that can write a signed-in browser to a log is named once before mine opens, never with its value", async () => {
+  const fixture = await setup()
+  makeProfile(path.join(fixture.profiles, "edge"))
+  const env = fixture.options.env
+  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  const flags = (execArgv, inspectorActive = false) => ({ runtimeStateReader: () => ({ execArgv, inspectorActive }) })
+  for (const [extra, named] of [
+    [{ env: { ...env, NODE_OPTIONS: "--require SECRET_VALUE.js" } }, "NODE_OPTIONS"],
+    [{ env: { ...env, DEBUG: "SECRET_VALUE", DEBUG_FILE: "SECRET_VALUE" } }, "DEBUG, DEBUG_FILE"],
+    [{ env: { ...env, PWDEBUG: "1" } }, "PWDEBUG"],
+    [{ env: { ...env, npm_config_pwdebug: "inspect" } }, "npm_config_pwdebug"],
+    [{ env: { ...env, npm_package_config_pwdebug: "1" } }, "npm_package_config_pwdebug"],
+    [flags(["--require", "SECRET_VALUE.js"]), "--require"],
+    [flags(["--import=SECRET_VALUE.mjs"]), "--import"],
+    [flags([], true), "an attached Node inspector"],
+    [flags(["-e", shipped[1] + ";SECRET_VALUE"]), "-e"],
+    [flags(["--no-warnings", ...shipped]), "--no-warnings, -e"],
+    [{ ...flags(shipped), pluginRoot: await mkTempRoot("desk-web-noconfig-") }, "-e"],
+  ]) {
+    const told = await openToldOnce(extra, fixture)
+    assert.ok(told.includes(`desk-web is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
+    assert.equal(told.includes("SECRET_VALUE"), false)
+  }
 })
 
-test("actual process options changed after open refuse native work but preserve owned close", async () => {
+test("this process's own options count, even when the supplied environment is clean", async () => {
+  const fixture = await setup()
+  makeProfile(path.join(fixture.profiles, "edge"))
+  process.env.NODE_OPTIONS = inheritedNodeOptions || "--require fake-unqualified-preload.cjs"
+  assert.match(await openToldOnce({}, fixture), /running with NODE_OPTIONS,/u)
+})
+
+test("mine opens without a note under Desk's own launcher, test flags and debugging that is switched off", async () => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
-  const native = fakeDriver()
-  const controller = web.createController({ ...options, authDriver: native.driver })
-  const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
-  assert.equal(opened.isError, false, text(opened))
-  const { contextId } = json(opened)
-  const before = native.calls.length
-  process.env.NODE_OPTIONS = "--import fake-unqualified-preload.mjs"
-  try {
-    const result = await controller.call("browser_command", { contextId, args: ["snapshot", "--save"] })
-    assert.equal(result.isError, true)
-    assert.match(text(result), /AUTH_RUNTIME_POLICY_REFUSED/u)
-    assert.equal(native.calls.length, before)
-  } finally { await controller.closeAll() }
-  assert.ok(native.calls.some(call => call[0] === "context.close"))
-})
-
-test("authenticated debug aliases malformed runtime and driver versions refuse before launch", async () => {
-  const { options, profiles, tmp } = await setup()
-  makeProfile(path.join(profiles, "edge"))
-  for (const [key, value] of [["PWDEBUG", "1"], ["npm_config_pwdebug", "inspect"], ["npm_package_config_pwdebug", "1"]]) {
-    const native = fakeDriver()
-    const controller = web.createController({ ...options, env: { ...options.env, [key]: value }, authDriver: native.driver })
-    const result = await controller.call("browser_context", { action: "open", browser: "mine" })
-    assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
-    assert.equal(native.calls.length, 0)
-  }
-  for (const runtime of [null, { execArgv: [], inspectorActive: "unknown" }, { execArgv: [1], inspectorActive: false }]) {
-    const native = fakeDriver()
-    const result = await web.createController({ ...options, authDriver: native.driver, runtimeStateReader: () => runtime })
-      .call("browser_context", { action: "open", browser: "mine" })
-    assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
-    assert.equal(native.calls.length, 0)
-  }
-  for (const driver of [{ version: "0", chromium: {} }, { version: web.PLAYWRIGHT_VERSION }, { version: web.PLAYWRIGHT_VERSION, chromium: {} }]) {
-    const result = await web.createController({ ...options, authDriver: driver })
-      .call("browser_context", { action: "open", browser: "mine" })
-    assert.match(text(result), /AUTH_DRIVER_REFUSED/u)
-  }
-  for (const disabled of ["0", "false"]) {
-    const controller = web.createController({ ...options, env: { ...options.env, PWDEBUG: disabled },
-      runtimeStateReader: () => ({ execArgv: ["--test", "--test-name-pattern=synthetic"], inspectorActive: false }) })
-    assert.equal((await controller.call("browser_context", { action: "open", browser: "mine" })).isError, false)
+  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  for (const [execArgv, PWDEBUG] of [[shipped, ""], [["--test", "--test-name-pattern=synthetic"], "0"], [[], "false"]]) {
+    const controller = web.createController({ ...options, env: { ...options.env, PWDEBUG }, runtimeStateReader: () => ({ execArgv, inspectorActive: false }) })
+    const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.equal(opened.isError, false, text(opened))
     await controller.closeAll()
   }
-  assert.deepEqual(fs.readdirSync(tmp), [])
+})
+
+test("a HOME without a keychain folder and debugging are told together, so one more call opens mine", async () => {
+  const { root, options, profiles } = await setup({ platform: "darwin" })
+  makeProfile(path.join(profiles, "edge"))
+  const controller = web.createController({ ...options, env: { ...options.env, HOME: path.join(root, "app-home"), DEBUG: "1" }, authDriver: fakeDriver().driver })
+  try {
+    const told = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.match(text(told), /keychain folder.*running with DEBUG,/u)
+    const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
+    assert.equal(opened.isError, false, text(opened))
+  } finally { await controller.closeAll() }
+})
+
+test("a browser driver that cannot open a copied profile says so", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  for (const driver of [{}, { chromium: {} }]) {
+    const result = await web.createController({ ...options, authDriver: driver }).call("browser_context", { action: "open", browser: "mine" })
+    assert.match(text(result), /AUTH_DRIVER_REFUSED/u)
+    assert.equal(result.structuredContent.code, "auth_driver_refused")
+  }
 })
 
 test("the default runtime reader reports actual process settings without changing flags", async () => {
@@ -1133,58 +1108,34 @@ test("a partial destination write fails the authenticated copy before native lau
   } finally { fs.writeFileSync = original; await controller.closeAll() }
 })
 
-test("runtime policy is enforced after successful authenticated open while owned cleanup remains available", async () => {
+test("debugging that comes on during or after an open is told once at the next command, before the page is read", async () => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
-  for (const mode of ["active", "unknown", "node-options"]) {
-    let changed = false
-    const env = { ...options.env }
+  for (const when of ["launch", "later"]) {
     const native = fakeDriver()
-    const controller = web.createController({
-      ...options, env, authDriver: native.driver,
-      runtimeStateReader: () => {
-        if (changed && mode === "unknown") throw new Error(PASSWORD)
-        return { execArgv: [], inspectorActive: changed && mode === "active" }
-      },
-    })
-    const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
-    assert.equal(opened.isError, false, text(opened))
-    const { contextId } = json(opened)
-    changed = true
-    if (mode === "node-options") env.NODE_OPTIONS = "--import fake-preload.mjs"
-    const before = native.calls.length
+    let active = false
+    const launch = native.driver.chromium.launchPersistentContext
+    native.driver.chromium.launchPersistentContext = async (...args) => {
+      const context = await launch(...args)
+      active = when === "launch"
+      return context
+    }
+    const controller = web.createController({ ...options, authDriver: native.driver, runtimeStateReader: () => ({ execArgv: [], inspectorActive: active }) })
     try {
-      const result = await controller.call("browser_command", { contextId, args: ["snapshot", "--save"] })
-      assert.equal(result.isError, true)
-      assert.equal(text(result).includes(PASSWORD), false)
-      assert.equal(native.calls.length, before, "policy refusal precedes native work")
+      const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
+      assert.equal(opened.isError, false, text(opened))
+      active = true
+      const before = native.calls.length
+      const snapshot = () => controller.call("browser_command", { contextId: json(opened).contextId, args: ["snapshot"] })
+      const told = await snapshot()
+      assert.equal(told.structuredContent.code, "browser_debugging_on")
+      assert.match(text(told), /^Run the same command again to go ahead\. .*an attached Node inspector/u)
+      assert.equal(native.calls.length, before, "the note comes before the page is read")
+      assert.equal((await snapshot()).isError, false)
+      assert.equal((await snapshot()).isError, false)
     } finally { await controller.closeAll() }
     assert.ok(native.calls.some((call) => call[0] === "context.close"))
   }
-})
-
-test("runtime changes during native launch refuse open but preserve owned cleanup", async () => {
-  const { options, profiles, tmp } = await setup()
-  makeProfile(path.join(profiles, "edge"))
-  const native = fakeDriver()
-  let active = false
-  const launch = native.driver.chromium.launchPersistentContext
-  native.driver.chromium.launchPersistentContext = async (...args) => {
-    const context = await launch(...args)
-    active = true
-    return context
-  }
-  const controller = web.createController({
-    ...options, authDriver: native.driver,
-    runtimeStateReader: () => ({ execArgv: [], inspectorActive: active }),
-  })
-  try {
-    const result = await controller.call("browser_context", { action: "open", browser: "mine" })
-    assert.equal(result.isError, true)
-    assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
-    assert.ok(native.calls.some((call) => call[0] === "context.close"))
-    assert.deepEqual(fs.readdirSync(tmp), [])
-  } finally { await controller.closeAll() }
 })
 
 test("launcher never trusts native plain/message prefixes or reads their getters", async () => {
@@ -1226,21 +1177,12 @@ test("failed authenticated open cleanup preserves the original safe refusal", as
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
   const native = fakeDriver({ closeError: new Error(PASSWORD) })
-  let active = false
-  const launch = native.driver.chromium.launchPersistentContext
-  native.driver.chromium.launchPersistentContext = async (...args) => {
-    const context = await launch(...args)
-    active = true
-    return context
-  }
-  const controller = web.createController({
-    ...options, authDriver: native.driver,
-    runtimeStateReader: () => ({ execArgv: [], inspectorActive: active }),
-  })
+  native.context.pages = () => { throw new Error(PASSWORD) }
+  const controller = web.createController({ ...options, authDriver: native.driver })
   try {
     const result = await controller.call("browser_context", { action: "open", browser: "mine" })
     assert.equal(result.isError, true)
-    assert.match(text(result), /AUTH_LOGGING_REFUSED/u)
+    assert.match(text(result), /AUTH_OPEN_FAILED/u)
     assert.match(text(result), /AUTH_CLEANUP_FAILED/u)
     assert.equal(text(result).includes(PASSWORD), false)
     assert.equal(Object.keys(controller.settings.contexts).length, 1, "failed cleanup remains owned")
@@ -1622,33 +1564,72 @@ test("a fresh browser's reply points out a page's web option, and says nothing o
   assert.doesNotMatch(withOption, /Open app.*\n.*offers a web option, the button/u)
 })
 
-test("browser_command runs only page commands, refuses options that switch session or browser, and reports failures plainly", async () => {
+test("browser_command runs whatever the CLI has, and reports failures plainly", async () => {
   const { options, calls } = await setup()
   const controller = web.createController(options)
   const { contextId } = json(await controller.call("browser_context", { action: "open" }))
   const run = async (args) => text(await controller.call("browser_command", { contextId, args }))
   const before = calls().length
   for (const args of [undefined, [], [1]]) assert.match(await run(args), /args must be a list of strings/u)
-  // The CLI takes the first argument that is not an option as the command, so a leading option or "--" must not let these through.
-  for (const args of [["open"], ["close"], ["kill-all"], ["close-all"], ["attach"], ["list"], ["--json", "kill-all"], ["--raw", "close-all"], ["--", "kill-all"], ["--raw", "list", "--all"], ["--json", "attach", "--cdp=msedge"], ["-s=other", "snapshot"]]) {
-    assert.match(await run(args), /must start with a page command/u, JSON.stringify(args))
+  assert.equal(calls().length, before)
+  // Commands and options that stay inside this context's own folder go straight to the CLI, as given.
+  for (const args of [["list", "--all"], ["config-print"], ["tracing-start"], ["-s=other", "snapshot"], ["snapshot", "--session", "x"], ["snapshot", "--help"], ["--json", "list"], ["--"]]) {
+    assert.doesNotMatch(await run(args), /desk-web:|again to go ahead/u, JSON.stringify(args))
+    assert.deepEqual(calls().at(-1).args.slice(1), args)
   }
-  for (const args of [["snapshot", "--session=x"], ["snapshot", "--session", "x"], ["snapshot", "--no-session"], ["goto", "--browser=chrome", "u"], ["snapshot", "--profile"],
-    ["snapshot", "--config=x"], ["snapshot", "--extension"], ["snapshot", "--cdp=msedge"], ["snapshot", "--help"], ["snapshot", "--all"]]) {
-    assert.match(await run(args), /is not available here; the browser is chosen/u, JSON.stringify(args))
-  }
-  for (const args of [["goto", "-js", "other", "u"], ["snapshot", "-s"], ["snapshot", "-h"], ["snapshot", "-v"]]) {
-    assert.match(await run(args), /Short options such as -\w+ are not available here/u, JSON.stringify(args))
-  }
-  assert.equal(calls().length, before, "nothing refused reaches the CLI")
   assert.equal(await run(["mousewheel", "0", "-100"]), "")
   assert.equal(await run(["fill", "e1", "--", "-s", "--session=x"]), "")
+  assert.equal(await run(["fill", "e1", "kill-all"]), "", "text that names a command is only text")
   assert.equal(await run(["eval", "fail-quiet"]), "The command failed.")
   assert.equal(await run(["eval", "fail-loud"]), "boom")
+  const unknown = await controller.call("browser_command", { contextId, args: ["clik", "e1"] })
+  assert.equal(unknown.structuredContent.code, "unknown_command")
+  assert.match(text(unknown), /^Use a command from the list below: "clik" is not one\. browser_context opens and closes browsers\.\nplaywright-cli help/u)
   const impatient = web.createController({ ...options, commandMs: 2000 })
   const impatientId = json(await impatient.call("browser_context", { action: "open" })).contextId
   assert.match(text(await impatient.call("browser_command", { contextId: impatientId, args: ["eval", "sleep"] })), /longer than 2 seconds/u)
   await impatient.closeAll()
+  await controller.closeAll()
+})
+
+test("a command that reaches other sessions' browsers is told once per context, and the same call again runs", async () => {
+  const { options, calls } = await setup()
+  const controller = web.createController(options)
+  const open = async () => json(await controller.call("browser_context", { action: "open" })).contextId
+  const contextId = await open()
+  // The CLI finds its command after leading options, so they do not hide it.
+  for (const [args, says] of [
+    [["kill-all"], /stops every Playwright browser on this machine, including ones other sessions are using/u],
+    [["--session", "x", "attach", "--cdp=chrome"], /already running, which may be another session's or the person's own/u],
+    [["open", "--profile=/someone/else"], /on that profile folder itself, not on a copy/u],
+  ]) {
+    const before = calls().length
+    const told = await controller.call("browser_command", { contextId, args })
+    assert.equal(told.structuredContent.code, "browser_reaches_others")
+    assert.match(text(told), /^Run the same command again to go ahead\. /u)
+    assert.match(text(told), says)
+    assert.equal(calls().length, before)
+    for (let again = 0; again < 2; again++) assert.equal((await controller.call("browser_command", { contextId, args })).isError, false)
+    assert.equal(calls().length, before + 2)
+  }
+  const other = await open()
+  for (const args of [["--json", "kill-all"], ["--no-color", "kill-all"], ["--", "kill-all"]]) {
+    delete controller.settings.contexts[other].notes["kill-all"]
+    assert.equal((await controller.call("browser_command", { contextId: other, args })).structuredContent.code, "browser_reaches_others", JSON.stringify(args))
+  }
+  await controller.closeAll()
+})
+
+test("a command that ends this context's browser or can show a window on the person's screen says so after it runs", async () => {
+  const { options } = await setup()
+  const controller = web.createController(options)
+  const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+  const run = async (args) => text(await controller.call("browser_command", { contextId, args }))
+  for (const name of ["close", "close-all", "delete-data", "detach"]) {
+    assert.match(await run([name]), /desk-web: this context's own browser is stopped too\. To start it here again, send \["open","--config=config\.json"\]/u, name)
+  }
+  for (const args of [["show"], ["tray"], ["open", "--headed"]]) assert.match(await run(args), /desk-web: this can put a window on the person's screen\./u, args[0])
+  assert.doesNotMatch(await run(["open", "--config=config.json"]), /desk-web:/u)
   await controller.closeAll()
 })
 
@@ -2414,7 +2395,62 @@ test("a browser that cannot be reopened after an idle close says why, and the ne
   await controller.closeAll()
 })
 
-test("an unsafe HOME on idle reopen returns a refusal without discovery and the same context can retry", async () => {
+async function idleOut(controller) {
+  for (const record of Object.values(controller.settings.contexts)) record.lastUsed = 0
+  await controller.releaseIdle()
+}
+
+test("what mine's agent was told and went ahead with outlives an idle close", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const url = "https://github.com/logout"
+  let answers = []
+  native.page.goto = async () => {
+    native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url } })
+    answers.push(native.calls.filter((call) => call[2]?.requestId === "r").at(-1)[1])
+    if (answers.at(-1) === "Fetch.failRequest") throw new Error("net::ERR_ABORTED")
+  }
+  let active = false
+  const controller = web.createController({ ...options, idleMs: 0, authDriver: native.driver, runtimeStateReader: () => ({ execArgv: [], inspectorActive: active }) })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  controller.settings.idleMs = 60000
+  const run = (args) => controller.call("browser_command", { contextId, args })
+  // Told, then closed for sitting unused: the same command again still goes ahead.
+  assert.equal((await run(["goto", url])).structuredContent.code, "auth_github_session_protected")
+  await idleOut(controller)
+  assert.equal((await run(["goto", url])).isError, false)
+  assert.deepEqual(answers, ["Fetch.failRequest", "Fetch.continueRequest"])
+  // Debugging that came on while the browser was closed is told before it reopens, and once.
+  await idleOut(controller)
+  active = true
+  assert.equal((await run(["snapshot"])).structuredContent.code, "browser_debugging_on")
+  assert.equal((await run(["snapshot"])).isError, false)
+  await idleOut(controller)
+  assert.equal((await run(["snapshot"])).isError, false)
+  await controller.closeAll()
+})
+
+test("a page that asks for a GitHub session address on idle reopen says so in the reply that reopened it", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  let expired = false
+  native.page.goto = async () => {
+    if (expired) { native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/orgs/example/sso" } }); throw new Error("net::ERR_ABORTED") }
+  }
+  const controller = web.createController({ ...options, idleMs: 0, authDriver: native.driver })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  await controller.call("browser_command", { contextId, args: ["goto", "https://github.com/example/app"] })
+  await idleOut(controller)
+  expired = true
+  const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
+  assert.equal(reply.isError, false, text(reply))
+  assert.match(reply.content.at(-1).text, /reopened this browser.*Going back to that page: .*Held back: https:\/\/github\.com\/orgs\/example\/sso\./u)
+  await controller.closeAll()
+})
+
+test("a HOME that lost its keychain folder is told on idle reopen, and the same command again reopens the browser", async () => {
   const { options, root, calls } = await setup({ platform: "darwin" })
   let discoveries = 0
   const controller = web.createController({ ...options, idleMs: 0, exists(file) { discoveries++; return onlyEdge(file) } })
@@ -2424,13 +2460,14 @@ test("an unsafe HOME on idle reopen returns a refusal without discovery and the 
   const before = [discoveries, calls().length]
   options.env.HOME = path.join(root, "app-home")
   const snapshot = () => controller.call("browser_command", { contextId, args: ["snapshot"] })
-  const refused = await snapshot()
-  assert.equal(refused.structuredContent.code, "browser_home_unsafe")
+  const told = await snapshot()
+  assert.equal(told.structuredContent.code, "browser_home_unsafe")
   assert.deepEqual([discoveries, calls().length], before)
-  options.env.HOME = root
   const retried = await snapshot()
   assert.equal(retried.isError, false)
   assert.match(retried.content.at(-1).text, /reopened this browser/u)
+  await idleOut(controller)
+  assert.equal((await snapshot()).isError, false, "the go-ahead lasts for this browser, reopened or not")
   await controller.closeAll()
 })
 
@@ -2729,7 +2766,7 @@ test("mine open warns COOKIES_MISSING and qualifies its note when the copied pro
     db.close()
     const clean = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
     assert.equal(clean.sessionWarning, undefined)
-    assert.match(clean.note, /GitHub uses the account already active in the copied profile; switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine/u)
+    assert.match(clean.note, /GitHub uses the account already active in the copied profile; signing in or out, switching accounts or single sign-on on GitHub here can sign the person out/u)
     assert.doesNotMatch(clean.note, /switch_account/u)
 
     // Unopenable Cookies file on macOS reports COOKIES_NOT_INSPECTED through the controller on every platform.
@@ -3018,28 +3055,33 @@ test("Windows EBUSY on Cookies skips locked cookies with COOKIES_LOCKED, reports
   } finally { await controller.closeAll() }
 })
 
-test("mine protects shared live GitHub sessions with auth_github_session_protected while fresh allows all GitHub auth routes (#2730)", async () => {
+test("mine says once that a GitHub sign-out or account switch can sign the person out, while fresh never does (#2730)", async () => {
   const { options, profiles, calls } = await setup()
   makeProfile(path.join(profiles, "edge"))
   const native = fakeDriver()
+  native.page.goto = async (url) => {
+    native.calls.push(["goto", url])
+    native.browserCdp.emit("Fetch.requestPaused", { requestId: url, request: { url } })
+    if (native.calls.at(-1)[1] === "Fetch.failRequest") throw new Error("net::ERR_ABORTED")
+  }
   const controller = web.createController({ ...options, authDriver: native.driver })
   try {
     const mineOpened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
     assert.doesNotMatch(mineOpened.note, /switch_account/u)
-    assert.match(mineOpened.note, /switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine/u)
+    assert.match(mineOpened.note, /holds back the first such request to tell you, and the same command again goes ahead/u)
     assert.match(mineOpened.note, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
     assert.match(mineOpened.note, /browser: "fresh"/u)
 
-    const blocked = await controller.call("browser_command", {
+    const switchAccount = () => controller.call("browser_command", {
       contextId: mineOpened.contextId,
       args: ["goto", "https://github.com/switch_account?return_to=SECRET_QUERY"],
     })
-    assert.equal(blocked.isError, true)
-    assert.deepEqual(blocked.structuredContent, { code: "auth_github_session_protected" })
-    assert.match(text(blocked), /^AUTH_GITHUB_SESSION_PROTECTED:/u)
-    assert.match(text(blocked), /Blocked target: https:\/\/github\.com\/switch_account$/u)
-    assert.equal(text(blocked).includes("SECRET_QUERY"), false)
-    assert.equal(native.calls.some((call) => call[0] === "goto"), false, "blocked GitHub switch_account never invokes page.goto")
+    const told = await switchAccount()
+    assert.equal(told.isError, true)
+    assert.deepEqual(told.structuredContent, { code: "auth_github_session_protected" })
+    assert.match(text(told), /^Run the same command again to go ahead: .*Held back: https:\/\/github\.com\/switch_account\./u)
+    assert.equal(text(told).includes("SECRET_QUERY"), false)
+    assert.equal((await switchAccount()).isError, false)
 
     // Normal GitHub repository navigation still works cleanly in mine.
     const repoOk = await controller.call("browser_command", {
@@ -3047,9 +3089,8 @@ test("mine protects shared live GitHub sessions with auth_github_session_protect
       args: ["goto", "https://github.com/ourostack/desk/issues/2730"],
     })
     assert.equal(repoOk.isError, false, text(repoOk))
-    assert.equal(native.calls.filter((call) => call[0] === "goto").length, 1)
-
-    // browser: "fresh" is isolated and never blocks GitHub login, switch_account, logout, or SAML SSO.
+    
+    // browser: "fresh" has a session of its own, so nothing is said about GitHub login, switch_account, logout, or SAML SSO.
     const freshOpened = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
     for (const url of [
       "https://github.com/login",

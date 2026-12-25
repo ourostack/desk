@@ -136,6 +136,7 @@ function fakeFrames(packet, calls, frameOf, focus) {
       locator: (selector) => ({ frame: d, through: [], selector }),
       frameLocator: (selector) => through(d, [selector]),
       evaluate: async (fn, arg) => { calls.push(["frame.evaluate", d, arg]); return 0 },
+      url: () => `https://frame.example.test/part-${d}?token=${PASSWORD}`,
     }
     for (const id of table.backendNodeId) {
       const handle = { dispose: async () => { calls.push(["dispose", id]) } }

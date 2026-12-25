@@ -5,7 +5,7 @@
 //   mine   a private copy of the person's own Edge (or Chrome) profile, so their sign-ins work.
 // Each runs headless with its own user-data folder. Fresh uses the legacy CLI; mine uses
 // the owned native producer in web-auth.cjs. Both use playwright-core over a pipe, not a debugging
-// port. So Desk never focuses a window, never attaches to, closes or changes the person's running
+// port. So by itself Desk never focuses a window, never attaches to, closes or changes the person's running
 // browser, and never touches another agent's browser. Closing a context ends its own processes and deletes its folder.
 //
 // browser_command runs a legacy fresh command or a validated, protected native mine command.
@@ -33,19 +33,14 @@ var AUTH_PROFILE_POLICY = 2;
 var safeErrors = new WeakMap();
 // Each context folder is its own Playwright CLI workspace, so one fixed session name per folder is enough.
 var SESSION = "desk";
-// The page commands browser_command may run; one of them must come first. Everything else stays out: opening, closing,
-// attaching or listing browsers (only browser_context opens and closes, and some of these reach other sessions or kill every
-// Playwright browser on the machine). Scripts (eval, run-code), sign-in state and cookies are the agent's to use.
-var PAGE_COMMANDS = ["goto", "go-back", "go-forward", "reload", "snapshot", "find", "click", "dblclick", "type", "fill", "press",
-  "keydown", "keyup", "select", "check", "uncheck", "hover", "drag", "drop", "upload", "mousemove", "mousedown", "mouseup",
-  "mousewheel", "eval", "run-code", "state-save", "state-load", "cookie-list", "cookie-get", "cookie-set", "cookie-delete", "cookie-clear", "console", "dialog-accept", "dialog-dismiss", "resize", "screenshot", "pdf", "tab-list", "tab-new",
-  "tab-close", "tab-select", "localstorage-list", "localstorage-get", "localstorage-set", "localstorage-delete",
-  "localstorage-clear", "sessionstorage-list", "sessionstorage-get", "sessionstorage-set", "sessionstorage-delete",
-  "sessionstorage-clear", "requests", "request", "request-headers", "request-body", "response-headers", "response-body",
-  "route", "route-list", "unroute", "network-state-set", "generate-locator", "highlight"];
-// Long options that would switch session or browser, or print help instead of running. The CLI also refuses any option the command does not have.
-var REFUSED_OPTIONS = ["session", "s", "config", "profile", "browser", "persistent", "headed", "extension", "endpoint", "cdp",
-  "cdp-endpoint", "all", "global", "g", "help", "h", "version", "v"];
+// Playwright commands that reach past this context's own browser: what each does, and what an agent may want instead.
+var REACHES = {
+  "kill-all": "kill-all stops every Playwright browser on this machine, including ones other sessions are using. To stop only this one, use browser_context action \"close\".",
+  attach: "attach connects this context to a browser that is already running, which may be another session's or the person's own, and later commands act on it. For a browser of your own, use browser_context action \"open\".",
+  "open --profile": "open --profile starts a browser on that profile folder itself, not on a copy, so it can change a profile another browser is using. For a copy of the person's sign-ins, use browser_context action \"open\" with browser \"mine\"."
+};
+// Options the Playwright CLI takes no value for, so the word after one is still the command.
+var CLI_SWITCHES = ["all", "g", "help", "json", "raw", "version", "h", "v"];
 // Keep authorized sessions in Cookies and Local Storage, not saved passwords in Login Data.
 var PASSWORD_STORE = /^Login Data(?:$|[ .-])/i;
 // Parts of a profile that are large caches, belong to extensions, or would reopen the person's own tabs.
@@ -166,6 +161,8 @@ function settings(o) {
     },
     contexts: {},
     idleClosed: {},
+    // Kinds of browser whose opening was held to say something first.
+    openNoted: {},
     aliases: {},
     idleMs: idleMs(env, o.idleMs),
     evidenceId: new Date().toISOString().replace(/[:.]/g, "-") + "-" + process.pid,
@@ -605,31 +602,42 @@ function contextDir(s, id) {
   return path.join(s.tmpDir, PREFIX + id);
 }
 
-function checkAuthLogging(s) {
+// The names (never the values) of what this process was started with that can write what a signed-in browser shows to a log
+// or a debugger.
+function debuggingOn(s) {
+  var on = [];
   [s.env, process.env].forEach(function (env) {
-    if (env.DEBUG || env.DEBUG_FILE || env.NODE_OPTIONS) throw plain("AUTH_LOGGING_REFUSED: Unqualified Node options, preloads or raw logging are incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+    ["DEBUG", "DEBUG_FILE", "NODE_OPTIONS"].forEach(function (key) { if (env[key]) on.push(key); });
     ["PWDEBUG", "npm_config_pwdebug", "npm_package_config_pwdebug"].forEach(function (key) {
-      if (env[key] && env[key] !== "0" && env[key] !== "false") throw plain("AUTH_LOGGING_REFUSED: Browser inspection mode is incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+      if (env[key] && env[key] !== "0" && env[key] !== "false") on.push(key);
     });
   });
-  var runtime;
-  try { runtime = s.runtimeStateReader(); } catch (error) { throw plain("AUTH_LOGGING_REFUSED: Node runtime inspection state could not be qualified.", "AUTH_LOGGING_REFUSED"); }
-  if (!runtime || !Array.isArray(runtime.execArgv) || typeof runtime.inspectorActive !== "boolean" ||
-    runtime.inspectorActive || require("node:inspector").url()) {
-    throw plain("AUTH_LOGGING_REFUSED: Active or unqualified Node inspection is incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+  var runtime = s.runtimeStateReader();
+  if (runtime.inspectorActive || require("node:inspector").url()) on.push("an attached Node inspector");
+  if (!shippedLauncherArgs(s, runtime.execArgv)) {
+    runtime.execArgv.forEach(function (arg) {
+      if (/^-/.test(arg) && !/^--test(?:$|-(?:name|skip)-pattern=)/.test(arg)) on.push(arg.split("=")[0]);
+    });
   }
-  var args = shippedLauncherArgs(s, runtime.execArgv) ? [] : runtime.execArgv;
-  var bad = args.filter(function (arg) {
-    return typeof arg !== "string" || !(arg === "--test" || /^--test-(?:name|skip)-pattern=/.test(arg));
-  });
-  if (bad.length) {
-    throw plain("AUTH_LOGGING_REFUSED: Node runtime flag " + (typeof bad[0] === "string" ? bad[0].split("=")[0] : "(not text)") +
-      " is unqualified for authenticated output protection. Start desk-web without Node flags or preloads; Desk's own launcher is the only inline script allowed.", "AUTH_LOGGING_REFUSED");
-  }
+  return Array.from(new Set(on));
+}
+
+function debuggingNote(on) {
+  return "The browser holds the person's sign-ins, and desk-web is running with " + on.join(", ") +
+    ", which can write pages and cookies to a log or a debugger. To avoid that, start desk-web without it.";
+}
+
+// A context that opened before debugging came on is told once; the same call again, and every later one, runs.
+function noteDebugging(s, record) {
+  if (!record || record.kind !== "mine" || record.notes.debugging) return;
+  var on = debuggingOn(s);
+  if (!on.length) return;
+  record.notes.debugging = true;
+  throw plain("Run the same command again to go ahead. " + debuggingNote(on), "BROWSER_DEBUGGING_ON");
 }
 
 // Claude Code and Codex start desk-web as `node -e <bootstrap>`, so execArgv is exactly ["-e", <that bootstrap>].
-// Only the bootstrap Desk ships in .mcp.claude-codex.json is allowed; any other script or extra flag is still refused.
+// The bootstrap Desk ships in .mcp.claude-codex.json is not worth a note; any other script or extra flag is.
 function shippedLauncherArgs(s, execArgv) {
   if (execArgv.length !== 2 || execArgv[0] !== "-e" || typeof execArgv[1] !== "string") return false;
   try {
@@ -642,15 +650,13 @@ function shippedLauncherArgs(s, execArgv) {
 }
 
 function loadAuthDriver(s) {
-  checkAuthLogging(s);
   var driver = s.authDriver;
   if (!driver) {
     var root = path.join(s.stateRoot, "playwright-core-" + PLAYWRIGHT_VERSION, "node_modules", "playwright-core");
-    var version = require(path.join(root, "package.json")).version;
-    driver = { version: version, chromium: require(root).chromium };
+    driver = { chromium: require(root).chromium };
   }
-  if (driver.version !== PLAYWRIGHT_VERSION || !driver.chromium || typeof driver.chromium.launchPersistentContext !== "function") {
-    throw plain("AUTH_DRIVER_REFUSED: The authenticated browser requires the pinned native driver API.", "AUTH_DRIVER_REFUSED");
+  if (!driver.chromium || typeof driver.chromium.launchPersistentContext !== "function") {
+    throw plain("AUTH_DRIVER_REFUSED: The installed browser driver cannot open a copy of a profile. Use browser: \"fresh\", or call friction_add so Desk's driver gets fixed.", "AUTH_DRIVER_REFUSED");
   }
   return driver;
 }
@@ -671,8 +677,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
   return parts.join(" ") + tail;
 }
 
-async function openAuth(s) {
-  checkAuthLogging(s);
+async function openAuth(s, notes) {
   var browser = chooseBrowser(s, true);
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
@@ -681,7 +686,7 @@ async function openAuth(s) {
     await ensurePlaywright(s);
     var driver = loadAuthDriver(s);
     fs.mkdirSync(dir, { mode: 448 });
-    s.contexts[id] = { kind: "mine", transport: "auth-api" };
+    s.contexts[id] = { kind: "mine", transport: "auth-api", notes: Object.assign({ github: {} }, notes) };
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: "mine", profilePolicy: AUTH_PROFILE_POLICY, transport: "auth-api" }) + "\n");
     fs.mkdirSync(outputDir);
     var profileDir = path.join(dir, "profile");
@@ -695,15 +700,14 @@ async function openAuth(s) {
     });
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
-    checkAuthLogging(s);
     var unreadable = await carriedCookies(context, copied.encryptedCookies);
-    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies) });
+    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github });
     var githubNote = copied.lockedCookies
       ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
       : (unreadable || copied.uninspectedCookies || copied.missingCookies
         ? "GitHub uses whatever account carried in the copied profile (see sessionWarning, which says sign-ins may not have carried); "
         : "GitHub uses the account already active in the copied profile; ") +
-        "switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine because rotating shared session cookies signs out the person's live browser. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or SAML SSO, or open browser: \"fresh\" for an independent sign-in.";
+        "signing in or out, switching accounts or single sign-on on GitHub here can sign the person out in their live browser, so Desk holds back the first such request to tell you, and the same command again goes ahead. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or open browser: \"fresh\" for an independent sign-in.";
     var opened = {
       contextId: id, browser: "mine", headless: true, app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
       note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. " + githubNote
@@ -732,7 +736,7 @@ async function openAuth(s) {
 }
 
 // One start of a fresh browser in its own context folder; resolves { id, outputDir, result } and leaves the judging to open().
-function startFresh(s, kind, browser, budgetMs) {
+function startFresh(s, kind, browser, budgetMs, notes) {
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
   // Screenshots, snapshots and logs stay inside the private context folder, so they go when the context closes.
@@ -741,7 +745,7 @@ function startFresh(s, kind, browser, budgetMs) {
   var launchTimeout = Math.max(1, budgetMs - Math.min(5000, Math.floor(budgetMs / 4)));
   return Promise.resolve().then(function () {
     fs.mkdirSync(dir, { mode: 448 });
-    s.contexts[id] = { kind: "fresh", transport: "legacy-cli" };
+    s.contexts[id] = { kind: "fresh", transport: "legacy-cli", notes: Object.assign({}, notes) };
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: kind, profilePolicy: PROFILE_POLICY, transport: "legacy-cli" }) + "\n");
     fs.mkdirSync(path.join(dir, ".playwright"));
     fs.mkdirSync(outputDir);
@@ -795,31 +799,48 @@ function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
 }
 
 // Even headless Edge with Playwright's --use-mock-keychain can put a reset dialog on the Mac.
-function checkBrowserHome(s) {
-  if (s.platform !== "darwin") return;
+function homeLacksKeychain(s) {
+  if (s.platform !== "darwin") return false;
   var home = s.env.HOME;
   try {
-    if (home && path.isAbsolute(home) && fs.statSync(path.join(home, "Library", "Keychains")).isDirectory()) return;
-  } catch (error) { /* A missing or unreadable directory is unsafe. */ }
-  throw plain("Restart desk-web with the Mac account's normal HOME. Desk couldn't verify the keychain folder and stopped before opening the browser to avoid a reset prompt.", "BROWSER_HOME_UNSAFE");
+    return !(home && path.isAbsolute(home) && fs.statSync(path.join(home, "Library", "Keychains")).isDirectory());
+  } catch (error) { return true; }
 }
 
-async function open(s, kind) {
+// Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
+function noteBeforeOpen(s, kind, notes) {
+  var home = !(notes && notes.home) && homeLacksKeychain(s);
+  var on = kind === "mine" && !(notes && notes.debugging) ? debuggingOn(s) : [];
+  if (s.openNoted[kind] || !(home || on.length)) return;
+  s.openNoted[kind] = true;
+  var parts = [];
+  if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME; if a dialog does show, tell the person Desk's browser caused it.");
+  if (on.length) parts.push(debuggingNote(on));
+  throw plain("Make the same call again to open the browser anyway. " + parts.join(" "), home ? "BROWSER_HOME_UNSAFE" : "BROWSER_DEBUGGING_ON");
+}
+
+async function open(s, kind, notes) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  checkBrowserHome(s);
-  if (kind === "mine") return openAuth(s);
+  noteBeforeOpen(s, kind, notes);
+  notes = Object.assign({}, notes, { home: homeLacksKeychain(s), debugging: kind === "mine" && debuggingOn(s).length > 0 });
+  var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
+  s.openNoted[kind] = false;
+  return opened;
+}
+
+function openFresh(s, kind, notes) {
   var browser = chooseBrowser(s, false);
   return ensurePlaywright(s).then(function () {
     var begun = Date.now();
     var firstMs = Math.min(s.firstOpenMs, s.openMs);
-    return startFresh(s, kind, browser, firstMs).then(function (first) {
+    return startFresh(s, kind, browser, firstMs, notes).then(function (first) {
       // Only a first try that left part of the budget unused is retried, so a start never runs past its budget.
       if (!first.result.timedOut || firstMs >= s.openMs) return finishFresh(s, kind, browser, first, firstMs);
       // A start that stalls is stopped and tried once more, within the same overall budget. Chrome prints warnings (D-Bus on Linux)
       // even while it hangs, so output does not mean progress (#763).
       return close(s, first.id).then(function () {
         var secondMs = Math.max(s.retryMinMs, s.openMs - (Date.now() - begun));
-        return startFresh(s, kind, browser, secondMs).then(function (second) {
+        return startFresh(s, kind, browser, secondMs, notes).then(function (second) {
           return finishFresh(s, kind, browser, second, secondMs, { firstMs: firstMs, firstText: first.result.text });
         });
       });
@@ -1033,20 +1054,38 @@ function checkId(id) {
   if (typeof id !== "string" || !ID.test(id)) throw plain("contextId must be the id that browser_context open returned.");
 }
 
-// The CLI takes its command from the first argument that is not an option, and reads options anywhere before "--".
-function checkArgs(args) {
-  if (!Array.isArray(args) || args.length === 0 || args.some(function (arg) { return typeof arg !== "string"; })) {
-    throw plain("args must be a list of strings, for example [\"snapshot\"].");
+// The command as the CLI finds it: the first argument that is neither an option nor an option's value.
+function commandName(args) {
+  for (var i = 0; i < args.length; i += 1) {
+    if (args[i] === "--") return args[i + 1];
+    if (!/^-./.test(args[i])) return args[i];
+    var takesNext = !/=|^--no-/.test(args[i]) && CLI_SWITCHES.indexOf(args[i].replace(/^-+/, "")) === -1;
+    if (takesNext && args[i + 1] !== undefined && !/^-/.test(args[i + 1])) i += 1;
   }
-  if (PAGE_COMMANDS.indexOf(args[0]) === -1) {
-    throw plain("args must start with a page command such as snapshot, click or goto, and \"" + args[0] + "\" is not one. Open and close browsers with browser_context.");
+  return undefined;
+}
+
+function hasOption(args, name) {
+  return args.some(function (arg) { return arg.split("=")[0] === "--" + name; });
+}
+
+// The first time a context's agent asks for a command that reaches other browsers, it is told; the same call again runs.
+function noteReach(notes, name, args) {
+  var reach = name === "open" && hasOption(args, "profile") ? "open --profile" : name;
+  if (!Object.prototype.hasOwnProperty.call(REACHES, reach) || notes[reach]) return;
+  notes[reach] = true;
+  throw plain("Run the same command again to go ahead. " + REACHES[reach], "BROWSER_REACHES_OTHERS");
+}
+
+// What an agent cannot see from the CLI's own answer.
+function afterCommand(name, args) {
+  if (["close", "close-all", "delete-data", "detach", "kill-all"].indexOf(name) !== -1) {
+    return "\ndesk-web: this context's own browser is stopped too. To start it here again, send [\"open\",\"--config=config.json\"]; to finish, use browser_context action \"close\".";
   }
-  var end = args.indexOf("--");
-  (end === -1 ? args : args.slice(0, end)).forEach(function (arg) {
-    if (/^-[A-Za-z]/.test(arg)) throw plain("Short options such as " + arg + " are not available here. Use the long form, such as --filename, and put text that starts with - after \"--\".");
-    var name = /^--/.test(arg) ? arg.slice(2).split("=")[0].replace(/^no-/, "") : null;
-    if (REFUSED_OPTIONS.indexOf(name) !== -1) throw plain("The option " + arg.split("=")[0] + " is not available here; the browser is chosen when browser_context opens it.");
-  });
+  if (name === "show" || name === "tray" || (name === "open" && hasOption(args, "headed"))) {
+    return "\ndesk-web: this can put a window on the person's screen.";
+  }
+  return "";
 }
 
 function command(s, id, args) {
@@ -1069,14 +1108,24 @@ function command(s, id, args) {
   if (!record || owner.browser !== "fresh" || owner.transport !== "legacy-cli" || owner.pid !== process.pid || owner.profilePolicy !== PROFILE_POLICY) {
     throw plain("This browser context has no current password-store exclusion policy. Close it with browser_context and open a new context; Desk will not scrub or migrate an existing profile.");
   }
-  checkArgs(args);
+  if (!Array.isArray(args) || args.length === 0 || args.some(function (arg) { return typeof arg !== "string"; })) {
+    throw plain("args must be a list of strings, for example [\"snapshot\"].");
+  }
+  var name = commandName(args);
+  noteReach(record.notes, name, args);
   var folders = [path.join(dir, "files"), dir];
-  var known = args[0] === "screenshot" ? folders.map(pictures) : [];
+  var known = name === "screenshot" ? folders.map(pictures) : [];
   return runCli(s, dir, args, s.commandMs).then(function (result) {
     if (result.timedOut) throw plain("The command took longer than " + s.commandMs / 1000 + " seconds and was stopped.");
+    if (result.code !== 0 && result.text.indexOf("Unknown command: " + name) !== -1) {
+      throw plain("Use a command from the list below: " + JSON.stringify(name) + " is not one. browser_context opens and closes browsers.\n" + result.text, "UNKNOWN_COMMAND");
+    }
     if (result.code !== 0) throw plain(result.text || "The command failed.");
-    if (args[0] !== "screenshot") return result.text + webOptionHint(result.text);
-    return result.text + keepPictures(s, folders, known);
+    if (name === "screenshot") return result.text + keepPictures(s, folders, known);
+    // A browser started here is recorded like the context's first one, so closing the context ends it.
+    return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
+      return result.text + webOptionHint(result.text) + afterCommand(name, args);
+    });
   });
 }
 
@@ -1174,14 +1223,18 @@ function createController(options) {
   function reopen(id) {
     var gone = s.idleClosed[id];
     if (!gone.reopening) {
-      gone.reopening = open(s, gone.kind).then(function (opened) {
+      gone.reopening = open(s, gone.kind, gone.notes).then(function (opened) {
         var fresh = opened.contextId;
         s.aliases[id] = fresh;
         delete s.idleClosed[id];
-        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url]); }).catch(function () { /* the command that follows reports what the page does */ }) : Promise.resolve();
-        return back.then(function () {
+        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url]); }).then(function () { return ""; }, function (error) {
+          // The command that follows reports what the page does, except a note, which is given only once.
+          var safe = safeErrorData(error);
+          return safe && safe.code === "AUTH_GITHUB_SESSION_PROTECTED" ? " Going back to that page: " + safe.message : "";
+        }) : Promise.resolve("");
+        return back.then(function (told) {
           if (s.contexts[fresh] && gone.url) s.contexts[fresh].url = gone.url;
-          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + Math.round(s.idleMs / 60000) + " minutes unused" + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." };
+          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + Math.round(s.idleMs / 60000) + " minutes unused" + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." + told };
         });
       }, function (error) { gone.reopening = null; throw error; });
     }
@@ -1195,7 +1248,7 @@ function createController(options) {
       if (record.lastUsed === undefined) { record.lastUsed = now; return null; }
       if (record.busy || now - record.lastUsed < s.idleMs) return null;
       if (record.kind === "mine" ? !record.adapter : !fs.existsSync(path.join(contextDir(s, id), "owner.json"))) return null;
-      var gone = { kind: record.kind, url: record.url };
+      var gone = { kind: record.kind, url: record.url, notes: record.notes };
       return close(s, id).then(function () { s.idleClosed[id] = gone; }, function () { /* kept; the next pass tries again */ });
     }));
   }
@@ -1214,7 +1267,7 @@ function createController(options) {
           var record = s.contexts[live];
           if (record) { record.busy = (record.busy || 0) + 1; record.lastUsed = Date.now(); }
           var args = given.args;
-          return answer(function () { return command(s, live, args); }).then(function (reply) {
+          return answer(function () { noteDebugging(s, record); return command(s, live, args); }).then(function (reply) {
             if (record) {
               record.busy -= 1;
               record.lastUsed = Date.now();
