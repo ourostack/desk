@@ -354,7 +354,7 @@ function main() {
     /The human supplies intent.*authority.*endpoint/u,
     /the agent owns execution, verification and recovery within authority/iu,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
-    /Handle chores, merges, deploys and all but owner-only sign-ins \(`interaction-style` "Fix the tooling"\)/u,
+    /Do chores, merges, deploys and all but owner-only sign-ins \(`interaction-style` "Fix the tooling"\)/u,
     /Never settle early: try many ways before a fallback or ask/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\. Both are UX\./u,
