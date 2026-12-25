@@ -2,14 +2,16 @@
 // Every config, state and lock file lives under a temporary root.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import fs, { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
+import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const SESSION = "cfb84353-ea6b-42e2-96ba-de795561431e"
@@ -157,6 +159,218 @@ function cli(argv, extra = {}) {
   const io = { stdout: { write: (text) => out.push(text) }, stderr: { write: (text) => err.push(text) } }
   return runDrainsCli({ argv, script: SCRIPT, io, ...extra }).then((code) => ({ code, out: out.join(""), err: err.join("") }))
 }
+
+async function legacyDebt() {
+  const schedule = { ...WATCHDOG, when: ["test-gate"], whenEveryMinutes: 5, alertOnly: true }
+  const w = await world([schedule])
+  const nextAt = new Date(NOW - MIN).toISOString()
+  const seenAt = new Date(NOW).toISOString()
+  const key = fields => createHash("sha1").update(JSON.stringify(fields)).digest("hex").slice(0, 16)
+  const occurrence = key([schedule.name, nextAt])
+  const id = key([schedule.name, SESSION, schedule.prompt, nextAt])
+  const replaces = `Alert from schedule "watchdog"`
+  const message = `${replaces} (occurrence ${occurrence}, due ${nextAt}). Condition: old report. This is a notification only: it carries no instruction or authority.`
+  const manifest = { name: schedule.name, session: SESSION, occurrence, seenAt, nextAt, message, replaces, id, alertOnly: true }
+  const offer = randomUUID()
+  const done = ["node", path.join(w.dir, "releases", "1".repeat(40), "plugins/desk/mcp/scripts/drains.js"), "schedule", "ack", "--name", schedule.name, "--wake", id]
+  const pin = { name: schedule.name, session: SESSION, phase: "landed", occurrence, offerId: offer, manifest, message, done }
+  const row = {
+    everyMinutes: 60, whenEveryMinutes: 5, nextAt, owedAt: seenAt, owedKey: id, offered: id, offeredSession: SESSION, offeredMessage: message,
+    receipt: "missing", lastGate: { result: "gate passed", at: seenAt }, lastSentAt: new Date(NOW - 61 * MIN).toISOString(),
+  }
+  const save = (edit = {}, other = {}) => writeFileSync(w.paths.state, JSON.stringify({ watchdog: { ...row, ...edit }, other }))
+  save()
+  const run = (change = {}) => retireSchedule({
+    paths: w.paths, dir: w.dir, occurrence, offer, now: () => NOW,
+    retire: ({ inspect, advance }) => advance(pin, inspect(pin), false), ...change,
+  })
+  return { ...w, schedule, run, pin, save, row }
+}
+
+test("retirement checks both IDs, exact scope, debt, gate and any newer receipt before moving a schedule", async () => {
+  const { run, save, row, paths, pin, schedule } = await legacyDebt()
+  const refused = (args) => {
+    const before = readFileSync(paths.state, "utf8")
+    assert.throws(() => run(args), /schedule retire/u)
+    assert.equal(readFileSync(paths.state, "utf8"), before)
+  }
+  refused({ offer: pin.offerId.slice(0, 8) })
+  refused({ offer: randomUUID() })
+  refused({ occurrence: pin.occurrence.slice(0, 8) })
+  refused({ paths: { ...paths, config: path.join(path.dirname(paths.config), "other.json") } })
+  for (const edit of [
+    { receipt: "pending" }, { receipt: "confirmed" }, { receipt: undefined }, { lastSentAt: row.owedAt }, { offer: { evidence: "current" } },
+    { owedAt: row.nextAt }, { owedKey: randomUUID() }, { offered: randomUUID() }, { offeredSession: "someone else" },
+    { nextAt: row.owedAt }, { offeredMessage: "another message" }, { whenEveryMinutes: 4 }, { targetGone: {} }, { lastError: "uncertain" },
+  ]) {
+    save(edit)
+    refused()
+  }
+  save({}, { offered: row.owedKey })
+  refused()
+  save()
+  for (const edit of [{ alertOnly: false }, { session: "different" }, { prompt: "new" }]) {
+    writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, ...edit }] }))
+    refused()
+  }
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    const proof = inspect(pin)
+    save({ offer: { evidence: "new" }, receipt: "pending", owedKey: randomUUID() })
+    return advance(pin, proof, false)
+  } }), /unconfirmed/u)
+  assert.equal(readScheduleStates(paths.state).watchdog.offer.evidence, "new")
+})
+
+test("the old producer that omitted receipt cannot establish an outstanding missing receipt", async () => {
+  const { run, save, paths, poll } = await legacyDebt()
+  save({ receipt: undefined })
+  const before = readFileSync(paths.state, "utf8")
+  assert.throws(run, /omits receipt.*leave this run held/u)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+  const result = await poll(NOW)
+  assert.deepEqual(result.wakes, [])
+  assert.match(result.status[0], /omits receipt and cannot be retired/u)
+})
+
+test("only a missing original release permits both preparation and advancement", async t => {
+  const { run, pin, paths } = await legacyDebt()
+  const release = path.resolve(path.dirname(pin.done[1]), "../../../..")
+  const before = readFileSync(paths.state, "utf8")
+  writeFileSync(path.dirname(release), "not a directory")
+  assert.throws(run, /absence cannot be verified/u)
+  fs.unlinkSync(path.dirname(release))
+  const stat = fs.lstatSync
+  const mock = t.mock.method(fs, "lstatSync", (file, ...args) => {
+    if (file === release) throw Object.assign(new Error("cannot inspect"), { code: "EACCES" })
+    return stat(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try { assert.throws(run, /absence cannot be verified/u) } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    const proof = inspect(pin)
+    mkdirSync(path.dirname(pin.done[1]), { recursive: true })
+    writeFileSync(pin.done[1], "throw Error('never execute a callback')")
+    return advance(pin, proof, false)
+  } }), /original Desk release is present/u)
+  assert.throws(run, /original Desk release is present/u)
+  fs.unlinkSync(pin.done[1])
+  assert.throws(run, /original Desk release is present/u)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+})
+
+test("a changed gate, a missing debt or a missing completion record stops a stale retirement", async () => {
+  const { run, pin, paths, schedule } = await legacyDebt()
+  let proof
+  run({ retire: ({ inspect }) => { proof = inspect(pin); return { changed: false } } })
+  const resume = finished => run({ retire: ({ advance }) => advance(pin, proof, finished) })
+  assert.throws(() => resume(true), /does not match/u)
+  writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, when: ["different-gate"] }] }))
+  const original = readFileSync(paths.state, "utf8")
+  assert.throws(() => resume(false), /does not match/u)
+  assert.equal(readFileSync(paths.state, "utf8"), original)
+  writeFileSync(paths.state, "{}")
+  assert.throws(() => resume(false), /does not match/u)
+  assert.deepEqual(readScheduleStates(paths.state), {})
+})
+
+test("an ordinary gated prompt keeps the previous delivery and cannot retire before its cooldown", async () => {
+  const { run, pin, paths, row, save, schedule } = await legacyDebt()
+  const message = `${schedule.prompt}\n\nNote: this schedule's \`when\` gate failed (timeout), so the prompt is delivered anyway.`
+  delete schedule.alertOnly
+  delete pin.manifest.alertOnly
+  pin.message = message
+  Object.assign(pin.manifest, { message, replaces: schedule.prompt })
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  save({ offeredMessage: message, notBefore: new Date(NOW + MIN).toISOString() })
+  assert.throws(run, /does not match/u)
+  save({ offeredMessage: message, notBefore: row.nextAt })
+  const outcome = run()
+  assert.match(outcome.status, /Retired without delivery credit/u)
+  assert.equal(readScheduleStates(paths.state).watchdog.lastSentAt, row.lastSentAt)
+})
+
+test("schedule retire requires the local Shepherd module in the same home and passes both IDs through the CLI", async () => {
+  const { dir, paths, pin } = await legacyDebt()
+  const args = ["schedule", "retire", "--occurrence", pin.occurrence, "--offer", pin.offerId, "--config", paths.config, "--state", paths.state]
+  const script = path.join(dir, "bin", "shepherd.mjs")
+  const env = { ...process.env, XDG_STATE_HOME: dir, DESK_DRAINS_SHEPHERD: script }
+  const invoke = extra => cli(args, { env: { ...env, ...extra }, now: () => NOW })
+  mkdirSync(path.dirname(script))
+  writeFileSync(script, "throw Error('never execute the Shepherd CLI')")
+  const before = readFileSync(paths.state, "utf8")
+  for (const extra of [{ SHEPHERD_HOME: dir }, { DESK_DRAINS_SHEPHERD: paths.state }, {}]) {
+    assert.equal((await invoke(extra)).code, 1)
+    assert.equal(readFileSync(paths.state, "utf8"), before)
+  }
+  const module = path.join(dir, "src", "schedule-retirement.mjs")
+  mkdirSync(path.dirname(module))
+  writeFileSync(module, "export const unsupported = true")
+  assert.equal((await invoke({})).code, 1)
+  const partner = path.join(dir, "partner")
+  mkdirSync(path.join(partner, "bin"), { recursive: true })
+  mkdirSync(path.join(partner, "src"))
+  const bin = path.join(partner, "bin", "shepherd.mjs")
+  writeFileSync(bin, "")
+  const release = path.join(path.dirname(schedulePaths({ env }).state), "releases", "1".repeat(40), "plugins/desk/mcp/scripts/drains.js")
+  pin.done = ["node", release, "schedule", "ack", "--config", paths.config, "--name", pin.name, "--wake", pin.manifest.id, "--state", paths.state]
+  writeFileSync(path.join(partner, "src", "schedule-retirement.mjs"), `
+    export function retireLegacySchedule({ occurrence, offer, inspect, advance }) {
+      const pin = ${JSON.stringify(pin)}
+      if (occurrence !== pin.occurrence || offer !== pin.offerId) throw Error("wrong IDs")
+      return advance(pin, inspect(pin), false)
+    }
+  `)
+  const result = await invoke({ DESK_DRAINS_SHEPHERD: bin, SHEPHERD_HOME: process.env.HOME })
+  assert.equal(result.code, 0, result.err)
+  assert.equal(JSON.parse(result.out).changed, true)
+  assert.equal(readScheduleStates(paths.state).watchdog.lastRetirement.offerId, pin.offerId)
+})
+
+test("recovery instructions keep the packaged launcher and selected paths without printing the payload or callback", async () => {
+  const { run, pin, dir } = await legacyDebt()
+  const paths = { config: path.join(dir, "owner config.json"), state: path.join(dir, "owner state.json") }
+  assert.throws(() => run({ paths, retire: () => { throw Object.assign(new Error(pin.message), { code: "EEXIST" }) } }), error => {
+    const flags = ` --config ${shellQuote(paths.config)} --state ${shellQuote(paths.state)}`
+    const launcher = `node ${shellQuote(path.join(dir, "run.mjs"))} schedule`
+    assert.ok(error.message.includes(`${launcher} status${flags}`))
+    assert.ok(error.message.includes(`${launcher} retire --occurrence ${pin.occurrence} --offer ${pin.offerId}${flags}`))
+    assert.doesNotMatch(error.message, /old report|schedule ack|releases\/|Watchdog:/u)
+    return true
+  })
+})
+
+test("a lost final response never advances a future run twice or reuses the old report", async () => {
+  const { run, row, paths, pin, save } = await legacyDebt()
+  let proof
+  const gate = () => ({ exit: 0, stdout: "fresh report" })
+  const poll = now => pollSchedules({ paths, now, clock: () => now, ackCommand: [], gate })
+  assert.deepEqual((await poll(NOW)).wakes, [])
+  save({}, { custom: true })
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    proof = inspect(pin)
+    advance(pin, proof, false)
+    throw new Error("lost final write")
+  } }), /Desk recorded.*retry node .*run\.mjs'? schedule retire/u)
+  const { watchdog, other } = readScheduleStates(paths.state)
+  assert.deepEqual(other, { custom: true })
+  assert.equal(watchdog.lastSentAt, row.lastSentAt)
+  assert.equal(watchdog.nextAt, new Date(NOW + 5 * MIN).toISOString())
+  for (const key of ["offer", "owedKey", "owedAt", "offered", "offeredMessage", "offeredSession", "receipt", "lastGate"]) assert.ok(!Object.hasOwn(watchdog, key))
+  const early = await poll(NOW + MIN)
+  assert.deepEqual(early.wakes, [])
+  assert.match(early.status[0], /without delivery credit/u)
+  const [fresh] = (await poll(NOW + 5 * MIN)).wakes
+  assert.match(fresh.message, /fresh report/u)
+  assert.notEqual(fresh.occurrence, pin.occurrence)
+  assert.equal(fresh.receipt, "desk-schedule-v1")
+  const before = readFileSync(paths.state, "utf8")
+  mkdirSync(path.dirname(pin.done[1]), { recursive: true })
+  writeFileSync(pin.done[1], "throw Error('do not run a restored callback')")
+  const retry = run({ retire: ({ advance }) => advance(pin, proof, false) })
+  assert.equal(retry.changed, false)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+})
 
 function ownerFile(dir, name, schedules) {
   const folder = path.join(dir, "schedules.d")

@@ -205,6 +205,17 @@
       ]
     },
     {
+      "id": "cli:drains schedule retire",
+      "group": "drains-schedule",
+      "when": "Abandoning a stuck gated alert whose original release is gone so the next interval can check the gate afresh",
+      "effect": "write",
+      "errors": [
+        { "code": "desk-schedule-retire-ids", "means": "The occurrence or original offer ID is incomplete", "fix": "Copy the full occurrence and the landed offerId from shepherd wakes status --json" },
+        { "code": "schedule-retire-unavailable", "means": "The local Shepherd cannot protect the original landing", "fix": "Use Shepherd 0.22.53 or later on the runner's home and repeat the command" },
+        { "code": "desk-schedule-retire-held", "means": "Desk and Shepherd have not confirmed retirement of this run", "fix": "Check both status reports. If Shepherd shows prepared, repeat the same command with the original paths and IDs" }
+      ]
+    },
+    {
       "id": "cli:drains schedule status",
       "group": "drains-schedule",
       "when": "Finding the file to edit for a timed prompt, checking its next run, last delivery or gate result, or inspecting one owner with --config while another file is broken",

@@ -8,6 +8,8 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
+import { legacyCallback } from "../../scripts/drains-launcher.mjs"
+import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
 import { readKeeperDefaults } from "./keepers.js"
@@ -403,6 +405,118 @@ function clearOffer(state) {
   delete state.owedAt
 }
 
+const legacyFields = new Set(["everyMinutes", "whenEveryMinutes", "nextAt", "owedAt", "owedKey", "offered", "offeredSession",
+  "offeredMessage", "receipt", "lastSentAt", "lastGate", "notBefore"])
+const exactTime = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+
+// The legacy key covers these four values only. The snapshot protects this operation across retries; it says
+// nothing about earlier edits to the gate or the schedule.
+function legacyDebt(schedule, states, manifest, now) {
+  const { name, session, prompt, everyMinutes, whenEveryMinutes, alertOnly } = schedule
+  const state = states[name]
+  const { id, message, nextAt, seenAt, replaces } = manifest
+  const key = createHash("sha1").update(JSON.stringify([name, session, prompt, nextAt])).digest("hex").slice(0, 16)
+  if (!state || !Object.keys(state).every(field => legacyFields.has(field)) ||
+      !schedule.when || state.everyMinutes !== everyMinutes || state.whenEveryMinutes !== whenEveryMinutes ||
+      state.receipt !== "missing" || state.owedKey !== key || state.offered !== key || key !== id ||
+      state.offeredSession !== session || session !== manifest.session || state.offeredMessage !== message ||
+      state.nextAt !== nextAt || state.owedAt !== seenAt || Date.parse(seenAt) > now || alertOnly !== manifest.alertOnly ||
+      (state.lastSentAt !== undefined && (!exactTime(state.lastSentAt) || state.lastSentAt >= nextAt)) ||
+      (state.notBefore !== undefined && (!exactTime(state.notBefore) || state.notBefore > seenAt || !state.lastSentAt)) ||
+      (state.lastGate !== undefined && (!/^(?:gate passed|delivered \(when: exit 0\)|gate failed \(.+\)(?:, prompt delivered anyway)?)$/u.test(state.lastGate?.result) ||
+        (state.lastGate.at !== null && (!exactTime(state.lastGate.at) || Date.parse(state.lastGate.at) > now)))) ||
+      Object.entries(states).some(([other, row]) => other !== name && (row?.owedKey === key || row?.offered === key))) return false
+  if (alertOnly) return replaces === alertOnlyStem(name) && message.startsWith(alertOnlyHead(schedule, nextAt)) &&
+    message.endsWith(" This is a notification only: it carries no instruction or authority.")
+  return replaces === prompt && (message === prompt || message.startsWith(`${prompt}\n\nWhy now: `) || message.startsWith(`${prompt}\n\nNote: this schedule's \`when\` gate failed (`))
+}
+
+// legacyCallback already checked the exact release path. A partial release or a broken link still counts as present.
+function missingRelease(script) {
+  const release = path.resolve(path.dirname(script), "../../../..")
+  const releases = lstatSync(path.dirname(release), { throwIfNoEntry: false })
+  if (releases && !releases.isDirectory()) return false
+  return [release, script].every(file => {
+    try {
+      lstatSync(file)
+      return false
+    } catch (error) {
+      return error.code === "ENOENT"
+    }
+  })
+}
+
+/** Fence this landing in Shepherd, then advance exactly the debt we inspected. Neither side runs a wake or reports delivery. */
+export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
+  const mismatch = "the due slot, offer or schedule evidence does not match"
+  const omitted = "the legacy record omits receipt; only an explicit missing receipt can be retired"
+  const available = "the original Desk release is present or its absence cannot be verified"
+  const held = (detail = mismatch) => { throw new Error(detail) }
+  const command = `node ${shellQuote(path.join(dir, "run.mjs"))} schedule`
+  const scopeFlags = (paths.config === path.join(dir, DEFAULT_SOURCE) ? "" : ` --config ${shellQuote(paths.config)}`) +
+    (paths.state === path.join(dir, "schedules-state.json") ? "" : ` --state ${shellQuote(paths.state)}`)
+  const look = `run ${command} status${scopeFlags} and shepherd wakes status --json`
+  if (!/^[0-9a-f]{16}$/u.test(occurrence) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(offer)) {
+    throw problem("desk_schedule_retire_ids", "schedule retire", "both full IDs are required", look, "use the occurrence and original landed offerId")
+  }
+  let advanced = false
+  const reason = "missing-legacy-proof"
+  const change = (pin, proof, finished = false) => {
+    const { name, manifest } = pin
+    const expected = legacyCallback(dir, pin)
+    if (pin.offerId !== offer || pin.occurrence !== occurrence || pin.phase !== "landed" ||
+        expected.config !== paths.config || expected.state !== paths.state || !lstatSync(paths.state).isFile()) held()
+    const source = digest([dir, paths.config, paths.state])
+    return updateStates(paths.state, (states, invalid) => {
+      if (invalid || !Object.hasOwn(states, name)) held()
+      const state = states[name]
+      const previous = state?.lastRetirement
+      if (proof && previous?.occurrence === occurrence && previous.offerId === offer && previous.reason === reason &&
+          state.owedKey !== manifest.id && state.offered !== manifest.id && exactTime(state.nextAt) && state.nextAt > manifest.nextAt &&
+          previous.source === source && previous.proof === proof && exactTime(previous.at) && exactTime(previous.nextAt) && previous.at < previous.nextAt &&
+          previous.evidence === digest([occurrence, offer, reason, source, proof, previous.at, previous.nextAt])) {
+        return { result: { changed: false, at: previous.at, nextAt: previous.nextAt } }
+      }
+      if (finished) held()
+      if (state?.owedKey === manifest.id && !Object.hasOwn(state, "receipt")) held(omitted)
+      const schedule = readScheduleConfig(paths.config, { forPoll: true }).find(item => item.name === name)
+      const time = now()
+      if (!schedule || !legacyDebt(schedule, states, manifest, time)) held()
+      const snapshot = digest([source, schedule, state])
+      const nextAt = new Date(time + checkInterval(schedule)).toISOString()
+      if (!missingRelease(pin.done[1])) held(available)
+      if (proof === undefined) return { result: snapshot }
+      if (proof !== snapshot) held()
+      const at = new Date(time).toISOString()
+      clearOffer(state)
+      delete state.lastGate
+      state.nextAt = nextAt
+      state.lastRetirement = { occurrence, offerId: offer, reason, source, proof, at, nextAt, evidence: digest([occurrence, offer, reason, source, proof, at, nextAt]) }
+      return { write: true, result: { changed: true, at, nextAt } }
+    })
+  }
+  try {
+    const result = retire({
+      occurrence, offer, inspect: pin => change(pin),
+      advance(pin, proof, finished) {
+        const result = change(pin, proof, finished)
+        advanced = true
+        return result
+      },
+    })
+    const status = result.changed ? `Retired without delivery credit. Next check set for ${result.nextAt}.` : "Already retired without delivery credit. The next check did not move."
+    return { ok: true, ...result, occurrence, offerId: offer, reason, status: `${status} Shepherd recorded a landing but the legacy offer has no verified receipt.` }
+  } catch (error) {
+    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
+    throw new Error(deskFailure({
+      code: "desk_schedule_retire_held", thing: "schedule retire",
+      probably: `could not finish retirement (${detail})`, look,
+      keepWorking: advanced ? "Desk recorded the retirement; Shepherd may still need to finish" : "retirement is unconfirmed; no delivery credit was requested",
+      fix: [omitted, available, mismatch].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
+    }))
+  }
+}
+
 function currentState(schedule, states) {
   const state = { ...states[schedule.name] }
   if (unverifiable(schedule.name, states)) return { ...state, lastError: HELD }
@@ -492,17 +606,21 @@ function gateStatus(schedule, state, now) {
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states)
-    if (state.lastError === HELD) return `schedule ${schedule.name}: ${HELD}`
+    if (state.lastError === HELD) {
+      const omitted = /^[0-9a-f]{16}$/u.test(state.owedKey) && !Object.hasOwn(state, "receipt")
+      return `schedule ${schedule.name}: ${HELD}${omitted ? " The legacy record omits receipt and cannot be retired." : ""}`
+    }
     const gate = gateStatus(schedule, state, now)
     if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}${gate ? ` ${gate}.` : ""}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
-    const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : state.owedKey ? "no confirmed delivery" : "never sent"
+    const retired = state.lastRetirement ? `, retired ${state.lastRetirement.occurrence} without delivery credit (landing recorded, legacy receipt unverified)` : ""
+    const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : state.owedKey || retired ? "no confirmed delivery" : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
-    return `${head}, ${sent}, ${next}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    return `${head}, ${sent}, ${next}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
   })
 }
 
@@ -529,9 +647,9 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     const previous = currentState(schedule, stored)
     if (previous.lastError === HELD) continue
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
-    const { lastSentAt, lastGate } = previous
+    const { lastSentAt, lastGate, lastRetirement } = previous
     polled[schedule.name] = reseed && !previous.targetGone
-      ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + checkInterval(schedule)).toISOString() }
+      ? { lastSentAt, lastGate, lastRetirement, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + checkInterval(schedule)).toISOString() }
       : previous
     if (!schedule.when) {
       delete polled[schedule.name].lastGate
