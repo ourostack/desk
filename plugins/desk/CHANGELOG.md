@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1524 — 2026-12-25
+
+[`friction_rollup`](mcp/src/desk/friction-rollup.js) now groups friction only on words that say what broke. Before, two entries that both said "ran", "two hours", "every" or "Claude Code" counted as one root cause, so on a real backlog of 274 entries the top clusters were unrelated snags (`setup:two-hours`, `setup:ran-subagent`, `setup:mac-every`, `setup:claude-code`) and a drain had nothing cohesive to fix. Counts, times, generic verbs and host names no longer link entries, and in a backlog of 40 or more items a word found in more than 5% of them (an operator's name, the main machine) no longer links them either. On that same backlog, each word-built cluster of three or more is now one cause: a merge queue, the shared checkout, or the active `gh` account.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1523 — 2026-12-25
 
 Desk now checks the original branch for commits that arrived during a push. A brief detach during that check no longer triggers a false sync report. If you switch branches, Desk leaves the new branch alone.
