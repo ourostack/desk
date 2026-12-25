@@ -185,7 +185,9 @@ test("a rejected replacement keeps the exact unsaved winner across repeated edit
   const { w, offer } = await pendingPickup()
   const original = structuredClone(w.issues)
   const admitted = structuredClone(w.current)
-  w.beforePush = () => { throw new Error("Interrupted before admission") }
+  w.beforePush = next => {
+    if (next.issues[7].owner !== admitted.issues[7].owner) throw new Error("Interrupted before admission")
+  }
   for (const minute of [2, 3, 4]) {
     w.issues[0].title = `Proposal ${minute}`
     assert.deepEqual((await w.poll(minute, receipts)).pickups, [])
@@ -197,7 +199,9 @@ test("a rejected replacement keeps the exact unsaved winner across repeated edit
   assert.deepEqual((await w.poll(5, check)).resumed, offer)
   assert.deepEqual((await w.poll(6, receipts)).pickups, [offer])
   w.issues[0].title = "Racing proposal"
-  w.beforePush = () => { w.current = structuredClone(w.current) }
+  w.beforePush = next => {
+    if (next.issues[7].owner !== admitted.issues[7].owner) w.current = structuredClone(w.current)
+  }
   assert.deepEqual((await w.poll(7, receipts)).pickups, [])
   delete w.beforePush
   w.issues[0].title = offer.title
@@ -322,6 +326,104 @@ test("a quiet read of the parent after a timed-out push keeps the draft for late
   assert.deepEqual((await w.poll(4, check)).resumed, late)
   assert.deepEqual(await w.ack(late.pickupId), saved)
 })
+
+test("a failed checkpoint or a rebind during it leaves the uncertain draft and admitted offer intact", async () => {
+  const { w, offer } = await pendingPickup()
+  const committed = structuredClone(w.current)
+  const drafts = () => JSON.parse(readFileSync(w.paths.state))[repo].pickupAttempts
+  w.issues[0].title = "B"
+  w.beforePush = () => { throw new Error("No reply") }
+  await w.poll(2, receipts)
+  const pending = drafts()
+  w.issues[0].title = "C"
+  for (const minute of [3, 4]) {
+    if (minute === 4) w.beforePush = () => w.configure(repo, { ...w.binding, clone: `${w.binding.clone}-other` })
+    const result = await w.poll(minute, receipts)
+    assert.equal(result.errors.length, 1)
+    assert.deepEqual(result.pickups, [])
+    assert.deepEqual(drafts(), pending)
+    assert.deepEqual(w.current, committed)
+  }
+  w.configure()
+  delete w.beforePush
+  w.issues[0].title = offer.title
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [offer])
+})
+
+for (const prior of [true, false]) for (const lateWins of [true, false]) {
+  test(`late Git push ${lateWins ? "wins" : "loses"} against a different proposal ${prior ? "with" : "without"} a prior winner`, async () => {
+    const { openPickupJournal } = await import("../../../../../plugins/desk/mcp/src/runtime/issue-pickup.js")
+    const w = await observers()
+    const [a, b] = w.hosts
+    const paths = { config: a.config, state: a.stateFile }
+    const poll = (minute, openPickup) => pollDrains({ paths, now: Date.parse(at(minute)), env: w.env,
+      pickupReceipts: true, connect: async () => w.api, openPickup })
+    await poll(0)
+    if (prior) {
+      w.change(1, "A")
+      assert.equal((await poll(1)).pickups.length, 1)
+    }
+    // A separate clone lets the old push use its original lease even after this observer has moved its private ref.
+    const transport = createWorkJournal({ repo: b.binding.clone, card })
+    const parent = await transport.read()
+    const initial = w.head()
+    w.change(2, "B")
+    let delayed
+    const timeout = await poll(2, async (...args) => {
+      const opened = await openPickupJournal(...args)
+      opened.journal.swap = async (_, next) => {
+        delayed = structuredClone(next)
+        throw new Error("No reply from Git")
+      }
+      return opened
+    })
+    assert.deepEqual(timeout.pickups, [])
+    assert.equal(timeout.errors.length, 1)
+    assert.equal(w.head(), initial)
+    w.change(3, "C")
+    let landed, checkpoint
+    const later = await poll(3, async (...args) => {
+      const opened = await openPickupJournal(...args)
+      const swap = opened.journal.swap
+      opened.journal.swap = async (before, next) => {
+        opened.journal.swap = swap
+        if (lateWins) landed = await transport.swap(parent, delayed)
+        const ok = await swap(before, next)
+        checkpoint = w.head()
+        if (!lateWins) landed = await transport.swap(parent, delayed)
+        return ok
+      }
+      return opened
+    })
+    assert.equal(landed, lateWins)
+    assert.deepEqual(later.errors, [])
+    if (lateWins) {
+      assert.deepEqual(later.pickups, [])
+      assert.deepEqual(await transport.read(), JSON.parse(JSON.stringify(delayed)))
+      w.change(2, "B")
+    } else {
+      assert.equal(later.pickups[0].title, "C")
+      assert.notEqual(checkpoint, initial)
+      assert.equal(git("-C", w.remote, "rev-parse", `${checkpoint}^`), initial)
+      assert.deepEqual(JSON.parse(git("-C", w.remote, "show", `${checkpoint}:record.json`)), parent)
+      assert.equal(git("-C", w.remote, "rev-parse", `${w.head()}^`), checkpoint)
+    }
+    const head = w.head()
+    let winner = later.pickups[0]
+    for (const minute of [4, 5, 6, 7]) {
+      const retry = await poll(minute)
+      assert.deepEqual(retry.errors, [])
+      assert.equal(retry.pickups.length, 1)
+      winner ??= retry.pickups[0]
+      assert.deepEqual(retry.pickups, [winner])
+    }
+    assert.equal(winner.title, lateWins ? "B" : "C")
+    assert.equal(winner.seenAt, new Date(at(lateWins ? 2 : 3)).toISOString())
+    assert.deepEqual(await ackWake({ paths, env: w.env, repo, wake: winner.pickupId }), saved)
+    assert.deepEqual((await poll(8)).pickups, [])
+    assert.equal(w.head(), head)
+  })
+}
 
 test("a malformed writer record cannot authorize a competing proposal", async () => {
   const { w } = await pendingPickup()
@@ -1887,17 +1989,21 @@ test("only a retry of the same pending evidence reuses its prepared marker", asy
   w.set(1)
   w.comments = [{ id: 41, user: { login: "reader" }, body: "Original", updated_at: at(1) }]
   const proposed = []
+  const checkpoints = []
   w.beforePush = next => {
+    if (!next.issues[7]) return checkpoints.push(next)
     proposed.push(next.issues[7].owner)
     if (proposed.length < 3) throw new Error("Interrupted before the push")
   }
   for (const minute of [1, 2]) assert.deepEqual((await w.poll(minute)).pickups, [])
+  assert.equal(checkpoints.length, 0)
   w.comments[0].body = "Corrected in the same second"
   const confirmed = await w.poll(3)
   assert.equal(confirmed.pickups.length, 1)
   assert.equal(proposed[0], proposed[1])
   assert.notEqual(proposed[1], proposed[2])
   assert.deepEqual((await w.poll(4)).pickups, [])
+  assert.equal(checkpoints.length, 1)
 })
 
 test("a pending reply gets a fresh marker when another observer admits a different predecessor", async () => {

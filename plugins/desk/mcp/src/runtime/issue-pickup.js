@@ -293,8 +293,9 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     for (const key of Object.keys(issues)) if (!seen[key]) delete issues[key]
     const verified = new Set((observation.revisions ?? []).filter(([, value]) => !value.closed).map(([number]) => number))
     for (const number of observation.deferred ?? []) verified.delete(number)
-    // Keep the admitted offer usable until Git confirms its replacement. A retry replaces the one draft, never the winner.
+    // Keep the admitted offer usable until Git confirms its replacement.
     const preparedAttempts = { ...attempts }
+    let replacingDraft = false
     for (const event of state.pending) {
       const key = event.number
       const winner = attempts[key]
@@ -302,7 +303,9 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       const predecessor = current.issues[key]?.owner
       const change = seen[key].change
       // A quiet status update can move the listing time without changing the work that this observer tried to admit.
-      const retry = prior && !prior.offered && prior.predecessor === predecessor && prior.change === change
+      const unresolved = prior && !prior.offered && prior.predecessor === predecessor
+      const retry = unresolved && prior.change === change
+      if (unresolved && !retry) replacingDraft = true
       const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
       preparedAttempts[key] = winner && owns(winner, current.issues[key]) ? { ...winner, replacement: attempt } : attempt
       attempts[key] = attempt
@@ -317,16 +320,22 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) {
         throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
       }
-      if (state.pending.length) {
+      // A timed-out remote push can outlive its local writer. Before discarding its token, advance the
+      // exact Git parent without changing the record. Only a verified child invalidates the old lease.
+      const parent = replacingDraft ? structuredClone(current) : current
+      const lostFence = replacingDraft && !await journal.swap(current, parent)
+      if (replacingDraft && !same(drain, configured())) throw invalid()
+      if (!lostFence && state.pending.length) {
         const prepared = { ...(previous ?? { seeded: false, seen: {}, pending: [] }), pickupPin: pin, pickupWriter, pickupAttempts: preparedAttempts }
         const saved = savePolled(paths.state, stored, { [repo]: prepared }, undefined, { partial: true })
         if (saved.moved.has(repo)) return noOffer(saved.states[repo] ?? state)
         stored[repo] = prepared
       }
-      if (!await journal.swap(current, next)) {
+      if (lostFence || !await journal.swap(parent, next)) {
         const latest = await journal.read()
         if (!validRecord(latest, current.card, policy) || (!latest.seeded && !latest.seedRemaining)) throw invalid()
-        Object.assign(state, { pickupAttempts: preparedAttempts, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, preparedAttempts, context) })
+        const retained = lostFence ? previous.pickupAttempts : preparedAttempts
+        Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
         if (!latest.seeded) {
           delete state.lastOkAt
           state.lastError = "Wait for the next poll to continue the initial issue inventory."

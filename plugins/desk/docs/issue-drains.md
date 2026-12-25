@@ -93,7 +93,7 @@ Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js
 
 On the winner, `pickupState` shows `runnerSave: "pending"` or `"saved"` while the issue is `unconfirmed`. Other observers may not know the save state. Only an ordinary poll that reads back the marked comment can confirm the claim or answer. Receipt polls verify the account afresh and recheck open issues while a save is pending.
 
-An overlapping poll on the same observer leaves a pending journal write alone. Time passing cannot transfer it. After the writer stops, the next poll checks which change Git accepted before replacing the local offer.
+An overlapping poll on the same observer leaves a pending journal write alone. A push can still reach Git after the writer stops. Before replacing an uncertain draft with a different change against the same parent, Desk advances the Git head without changing the record. If the delayed push wins instead, Desk keeps its draft for recovery. Quiet polls and retries of the same change need no such commit.
 
 ### When setup stops
 
