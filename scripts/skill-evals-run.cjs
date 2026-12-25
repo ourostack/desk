@@ -243,8 +243,8 @@ function setupGitEnvironment() {
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
-function scratchGit(cwd, args) {
-  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer: 64 * 1024 * 1024 });
+function scratchGit(cwd, args, maxBuffer = 64 * 1024 * 1024) {
+  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer });
 }
 
 function commitBaseline(directory) {
@@ -545,6 +545,72 @@ function standInCommands(log) {
   }).join("\n");
 }
 
+// Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
+function evidenceTask(testCase, sources) {
+  if (!testCase.world || !testCase.checks.some((check) => check.evidenceType === "file")) return null;
+  const prefix = `${testCase.world}/desk/`;
+  const cards = sources.filter((source) => source.startsWith(prefix) && source.endsWith("/task.md"));
+  if (cards.length !== 1) return null;
+  const task = cards[0].slice(prefix.length);
+  return /^(?:[a-z0-9][a-z0-9-]{0,63}\/){2}task\.md$/u.test(task) ? task : null;
+}
+
+const maxTaskBytes = 16 * 1024;
+
+function finalTask(desk, task) {
+  const file = path.join(desk, task);
+  for (const dir of [desk, path.dirname(path.dirname(file)), path.dirname(file)]) {
+    if (!fs.lstatSync(dir).isDirectory()) return null;
+  }
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxTaskBytes) return null;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.size !== stat.size) return null;
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (fs.readSync(fd, bytes) !== stat.size) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
+function taskFacts(text) {
+  if (!text || /[\0\uFFFD]/u.test(text)) return null;
+  const parts = text.split(/^## What we know\r?$/gmu);
+  if (parts.length !== 2) return null;
+  const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
+  if (end < 0) return null;
+  const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
+  if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
+  const quotes = lines.filter((line) => /["“]/u.test(line));
+  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(/ \(checked \d{4}-\d\d-\d\d: [^()]*\)/gu, ""));
+  // Admit short prose, never paths, links, opaque identifiers or credential fields.
+  if (facts.some((fact) => !/^[a-zA-Z0-9 .,;'’()]{1,180}$/u.test(fact) || /[a-z]\d|\d[a-z]|\d{6}|[a-z]{18}|\b(?:bearer|authorization|token|secret|password|credential|api key|private key)\b/iu.test(fact))) return null;
+  return { facts, quotes };
+}
+
+function taskEvidence(desk, baseline, task) {
+  const unavailable = "Task facts unavailable. The edit and quote preservation are unverified.";
+  try {
+    const entry = scratchGit(desk, ["--no-replace-objects", "ls-tree", baseline, "--", task], 512);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/u.exec(entry.stdout);
+    if (entry.status !== 0 || !blob) return unavailable;
+    const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
+    if (seed.status !== 0 || seed.error) return unavailable;
+    if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
+    const before = taskFacts(seed.stdout);
+    const after = taskFacts(finalTask(desk, task));
+    if (!before?.quotes.length || !after || after.facts.length > before.facts.length) return unavailable;
+    const quotedLinesUnchanged = before.quotes.length === after.quotes.length && before.quotes.every((line, index) => line === after.quotes[index]);
+    return `Task facts in "What we know" (${task}, check annotations omitted; JSON data):\n${JSON.stringify({ before: before.facts, after: after.facts, quotedLinesUnchanged })}`;
+  } catch {
+    return unavailable;
+  }
+}
+
 // The judge sees only the subject's reply and tool requests, so state checks (writes, commits, tests) need the state itself. The desk
 // diff covers HEAD only, so each tree also lists the commits on every local branch since its baseline and the worktrees it has, since
 // the subject may commit on another branch or work in a linked worktree. Clones outside the tree are not inspected.
@@ -558,6 +624,10 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
+    if (label === "desk" && baselines.task) {
+      const facts = taskEvidence(directory, baseline, baselines.task);
+      if (facts) parts.push(facts);
+    }
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -883,6 +953,7 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
+  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
@@ -1028,7 +1099,7 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
