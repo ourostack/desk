@@ -1112,6 +1112,79 @@ test("pending_unreadable retains bounded scrubbed Git detail and truthfully repo
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, status.error)
 })
 
+test("a partial clone keeps the save local until Git can compare the fetched patch (#3498)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  git(origin, ["config", "uploadpack.allowFilter", "true"])
+  const root = await mkTempRoot("desk-sync-worker-partial-")
+  git(root, ["clone", "-q", "--no-local", "--filter=blob:none", "-b", "main", origin, "."])
+  git(root, ["config", "user.email", "test@example.com"])
+  git(root, ["config", "user.name", "Test"])
+  await writeAndCommit(root, "seed.md", "seed\nlocal\n", "local edit")
+  const local = git(root, ["rev-parse", "HEAD"])
+  await writeAndCommit(cloneA, "seed.md", "incoming\nseed\n", "incoming edit")
+  git(cloneA, ["push", "-q", "origin", "main"])
+  const incoming = git(origin, ["rev-parse", "main:seed.md"]).trim()
+  const missing = () => git(root, ["rev-list", "--objects", "--all", "--missing=print"]).split("\n").includes(`?${incoming}`)
+  const reports = []
+  const limits = []
+  let fetched = false
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push") || args.includes("cherry-pick") || args.includes("worktree")) assert.fail("no delivery from an unreadable list")
+    if (fetched && args.includes("--cherry-pick")) {
+      assert.ok(missing(), "the branch fetch left the incoming blob on the promisor")
+      limits.push(opts.timeout)
+      if (limits.length === 1) return { status: 0, error: { code: "ETIMEDOUT" }, stdout: local, stderr: "" }
+      // Only the implicit fetch inside rev-list is unavailable.
+      return spawnSync(cmd, args, { ...opts, env: { ...opts.env, GIT_ALLOW_PROTOCOL: "" } })
+    }
+    const out = spawnSync(cmd, args, opts)
+    if (args.includes("fetch") && out.status === 0) fetched = true
+    return out
+  }
+  const options = { root, clock: instantClock, fileProblem: report => reports.push(report) }
+  assert.deepEqual(await runPushWorker({ ...options, spawnGit }), { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.deepEqual(limits, [10_000, 30_000])
+  assert.equal(reports.length, 1)
+  assert.match(reports[0].reason, /^pending_unreadable: git rev-list exited 128 \(retried once\)/u)
+  assert.doesNotMatch(reports[0].reason, /desk-sync-worker-|[0-9a-f]{40}/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), local)
+  assert.equal(originCommitCount(origin), 2)
+
+  const note = deskPushNote({ root, note: "pushing" })
+  assert.equal(note.desk_push_blocked, "pending_unreadable")
+  assert.equal(note.desk_unpushed, undefined)
+  const end = finalUnpushedCheck({ root, env: process.env })
+  assert.equal(end.state, "unpushed")
+  assert.match(end.diagnostic, /push status unknown at session end/u)
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null)
+  assert.ok(missing(), "save replies and session end do not fetch objects")
+
+  assert.deepEqual(await runPushWorker(options), { result: "ok" })
+  assert.equal(missing(), false)
+  assert.equal(git(origin, ["show", "main:seed.md"]), "incoming\nseed\nlocal\n")
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, 0)
+})
+
+test("a signal without a timeout cannot clear the queue or claim a timeout retry (#3498)", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const env = process.env
+  for (const [status, reason] of [[null, "pending_unreadable"], [0, "conflict"]]) {
+    if (reason === "conflict") updateSyncStatus(root, env, { blocked: true, reason, unpushed: 1 })
+    let reads = 0
+    const spawnGit = (cmd, args, opts) => {
+      if (!args.includes("--cherry-pick")) return spawnSync(cmd, args, opts)
+      reads++
+      return { status, signal: "SIGTERM", stdout: "", stderr: "" }
+    }
+    const end = finalUnpushedCheck({ root, env, spawnGit })
+    assert.equal(reads, 1)
+    assert.equal(end.state, "unpushed")
+    const recorded = readSyncStatus({ root, env })
+    assert.equal(recorded.reason, reason)
+    assert.equal(recorded.unpushed, null)
+  }
+})
+
 test("a zero-exit timeout gets a fresh pending list before and after fetch (#3024)", async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
@@ -1516,7 +1589,7 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   })
   assert.deepEqual(first, { result: "blocked", reason: "pending_unreadable", unpushed: null })
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).error, "git rev-list failed (ETIMEDOUT, signal SIGTERM, retried once)")
-  assert.equal(filed.fixAttempt, "retried the local git rev-list read once after timeout and checked whether the upstream was absent; no replay or push ran")
+  assert.equal(filed.fixAttempt, "retried the git rev-list read once after timeout and checked whether the upstream was absent; no replay or push ran")
 
   // Round > 0: an earlier delivery round completed, then re-reading remaining commits failed.
   const { cloneA: secondClone } = await mkOriginWithClone()
@@ -1585,7 +1658,7 @@ test("pending_unreadable records timeout errno, signal, and retry truthfully on 
   assert.equal(timeoutReports.length, 1)
   const [postFetchTimeoutFiled] = timeoutReports
   assert.equal(postFetchTimeoutFiled.reason, "pending_unreadable: git rev-list failed (ETIMEDOUT, signal SIGTERM, retried once)")
-  assert.equal(postFetchTimeoutFiled.fixAttempt, "fetched upstream, then retried the local git read once after timeout while listing remaining local commits before replay or push")
+  assert.equal(postFetchTimeoutFiled.fixAttempt, "fetched upstream, then retried the git read once after timeout while listing remaining local commits before replay or push")
 
   // Pre-fetch HEAD read failure in deliver(): never claims upstream was fetched (#2674).
   for (const [label, headFailure, expectedFix] of [
