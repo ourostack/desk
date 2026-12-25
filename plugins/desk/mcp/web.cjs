@@ -879,9 +879,13 @@ function homeLacksKeychain(s) {
   } catch (error) { return true; }
 }
 
+// A caller can change HOME for its test app while the driver is getting ready. Launch with the environment we checked.
+function launchSettings(s) {
+  return s.platform === "darwin" ? Object.assign({}, s, { env: Object.assign({}, s.env) }) : s;
+}
+
 // Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
-function noteBeforeOpen(s, kind, notes, turn) {
-  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+function noteBeforeOpen(s, kind, notes, turn, told) {
   Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
   function untold(key) {
     if (authBrowser.hasRead(turn, notes && notes[key])) return false;
@@ -889,7 +893,9 @@ function noteBeforeOpen(s, kind, notes, turn) {
     if (note) note.since = note.since || Date.now();
     return Boolean(note);
   }
-  var home = homeLacksKeychain(s) && untold("home");
+  var missingHome = homeLacksKeychain(s);
+  if (!missingHome) delete told.home;
+  var home = missingHome && untold("home");
   var on = kind === "mine" ? debuggingOn(s) : [];
   if (on.length && !untold("debugging")) on = [];
   if (!home && !on.length) return;
@@ -901,9 +907,11 @@ function noteBeforeOpen(s, kind, notes, turn) {
 
 async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  noteBeforeOpen(s, kind, notes, turn);
+  s = launchSettings(s);
+  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+  noteBeforeOpen(s, kind, notes, turn, told);
   // The browser keeps what its agent has read; the next open says it again.
-  notes = Object.assign({}, notes, s.openNoted[kind]);
+  notes = Object.assign({}, notes, told);
   var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
   s.openNoted[kind] = {};
   return opened;
@@ -1202,6 +1210,14 @@ function command(s, id, args, turn) {
   var name = commandName(args, cliSwitches(s));
   if (name === "open-app") return openApp(s, id, dir, turn);
   noteReach(record.notes, name, args, turn);
+  var restart;
+  if (name === "open") {
+    s = launchSettings(s);
+    // Idle reopen inherits only choices the agent went ahead with, not pending warnings.
+    restart = record.restartNoted = record.restartNoted || {};
+    noteBeforeOpen(s, "fresh", record.notes, turn, restart);
+    delete record.restartNoted;
+  }
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
   return runCli(s, dir, args, s.commandMs).then(function (result) {
@@ -1213,6 +1229,7 @@ function command(s, id, args, turn) {
     if (name === "screenshot") return result.text + keepPictures(s, folders, known);
     // A browser started here is recorded like the context's first one, so closing the context ends it.
     return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
+      if (restart) Object.assign(record.notes, restart);
       return heldLaunch(s, record, dir, name);
     }).then(function (held) {
       return result.text + (held || webOptionHint(result.text)) + afterCommand(name, args);
