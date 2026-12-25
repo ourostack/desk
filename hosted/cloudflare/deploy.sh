@@ -43,7 +43,8 @@ check() {
 restore() {
   for _ in 1 2 3 4 5; do
     if [ "$(serving "$1")" = "$2" ]; then return 0; fi
-    wrangler versions deploy "$2@100%" --config "$1" -y || sleep 10
+    # Cloudflare refuses "versions deploy" for a version whose secrets had other values than now. With no terminal, rollback asks nothing.
+    wrangler rollback "$2" --config "$1" -y -m "Back from ${version:0:12}" < /dev/null || sleep 10
   done
   [ "$(serving "$1")" = "$2" ]
 }
