@@ -7,8 +7,8 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// Every save starts a worker, and any number may run at once: each looks at what the remote is missing, and the same commits on the
-// same base always build the same commit, branch and pull request, so a second worker finds the work done.
+// Saves from one server can share a detached worker only before its first debounce expires. Other processes remain
+// independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -53,6 +53,7 @@ import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
+import { readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
@@ -1082,7 +1083,7 @@ async function pushRounds(options, delivery) {
     const { result, logs, observedHead } = await pushRound(round === 0 ? options : { ...options, debounceMs: 0 }, delivery)
     if (result.preserved) return result
     // Looks once more for a commit or a log entry made after its last check. Logs Git would not commit and a long run of entries are left
-    // to the next worker (every entry starts one).
+    // to the next worker (every entry schedules one).
     if (["committed", "empty"].includes(logs) && round < MAX_ROUNDS && waitingLogs(options.root, spawnGit).length > 0) continue
     if (result.result === "blocked" && round < MAX_ROUNDS && typeof observedHead === "string" && observedHead !== "") {
       const headAfter = run(spawnGit, options.root, ["rev-parse", "HEAD"]).stdout.trim()
@@ -1132,6 +1133,26 @@ async function pushRound({
 // Scheduling: a synchronous, fire-and-forget hand-off to a detached worker.
 // ---------------------------------------------------------------------------
 
+const debouncing = new Map()
+
+// pushRound checks whether it can push before waiting. A changed or uncertain checkout needs a fresh worker.
+// Git replaces HEAD when detaching and reattaching, even to the same branch. A commit moves the branch tip instead.
+function debounceTarget(root, env) {
+  try {
+    if (env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return null
+    const dir = path.join(root, ".git")
+    if (!lstatSync(dir).isDirectory()) return null
+    const head = lstatSync(path.join(dir, "HEAD"), { bigint: true })
+    if (!head.isFile() || head.nlink !== 1n) return null
+    const refs = readUpstreamRefs(root, { forDelivery: true })
+    if (!refs) return null
+    const config = lstatSync(path.join(dir, "config"), { bigint: true })
+    if (!config.isFile()) return null
+    return [refs.branch, refs.remote, refs.merge, refs.tracking,
+      head.dev, head.ino, head.mtimeNs, head.ctimeNs, config.dev, config.ino, config.ctimeNs].join("\0")
+  } catch { return null }
+}
+
 /**
  * Starts `sync-push.js` detached with ignored stdio and returns without
  * waiting for it. `detached: true` plus `unref()` is what actually lets the
@@ -1139,8 +1160,17 @@ async function pushRound({
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now() }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
+  const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
+  const active = debouncing.get(root)
+  // Start the bound before spawn, not when spawn returns. The child cannot read logs or pending commits until
+  // its own full debounce has elapsed. Never slide the bound or rely on the server surviving to launch again.
+  const started = now()
+  if (target !== null && active?.target === target && active.env === env && active.spawnImpl === spawnImpl &&
+      started >= active.started && started - active.started < debounceMs &&
+      active.child.exitCode === null && active.child.signalCode === null && !active.child.killed) return
+  debouncing.delete(root)
   const child = spawnImpl(process.execPath, [launch.script, "--root", root, "--debounce-ms", String(debounceMs)], {
     detached: true,
     stdio: "ignore",
@@ -1150,6 +1180,12 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
+  if (target !== null && child.pid) {
+    debouncing.set(root, { target, env, spawnImpl, started, child })
+    const clear = () => { if (debouncing.get(root)?.child === child) debouncing.delete(root) }
+    child.once("exit", clear)
+    child.once("error", clear)
+  }
 }
 
 /**
