@@ -1165,7 +1165,11 @@ function create(context, outputDir, timeoutMs, options) {
   var polled = new WeakMap();
   var selected = context.pages()[0];
   context.pages().forEach(recorderFor);
-  context.on("page", recorderFor);
+  var early = launch.earlyRequests(context);
+  context.on("page", function (page) {
+    recorderFor(page);
+    early(page).forEach(function (entry) { page.emit(entry.name, entry.request); });
+  });
   var queue = Promise.resolve();
   var pending = new Set();
   var stagings = new Set();

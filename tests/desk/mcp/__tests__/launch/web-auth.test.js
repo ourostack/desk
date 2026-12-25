@@ -3689,6 +3689,26 @@ test("open-app opens the link the last reply reported, once an agent asks, and n
   } finally { await adapter.close() }
 })
 
+test("a launch a new tab tried before it was announced is told once that tab is in front", async () => {
+  const native = fakeDriver()
+  const { runs, opener } = fakeOpener()
+  const adapter = openerAdapter(native, await mkTempRoot("auth-open-app-popup-"), opener)
+  try {
+    await adapter.call(["snapshot"])
+    const attempt = requestOn(native, "zoomus://zoom.us/join?confno=SECRET_QUERY", { type: "document", main: true, errorText: "net::ERR_ABORTED" })
+    const frame = attempt.frame()
+    let announced = false
+    attempt.frame = () => { if (!announced) throw new Error("not announced"); return frame }
+    frame.page = () => native.page
+    native.context.emit("request", attempt)
+    native.context.emit("requestfailed", attempt)
+    announced = true
+    native.context.emit("page", native.page)
+    assert.match((await adapter.call(["snapshot"])).appLaunch.note, /to open an app \(zoomus:\)/u)
+    assert.equal(runs.length, 0)
+  } finally { await adapter.close() }
+})
+
 test("a held link goes when its tab loads another page or the agent navigates, and stays through the page's own web path", async () => {
   const native = fakeDriver()
   const { runs, opener } = fakeOpener()
@@ -3766,15 +3786,23 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
   const said = (line) => ({ text: () => line })
   const failed = "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler."
   class Page extends EventEmitter { async consoleMessages() { return [said(failed), said("page's own 'words'")] } }
-  const page = Object.assign(new Page(), { url: () => "https://zoom.example.test/j/1", mainFrame: () => main })
+  const tabs = []
+  const context = Object.assign(new EventEmitter(), { pages: () => tabs })
+  const tab = (url, opener = null) => {
+    const own = Object.assign(new Page(), { url: () => url, context: () => context, opener: async () => opener })
+    const frame = tabs.length ? { page: () => own } : Object.assign(main, { page: () => own })
+    tabs.push(own)
+    return Object.assign(own, { mainFrame: () => frame })
+  }
+  const page = tab("https://zoom.example.test/j/1")
   const request = (url, frame = main) => ({ url: () => url, isNavigationRequest: () => true, frame: () => frame })
-  const ask = (code) => (0, eval)(`(${code})`)(page)
+  const ask = (code, of = page) => (0, eval)(`(${code})`)(of)
   const marks = () => fs.statSync(path.join(folder, launchOption.MARK)).size
   try {
     process.env.PWTEST_DAEMON_SESSION_DIR = folder
     assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null], "a tab that is not watched holds nothing")
     await launchOption.default({ page })
-    await launchOption.default({ page: Object.assign(new Page(), { url: page.url, mainFrame: page.mainFrame }) })
+    await launchOption.default({ page })
     const quiet = "Failed to launch 'zoomus:[held back]' because the scheme does not have a registered handler."
     const lines = []
     page.on("console", (message) => lines.push(message.text()))
@@ -3788,7 +3816,7 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     assert.equal(marks(), 1)
     assert.equal(fs.readFileSync(path.join(folder, launchOption.MARK), "utf8"), ".", "the mark says nothing about the link")
     assert.equal(ask(launchOption.TOLD), null, "an unreported link cannot be opened")
-    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test" })
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
     assert.equal(ask(launchOption.TELL), null, "it is told once")
     assert.equal(ask(launchOption.TOLD).address, link)
     page.emit("request", request("https://zoom.example.test/part", {}))
@@ -3797,11 +3825,45 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     page.emit("request", request("https://zoom.example.test/wc"))
     assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null])
 
+    // A new tab's first navigations reach only the context, until the driver announces the tab.
+    const opens = (url, tries) => {
+      const popup = tab(url, page)
+      const frame = popup.mainFrame()
+      let announced = false
+      for (const [name, address] of tries) context.emit(name, { url: () => address, isNavigationRequest: () => true, frame: () => { if (!announced) throw new Error("not announced"); return frame } })
+      context.emit("request", { isNavigationRequest: () => false, frame: () => { throw new Error("not announced") } })
+      announced = true
+      context.emit("page", popup)
+      return popup
+    }
+    const marked = marks()
+    const popup = opens("https://zoom.example.test/launch", [["request", "https://zoom.example.test/launch"], ["request", link], ["requestfailed", link]])
+    assert.equal(marks(), marked + 1, "a launch from before the tab was announced is marked")
+    await launchOption.default({ page: popup })
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: true }, "the tab in front says another tab holds one")
+    assert.deepEqual(ask(launchOption.TELL, popup), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TOLD, popup).address, link)
+    popup.emit("close")
+    await new Promise(setImmediate)
+    assert.equal(ask(launchOption.TELL), null, "a launch a reply has told about goes with its tab")
+    const moved = opens("https://zoom.example.test/wc", [["requestfailed", link], ["request", "https://zoom.example.test/wc"]])
+    assert.equal(ask(launchOption.TELL, moved), null, "a launch the new tab has already left is not waiting")
+
+    // A tab the browser closes for launching at once leaves its launch with the tab that opened it.
+    const brief = opens("https://zoom.example.test/launch", [["requestfailed", link]])
+    tabs.pop()
+    brief.emit("close")
+    await new Promise(setImmediate)
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "zoom.example.test", elsewhere: false })
+    assert.equal(ask(launchOption.TOLD).address, link)
+
+    const last = marks()
     page.url = () => "about:blank"
     process.env.PWTEST_DAEMON_SESSION_DIR = path.join(folder, "gone")
     attempt()
-    assert.equal(marks(), 2, "a mark that cannot be written stops nothing")
-    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "unknown" })
+    process.env.PWTEST_DAEMON_SESSION_DIR = folder
+    assert.equal(marks(), last, "a mark that cannot be written stops nothing")
+    assert.deepEqual(ask(launchOption.TELL), { scheme: "zoomus", host: "unknown", elsewhere: false })
   } finally {
     if (before === undefined) delete process.env.PWTEST_DAEMON_SESSION_DIR
     else process.env.PWTEST_DAEMON_SESSION_DIR = before

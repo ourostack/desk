@@ -101,15 +101,15 @@ if (verb === "screenshot" && mode !== "no-picture") { fs.writeFileSync(path.join
 // "launcher" is a page on zoom.example.test/app that tries to open an app; any other address holds nothing. "launcher-stuck" is one a dialog holds.
 if (mode.startsWith("launcher")) {
   const file = path.join(process.cwd(), "fake-tab.json")
-  if (verb === "goto" && args[2].endsWith("/app")) {
-    fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null }))
+  if (verb === "goto" && /\\/(?:app|popup)$/.test(args[2])) {
+    fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null, elsewhere: args[2].endsWith("/popup") }))
     fs.mkdirSync(process.env.PWTEST_DAEMON_SESSION_DIR, { recursive: true })
     fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, "app-launches"), ".")
   } else if (verb === "goto") fs.writeFileSync(file, "{}")
   if (verb === "run-code") {
     if (mode === "launcher-stuck") { process.stderr.write("a dialog is open\\n"); process.exit(1) }
     const tab = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
-    const page = { deskLaunch: { told: tab.told || null, tell() { const entry = tab.latest; if (entry) { tab.told = entry; tab.latest = null } return entry } } }
+    const page = { deskLaunch: { told: tab.told || null, tell() { const entry = tab.elsewhere ? null : tab.latest; if (entry) { tab.told = entry; tab.latest = null } return entry } }, context: () => ({ pages: () => [{ deskLaunch: { latest: tab.latest } }] }) }
     process.stdout.write("### Result\\n" + JSON.stringify(eval("(" + args[2] + ")")(page)) + "\\n### Ran Playwright code\\n")
     fs.writeFileSync(file, JSON.stringify(tab))
   }
@@ -1778,6 +1778,8 @@ test("a fresh browser says when its page tried to open an app, and open-app open
 
   await run("goto", "https://zoom.example.test/other")
   assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another page drops it")
+  assert.match(text(await run("goto", "https://zoom.example.test/popup")), /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\) in another tab\. Run \["tab-list"\], then \["tab-select","<its number>"\]: .*\["open-app"\]/u)
+  assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another tab's launch opens only from that tab")
   options.env.FAKE_CLI_MODE = "launcher-stuck"
   assert.doesNotMatch(text(await run("goto", "https://zoom.example.test/app")), /held back/u)
   const stuck = await run("open-app")
@@ -2596,7 +2598,7 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
   page.on("request", (request, response) => {
     response.setHeader("content-type", "text/html")
     const link = `location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"`
-    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/soon')">Meet</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
+    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Now</button><button onclick="window.open('/soon')">Soon</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
   })
   const opened = []
   const openerSpawn = (file, args) => {
@@ -2622,16 +2624,22 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
 
     notInFiles(tmp, env)
 
-    // A tab the page itself opens is watched too. It launches a moment after it loads: Chrome on Linux had no second tab when it launched at once.
-    await run("goto", `${url}/opener`)
-    const opener = await run("snapshot")
-    assert.match(opener, /button "Meet" \[ref=\w+\]/u)
-    let popup = await run("click", /button "Meet" \[ref=(\w+)\]/u.exec(opener)[1])
-    popup += await run("tab-list")
-    for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1") + await run("tab-list")
-    assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\./u)
-    assert.match(await run("open-app"), /handed the zoomus: link/u)
-    assert.equal(opened.length, 2)
+    // A tab the page itself opens is watched too, whether it launches at once or a moment after it loads. The browser may
+    // close it for launching at once; the launch then waits in the tab that opened it.
+    for (const [index, name] of ["Now", "Soon"].entries()) {
+      await run("goto", `${url}/opener`)
+      const opener = await run("snapshot")
+      let popup = await run("click", new RegExp(`button "${name}" \\[ref=(\\w+)\\]`, "u").exec(opener)[1])
+      for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-list")
+      assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u, name)
+      if (/in another tab\./u.test(popup)) {
+        popup = await run("tab-select", "1")
+        assert.match(popup, /The page offers a web option, the button "Join from browser"\..*run \["open-app"\]/u, name)
+      }
+      assert.match(await run("open-app"), /handed the zoomus: link from 127\.0\.0\.1/u, `${name}: ${popup}`)
+      assert.equal(opened.length, index + 2)
+      if (/1: /u.test(await run("tab-list"))) await run("tab-close", "1")
+    }
 
     notInFiles(tmp, env)
   } finally {

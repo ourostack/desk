@@ -1238,6 +1238,7 @@ function heldLaunch(s, record, dir, name) {
   return askTab(s, dir, launch.TELL).then(function (held) {
     record.launchesSeen = tried;
     if (!held) return "";
+    if (held.elsewhere) return "\ndesk-web: " + launch.reportElsewhere(held);
     // Most replies carry no snapshot, so the page is read for its web option.
     return runCli(s, dir, ["snapshot"], s.commandMs).then(function (page) {
       return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(page.text), opens: held }).note;

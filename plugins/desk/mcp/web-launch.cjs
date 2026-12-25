@@ -138,24 +138,72 @@ function quietConsole(pages) {
   pages.consoleMessages = async function () { return (await consoleMessages.apply(this, arguments)).map(quiet); };
 }
 
+// A tab can try a launch before the driver announces it: until then its navigations reach only the browser context. This keeps
+// them, and the function it returns gives a new tab's own back, oldest first, as { name, request }.
+function earlyRequests(context) {
+  var early = [];
+  ["request", "requestfailed"].forEach(function (name) {
+    context.on(name, function (request) {
+      if (!pageOf(request) && request.isNavigationRequest()) early.push({ name: name, request: request });
+    });
+  });
+  return function (page) {
+    var own = early.filter(function (entry) { return pageOf(entry.request) === page; });
+    early = early.filter(function (entry) { return own.indexOf(entry) === -1; });
+    return own;
+  };
+}
+function pageOf(request) {
+  try { return request.frame().page(); } catch (error) { return null; /* its tab is not announced yet */ }
+}
+
+// The driver runs this for each tab, some time after the tab opened. So the first one also watches the context, and every
+// later tab is watched from the moment it is announced.
 async function watchPage(input) {
   var page = input.page;
-  quietConsole(Object.getPrototypeOf(page));
+  var context = page.context();
+  if (!context.deskEarly) {
+    context.deskEarly = earlyRequests(context);
+    quietConsole(Object.getPrototypeOf(page));
+    context.on("page", watchTab);
+  }
+  watchTab(page);
+}
+function watchTab(page) {
+  if (page.deskLaunch) return;
   var held = page.deskLaunch = holder();
   held.begun = Infinity;
-  page.on("request", function (request) {
-    if (isMainNavigation(page, request) && !externalScheme(addressOf(request.url()))) held.left();
-  });
-  page.on("requestfailed", function (request) {
-    var scheme = externalScheme(addressOf(request.url()));
-    if (!scheme) return;
-    var site = siteUrl(page, request);
-    held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: request.url() });
-    try { fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, MARK), "."); } catch (error) { /* the launch is not reported, and nothing opens */ }
+  var on = {
+    request: function (request) {
+      if (isMainNavigation(page, request) && !externalScheme(addressOf(request.url()))) held.left();
+    },
+    requestfailed: function (request) {
+      var scheme = externalScheme(addressOf(request.url()));
+      if (!scheme) return;
+      var site = siteUrl(page, request);
+      held.tried({ scheme: scheme, host: site ? site.hostname : "unknown", address: request.url() });
+      mark();
+    }
+  };
+  page.context().deskEarly(page).forEach(function (entry) { on[entry.name](entry.request); });
+  page.on("request", on.request);
+  page.on("requestfailed", on.requestfailed);
+  // A browser can close a tab that was opened only to launch an app. Its launch then waits in the tab that opened it.
+  var opener = page.opener();
+  page.on("close", async function () {
+    var from = await opener;
+    if (!held.latest || !from || !from.deskLaunch) return;
+    from.deskLaunch.tried(held.latest);
+    mark();
   });
 }
-// Asked of the tab through the driver's run-code. Only the second brings the address back, and only to be opened.
-var TELL = "page => { const held = page.deskLaunch && page.deskLaunch.tell(); return held ? { scheme: held.scheme, host: held.host } : null }";
+function mark() {
+  try { fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, MARK), "."); } catch (error) { /* the launch is not reported, and nothing opens */ }
+}
+// Asked of the tab through the driver's run-code. Only the second brings the address back, and only to be opened. When the
+// tab holds nothing new, the first says whether another tab does.
+var TELL = "page => { const own = page.deskLaunch && page.deskLaunch.tell(); const other = own ? null : page.context().pages().find(tab => tab.deskLaunch && tab.deskLaunch.latest); " +
+  "const held = own || (other && other.deskLaunch.latest); return held ? { scheme: held.scheme, host: held.host, elsewhere: !own } : null }";
 var TOLD = "page => page.deskLaunch ? page.deskLaunch.told : null";
 
 // ---- opening it, once the agent has decided to ----
@@ -200,6 +248,12 @@ function schemeList(schemes) {
   return schemes.map(function (scheme) { return scheme + ":"; }).join(", ");
 }
 
+// The same for a launch that waits in a tab other than the one in front.
+function reportElsewhere(held) {
+  return "desk-web held back an attempt by " + siteName(held.host) + " to open an app (" + held.scheme + ":) in another tab. Run [\"tab-list\"], then [\"tab-select\",\"<its number>\"]: " +
+    "the reply names that tab's web option, and [\"open-app\"] there opens the app instead, on the person's screen, in their account.";
+}
+
 // What a reply says about an app launch the page tried: which app, what desk-web did, and what the agent can do next.
 // `how` is "followed" (desk-web clicked the page's web option), "page" (the page took its own web path) or "none".
 // `opens` is the launch ["open-app"] would open, or null once its page has gone.
@@ -229,6 +283,6 @@ function report(input) {
 }
 
 module.exports = {
-  default: watchPage, webOptionIn: webOptionIn, webOptionInText: webOptionInText, report: report, addressOf: addressOf, externalScheme: externalScheme,
+  default: watchPage, webOptionIn: webOptionIn, webOptionInText: webOptionInText, report: report, reportElsewhere: reportElsewhere, earlyRequests: earlyRequests, addressOf: addressOf, externalScheme: externalScheme,
   isMainNavigation: isMainNavigation, siteUrl: siteUrl, withoutLink: withoutLink, holder: holder, openHeld: openHeld, NOTHING_HELD: NOTHING_HELD, MARK: MARK, TELL: TELL, TOLD: TOLD
 };
