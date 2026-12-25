@@ -204,6 +204,15 @@ test("the same address by another way in is told about its desk, and gets neithe
   assert.equal((await web.visit(`${service.url}${action}`, { method: "POST", body: new URLSearchParams({ x: "1" }) })).status, 400);
 });
 
+test("desks that save at the same moment don't get in each other's way", async () => {
+  const desks = [];
+  for (let one = 0; one < 6; one += 1) desks.push(await connect(service, person()));
+  for (let round = 1; round <= 5; round += 1) {
+    const said = await Promise.all(desks.map((desk) => desk.save({ title: `Round ${round}`, text: "Blue." })));
+    assert.deepEqual(said.filter(({ isError }) => isError).map(({ text }) => text), [], `round ${round}`);
+  }
+});
+
 test("saying no goes back to Claude with nothing connected", async () => {
   const web = browser(service);
   const { left } = await web.press(await web.visit((await client(service)).address), "Not now");
