@@ -64,10 +64,10 @@ const CARD_UPDATE = {
 
 const TASK_MOVE = {
   handle: text("Only with a move: the task's handle from active_tasks, desk_status `detail: true` or a desk_doctor finding, in place of track and slug; use it for a name shown as <redacted segment>."),
-  to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive. Send the move separately from other updates."),
+  to_track: text("Move the task to an existing track. Archived tasks stay archived unless you pass unarchive."),
   to_slug: text("Rename the task to this name, an outcome name."),
   unarchive: flag("Restore an archived task and its track row without changing its status. On Git desks, unrelated local files stay in place. If a path conflicts, inspect it or pass an unused to_slug. A conflict blocks the restore even with allow_dirty."),
-  into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. A live task cannot merge into a done or cancelled one."),
+  into_task: text("Merge this duplicate task into the named keeper task, under the keeper's _iterations/ folder; nothing is deleted. Merging live work into a done or cancelled task takes it off the active list, so reopen that task if work is left."),
   allow_dirty: flag("With a move: move even though the folder has unstaged or untracked changes, which a Git desk otherwise refuses."),
 }
 
@@ -197,7 +197,7 @@ const REVISION_GUARD = {
 const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
   task_create: schema({ desk: SIBLING_DESK,
     ...TASK_TARGET,
-    slug: text("The task folder name: an outcome name, 1-6 lowercase kebab-case words, at most 48 characters."),
+    slug: text("The task folder name, best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters."),
     title: text("The task title."),
     status: text("Initial status; defaults to drafting. One of drafting, processing, validating, collaborating, paused, blocked, done, cancelled."),
     pause_reason: PAUSE_REASON,
@@ -269,24 +269,24 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     slug: text("The task folder name."),
     outcome: { type: "string", enum: ["accepted", "refused"], description: "The operator's answer; refused sends the task back to processing." },
     // Mirrors REFUSAL_REASONS in src/factory/outcome.js (this file stays free of imports).
-    reason: { type: "string", enum: ["not_what_was_asked", "defect", "changed_ask", "incomplete", "other"], description: "Required when refused, not allowed when accepted: the operator's reason, mapped from what they said." },
-    return_reason: { ...RETURN_REASON, description: "Required when refused, not allowed when accepted: your own reading of the cause. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break." },
+    reason: { type: "string", enum: ["not_what_was_asked", "defect", "changed_ask", "incomplete", "other"], description: "For a refusal: the operator's reason, mapped from what they said." },
+    return_reason: { ...RETURN_REASON, description: "For a refusal: your own reading of the cause. agent_error is your mistake, changed_ask the operator's new ask, new_information something nobody knew, external an outside break." },
   }, ["track", "slug", "outcome"]),
   track_create: schema({
-    slug: text("The track folder name: an outcome name, 1-6 lowercase kebab-case words, at most 48 characters."),
+    slug: text("The track folder name, best as an outcome name: 1-6 lowercase kebab-case words, at most 48 characters."),
     title: text("The track title."),
-    scope: text("One line, at most 240 characters: \"<what belongs>; not <what doesn't>\"."),
+    scope: text("How agents tell what goes here, best in one line of at most 240 characters: \"<what belongs>; not <what doesn't>\"."),
     status: text("Initial status; defaults to active."),
     body: text("Markdown body, without frontmatter."),
     predecessor: { type: "object", additionalProperties: true, description: "The track this one continues: { slug, title, status }." },
     adopted_from: { type: "object", additionalProperties: true, description: "Where the track was adopted from: { source_path, source_sha, adopted_at, adopted_by }." },
     planning: text("Path to the track's planning document."),
-  }, ["slug", "title", "scope"]),
+  }, ["slug", "title"]),
   track_update: schema({
     slug: text("The track folder name."),
     handle: text("The track's handle from the boot result's active_tasks, desk_status with detail: true, or a desk_doctor finding, in place of slug; use it for a name shown as <redacted segment>. Only with rename_to."),
     ...CARD_UPDATE,
-    rename_to: text("Rename the track to this name, a valid track name that doesn't exist yet, instead of updating it; give nothing else but slug or handle. Rewrites `track:` in every task.md under the moved tree, live and archived, stages those cards and commits the moved directory."),
+    rename_to: text("Rename the track to this name, which no track has yet; other changes in the call go to the renamed track. Rewrites `track:` in every task.md under the moved tree, live and archived, stages those cards and commits the moved directory."),
     allow_dirty: flag("With rename_to: rename even though the track has unstaged changes or untracked, non-ignored files, which a Git desk otherwise refuses because another session may be working there."),
   }),
   friction_add: schema({

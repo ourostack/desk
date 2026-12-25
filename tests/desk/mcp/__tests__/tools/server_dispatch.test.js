@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { callTool, checkFocusCard, createMcpServer, createMcpTransport, startServer, TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
+import { folderHandle } from "../../../../../plugins/desk/mcp/src/desk/handles.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { cleanup, mkFeedbackFixture, useStateHome } from "../factory/_private_state_helpers.js"
 
@@ -155,14 +156,15 @@ test("a move or rename carries the other updates in the same call, and says whic
 
   const half = await call("task_update", { track: "old-track", slug: "book-flights-now", to_slug: "book-flights", status: "nonsense" })
   assert.equal(half.isError, true)
-  assert.match(parseResult(half).message, /invalid status[^]*The move is saved: the task is at old-track\/book-flights\. Send only the update again/u)
+  assert.match(parseResult(half).message, /^task_update: Send only the update again, for the task at old-track\/book-flights: the move is saved\. It failed with: .*invalid status/u)
 
   await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
   const merged = parseResult(await call("task_update", { track: "old-track", slug: "book-trip", into_task: "book-flights", note: "Same trip." }))
   assert.match(await fs.readFile(path.join(root, ...merged.to.split("/"), "merged-task.md"), "utf8"), /Same trip\./u)
   await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
   const lost = await call("task_update", { track: "old-track", slug: "book-trip", into_task: "no-such-task", note: "Same trip." })
-  assert.match(parseResult(lost).message, /the task to merge into doesn't exist[^]*The update is saved\. Send only the merge again/u)
+  assert.match(parseResult(lost).message, /the task to merge into doesn't exist/u)
+  assert.doesNotMatch(await fs.readFile(path.join(root, "old-track", "book-trip", "task.md"), "utf8"), /Same trip\./u, "a merge that can't work writes nothing")
 
   const rename = parseResult(await call("track_update", { slug: "old-track", rename_to: "new-track", body_append: "More to say." }))
   assert.deepEqual([rename.to, rename.update.path], ["new-track", "new-track/track.md"])
@@ -171,6 +173,47 @@ test("a move or rename carries the other updates in the same call, and says whic
   assert.match(parseResult(byHandle).message, /pass `handle` or `slug`, not both/)
   const bare = await callTool({ deskRoot: root, name: "track_update", input: { handle: "track-0000000000", rename_to: "new-track" } })
   assert.equal(bare.isError, true)
+})
+
+test("a move with an update checks what was read before it moves, and a call that moves nothing is only the update", async () => {
+  const root = await mkTempDeskRoot()
+  const call = async (name, input) => parseResult(await callTool({ deskRoot: root, name, input }))
+  await call("track_create", { slug: "trips", title: "T", scope: "fixture scope; not anything else" })
+  await call("task_create", { track: "trips", slug: "book-flights", title: "T" })
+  const card = (slug) => fs.readFile(path.join(root, "trips", slug, "task.md"), "utf8")
+  const hash = async (slug) => createHash("sha256").update(await card(slug)).digest("hex")
+  const stale = await call("task_update", { track: "trips", slug: "book-flights", to_slug: "book-trains", note: "Trains.", expected_hash: "0".repeat(64) })
+  assert.equal(stale.code, "revision_conflict")
+  assert.doesNotMatch(await card("book-flights"), /Trains\./u)
+  const fresh = await call("task_update", { track: "trips", slug: "book-flights", to_slug: "book-trains", note: "Trains.", expected_hash: await hash("book-flights") })
+  assert.equal(fresh.update.path, "trips/book-trains/task.md")
+  const only = await call("task_update", { track: "trips", slug: "book-trains", to_slug: "book-buses", expected_hash: await hash("book-trains") })
+  assert.equal(only.to, "trips/book-buses")
+
+  const same = { track: "trips", slug: "book-buses" }
+  for (const extra of [{ allow_dirty: true }, { to_track: "trips" }, { unarchive: true }, { to_slug: "book-buses" }]) {
+    assert.equal((await call("task_update", { ...same, ...extra, note: "Still here." })).path, "trips/book-buses/task.md")
+  }
+  assert.equal((await call("track_update", { slug: "trips", allow_dirty: true, body_append: "More." })).path, "trips/track.md")
+
+  await call("task_archive", { ...same, outcome: "cancelled" })
+  const held = await call("task_update", { ...same, to_slug: "book-boats", note: "Boats." })
+  assert.equal(held.code, "task_update_move_archived_with_update")
+  const back = await call("task_update", { ...same, to_slug: "book-boats", unarchive: true, note: "Boats." })
+  assert.equal(back.update.path, "trips/book-boats/task.md")
+})
+
+test("a call by handle shows the hidden name nowhere, whatever comes with the move", async () => {
+  const root = await mkTempDeskRoot()
+  const hidden = "fix-pwd-hunter2secret"
+  for (const [slug, input] of [[hidden, { into_task: "keep" }], [hidden, { status: "processing" }], [hidden, { to_slug: "keep-two" }]]) {
+    await fs.mkdir(path.join(root, "t", slug), { recursive: true })
+    await fs.mkdir(path.join(root, "t", "keep"), { recursive: true })
+    for (const name of [slug, "keep"]) await fs.writeFile(path.join(root, "t", name, "task.md"), `---\nschema_version: 1\ntitle: T\nstatus: drafting\ntrack: t\ncreated: 2026-10-01T00:00:00Z\nupdated: 2026-10-01T00:00:00Z\n---\n\nBody.\n`)
+    const result = await callTool({ deskRoot: root, name: "task_update", input: { handle: folderHandle("task", root, path.join(root, "t", slug)), note: "Same.", ...input } })
+    assert.notEqual(result.isError, true, JSON.stringify(result))
+    assert.doesNotMatch(JSON.stringify(result), /hunter2secret/u)
+  }
 })
 
 test("server.callTool surfaces tool errors as isError with structured body", async () => {

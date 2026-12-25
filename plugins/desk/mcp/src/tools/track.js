@@ -19,7 +19,6 @@ import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import {
   validateTrackName,
-  validateScope,
   operatorNames,
 } from "../desk/naming.js"
 import { takeName, takeScope } from "./taken-names.js"
@@ -118,7 +117,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
     operatorNames: operatorNames(deskRoot),
   })
   const nameNote = takeName({ tool: "track_create", field: "slug", name: slug, result: nameResult, rename: "track_update `rename_to`" })
-  const { scope, note: scopeNote } = takeScope({ given: values.scope, result: validateScope(values.scope), slug })
+  const { scope, note: scopeNote } = takeScope({ given: values.scope, slug })
 
   if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
@@ -185,13 +184,6 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   }
   let frontmatter = objectInput(values.frontmatter, { tool: "track_update", field: "frontmatter" })
 
-  let scopeNote
-  if (frontmatter && Object.hasOwn(frontmatter, "scope")) {
-    const taken = takeScope({ given: frontmatter.scope, result: validateScope(frontmatter.scope), slug })
-    frontmatter = { ...frontmatter, scope: taken.scope }
-    scopeNote = taken.note
-  }
-
   const filePath = await resolveWriteTarget({
     deskRoot,
     person,
@@ -203,6 +195,12 @@ export async function track_update({ deskRoot, input, person = null, search, spa
   }
 
   const existing = await readMarkdown(filePath)
+  let scopeNote
+  if (frontmatter && Object.hasOwn(frontmatter, "scope")) {
+    const taken = takeScope({ given: frontmatter.scope, slug, held: existing.data.scope })
+    frontmatter = { ...frontmatter, scope: taken.scope }
+    scopeNote = taken.note
+  }
   const merged = { ...existing.data, ...(frontmatter ?? {}) }
   if (merged.scope === undefined) delete merged.scope
 

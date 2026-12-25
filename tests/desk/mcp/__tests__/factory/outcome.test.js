@@ -22,6 +22,7 @@ import {
   needsReturnReason,
   catchPoint,
   explainRefusal,
+  refusalGaps,
   explainReturn,
   formatReturn,
   NO_RETURN_REASON,
@@ -836,7 +837,7 @@ test("refuse checks its inputs the way sign does and changes nothing when it thr
   assert.deepEqual(record, before)
 })
 
-test("a refusal without its reasons is held as unknown, left out of the snapshot's returns, and filled in once", () => {
+test("a refusal without its reasons is held as unknown, left out of the snapshot's returns, and filled in or corrected later", () => {
   const args = { at: T2, reason: NO_RETURN_REASON, returnReason: NO_RETURN_REASON }
   const signed = sign(delivered(), { status: "done", outcome: "refused", ...args }).record
   assert.equal(signed.signoff.reason, null)
@@ -850,8 +851,13 @@ test("a refusal without its reasons is held as unknown, left out of the snapshot
   assert.deepEqual([half.signoff.reason, half.returns], ["defect", [`${T2} done processing unknown after_delivery refused=defect`]])
   assert.equal(half.flow.rev, refused.flow.rev + 1)
   const all = explainRefusal(half, { reason: "other", returnReason: "agent_error" })
-  assert.deepEqual([all.signoff.reason, all.returns], ["defect", [`${T2} done processing agent_error after_delivery refused=defect`]])
-  assert.equal(explainRefusal(all, { reason: "other", returnReason: "external" }), null, "a reason already given stands")
+  assert.deepEqual([all.signoff.reason, all.returns], ["other", [`${T2} done processing agent_error after_delivery refused=other`]])
+  assert.equal(explainRefusal(all, { reason: "other", returnReason: "agent_error" }), null, "nothing changes")
+  assert.deepEqual([refusalGaps(refused), refusalGaps(half), refusalGaps(all), refusalGaps(delivered())], [{ reason: true, returnReason: true }, { reason: false, returnReason: true }, { reason: false, returnReason: false }, null])
+  // A return the agent made while the work was back open leaves the refusal behind it.
+  const reworked = { ...refused, returns: [...refused.returns, `${T3} validating processing agent_error before_delivery`] }
+  const later = explainRefusal(reworked, { reason: "defect", returnReason: "external" })
+  assert.deepEqual([later.signoff.reason, later.returns], ["defect", [`${T2} done processing external after_delivery refused=defect`, reworked.returns[1]]])
   assert.equal(explainRefusal(delivered(), { reason: "defect", returnReason: "agent_error" }), null, "no refusal to explain")
 })
 

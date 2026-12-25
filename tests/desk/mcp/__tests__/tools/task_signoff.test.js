@@ -143,13 +143,16 @@ test("a refusal without its reasons is recorded, and the next call fills them in
   const half = await refuse({ reason: "defect" })
   assert.deepEqual([half.status, half.signoff.reason, half.say], ["signed", "defect", "Recorded: why fill-later was sent back."])
   assert.doesNotMatch(half.reason_note, /`reason` is/u)
+  assert.match(half.reason_note, /before you deliver the task again, because after that the same call sends it back again/u)
 
   const all = await refuse({ reason: "incomplete", return_reason: "agent_error" })
-  assert.deepEqual([all.signoff.reason, all.reason_note], ["defect", undefined], "a reason already given stands")
-  assert.deepEqual([(await lastReturn()).reason, (await lastReturn()).refusal], ["agent_error", "defect"])
+  assert.deepEqual([all.signoff.reason, all.reason_note], ["incomplete", undefined], "a corrected reason replaces the one held")
+  assert.deepEqual([(await lastReturn()).reason, (await lastReturn()).refusal], ["agent_error", "incomplete"])
   assert.equal((await readFront(file)).data.returns.length, 1)
-  const again = await refuse({ reason: "defect", return_reason: "agent_error" })
-  assert.deepEqual([again.status, again.reason_note], ["unchanged", undefined])
+  for (const input of [{ reason: "incomplete", return_reason: "agent_error" }, { return_reason: "agent_error" }, {}]) {
+    const again = await refuse(input)
+    assert.deepEqual([again.status, again.reason_note], ["unchanged", undefined])
+  }
 })
 
 test("an acceptance with a reason is recorded without it, and says so", async () => {

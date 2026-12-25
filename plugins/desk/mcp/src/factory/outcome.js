@@ -376,18 +376,31 @@ export function explainReturn(record, returnReason) {
   return { signoff: current.signoff, flow: { ...current.flow, rev: (current.flow?.rev ?? 0) + 1 }, returns: [...current.returns.slice(0, -1), line] }
 }
 
-// The same record with what the newest refusal left out filled in from `reason` and `returnReason`, each used only when listed and still missing. Null when the newest return isn't a refusal or nothing is filled.
+// Which reasons the newest refusal still lacks; null when the card holds no refusal. Work may have been sent back again since, so it isn't always the last return.
+export function refusalGaps(record) {
+  const entry = newestRefusal(readRecord(record))?.entry
+  return entry === undefined ? null : { reason: entry.refusal === NO_RETURN_REASON, returnReason: entry.reason === NO_RETURN_REASON }
+}
+
+function newestRefusal(current) {
+  if (current.signoff?.state !== "refused") return null
+  const index = current.returns.findLastIndex((line) => (parseReturn(line)?.refusal ?? null) !== null)
+  return index === -1 ? null : { index, entry: parseReturn(current.returns[index]) }
+}
+
+// The same record with the newest refusal's reasons filled in or corrected from `reason` and `returnReason`, each used only when listed. Null when there is no refusal or nothing changes.
 export function explainRefusal(record, { reason, returnReason }) {
   const current = readRecord(record)
-  const entry = parseReturn(current.returns.at(-1))
-  if (entry === null || entry.refusal === null || current.signoff?.state !== "refused") return null
-  const refusal = entry.refusal === NO_RETURN_REASON && REFUSAL_REASONS.includes(reason) ? reason : entry.refusal
-  const agent = entry.reason === NO_RETURN_REASON && RETURN_REASONS.includes(returnReason) ? returnReason : entry.reason
+  const newest = newestRefusal(current)
+  if (newest === null) return null
+  const { index, entry } = newest
+  const refusal = REFUSAL_REASONS.includes(reason) ? reason : entry.refusal
+  const agent = RETURN_REASONS.includes(returnReason) ? returnReason : entry.reason
   if (refusal === entry.refusal && agent === entry.reason) return null
   return {
     signoff: { ...current.signoff, reason: refusal === NO_RETURN_REASON ? null : refusal },
     flow: { ...current.flow, rev: (current.flow?.rev ?? 0) + 1 },
-    returns: [...current.returns.slice(0, -1), formatReturn({ ...entry, reason: agent, refusal })],
+    returns: current.returns.with(index, formatReturn({ ...entry, reason: agent, refusal })),
   }
 }
 

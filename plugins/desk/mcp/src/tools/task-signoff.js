@@ -12,7 +12,7 @@ import { existsSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { readMarkdown, patchMarkdownFrontmatter, writeFileAtomic } from "../util/fm.js"
 import { validateWriteSegment } from "../util/paths.js"
-import { explainRefusal, NO_RETURN_REASON, readRecord, toFrontmatter, sign, refuse, STATUSES, REFUSAL_REASONS, RETURN_REASONS } from "../factory/outcome.js"
+import { explainRefusal, refusalGaps, NO_RETURN_REASON, readRecord, toFrontmatter, sign, refuse, STATUSES, REFUSAL_REASONS, RETURN_REASONS } from "../factory/outcome.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { findCard } from "./task-focus.js"
@@ -43,21 +43,22 @@ function checkInput(values) {
   folderName("slug", slug)
 }
 
-// A refusal is recorded with whatever was said. A reason that is missing or not listed is held as unknown, and the note says what to add and how.
-function refusalReasons({ track, slug, reason, returnReason }) {
+// A refusal is recorded with whatever was said. A reason that is missing or not listed is held as unknown.
+function refusalReasons({ reason, returnReason }) {
   const listed = (list, value) => (list.includes(value) ? value : NO_RETURN_REASON)
-  const said = { reason: listed(REFUSAL_REASONS, reason), returnReason: listed(RETURN_REASONS, returnReason) }
-  const missing = refusalGaps(said)
-  if (missing.length === 0) return said
-  const call = { track, slug, outcome: "refused", ...Object.fromEntries(missing.map(([field]) => [field, "<one of these>"])) }
-  return { ...said, note: `Say why it was sent back, when you know: call task_signoff ${JSON.stringify(call)}. ${missing.map(([field, what]) => `\`${field}\` is ${what}`).join("; ")}. The task is already sent back. Don't ask the person again only for this.` }
+  return { reason: listed(REFUSAL_REASONS, reason), returnReason: listed(RETURN_REASONS, returnReason) }
 }
 
-function refusalGaps({ reason, returnReason }) {
-  return [
-    ...(reason === NO_RETURN_REASON ? [["reason", `the person's reason, one of ${REFUSAL_REASONS.join(", ")}`]] : []),
-    ...(returnReason === NO_RETURN_REASON ? [["return_reason", `your own reading of the cause, one of ${RETURN_REASONS.join(", ")}`]] : []),
+// What the card still doesn't say about its refusal, and the call that adds it.
+function reasonNoteFor(record, { track, slug }) {
+  const gaps = refusalGaps(record)
+  const missing = [
+    ...(gaps?.reason ? [["reason", `the person's reason, one of ${REFUSAL_REASONS.join(", ")}`]] : []),
+    ...(gaps?.returnReason ? [["return_reason", `your own reading of the cause, one of ${RETURN_REASONS.join(", ")}`]] : []),
   ]
+  if (missing.length === 0) return {}
+  const call = { track, slug, outcome: "refused", ...Object.fromEntries(missing.map(([field]) => [field, "<one of these>"])) }
+  return { reason_note: `Say why it was sent back, when you know: call task_signoff ${JSON.stringify(call)} before you deliver the task again, because after that the same call sends it back again. ${missing.map(([field, what]) => `\`${field}\` is ${what}`).join("; ")}. The task is already sent back. Don't ask the person again only for this.` }
 }
 
 // The one sentence the agent includes in its reply.
@@ -86,7 +87,7 @@ export async function taskSignoff({
   checkInput(values)
   const { track, slug, outcome } = values
   const refused = outcome === "refused"
-  const { reason, returnReason, note: reasonNote } = refused ? refusalReasons({ track, slug, reason: values.reason, returnReason: values.return_reason }) : {}
+  const { reason, returnReason } = refused ? refusalReasons({ reason: values.reason, returnReason: values.return_reason }) : {}
 
   const writer = { deskRoot, track, slug, person, search, env, spawnGit, schedulePush, finalize, refreshSignoff }
   const found = await findCard({ deskRoot, person, track, slug })
@@ -98,10 +99,10 @@ export async function taskSignoff({
     const explained = explainRefusal(record, { reason, returnReason })
     if (explained !== null) {
       const written = await writeCard({ ...writer, file: found.file, fields: toFrontmatter(explained), atMs: now() })
-      return written.answer({ status: "signed", path: relPath(deskRoot, found.file), signoff: explained.signoff, say: `Recorded: why ${slug} was sent back.`, ...(reasonNote ? { reason_note: reasonNote } : {}) })
+      return written.answer({ status: "signed", path: relPath(deskRoot, found.file), signoff: explained.signoff, say: `Recorded: why ${slug} was sent back.`, ...reasonNoteFor(explained, { track, slug }) })
     }
     // Refused again with nothing new to add: the task is already back at work.
-    if (record.signoff?.state === "refused") return { status: "unchanged", path: relPath(deskRoot, found.file), signoff: record.signoff, say: sentence({ slug, outcome, changed: false }), ...(reasonNote ? { reason_note: reasonNote } : {}) }
+    if (record.signoff?.state === "refused") return { status: "unchanged", path: relPath(deskRoot, found.file), signoff: record.signoff, say: sentence({ slug, outcome, changed: false }), ...reasonNoteFor(record, { track, slug }) }
   }
   if (card.data.status !== "done") {
     const shown = STATUSES.includes(card.data.status) ? card.data.status : "no recognised status"
@@ -158,7 +159,7 @@ export async function taskSignoff({
   if (refused) {
     result.report_as = `Task ${slug} is back at processing (not done).`
     result.report_note = "Do not tell the operator this task is done; it is at processing."
-    if (reasonNote) result.reason_note = reasonNote
+    Object.assign(result, reasonNoteFor(next, { track, slug }))
   } else if (given(values.reason) || given(values.return_reason)) {
     result.reason_note = "Leave `reason` and `return_reason` out of an acceptance: they say why a task was sent back, so they were not recorded."
   }

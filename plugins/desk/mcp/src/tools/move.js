@@ -32,6 +32,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
@@ -64,14 +65,26 @@ function otherFields(values, fields) {
   return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== undefined && !fields.includes(key)))
 }
 
-// The second half of a call failed after the first was saved, so the error says so and the agent sends only the rest again.
-async function secondHalf(run, saved) {
+// The second half of a call failed after the first was saved, so the error opens with that and the agent sends only the rest again.
+async function secondHalf(run, saved, hide) {
   try {
-    return await run()
+    return hide(await run())
   } catch (error) {
-    error.message = `${error.message}\n${saved}`
+    error.message = `${saved} It failed with: ${hide(error.message)}`
     throw error
   }
+}
+
+// The answer of an update, without a folder name that carries a secret's value.
+function hideNames(names) {
+  const secret = names.filter((name) => typeof name === "string" && redactName(name) !== name)
+  if (secret.length === 0) return (value) => value
+  const hide = (value) => {
+    if (typeof value === "string") return secret.reduce((text, name) => text.replaceAll(name, redactName(name)), value)
+    if (Array.isArray(value)) return value.map(hide)
+    return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, hide(item)])) : value
+  }
+  return hide
 }
 
 /** task_update reads any of these fields as a move or rename of the task. */
@@ -79,21 +92,44 @@ export function taskMoveRequested(input) {
   return given(input, TASK_UPDATE_MOVE_FIELDS)
 }
 
-/** A move or rename, and any other update in the same call. `update` is task_update's own handler, for the card at its new place; its answer is `update`. */
+/**
+ * A move or rename, and any other update in the same call. `update` is task_update's own handler, for the card at its new place; its answer is `update`.
+ * Everything that would stop the move is checked before either half is written, and so is the revision the caller last read, because the move itself changes the card.
+ */
 export async function moveTaskWith(update, args) {
-  const rest = otherFields(args.input, TASK_MOVE_FIELDS)
-  if (Object.keys(rest).length === 0) return moveTask(args)
-  const move = { ...args, input: Object.fromEntries(Object.entries(args.input).filter(([key]) => !(key in rest))) }
-  const { track, slug } = taskMoveSource(args.deskRoot, args.person ?? null, args.input)
-  const { to_track: toTrack = track, to_slug: toSlug = slug, into_task: intoTask } = args.input
+  const { deskRoot, person = null, input } = args
+  const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
+  const guarded = expectedHash !== undefined || expectedMtime !== undefined
+  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  const move = { ...args, input: Object.fromEntries(Object.entries(input).filter(([key]) => TASK_MOVE_FIELDS.includes(key))) }
+  const { track, slug } = taskMoveSource(deskRoot, person, input)
+  const { to_track: toTrack = track, to_slug: toSlug = slug, into_task: intoTask } = input
+  const hide = hideNames([track, slug])
+  const guard = { expected_hash: expectedHash, expected_mtime: expectedMtime }
+  const inArchive = async () => pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))
+  // The task is already where the call puts it, so only the update is left.
+  if (intoTask === undefined && toTrack === track && toSlug === slug && !(input.unarchive === true && await inArchive())) {
+    return hide(await update({ ...args, input: { ...rest, ...guard, track, slug } }))
+  }
+  const planned = await moveTask({ ...move, checkOnly: true })
+  if (guarded) {
+    assertExpectedRevision({
+      tool: "task_update", target: shownRelPath(deskRoot, planned.file), actual: await fileRevision(planned.file),
+      expected: parseExpectedRevision({ tool: "task_update", expectedHash, expectedMtime }),
+    })
+  }
+  if (Object.keys(rest).length === 0) return moveTask(move)
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
-    const updated = await update({ ...args, input: { ...rest, track, slug } })
-    const moved = await secondHalf(() => moveTask(move), "The update is saved. Send only the merge again.")
+    const updated = hide(await update({ ...args, input: { ...rest, track, slug } }))
+    const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
     return { ...moved, update: updated }
   }
+  if (planned.staysArchived && Object.keys(rest).some((key) => key !== "resource" && key !== "resources")) {
+    throw Object.assign(new Error("task_update: Make the same call with `unarchive: true` to bring the task back and change it, or send only the move to rename it in the archive: an archived card takes nothing but the `disposition` of a resource it lists. Nothing was changed."), { code: "task_update_move_archived_with_update" })
+  }
   const moved = await moveTask(move)
-  const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `The move is saved: the task is at ${moved.to}. Send only the update again, to that place.`)
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
 
@@ -107,9 +143,12 @@ export async function renameTrackWith(update, args) {
   const rest = otherFields(args.input, ["slug", ...TRACK_UPDATE_RENAME_FIELDS])
   const { slug, handle, rename_to: to, allow_dirty } = args.input
   const input = Object.fromEntries(Object.entries({ track: slug, handle, to, allow_dirty }).filter(([, value]) => value !== undefined))
+  if (Object.keys(rest).length === 0) return renameTrack({ ...args, input })
+  const track = trackRenameSource(args.deskRoot, args.person ?? null, input)
+  const hide = hideNames([track])
+  if (to === undefined || to === track) return hide(await update({ ...args, input: { ...rest, slug: track } }))
   const renamed = await renameTrack({ ...args, input })
-  if (Object.keys(rest).length === 0) return renamed
-  const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `The rename is saved: the track is at ${renamed.to}. Send only the update again, with that slug.`)
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `track_update: Send only the update again, for the track at ${renamed.to}: the rename is saved.`, hide)
   return { ...renamed, update: updated }
 }
 
@@ -628,7 +667,7 @@ function trueOrAbsent(tool, field, value) {
  *
  * Returns: { from, to, updated_files, mentions, name_note?, merge_note?, commit? }
  */
-export async function moveTask({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, checkOnly = false, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -661,7 +700,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     destTrackMd = await target([toTrack, "track.md"])
     if (!(await pathExists(destTrackMd))) {
       throw Object.assign(new Error(
-        "task_update: Create the track with track_create first: the destination track doesn't exist; create it first with track_create (a scope line is required)"), { code: "task_update_move_the_destination_track_doesn_t" })
+        "task_update: Create the track with track_create first: the destination track doesn't exist; create it first with track_create"), { code: "task_update_move_the_destination_track_doesn_t" })
     }
   }
 
@@ -735,6 +774,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
+  if (checkOnly) return { file: path.join(srcDir, "task.md"), staysArchived: archived && !unarchive }
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
   else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   if (intoTask !== undefined) {

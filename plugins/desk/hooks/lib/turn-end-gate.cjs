@@ -348,7 +348,9 @@ function toolDone(s, call, failed, content, eventTime) {
   if (call.kind === "task_archive") { s.status = "archived"; return; }
   if (call.kind === "task_signoff") { s.status = value?.signoff?.state === "refused" ? "processing" : "done"; clearPause(s); return; }
   if (call.kind === "task_update") {
-    if (call.moveTo) { migrateCard(s, call.target, call.moveTo); return; }
+    if (call.moveTo) migrateCard(s, call.target, call.moveTo);
+    // After a merge the focus is on the keeper, and the call's status was for the card merged into it.
+    if (call.merge) return;
     if (call.status) {
       s.status = call.status;
       if (call.status === "paused") s.pausedCard = s.target;
@@ -367,7 +369,7 @@ function callOf(name, args) {
   const moveTo = match[1] === "task_update" && target && plain(args) && (text(args.to_track) || text(args.to_slug) || text(args.into_task))
     ? `${text(args.to_track) ? args.to_track : args.track}/${text(args.into_task) ? args.into_task : text(args.to_slug) ? args.to_slug : args.slug}` : null;
   const renameTrack = match[1] === "track_update" && plain(args) && text(args.slug) && text(args.rename_to) ? { from: args.slug, to: args.rename_to } : null;
-  return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, renameTrack };
+  return { kind: match[1], target, name, args: raw, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, merge: moveTo !== null && text(args.into_task), renameTrack };
 }
 
 // A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
