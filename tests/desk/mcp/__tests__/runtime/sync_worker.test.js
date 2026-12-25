@@ -359,6 +359,36 @@ test("a branch switch cannot redirect a queued follow-up, and an uncertain or di
   assert.equal(started.length, 6)
 })
 
+test("a worker that saw detached HEAD cannot absorb a save after the same branch returns", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const children = []
+  const spawnImpl = () => {
+    const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false, unref() {} })
+    children.push(child)
+    return child
+  }
+  const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, now: () => 1 })
+  await writeAndCommit(root, "one.md", "one\n", "one")
+  save()
+  await writeAndCommit(root, "two.md", "two\n", "two")
+  save()
+  assert.equal(children.length, 1, "a new commit on the same branch shares the wait")
+  git(root, ["checkout", "-q", "--detach"])
+  const skipped = await runPushWorker({ root, clock: { sleep: async () => {
+    git(root, ["checkout", "-q", "main"])
+    await writeAndCommit(root, "three.md", "three\n", "three")
+    save()
+  } } })
+  assert.equal(skipped.result, "skipped")
+  assert.equal(originCommitCount(origin), 1, "the detached worker must not adopt the reattached branch")
+  assert.equal(children.length, 2, "a fresh worker owns the last save before the first exits")
+  children[0].emit("exit", 0)
+  const delivered = await runPushWorker({ root, clock: instantClock })
+  children[1].emit("exit", 0)
+  assert.equal(delivered.result, "ok")
+  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+})
+
 test("a late save already has its own detached worker when the server is killed before the old exit callback", async () => {
   const { origin, cloneA: root } = await mkOriginWithClone()
   const launches = path.join(await mkTempRoot("desk-push-parent-"), "launches")

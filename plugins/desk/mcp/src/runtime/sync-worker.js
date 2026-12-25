@@ -1136,17 +1136,20 @@ async function pushRound({
 const debouncing = new Map()
 
 // pushRound checks whether it can push before waiting. A changed or uncertain checkout needs a fresh worker.
-// Only compare destinations here: a new commit should change the tip. The worker still asks Git before delivery.
+// Git replaces HEAD when detaching and reattaching, even to the same branch. A commit moves the branch tip instead.
 function debounceTarget(root, env) {
   try {
     if (env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return null
     const dir = path.join(root, ".git")
     if (!lstatSync(dir).isDirectory()) return null
+    const head = lstatSync(path.join(dir, "HEAD"), { bigint: true })
+    if (!head.isFile() || head.nlink !== 1n) return null
     const refs = readUpstreamRefs(root, { forDelivery: true })
     if (!refs) return null
     const config = lstatSync(path.join(dir, "config"), { bigint: true })
     if (!config.isFile()) return null
-    return [refs.branch, refs.remote, refs.merge, refs.tracking, config.dev, config.ino, config.ctimeNs].join("\0")
+    return [refs.branch, refs.remote, refs.merge, refs.tracking,
+      head.dev, head.ino, head.mtimeNs, head.ctimeNs, config.dev, config.ino, config.ctimeNs].join("\0")
   } catch { return null }
 }
 
