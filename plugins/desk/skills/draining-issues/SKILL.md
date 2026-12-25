@@ -45,6 +45,7 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 | Merged code, release pending | Follow release/install and consumer acceptance; leave open. |
 | Fixtures pass, required native sample missing | Record the missing proof; keep acceptance open and continue eligible work. |
 | Existing writer or unmet dependency | Preserve ownership/order; resume when ready. |
+| Seems to need a person's go or choice | First look up what they've already said: `desk_recall`, the product's cards and linked issues, and the agent who talks with them, if they have one. If they've asked for it, quote them on the issue with the source, and build it. If they do have to decide, ask them where they'll see it, then label the issue; a label or an issue comment reaches nobody. Each time you work the queue, check the issues already labelled this way. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
 ## Watch without idle model turns
