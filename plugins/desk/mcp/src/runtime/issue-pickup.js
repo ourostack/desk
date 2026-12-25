@@ -208,7 +208,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
   for (const [key, attempt] of Object.entries(attempts)) {
     const { event, token, offered } = attempt
     const entry = issues[key]
-    // A second local reader can still be looking at the parent while the first reader pushes.
+    // A timed-out push may still land. Seeing only its parent cannot retire its token.
     if (!offered && entry?.owner === attempt.predecessor) continue
     if (!owns(attempt, entry)) {
       delete attempts[key]

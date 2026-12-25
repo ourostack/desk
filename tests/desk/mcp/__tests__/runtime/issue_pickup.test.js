@@ -300,6 +300,29 @@ test("a new process recovers a replacement when the writer exited after Git acce
   assert.equal(w.head(), head)
 })
 
+test("a quiet read of the parent after a timed-out push keeps the draft for late confirmation", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.set(1)
+  let delayed
+  w.beforePush = next => {
+    delayed = structuredClone(next)
+    throw new Error("No reply from Git")
+  }
+  const interrupted = await w.poll(1, receipts)
+  assert.deepEqual(interrupted.pickups, [])
+  assert.equal(interrupted.errors.length, 1)
+  delete w.beforePush
+  w.issues = []
+  assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+  w.current = delayed
+  w.set(1)
+  const [late] = (await w.poll(3, receipts)).pickups
+  assert.equal(late.seenAt, new Date(at(1)).toISOString())
+  assert.deepEqual((await w.poll(4, check)).resumed, late)
+  assert.deepEqual(await w.ack(late.pickupId), saved)
+})
+
 test("a malformed writer record cannot authorize a competing proposal", async () => {
   const { w } = await pendingPickup()
   const original = structuredClone(w.current)
