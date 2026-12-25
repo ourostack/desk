@@ -154,7 +154,7 @@ const isLink = (text) => /^(?:https?:\/\/|task:)\S+$/u.test(text)
 const evidenceBehind = (row) => (row === undefined ? "" : NEEDS_REASON.includes(row.state) ? (WAS.exec(row.evidence)?.[1] ?? (TASK_REF.test(row.evidence) ? row.evidence : "")) : row.evidence)
 
 // The reason in a blocked or dropped step's cell, without the evidence kept behind it.
-const reasonIn = (row) => (row === undefined || !NEEDS_REASON.includes(row.state) || TASK_REF.test(row.evidence) ? "" : row.evidence.replace(WAS, "").trim())
+const reasonIn = (row) => (TASK_REF.test(row.evidence) ? "" : row.evidence.replace(WAS, "").trim())
 
 function newTable(rows) {
   const head = `| ${COLUMNS.join(" | ")} |`

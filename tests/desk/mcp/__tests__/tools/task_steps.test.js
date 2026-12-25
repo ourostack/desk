@@ -150,6 +150,9 @@ test("a link and a reason are both kept, whichever way they come", async () => {
   await update(root, { id: "b", state: "blocked", evidence: "task:t/other" })
   await update(root, { id: "b", repo: "widgets" })
   assert.equal((await rows(file))[1].evidence, "no reason given (was: task:t/other)")
+  const { root: blocked, file: blockedFile } = await newCard("## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| a | — | — | blocked | task:t/other |\n")
+  await update(blocked, { id: "a", repo: "widgets" })
+  assert.equal((await rows(blockedFile))[0].evidence, "task:t/other", "a step blocked by its own card keeps the bare reference")
 })
 
 test("a caller may set in review, merged and delivered on a step with a pull request or a card of its own", async () => {

@@ -21,7 +21,6 @@ function problems({ name, read, use, key }, body, hadRows) {
   const { rows, reason, table, lines, fenced, sectionEnd } = read(body)
   // Prose with no table is how a section starts, so it is worth a word only when it took a table's place.
   if (reason !== undefined) return sectionEnd !== undefined && !hadRows ? [] : [`Fix the \`## ${name}\` table with \`replace_section\`: Desk can't read it, because ${reason}, so it can't say ${use}.`]
-  if (rows === undefined) return []
   const notes = []
   const below = lines.filter((line, index) => index >= table.end && index < table.sectionEnd && !fenced[index] && line.trim().startsWith("|")).length
   if (below > 0) notes.push(`Make the \`## ${name}\` table one block again with \`replace_section\`: Desk stops reading at the first line that isn't a row, so it misses ${below} row${below === 1 ? "" : "s"} below that.`)
