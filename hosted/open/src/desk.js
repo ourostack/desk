@@ -130,7 +130,8 @@ export class Desk extends DurableObject {
     const made = [];
     for (const one of all) await this.#save(one.change).then((done) => (typeof done === "function" ? made.push({ ...one, done }) : one.resolve(done)), one.reject);
     if (!made.length) return;
-    const sent = await this.#send();
+    // They are commits here by now, and the alarm sends them, whatever fails.
+    const sent = await this.#send().catch((error) => { console.error(error); return false; });
     this.#saved = Date.now();
     for (const { done, resolve, reject } of made) await done(sent).then(resolve, reject);
   }
