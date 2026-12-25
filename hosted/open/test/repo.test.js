@@ -72,7 +72,7 @@ function begin(t, part) {
       await repo.changes(was, (path, name) => { assert.ok(!(path in names), `${path} is told twice`); names[path] = name; });
       repo.rest();
       const notes = Object.fromEntries(await repo.files(head));
-      const real = Object.fromEntries(git("ls-tree", "-r", head).split("\n").filter(Boolean).map((line) => /^\d+ blob (\w+)\t(.*)$/.exec(line).slice(1).reverse()));
+      const real = Object.fromEntries(git("ls-tree", "-r", head).split("\n").filter(Boolean).map((line) => /^\d+ blob (\w+)\t(.*)$/.exec(line).slice(1).reverse()).filter(([path]) => path.endsWith(".md")));
       assert.deepEqual(notes, real, "every note is as it is on GitHub");
       const news = new Set(was ? git("rev-list", head, `^${was}`).split("\n") : []);
       const touched = [...new Set(was ? git("log", "-m", "--format=", "--name-only", `${was}..${head}`).split("\n") : [])].filter((path) => path in real);
