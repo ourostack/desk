@@ -70,8 +70,8 @@ function deskPaths(root, deskRoot, paths) {
 }
 
 /**
- * The route for a live task card's captured change (0972 #2 on ae1395e4). The card guard refuses a hand commit of a live card, so
- * only task_update commits one, and a new task_update appends a new note and takes along whatever the card and its track.md hold
+ * The route for a live task card's captured change (0972 #2 on ae1395e4). Desk holds no record of this change, so
+ * nothing shows these are the bytes task_update checked, and a new task_update appends a new note and takes along whatever the card and its track.md hold
  * by then: a new write, never this captured change. So the route reads where the captured change stands and stops; it calls no
  * tool, commits nothing and publishes nothing.
  */
@@ -83,7 +83,7 @@ function cardRoute({ root, paths, message, readback, card, capture }) {
       : `Desk cannot tell whether its commit of the card ${card} landed, and no step here can commit a live card safely. Read where the captured change stands, change nothing, and report.`,
     steps: [
       { step: `Read back where the captured change stands. ${READS_ONLY} Exit 0: HEAD already holds exactly it, committed here, and Desk's next push of this desk carries it. Exit 3 (ready), 4 (held) or 5 (unknown): it is not committed, or Desk cannot tell.`, argv: check },
-      { step: `Stop here: change nothing, and report step 1's JSON together with the tool's failure. Desk does not finish a live card by hand: the card guard refuses a hand commit, and that protection stays. A new task_update for ${card} appends a new note and commits whatever the card${paths.length > 1 ? ` and ${paths.slice(1).join(", ")}` : ""} hold by then, which may include another session's edit: that is a new write, not this captured change, so a person decides whether to make it.` },
+      { step: `Stop here: change nothing, and report step 1's JSON together with the tool's failure. Desk has no record of this change, so nothing shows these are the bytes its checks passed. A new task_update for ${card} appends a new note and commits whatever the card${paths.length > 1 ? ` and ${paths.slice(1).join(", ")}` : ""} hold by then, which may include another session's edit: that is a new write, not this captured change, so a person decides whether to make it.` },
     ],
     committed_locally_when: { argv: check, expect: "exits 0 and prints \"state\":\"committed\"; any other answer means this captured change is not proven committed, and nothing here commits it" },
     held: true,
@@ -92,8 +92,8 @@ function cardRoute({ root, paths, message, readback, card, capture }) {
 
 /**
  * The route for a live task card whose captured change Desk recorded (`captureId`, see capture-record.js): the read-back, finish,
- * publish and newer-bytes steps of any captured change. The finish names the record, so the card guard lets through only the
- * change Desk recorded; a hand commit of a card is still refused, and a finish with no record is not offered.
+ * publish and newer-bytes steps of any captured change. The finish names the record, so it commits only
+ * the change Desk recorded; a finish with no record is not offered.
  */
 function recordedCardRoute({ root, paths, message, readback, card, captureId, deskRoot }) {
   const check = recordedArgv(root, paths, message, captureId)
@@ -107,7 +107,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
       : `Desk cannot tell whether its commit of the card ${card} landed. Never repeat it blind: read where the recorded change stands first; commit it once only if the read says ready, otherwise stop and report.`,
     steps: [
       { step: `Read back where the recorded change stands. ${READS_ONLY} Exit 0: HEAD already holds exactly it, go straight to publishing. Exit 3 (ready): go on. ${STOP}`, argv: check },
-      { step: `Only if step 1 exited 3 (ready): commit exactly the recorded change, once. The change comes from Desk's record named by ${captureId}; the command checks its paths and message. Git runs the repository's hooks with Desk's marker for this commit so the card guard can admit it. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.`, argv: finish },
+      { step: `Only if step 1 exited 3 (ready): commit exactly the recorded change, once. The change comes from Desk's record named by ${captureId}; the command checks its paths and message. Git runs the repository's hooks with Desk's marker for this commit, so the card note stays quiet. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.`, argv: finish },
       publish,
       { step: `Read whether these paths hold anything newer than the change just committed. ${READS_ONLY} Exit 0: nothing newer, and the save is complete. Exit 1: the working tree holds later bytes this route did not commit; they are not delivered. If they are this session's own edits, save them with a Desk write of the same paths (task_update for the card, desk_save for other files). If they may be another session's, leave them and report them. Never fold them into this recorded change.`, argv: newer },
     ],
