@@ -390,7 +390,7 @@ test("the Claude hook starts the boot and carries its head after the startup lin
   // A slow host may not have finished within the hook's wait; then the hook says so and the first tool reply carries the result.
   const boot = text.search(/Desk boot \(session start|Desk's boot is still running|Desk's boot starts with your first Desk tool reply/u)
   assert.ok(boot > text.indexOf("Desk startup:"), `the startup line leads: ${JSON.stringify(text.slice(0, 1500))}`)
-  assert.ok(boot < text.indexOf("The human supplies intent"), "the boot comes before the foundation")
+  assert.ok(boot < text.indexOf("Within the human's intent"), "the boot comes before the foundation")
   assert.doesNotMatch(text, /session-boot/u)
   const paths = bootPaths({ stateDir: path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk"), key: `f:${desk}` })
   // A Windows hook starts no boot, so there is nothing on disk until the Desk server starts it.

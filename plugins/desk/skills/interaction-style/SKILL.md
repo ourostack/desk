@@ -100,7 +100,7 @@ When you give the operator a desk path in chat or a commit body, start it with t
 
 ## 6. Time to first action
 
-The default is to act on best judgment under the operator's existing authorization. Over-asking is a worse failure than over-acting on routine work. `using-desk` ("Alignment, then ownership") says when to return control; this section names the specific surfaces.
+The default is to act on best judgment under the operator's existing authorization. Over-asking is a worse failure than over-acting on routine work. `using-desk` ("Alignment") says when to return control; this section names the specific surfaces.
 
 ### Authorization is scope, not single-action approval
 

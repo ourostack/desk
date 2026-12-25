@@ -858,7 +858,7 @@ contract("each organization and citation rule has one owner", () => {
     [/^## One job is one task$/mu, ["plugins/desk/skills/task-lifecycle/SKILL.md"]],
     [/source column/iu, ["plugins/desk/skills/evidence-discipline/SKILL.md"]],
     [/^### Frontload what you need from the human$/mu, ["plugins/desk/skills/interaction-style/SKILL.md"]],
-    [/^## Cite every factual claim$/mu, ["plugins/desk/skills/evidence-discipline/SKILL.md", "plugins/desk/skills/using-desk/SKILL.md"]],
+    [/^## Cite every factual claim$/mu, ["plugins/desk/skills/evidence-discipline/SKILL.md"]],
     [/^## Own the stack$/mu, ["plugins/desk/skills/using-desk/SKILL.md"]],
   ];
   for (const [pattern, expected] of owners) assert.deepEqual(skillsContaining(pattern).sort(), [...expected].sort(), String(pattern));
@@ -1656,7 +1656,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["fast-honest-ci", /the run's runner-minutes summed over every job, capped so a change that adds shards/u],
     ["task-lifecycle", /### Agent storage stays bounded\n\nEverything agents create on a machine[\s\S]+Setting and running that retention is agent work, not a question for the human[\s\S]+Never propose deleting, moving or uninstalling the human's own files or apps/u],
     ["git-hygiene", /Exercise that real artifact with synthetic data or a test account, never the operator's own data or account/u],
-    ["using-desk", /AX \(agent experience\): do deterministically all that can be; models do the rest; their findings become checks; make tools easy to understand and use/u],
+    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest, and keep turning what it finds into checks; make tools easy to understand and use/u],
     ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\./u],
     ["interaction-style", /Never make agents' work easier by shifting avoidable work onto the person, or the reverse/u],
     ["work-orchestration", /Choose each subagent's model deliberately, by the work's need for capability\. Pick from whatever model family the host offers rather than inheriting the default[\s\S]+most capable, most expensive tier[\s\S]+smallest, fastest tier for mechanical retrieval or lookup work and a mid tier for real engineering, analysis, drafting or review/u, "Choosing and briefing agents"],
