@@ -33,10 +33,13 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--isolated] [--dry-run]\n--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository.`;
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--isolated]
+--dry-run lists suites, case counts and models without starting a model or writing files.
+--no-receipt runs the models and skips the receipt. --case, --input-root and different reasoning efforts also skip the receipt.
+--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -47,6 +50,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else if (arg === "--self-judge") options.selfJudge = true;
     else if (arg === "--isolated") options.isolated = true;
     else if (arg === "--dry-run") options.dryRun = true;
+    else if (arg === "--no-receipt") options.noReceipt = true;
     else if (valued[arg]) {
       const value = args[index + 1];
       if (value === undefined || value.startsWith("--")) fail(`${arg} needs a value\n${usage}`);
@@ -57,14 +61,15 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else fail(`unexpected argument ${arg}\n${usage}`);
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
+  if (options.dryRun && options.noReceipt) fail(`give either --dry-run or --no-receipt\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
   options.subjectReasoningEffort ??= options.reasoningEffort;
   options.judgeReasoningEffort ??= options.reasoningEffort;
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
-  // A receipt covers a suite in the repository at one effort, so a private suite or a run at two efforts never writes one.
-  if (options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.dryRun = true;
+  // A receipt covers a complete suite in the repository at one effort.
+  if (options.cases !== null || options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
@@ -75,7 +80,6 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   if (options.cases !== null) {
     options.cases = options.cases.split(",").map((id) => id.trim()).filter((id) => id !== "");
     if (options.cases.length === 0) fail(`--case needs at least one case id\n${usage}`);
-    options.dryRun = true;
   }
   if (options.keep !== null) options.keep = path.resolve(options.keep);
   if (options.subjectModel === options.judgeModel && !options.selfJudge) {
@@ -1279,7 +1283,11 @@ function git(root, args) {
   return result.status === 0 ? result.stdout : null;
 }
 
-// Suites whose contract (which includes the reviewed source fingerprint) differs from the same suite where this branch left the base.
+function needsReview(entry) {
+  return entry.fingerprint !== entry.suite.reviewedSourceFingerprint;
+}
+
+// A preview can see a source edit before the reviewed fingerprint in the suite changes.
 function changedEntries(entries, root, base, contractFingerprint, fail) {
   const refs = base ? [base] : ["origin/main", "main"];
   const ref = refs.find((candidate) => git(root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]) !== null);
@@ -1287,6 +1295,7 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   const mergeBase = git(root, ["merge-base", "HEAD", ref]);
   if (mergeBase === null) fail(`HEAD and ${ref} share no history to compare against`);
   return entries.filter((entry) => {
+    if (needsReview(entry)) return true;
     const before = git(root, ["show", `${mergeBase.trim()}:${path.relative(root, entry.file).replaceAll(path.sep, "/")}`]);
     return before === null || contractFingerprint(JSON.parse(before)) !== contractFingerprint(entry.suite);
   });
@@ -1295,8 +1304,20 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
 function findEntry(entries, root, target, fail) {
   const wanted = path.resolve(root, target);
   const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}`);
+  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
   return entry;
+}
+
+function selectCases(suite, requested) {
+  if (requested === null) return suite.cases;
+  const unknown = requested.filter((id) => !suite.cases.some((testCase) => testCase.id === id));
+  if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}; choose from ${suite.cases.map(({ id }) => id).join(", ")}`);
+  return suite.cases.filter((testCase) => requested.includes(testCase.id));
+}
+
+function describeModels(options) {
+  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
+  return `subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`;
 }
 
 // The Copilot CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on `--version`. Start one bounded headless
@@ -1352,24 +1373,18 @@ function isolatedSuite(directory, suite, context) {
 
 async function runSuite(entry, context, api) {
   const { options, root, inputRoot, command, log } = context;
-  const { suite } = entry;
+  const { suite, selectedCases } = entry;
   const suiteFingerprint = api.contractFingerprint(suite);
-  if (options.cases !== null) {
-    const unknown = options.cases.filter((id) => !suite.cases.some((testCase) => testCase.id === id));
-    if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}`);
-    suite.cases = suite.cases.filter((testCase) => options.cases.includes(testCase.id));
-  }
   const label = path.relative(inputRoot, entry.file).replaceAll(path.sep, "/");
-  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
-  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`);
+  log(`Running ${suite.id}: ${selectedCases.length} case(s); ${describeModels(options)}`);
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
   const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
-  const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
+  const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
-    settled = await Promise.allSettled(suite.cases.map((testCase) => context.limit(async () => {
+    settled = await Promise.allSettled(selectedCases.map((testCase) => context.limit(async () => {
       progress.started += 1;
       try {
         return await runCase(testCase, suiteContext);
@@ -1425,8 +1440,8 @@ async function runSuite(entry, context, api) {
   const reproduced = known.filter((entry) => failures.some((failure) => failure.case === entry.case));
   const stillFailing = reproduced.length === 0 ? "" : `\n${detail}\n${reproduced.map((entry) => `KNOWN FAILURE ${suite.id}/${entry.case} still reproduces (${entry.issue})`).join("\n")}`;
   const outcome = reproduced.length > 0 ? "known-failure" : "passed";
-  if (options.dryRun) {
-    log(`${summary}${stillFailing}\nDry run: no receipt written.`);
+  if (options.noReceipt) {
+    log(`${summary}${stillFailing}\nNo receipt written.`);
     return { suite: suite.id, outcome };
   }
   const result = api.recordResult(label, { run, cases }, root, { ignoreKnownFailure: known.length > 0 });
@@ -1443,19 +1458,29 @@ async function runCommand(args, api) {
   // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
   // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
   const inputRoot = options.inputRoot ?? root;
+  const validation = { allowStaleSources: options.dryRun };
   let entries;
   if (inputRoot === root) {
-    const corpus = api.validateRepo(root);
+    const corpus = api.validateRepo(root, validation);
     entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     const file = path.resolve(inputRoot, options.target);
     const suite = api.readJson(file);
-    api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root);
-    entries = [{ file, suite }];
+    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root, validation);
+    entries = [{ file, suite, fingerprint }];
   }
   if (entries.length === 0) {
-    log("No suite's contract or reviewed sources differ from main; nothing to run.");
+    log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
+    return;
+  }
+  entries = entries.map((entry) => ({ ...entry, selectedCases: selectCases(entry.suite, options.cases) }));
+  if (options.dryRun) {
+    console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
+    for (const entry of entries) {
+      const count = entry.selectedCases.length;
+      console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
+    }
     return;
   }
   if (options.isolated) {
