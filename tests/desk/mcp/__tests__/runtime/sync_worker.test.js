@@ -1204,9 +1204,16 @@ test("a receipt merged only on another branch survives a switch during ancestry 
   assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }).pending_isolations, [entry])
 })
 
-test("a custom tracking mapping wins over a stale conventional tracking ref (#3419)", async () => {
+const mappedMain = "+refs/heads/main:refs/remotes/mapped/main"
+const conventional = "+refs/heads/*:refs/remotes/origin/*"
+for (const [order, rules] of [
+  ["custom only", ["+refs/heads/*:refs/remotes/mapped/*"]],
+  ["custom first", [mappedMain, conventional]],
+  ["custom last", [conventional, mappedMain]],
+]) test(`sync follows Git's tracking ref despite a conventional ref on disk (${order}, #3419)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
-  git(cloneA, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mapped/*"])
+  git(cloneA, ["config", "--unset-all", "remote.origin.fetch"])
+  for (const rule of rules) git(cloneA, ["config", "--add", "remote.origin.fetch", rule])
   git(cloneA, ["fetch", "-q", "origin"])
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const result = await runPushWorker({ root: cloneA, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") })
@@ -1232,16 +1239,19 @@ for (const [read, held] of [[1, false], [2, false], [1, true]]) test(`a newer wa
   assert.equal(status.unpushed, 1)
 })
 
-test("sync-push does not deny an earlier delivery when the checkout detaches (#3419)", async () => {
+for (const [change, read] of [["detach", 1], ["unset upstream", 1], ["unset upstream", 2]]) test(`sync-push does not deny an earlier delivery after ${change} on post-push read ${read} (#3419)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
-  const spawnGit = duringPostPushRead(cloneA, () => { git(cloneA, ["checkout", "-q", "--detach"]) })
+  const spawnGit = duringPostPushRead(cloneA, () => {
+    git(cloneA, change === "detach" ? ["checkout", "-q", "--detach"] : ["branch", "--unset-upstream"])
+  }, read)
   const { out, io } = cliIo()
   assert.equal(await runSyncPushCli({
     argv: ["--root", cloneA], io, env: process.env,
     runWorker: options => runPushWorker({ ...options, spawnGit, clock: instantClock, fileProblem: () => assert.fail("not a Desk defect") }),
   }), 0)
   assert.equal(originCommitCount(origin), 2)
+  assert.equal(git(cloneA, ["log", "-1", "--format=%s", "main"]), "queued\n")
   assert.match(out.stdout, /skipped:.*upstream/u)
   assert.doesNotMatch(out.stdout, /nothing was pushed|up to date/iu)
 })

@@ -1120,7 +1120,7 @@ async function pushRound({
   await clock.sleep(debounceMs)
   // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
-  if (!delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
+  if ((delivery.started && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   const logs = commitWaitingLogs(root, spawnGit)
   if (["committed", "empty"].includes(logs) && waitingLogs(root, spawnGit).length === 0) clearLogsPending({ root, env })
   if (!pushable) return { result: { result: "skipped" }, logs }

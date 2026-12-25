@@ -129,7 +129,11 @@ function sectionValue(config, header, name) {
     if (line.startsWith("[")) inside = line === header
     else if (inside) {
       const match = /^([A-Za-z]+)\s*=\s*(.*)$/u.exec(line)
-      if (match !== null && match[1].toLowerCase() === name) value = match[2].trim()
+      if (match !== null && match[1].toLowerCase() === name) {
+        // Fetch rules accumulate. Only Git can choose the tracking ref when more than one applies.
+        if (name === "fetch" && value !== undefined) return undefined
+        value = match[2].trim()
+      }
     }
   }
   return value === "" ? undefined : value
