@@ -10,7 +10,7 @@ const { gate, gh, mainVerified, movedSince } = await import(pathToFileURL(path.j
 
 const REPO = "o/r"
 const SHA = "a".repeat(40)
-const run = (conclusion, extra = {}) => ({ event: "push", status: "completed", conclusion, created_at: "2026-11-14T02:00:00Z", ...extra })
+const run = (conclusion, extra = {}) => ({ event: "push", head_branch: "main", head_sha: SHA, status: "completed", conclusion, created_at: "2026-11-14T02:00:00Z", ...extra })
 
 // A fake GitHub: `prs` for the commit, the pull request's CI runs, main's commits after the run started, and main's own runs.
 function fakeApi({ prs, prRuns = [{ conclusion: "success", created_at: "2026-11-14T01:00:00Z", run_started_at: "2026-11-14T01:00:05Z" }], commits = [], mainRuns = {}, compare = {} }) {
@@ -51,16 +51,61 @@ test("a commit no pull request's passing checks cover is released only after mai
   assert.equal(decide({ api: fakeApi({ prs: mergedPr, prRuns: [{ conclusion: "failure", created_at: "2026-11-14T01:00:00Z" }] }) }).release, false, "a pull request whose newest run failed is not evidence")
 })
 
-test("a workflow_run starts the release only for the tip of main, and only when both main runs passed", () => {
+test("a successful workflow_run wakes the gate, but both latest main runs must have passed", () => {
   const api = fakeApi({ prs: [], mainRuns: green })
   const finished = (trigger) => gate({ repo: REPO, head: SHA, event: "workflow_run", trigger, api, redMain: () => [] })
   assert.equal(finished({ sha: SHA, conclusion: "success" }).release, true)
   for (const decision of [finished({ sha: SHA, conclusion: "success" }), finished({ sha: SHA, conclusion: "failure" })]) assert.deepEqual(decision.stale, [], "the command line reads stale on every decision")
-  assert.equal(finished({ sha: "e".repeat(40), conclusion: "success" }).release, false, "a run for a superseded commit releases nothing; a newer run follows it")
+  assert.equal(finished({ sha: "e".repeat(40), conclusion: "success" }).sha, SHA, "a delayed notification still takes the newest verified commit")
   assert.equal(finished({ sha: SHA, conclusion: "failure" }).release, false)
   const half = gate({ repo: REPO, head: SHA, event: "workflow_run", trigger: { sha: SHA, conclusion: "success" }, api: fakeApi({ prs: [], mainRuns: { ...green, "desk-windows-suite.yml": [run(null, { status: "in_progress" })] } }), redMain: () => [] })
   assert.equal(half.release, false)
   assert.match(half.reason, /still running/u)
+})
+
+test("a busy main releases the newest verified ancestor in main order, never a partial, foreign or superseded pass", () => {
+  const older = "1".repeat(40)
+  const ready = "2".repeat(40)
+  const pending = "3".repeat(40)
+  const success = (head_sha, extra) => run("success", { head_sha, ...extra })
+  const runs = [success(older), success(ready), success(pending)]
+  const choose = (windows, overrides = {}) => decide({
+    event: "workflow_run", trigger: { sha: older, conclusion: "success" },
+    candidates: () => [pending, ready, older],
+    api: fakeApi({ mainRuns: { "desk-mcp-tests.yml": runs, "desk-windows-suite.yml": windows } }),
+    ...overrides,
+  })
+  for (const extra of [
+    { head_branch: "topic" }, { event: "pull_request" }, { event: "workflow_dispatch", display_title: "Partial: only x" },
+    { status: "in_progress", conclusion: null },
+  ]) {
+    assert.equal(choose([success(ready), success(pending, extra), success(older)]).sha, ready)
+  }
+  assert.equal(choose([success(pending), success(ready), success(older)]).sha, pending)
+  assert.equal(choose([success(pending, { id: 4 }), success(pending, { status: "queued", id: 5 }), success(ready)]).sha, ready)
+  assert.equal(choose([success(ready, { event: "workflow_dispatch", display_title: "Full" })]).sha, ready)
+  assert.equal(choose([success(older)], { candidates: () => [pending, ready] }).release, false, "no looking behind the release")
+  assert.equal(choose(runs, { hasFragments: () => false }).release, false, "an empty ancestor is not a release")
+  assert.equal(choose(runs, { redMain: () => [{ label: "red", shas: [] }] }).release, false)
+  assert.equal(choose(runs, { trigger: { sha: ready, conclusion: "failure" } }).release, false)
+  assert.equal(choose([...runs, run("failure")]).release, false, "a failed tip blocks fallback even before a red-main issue opens")
+  assert.equal(choose([success(pending, { conclusion: "failure" }), success(ready)]).release, false, "a failure between the tip and candidate has not been cleared")
+  assert.throws(() => choose([success(pending, { created_at: null })]), /order/u)
+  assert.throws(() => choose([success(pending, { event: "workflow_dispatch" })]), /ran in full/u)
+  assert.throws(() => choose([success(pending), success(pending, { status: "queued" })]), /order/u)
+  assert.throws(() => choose([], { api: () => ({}) }), /workflow_runs/u)
+  assert.throws(() => choose([], { api: () => { throw new Error("unavailable") } }), /unavailable/u)
+})
+
+test("a full page of recent runs does not hide the only eligible commit", () => {
+  const ready = "4".repeat(40)
+  const busy = Array.from({ length: 100 }, (_, id) => run(null, { head_sha: "3".repeat(40), id, status: "queued" }))
+  const result = decide({
+    event: "schedule", candidates: () => [ready],
+    api: (path) => ({ workflow_runs: path.includes(`head_sha=${SHA}`) ? [] :
+      path.includes(`head_sha=${ready}`) || path.includes("page=2") ? [run("success", { head_sha: ready })] : busy }),
+  })
+  assert.equal(result.sha, ready)
 })
 
 test("an open main is red issue holds every release, whatever the pull request showed", () => {

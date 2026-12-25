@@ -1,42 +1,74 @@
-// Decides whether the Desk release may build the tip of main now, without ever waiting for a run.
+// Chooses the newest release input on main without waiting for a run.
 // Pull requests run every check, so a merge whose pull request was tested against the main it landed on needs no second run. When
 // main moved while the pull request's checks ran, two green pull requests could combine into a broken main, so the release holds
 // until main's own run on that commit has passed, and the passing run starts the release again (desk-release.yml, workflow_run).
 // While the judged commit's own CI is still running, an open "main is red" issue whose failures the commit carries does not fail the run: it exits 0 and releases nothing, and the release after CI decides.
 // A "main is red" issue (report-main-health.sh) holds every release, unless the commit being judged carries every failure the issue records and
 // main's own CI passed on it: the issue is then only waiting for the run that closes it, and the code is what the gate judges.
-// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_run|workflow_dispatch|schedule> [--trigger-sha <sha> --trigger-conclusion <conclusion>]
-// Prints `release=true` or `release=false` and a reason on stderr. Exit code 1 only while main is red.
-import { spawnSync } from "node:child_process"
+// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --tip <sha> --event <push|workflow_run|workflow_dispatch|schedule> [--trigger-conclusion <conclusion>]
+// Prints the decision and selected commit for Actions, and a reason on stderr.
+import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 export const CI_WORKFLOWS = ["desk-mcp-tests.yml", "desk-windows-suite.yml"]
 
-const isReleaseCommit = (commit) => commit.author?.login === "github-actions[bot]" || String(commit.commit?.message ?? "").startsWith("Release Desk ")
-const newest = (runs) => [...runs].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
+const isReleaseCommit = (commit) => commit.author?.login === "github-actions[bot]" && /^Release Desk \d+\.\d+\.\d+(-(alpha|rc)\.\d+)?$/u.test(commit.commit?.message?.split("\n")[0])
+function newest(runs) {
+  if (runs.some((run) => !Number.isFinite(Date.parse(run.created_at)))) throw new Error("Cannot order runs without creation times")
+  const [first, second] = [...runs].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
+  if (second && Date.parse(first.created_at) === Date.parse(second.created_at) && !(first.id > second.id)) throw new Error("Cannot order simultaneous runs without distinct IDs")
+  return first
+}
+
+// A release recorded as a second parent is already shipped. Earlier first-parent commits do not carry it.
+export function releaseCandidates(head, cwd) {
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+  const last = git("rev-parse", "--verify", "refs/remotes/origin/release")
+  git("merge-base", "--is-ancestor", last, head)
+  const stable = /^\d+\.\d+\.\d+$/u
+  const version = (sha) => JSON.parse(git("show", `${sha}:plugins/desk/plugin.json`)).version
+  if (!stable.test(version(head))) return []
+  const prior = version(last)
+  if (!stable.test(prior) || git("log", "-1", "--format=%an <%ae> %s", last) !== `github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> Release Desk ${prior}`) {
+    throw new Error("Cannot identify the last stable Desk release")
+  }
+  return git("rev-list", "--first-parent", "--ancestry-path", `${last}..${head}`).split("\n").slice(1)
+}
 
 // True when nothing but release commits landed on main after the pull request's checks started, so the tree they tested is main's tree.
 export function movedSince(sha, commitsSince) {
   return commitsSince.some((commit) => commit.sha !== sha && !isReleaseCommit(commit))
 }
 
-// Whether each CI workflow's newest push run for `sha` finished green. A commit no run covers is not verified.
+// Only the latest full run of each workflow on this exact main commit counts.
 export function mainVerified(sha, runsFor) {
   const missing = []
   let pending = 0
   let failed = 0
   for (const workflow of CI_WORKFLOWS) {
-    const run = newest(runsFor(workflow, sha).filter((candidate) => candidate.event === "push" || (candidate.event === "workflow_dispatch" && !String(candidate.display_title ?? "").startsWith("Partial:"))))
+    const full = runsFor(workflow, sha).filter((candidate) => {
+      if (candidate.head_branch !== "main" || candidate.head_sha !== sha) return false
+      if (candidate.event !== "workflow_dispatch") return candidate.event === "push"
+      if (!candidate.display_title) throw new Error(`Cannot tell whether ${workflow} ran in full`)
+      return !candidate.display_title.startsWith("Partial:")
+    })
+    const run = newest(full)
     if (!run) { pending += 1; missing.push(`${workflow} has no run on this commit`) }
     else if (run.status !== "completed") { pending += 1; missing.push(`${workflow} is still running`) }
+    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
     else if (run.conclusion !== "success") { failed += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
   }
   return { ok: missing.length === 0, waiting: pending > 0 && failed === 0, reason: missing.join("; ") }
 }
 
 // `api(path)` returns the parsed JSON of a GitHub API read; `redMain()` lists the open "main is red" issues as `{ label, shas }`, the commits whose failure each records.
-export function gate({ repo, head, event, trigger = {}, api, redMain }) {
-  const runsFor = (workflow, sha) => api(`repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&per_page=30`).workflow_runs ?? []
+export function gate({ repo, head, event, trigger = {}, api, redMain, candidates = () => [], hasFragments = () => true }) {
+  const runs = (workflow, query) => {
+    const result = api(`repos/${repo}/actions/workflows/${workflow}/runs?branch=main&per_page=100${query}`)
+    if (!Array.isArray(result.workflow_runs)) throw new Error(`Missing workflow_runs for ${workflow}`)
+    return result.workflow_runs
+  }
+  const runsFor = (workflow, sha) => runs(workflow, `&head_sha=${sha}`)
   const verified = mainVerified(head, runsFor)
   const carries = (failed) => {
     try { return ["ahead", "identical"].includes(api(`repos/${repo}/compare/${failed}...${head}`).status) } catch { return false }
@@ -50,6 +82,11 @@ export function gate({ repo, head, event, trigger = {}, api, redMain }) {
   }
   if (red.length > 0) return { red, stale, release: false, reason: `main is red: ${red.join(", ")}` }
 
+  if (event === "workflow_run" && trigger.conclusion !== "success") return { red, stale, release: false, reason: `the run that finished is ${trigger.conclusion}` }
+  if (verified.ok) return { red, stale, release: true, sha: head, reason: "main's own runs passed on this commit" }
+  if (!verified.waiting) return { red, stale, release: false, reason: verified.reason }
+
+  let reason = verified.reason
   if (event === "push") {
     const prs = api(`repos/${repo}/commits/${head}/pulls`)
     const pr = prs.find((candidate) => candidate.merged_at && candidate.merge_commit_sha === head)
@@ -58,26 +95,34 @@ export function gate({ repo, head, event, trigger = {}, api, redMain }) {
       const run = newest(prRuns)
       if (run?.conclusion === "success") {
         const commits = api(`repos/${repo}/commits?sha=${head}&since=${run.run_started_at}&per_page=100`)
-        if (!movedSince(head, commits)) return { red, stale, release: true, reason: `#${pr.number} was tested against the main it landed on` }
-        if (verified.ok) return { red, stale, release: true, reason: "main's own run passed on this commit" }
-        return { red, stale, release: false, reason: `main moved while #${pr.number}'s checks ran, so the release waits for main's run on this commit (${verified.reason}); that run starts the release when it passes` }
+        if (!movedSince(head, commits)) return { red, stale, release: true, sha: head, reason: `#${pr.number} was tested against the main it landed on` }
+        reason = `main moved while #${pr.number}'s checks ran (${verified.reason})`
       }
     }
-    if (verified.ok) return { red, stale, release: true, reason: "main's own run passed on this commit" }
-    return { red, stale, release: false, reason: `no pull request's passing checks cover this commit (${verified.reason}); main's run starts the release when it passes` }
   }
 
-  if (event === "workflow_run") {
-    if (trigger.sha !== head) return { red, stale, release: false, reason: `the run that finished tested ${String(trigger.sha).slice(0, 12)}, not the tip of main; a newer run will start the release` }
-    if (trigger.conclusion !== "success") return { red, stale, release: false, reason: `the run that finished is ${trigger.conclusion}` }
-    return verified.ok ? { red, stale, release: true, reason: "main's own runs passed on this commit" } : { red, stale, release: false, reason: `${verified.reason}; the other run starts the release when it passes` }
+  // Batch a burst of merges into one page per workflow. A full page can hide older runs.
+  const history = candidates()
+  if (history.length) {
+    const recent = new Map(CI_WORKFLOWS.map((workflow) => [workflow, runs(workflow, "")]))
+    for (const sha of history) {
+      const candidate = mainVerified(sha, (workflow) => {
+        const page = recent.get(workflow)
+        return page.length === 100 && !page.some((run) => run.head_sha === sha) ? runsFor(workflow, sha) : page
+      })
+      if (candidate.waiting) continue
+      if (!candidate.ok) return { red, stale, release: false, reason: `${sha}: ${candidate.reason}` }
+      if (!hasFragments(sha)) break
+      const exact = mainVerified(sha, runsFor)
+      if (!exact.ok) return { red, stale, release: false, reason: exact.reason }
+      return { red, stale, release: true, sha, reason: `Both main runs passed on ${sha}; ${head} is still waiting for CI.` }
+    }
   }
-
-  return verified.ok ? { red, stale, release: true, reason: "main's own runs passed on this commit" } : { red, stale, release: false, reason: `${verified.reason}; main's run starts the release when it passes` }
+  return { red, stale, release: false, reason: `${reason}; main's run starts the release when it passes` }
 }
 
 // GitHub's API answers 502 to 504 now and then; a release gate that fails on one reports a red main that is not there.
-export function gh(args, run = (a) => spawnSync("gh", a, { encoding: "utf8" }), wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
+export function gh(args, run = (a) => spawnSync("gh", a, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }), wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
   let result
   for (let attempt = 0; attempt < 5; attempt++) {
     result = run(args)
@@ -95,14 +140,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const head = option("--head")
   const event = option("--event")
   if (!repo || !head || !event) {
-    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--trigger-sha <sha> --trigger-conclusion <conclusion>]")
+    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --tip <sha> --event <event> [--trigger-conclusion <conclusion>]")
     process.exit(2)
   }
   const decision = gate({
     repo,
     head,
     event,
-    trigger: { sha: option("--trigger-sha"), conclusion: option("--trigger-conclusion") },
+    trigger: { conclusion: option("--trigger-conclusion") },
+    candidates: () => process.env.RELEASE_STAGE === "auto" ? releaseCandidates(head) : [],
+    hasFragments: (sha) => execFileSync("git", ["ls-tree", "--name-only", `${sha}:plugins/desk/changelog.d`], { encoding: "utf8" })
+      .split("\n").some((file) => file.endsWith(".md") && file !== "README.md"),
     api: (path) => JSON.parse(gh(["api", path])),
     redMain: () => JSON.parse(gh(["issue", "list", "--repo", repo, "--state", "open", "--label", "red-main", "--json", "number,title,body,comments"])).map((issue) => ({
       label: `#${issue.number} ${issue.title}`,
@@ -117,4 +165,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1)
   }
   console.log(`release=${decision.release}`)
+  if (decision.release) console.log(`head=${decision.sha === head ? option("--tip") ?? head : decision.sha}`)
 }
