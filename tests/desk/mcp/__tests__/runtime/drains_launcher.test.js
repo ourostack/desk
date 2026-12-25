@@ -571,7 +571,7 @@ function offerRecord(manifest, done, { legacy = false, generation = 1, ...fields
   bytes[6] = 0x50 | (bytes[6] & 15)
   bytes[8] = 0x80 | (bytes[8] & 63)
   const wakeId = bytes.toString("hex", 0, 16).replace(/^(........)(....)(....)(....)(.*)$/u, "$1-$2-$3-$4-$5")
-  return { occurrence, runner, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
+  return { occurrence, runner, name: manifest.name, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
     ...(!legacy ? { generation, offerId, manifest } : {}), done, ...fields }
 }
 
@@ -682,7 +682,7 @@ test("only explicit retirement frees each blocked schedule callback, never the o
     assert.equal(readFileSync(file, "utf8"), record)
     return result
   }
-  for (const bad of [{ blocked: false }, { attempts: 1 }, { attempts: undefined }, { dispatched: true }, { phase: "landed" }, { digest: undefined }, { wakeId: randomUUID() }, { offerId: undefined }]) {
+  for (const bad of [{ blocked: false }, { attempts: 1 }, { attempts: undefined }, { dispatched: true }, { journal: null }, { claimed: false }, { phase: "landed" }, { digest: undefined }, { wakeId: randomUUID() }, { offerId: undefined }]) {
     assert.match(settle([secondOffer, { ...thirdOffer, ...bad }]).err.join(""), /prune-held/u)
     assert.deepEqual(present(), [true, true], "damaged evidence cannot free even the first entry")
   }
@@ -701,6 +701,26 @@ test("only explicit retirement frees each blocked schedule callback, never the o
   assert.deepEqual(present(), [false, true], "a matching UUID does not release the unlisted copy")
   settle([secondOffer, thirdOffer])
   assert.deepEqual(present(), [false, false])
+})
+
+test("a trailing --json in the original schedule must also be in the retired callback", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const manifest = { id: randomUUID(), receipt: "desk-schedule-v1", name: "fixture", occurrence: "one", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
+  const done = sha => ["/node", script(sha), "schedule", "ack", "--name", manifest.name, "--wake", manifest.id, "--json"]
+  const pin = offerRecord(manifest, done(first), acknowledged)
+  refresh()
+  const next = commit("2")
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done: done(next) }] }) })
+  commit("3")
+  const file = saveSlot(records, pin)
+  const slot = JSON.parse(readFileSync(file, "utf8"))
+  for (const command of [done(next).slice(0, -1), done(next)]) {
+    const retired = [offerRecord(manifest, command, { generation: 2, attempts: 0, blocked: true })]
+    writeFileSync(file, JSON.stringify({ ...slot, scheduleSettlement: { id: manifest.id, retired } }))
+    refresh()
+    assert.equal(existsSync(script(next)), !command.includes("--json"))
+  }
 })
 
 test("a generic callback never settles through a schedule retirement record", async () => {
@@ -880,6 +900,58 @@ test("refreshing the launcher before its first run preserves an old copy and blo
   commit("2")
   assert.equal(refresh().status, 0)
   assert.ok(existsSync(script(first)))
+})
+
+test("a guest must declare support for schedule receipts before touching a UUID offer", async () => {
+  const { dir, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const scripts = path.dirname(script(first))
+  const pkg = path.resolve(scripts, "../package.json")
+  const bundled = path.join(scripts, "drains-launcher.mjs")
+  writeFileSync(bundled, "// desk-drains: protects wake callbacks\n// desk-schedule-v1")
+  const state = path.join(dir, "schedules-state.json")
+  const offered = JSON.stringify({ example: { owedKey: randomUUID() } })
+  writeFileSync(state, offered)
+  for (const old of [null, "{", '{"toolProtocol":1}', '{"scheduleReceiptProtocol":"unsupported"}']) {
+    if (old) writeFileSync(pkg, old)
+    for (const argv of [["schedule", "poll"], ["--json", "schedule", "poll", "--state", state], ["schedule", "ack", "--name", "example"]]) {
+      const result = refresh({ argv })
+      assert.equal(result.status, 1)
+      assert.deepEqual(result.calls, [])
+      assert.match(result.err.join(""), /schedule.*held.*desk-schedule-v1/u)
+    }
+  }
+  assert.equal(readFileSync(state, "utf8"), offered)
+  assert.equal(refresh({ argv: ["why", "owner/repo#1"] }).status, 0)
+  assert.equal(refresh({ argv: ["runtimes", "status"] }).status, 0)
+  assert.equal(refresh({ argv: ["status"] }).status, 1, "do not reinstall an older launcher")
+  writeFileSync(pkg, readFileSync(new URL("../../../../../plugins/desk/mcp/package.json", import.meta.url)))
+  writeFileSync(bundled, readFileSync(new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url)))
+  assert.equal(refresh({ argv: ["status"] }).status, 0)
+  const ready = refresh({ argv: ["schedule", "poll"] })
+  assert.equal(ready.status, 0)
+  assert.equal(ready.calls[0][1][0], script(first))
+  unlinkSync(bundled)
+  assert.equal(refresh({ argv: ["schedule", "poll"] }).status, 1, "a partial copy cannot re-arm the launcher")
+})
+
+test("a fallback or saved guest without a compatible producer cannot touch schedule state", async () => {
+  const root = await mkTempRoot("desk-launcher-")
+  const cache = cacheOf(root, [["old", SPEC("release"), 1, true]])
+  for (const source of [cache, path.join(root, "missing")]) {
+    const result = run(root, source, { argv: ["--json", "schedule", "poll"] })
+    assert.equal(result.status, 1)
+    assert.deepEqual(result.calls, [])
+    assert.match(result.err.join(""), /schedule.*held.*desk-schedule-v1/u)
+    assert.equal(run(root, source, { argv: ["why", "owner/repo#1"] }).status, 0)
+  }
+  const mcp = path.join(cache, "entries", "old", "mcp")
+  writeFileSync(path.join(mcp, "scripts", "drains-launcher.mjs"), readFileSync(new URL("../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs", import.meta.url)))
+  writeFileSync(path.join(mcp, "package.json"), readFileSync(new URL("../../../../../plugins/desk/mcp/package.json", import.meta.url)))
+  const fallback = run(root, path.join(root, "missing"), { argv: ["--json", "schedule", "poll"] })
+  assert.equal(fallback.status, 0)
+  assert.equal(fallback.calls[0][1][0], path.join(mcp, "scripts", "drains.js"))
 })
 
 test("a missing history, a writer or a damaged record holds cleanup without a fetch failure", async (t) => {

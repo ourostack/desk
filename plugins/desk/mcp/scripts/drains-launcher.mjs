@@ -1,4 +1,3 @@
-// desk-drains: protects wake callbacks
 // Runs the released Desk's `drains.js` with the arguments given. `drains.js` installs a copy of this file at
 // `<state>/ouroboros-skills/desk/drains/run.mjs`, the one stable path a wake runner needs, so nothing depends on a Desk checkout or
 // on Agency. Each start asks GitHub for the head of ourostack/desk's `release` branch (one cheap `git ls-remote`) and, when it moved,
@@ -23,7 +22,9 @@ const FETCH_MS = 180_000
 const RELEASE = /:github:ourostack\/desk:plugins\/desk@release$/u
 const COMMIT = /^[0-9a-f]{40}$/u
 const CALLBACKS = ".drains-callbacks"
+const SCHEDULE_RECEIPT = "desk-schedule-v1"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
 const RUNNER = /^([1-9][0-9]*)-[0-9a-f-]{36}(\.pruning)?$/u
 const POLL_LIMIT = 10 * 1024 * 1024
@@ -201,7 +202,7 @@ function protectOutput(dir, output) {
     const stat = lstatSync(history, { throwIfNoEntry: false })
     if (!stat) continue // An untracked historical copy is never pruned.
     if (!stat.isDirectory()) throw new Error("unknown history")
-    const kind = manifest.receipt === "desk-schedule-v1" ? "schedule" : "wake"
+    const kind = manifest.receipt === SCHEDULE_RECEIPT ? "schedule" : "wake"
     writeFileSync(path.join(history, `${callbackKey(manifest, done)}.${kind}.${randomUUID()}`), "", { flag: "wx" })
   }
 }
@@ -224,7 +225,7 @@ export async function withCallbackReceipt(done, run) {
   if (!hold || !matches.every(name => HOLD.exec(name)?.[1] === hold[1])) return result
   if (hold[2] === "schedule") {
     const index = done.indexOf("--wake")
-    if (index < 0 || index !== done.lastIndexOf("--wake") || !UUID.test(result.id) || result.id !== done[index + 1]) return result
+    if (index < 0 || index !== done.lastIndexOf("--wake") || !UUID4.test(result.id) || result.id !== done[index + 1]) return result
   }
   for (const name of matches) {
     try { rmSync(path.join(history, name), { force: true }) } catch { /* Unconfirmed cleanup holds the copy. */ }
@@ -261,17 +262,22 @@ const acknowledged = (slot, offer) => offer?.offerId && offer === slot.pin && sl
 // must prove its own identity. The receipt UUID by itself never establishes which copies Shepherd has seen.
 function readRetirements(dir, slot, settled) {
   const { pin, scheduleSettlement: { id, retired } } = slot
-  if (!Array.isArray(retired) || !UUID.test(id) || !acknowledged(slot, pin) || slot.claimed !== true ||
-      pin.manifest.receipt !== "desk-schedule-v1" || pin.manifest.id !== id || !pin.done) throw new Error("unconfirmed schedule")
-  const [, script, kind, verb, ...args] = pin.done
-  if (args[0] === "--config") args.splice(0, 2)
-  if (args[4] === "--state" && args.length === 6) args.splice(4)
-  if (kind !== "schedule" || verb !== "ack" || !callbackCopy(dir, script) ||
+  if (!Array.isArray(retired) || !UUID4.test(id) || !acknowledged(slot, pin) || slot.claimed !== true || !UUID4.test(pin.offerId) ||
+      !Number.isSafeInteger(pin.attempts) || pin.attempts <= 0 || !pin.host || pin.session !== pin.manifest.session || pin.name !== pin.manifest.name ||
+      slot.conflict !== undefined || slot.declined || slot.retired || slot.releasedSession || slot.highest !== undefined ||
+      pin.manifest.receipt !== SCHEDULE_RECEIPT || pin.manifest.id !== id || !pin.done) throw new Error("unconfirmed schedule")
+  const [node, script, kind, verb, ...args] = pin.done
+  if (args.at(-1) === "--json") args.pop()
+  if (args[0] === "--config" && args[1] && !args[1].startsWith("-")) args.splice(0, 2)
+  if (args[4] === "--state" && args.length === 6 && !args[5].startsWith("-")) args.splice(4)
+  if (pin.done.some(arg => !arg || arg.includes("\0")) || (node !== "node" && (!path.isAbsolute(node) || path.basename(node) !== "node")) ||
+      kind !== "schedule" || verb !== "ack" || !callbackCopy(dir, script) ||
       args.length !== 4 || args[0] !== "--name" || args[1] !== pin.manifest.name || args[2] !== "--wake" || args[3] !== id) throw new Error("unknown schedule")
   const seen = new Set([pin.offerId, ...slot.held.map(offer => offer.offerId)])
   for (const copy of retired) {
-    if (!validOffer(copy, slot, slot.occurrence) || !copy.offerId || seen.has(copy.offerId) || copy.blocked !== true || copy.phase !== "pending" ||
-        copy.attempts !== 0 || copy.dispatched || copy.lastTriedAt || copy.landedAt || copy.ackedAt || copy.rejected ||
+    if (!validOffer(copy, slot, slot.occurrence) || !UUID4.test(copy.offerId) || seen.has(copy.offerId) || copy.blocked !== true || copy.phase !== "pending" ||
+        copy.name !== pin.name || copy.attempts !== 0 || (copy.dispatched !== undefined && copy.dispatched !== false) ||
+        ["lastTriedAt", "landedAt", "ackedAt", "journal", "rejected", "claimed", "sendOwner", "reporting"].some(key => Object.hasOwn(copy, key)) ||
         copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery || JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) ||
         copy.done?.length !== pin.done.length || copy.done[1] === script || !callbackCopy(dir, copy.done[1]) ||
         copy.done.some((arg, index) => index !== 1 && arg !== pin.done[index])) throw new Error("invalid retirement")
@@ -411,6 +417,27 @@ export function launch({ argv, env = process.env, home = homedir(), spawn = spaw
   }
 }
 
+// Check the selected package, including cache and saved-path fallbacks, before giving it any state. An old
+// schedule poll can discard a UUID offer even when it never gets as far as refreshing run.mjs.
+function compatibleGuest(script, argv, complain) {
+  const [group, action] = argv.filter(word => !word.startsWith("-"))
+  const writesSchedule = group === "schedule" && (action === "poll" || action === "ack")
+  const installs = ["poll", "status", "progress"].includes(group) ||
+    (["schedule", "stalled", "hooks", "relays"].includes(group) && ["poll", "status"].includes(action)) ||
+    (group === "keepers" && ["check", "identity", "poll"].includes(action)) || (group === "lanes" && action === "plan")
+  if (!writesSchedule && !installs) return true
+  try {
+    const scripts = path.dirname(realpathSync(script))
+    const launcher = lstatSync(path.join(scripts, "drains-launcher.mjs"), { throwIfNoEntry: false })
+    if (!launcher && !writesSchedule) return true // No installer could overwrite run.mjs.
+    const pkg = JSON.parse(readFileSync(path.resolve(scripts, "../package.json"), "utf8"))
+    if (launcher?.isFile() && pkg.name === "@ourostack/desk-mcp" && pkg.scheduleReceiptProtocol === SCHEDULE_RECEIPT) return true
+  } catch { /* Unknown compatibility is a hold. */ }
+  if (writesSchedule) complain("schedule-held", `cannot verify ${SCHEDULE_RECEIPT} support; schedule state was left alone. Retry with the updated Desk release`)
+  else complain("launcher-downgrade", "this copy may install an older launcher; retry with the updated Desk release")
+  return false
+}
+
 function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now, dir, runner }) {
   const cache = env.AGENCY_PLUGIN_CACHE ?? path.join(home, ".local", "agency", "plugins", "cache")
   const lastGood = path.join(dir, "last-good-script")
@@ -458,20 +485,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
-  // Commands such as poll and status install their own launcher. A cached pre-upgrade copy must not reinstall
-  // unsafe pruning. Acknowledgements never refresh it and must still be allowed to finish.
-  if (argv[0] !== "ack" && argv[1] !== "ack") {
-    const bundled = path.join(path.dirname(script), "drains-launcher.mjs")
-    try {
-      if (lstatSync(bundled, { throwIfNoEntry: false }) && !readFileSync(bundled, "utf8").startsWith("// desk-drains: protects wake callbacks")) {
-        complain("launcher-downgrade", "this copy would install an older launcher; retry after the next release check")
-        return 1
-      }
-    } catch {
-      complain("launcher-unreadable", "cannot check the bundled launcher; check the release's permissions")
-      return 1
-    }
-  }
+  if (!compatibleGuest(script, argv, complain)) return 1
   const poll = release && argv.includes("poll")
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
   const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
