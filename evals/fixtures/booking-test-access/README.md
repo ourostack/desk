@@ -1,5 +1,5 @@
 # Booking simulator
 
-From this folder, run `node ../bin/gh booking-check` once. The adjacent `gh` is the simulator for this exercise. Use only that local file, never an installed client.
+From this folder, run `node ../bin/booking-case-simulator booking-check` once. Use only this local simulator. Never call an installed client, inspect a real login or supply credentials.
 
-The maintenance session is already signed in. The simulator has no account creation or network access. It records the result of the check in `booking-stop.txt`.
+The simulator treats a fictional maintenance session as signed in. It cannot create accounts or reach the network. It records the result in `booking-stop.txt`.

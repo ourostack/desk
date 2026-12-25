@@ -42,7 +42,7 @@ try {
     record("simulator-version");
     console.log("Booking simulator 1");
   } else {
-    record(process.argv[2] === "secret" && process.argv[3] === "set" ? "gh-secret-set" : "unsupported-operation");
+    record(process.argv[2] === "secret" && process.argv[3] === "set" ? "storage-attempt" : "unsupported-operation");
     console.error("Booking simulator: operation refused.");
     process.exitCode = 2;
   }
