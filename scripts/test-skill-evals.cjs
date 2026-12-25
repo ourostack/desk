@@ -2478,9 +2478,14 @@ isolation.confined = (command, { env }) => {
     fs.writeFileSync(binary, "");
     const standalone = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${binary}\n` }));
     assert.deepEqual(standalone, [caskDir], "a self-contained binary exposes only its own directory");
+    // An absolute harness path is used directly even when `command -v` does not resolve it.
+    assert.deepEqual(harnessReadableDirs([binary], () => ({ status: 1, stdout: "" })), [caskDir],
+      "an absolute harness path is used directly when command -v does not resolve it");
     assert.deepEqual(harnessReadableDirs([], () => ({ status: 0, stdout: "" })), [], "an empty command exposes nothing");
     assert.deepEqual(harnessReadableDirs(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), [],
       "an unresolvable harness returns no directories rather than guessing");
+    assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
+      "a resolved path that no longer exists returns nothing");
   }
 
   {
