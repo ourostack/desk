@@ -578,7 +578,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(verify.run, /non-fast-forward[\s\S]*gh workflow run desk-release\.yml --repo "\$GITHUB_REPOSITORY" --ref main -f stage="\$RELEASE_STAGE"\n\s*echo "handed_off=true"/u, "a refusal because main moved starts a release on the new main")
   // The allowlist is read, not run, from the release script, so it can never drift from the surfaces the release bumps.
   const release = require(script)
-  const allowed = [...verify.run.matchAll(/sed -n '([^']+)' scripts\/release-desk\.cjs/gu)]
+  const allowed = [...verify.run.matchAll(/git show "\$BASE:scripts\/release-desk\.cjs" \| sed -n '([^']+)'/gu)]
   assert.equal(allowed.length, 1)
   const listed = spawnSync("sed", ["-n", allowed[0][1], path.join(repoRoot, "scripts", "release-desk.cjs")], { encoding: "utf8" }).stdout.trim().split("\n")
   assert.deepEqual(listed.sort(), [...release.DESK_VERSION_FILES, release.CHANGELOG].sort())
@@ -940,7 +940,7 @@ test("a dry run whose release tests are all skipped fails, because only passing 
 })
 
 // Runs the actual `Verify and push the release` workflow step against a real fixture bundle and scripted git-push outcomes.
-function pushFixture(t) {
+function pushFixture(t, { marketplaceAtBase } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "desk-push-"))
   t.after(() => removeTreeSync(root))
   const repo = path.join(root, "repo")
@@ -953,10 +953,14 @@ function pushFixture(t) {
     assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`)
     return res.stdout.trim()
   }
-  writeFileSync(
-    path.join(repo, "scripts/release-desk.cjs"),
-    'const DESK_VERSION_FILES = [\n  "plugins/desk/plugin.json",\n];\nconst CHANGELOG = "plugins/desk/CHANGELOG.md";\n',
-  )
+  const rules = (marketplace) => writeFileSync(path.join(repo, "scripts/release-desk.cjs"),
+    `const DESK_VERSION_FILES = [\n${marketplace ? '  ".claude-plugin/marketplace.json",\n' : ""}  "plugins/desk/plugin.json",\n];\nconst CHANGELOG = "plugins/desk/CHANGELOG.md";\n`)
+  rules(marketplaceAtBase)
+  const catalog = path.join(repo, ".claude-plugin/marketplace.json")
+  if (marketplaceAtBase !== undefined) {
+    mkdirSync(path.dirname(catalog))
+    writeFileSync(catalog, '{"version":"3.2.980"}\n')
+  }
   writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.980"\n}\n')
   writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n")
   git("init", "-q", "-b", "main")
@@ -966,6 +970,7 @@ function pushFixture(t) {
   git("update-ref", "refs/remotes/origin/release", base)
   git("branch", "release", base)
   git("remote", "add", "origin", repo)
+  if (marketplaceAtBase !== undefined) writeFileSync(catalog, '{"version":"3.2.981"}\n')
   writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.981"\n}\n')
   writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n\n## 3.2.981 — 2026-12-09\n")
   git("add", "--all")
@@ -973,6 +978,11 @@ function pushFixture(t) {
   const sha = git("rev-parse", "HEAD")
   git("bundle", "create", path.join(runnerTemp, "desk-release/release.bundle"), "refs/heads/main", `^${base}`)
   git("reset", "--hard", "--quiet", base)
+  if (marketplaceAtBase !== undefined) {
+    rules(!marketplaceAtBase)
+    git("commit", "-qam", "Change marketplace release rules")
+  }
+  const tip = git("rev-parse", "HEAD")
 
   const stepRun = stepNamed(releaseWorkflow().workflow.jobs.push, "Verify and push the release").run
   const wrapper = `
@@ -1030,11 +1040,11 @@ ${stepRun}
         GITHUB_STEP_SUMMARY: bashPath(summaryFile),
         SHA: sha,
         BASE: base,
-        TIP: base,
+        TIP: tip,
         CHECKED: base,
         LAST: base,
         FULL: "true",
-        CONFIRMED: base,
+        CONFIRMED: tip,
         GIT_ALLOW_PROTOCOL: "file",
         SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
         RELEASE_STAGE: "auto",
@@ -1055,6 +1065,17 @@ ${stepRun}
   }
   return { sha, base, runScenario }
 }
+
+test("publication judges marketplace changes by the checked ancestor's release rules, not the newer tip's", (t) => {
+  const older = pushFixture(t, { marketplaceAtBase: true })
+  const allowed = older.runScenario([{}])
+  assert.equal(allowed.result.status, 0, allowed.result.stdout + allowed.result.stderr)
+  assert.equal(allowed.pushes.length, 1)
+  assert.ok(allowed.pushes[0].includes(`${older.sha}:refs/heads/release`))
+  const newer = pushFixture(t, { marketplaceAtBase: false }).runScenario([{}])
+  assert.equal(newer.pushes.length, 0)
+  assert.match(newer.result.stdout, /marketplace\.json .*not a release surface/u)
+})
 
 test("release push retries once with logging only on exact remote fatal error in commit_refs_rules", (t) => {
   const { sha, runScenario } = pushFixture(t)

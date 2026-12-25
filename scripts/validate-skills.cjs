@@ -208,6 +208,11 @@ function validatePluginMetadata(options = {}) {
     }
     marketplaceVersions.set(plugin.name, manifest.version);
     manifests.push({ plugin, pluginPath, manifest });
+    // The catalog and its relative-path dependencies ship on merge, before
+    // the new Desk can replace the stable version installed through it.
+    if (release && options.stableDesk) {
+      manifests.push({ plugin, pluginPath: `stable Desk ${options.stableDesk.version}`, manifest: options.stableDesk });
+    }
   }
 
   for (const { plugin, pluginPath, manifest } of manifests) {

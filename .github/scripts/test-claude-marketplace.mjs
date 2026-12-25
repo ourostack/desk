@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { run } from "../../scripts/check-claude-plugin-load.cjs"
+import { validatePluginMetadata } from "../../scripts/validate-skills.cjs"
 
 const root = mkdtempSync(path.join(tmpdir(), "desk-marketplace-"))
 const repo = path.join(root, "desk")
@@ -83,6 +84,19 @@ try {
 
   // Keep the load check on the candidate, even for sources that normally clone GitHub.
   process.exitCode = run({ env: { ...env, CLAUDE_BIN: process.env.CLAUDE_BIN }, tmpDir: root })
+
+  // Between merge and release, the candidate's catalog serves today's stable
+  // Desk with tomorrow's dependencies. Check that combination separately.
+  git("fetch", "--quiet", "--depth=1", "--no-tags", pathToFileURL(cwd).href, "refs/remotes/origin/release")
+  const stableDesk = JSON.parse(git("show", `FETCH_HEAD:${manifest}`))
+  validatePluginMetadata({ repoRoot: cwd, stableDesk })
+  git("update-ref", "refs/heads/release", "FETCH_HEAD")
+  env.CLAUDE_CONFIG_DIR = path.join(root, "mixed")
+  install()
+  const mixed = installed()
+  assert.equal(mixed.version, stableDesk.version)
+  assert.deepEqual(mixed.errors ?? [], [], "Stable Desk cannot load with the proposed marketplace dependencies")
+  console.log(`Stable ${plugin} ${mixed.version} loads with the proposed marketplace dependencies`)
 } finally {
   rmSync(root, { recursive: true, force: true })
 }
