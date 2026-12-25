@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1510 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1369, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1509 — 2026-12-25
 
 A passing idea is not a go. When a person muses about a change ("hm, kinda feel like the newsletter would be better weekly"), agents should say what they think and wait, not start on it. In trials of that request on Claude Opus they started in 1 of 30 sessions, against 13 of 60 without the rule. The same rule says a plain ask inside work the person already said go to needs no second go; in the same trials, agents under such a go committed their finished work, and merged it into local `main`, more often. It is in the always-on [foundation](skills/using-desk/SKILL.md).
