@@ -265,14 +265,16 @@ test("saves that wait in line go together, and each person hears what happened t
   assert.match(unclear.text, /^Nothing was changed, because that piece isn't in the note/);
   assert.deepEqual([twice, again].map(({ text }) => text.slice(0, 13)).sort(), ["Already saved", "Saved. A late"]);
   assert.equal(state.pushes, 2, "refused once, and then all of it at once");
-  assert.equal(inMain("_shared/line/list.md"), "---\nby: sam\n---\n\n# List\n\n- milk\n- tea\n- eggs\n- jam");
-  assert.deepEqual(authors("_shared/line/list.md"), ["sam", "Sam", "sam", "jo"], "each is a commit of their own");
+  // The two were sent at once, so either can have been first.
+  const [first, second] = [{ who: "sam", add: "- eggs", version: one.version }, { who: "jo", add: "- jam", version: two.version }].sort((a, b) => inMain("_shared/line/list.md").indexOf(a.add) - inMain("_shared/line/list.md").indexOf(b.add));
+  assert.equal(inMain("_shared/line/list.md"), `---\nby: sam\n---\n\n# List\n\n- milk\n- tea\n${first.add}\n${second.add}`);
+  assert.deepEqual(authors("_shared/line/list.md"), ["sam", "Sam", first.who, second.who], "each is a commit of their own");
   // Both plans are kept, and jo is told where theirs is.
   assert.match(inMain("_shared/line/plan.md"), /11am/);
   assert.equal(clash.note, "_shared/line/plan-2.md");
   assert.match(inMain("_shared/line/plan-2.md"), /10am/);
-  // The version each was given is of what they wrote themselves, so it doesn't let sam write over a line only jo has seen.
-  assert.match((await save(keys.sam, { note: list.note, version: one.version, text: "# List\n\n- none" })).text, /^Nothing was changed, because the note has changed/);
+  // The version each was given is of what they wrote themselves, so it doesn't let the first write over a line only the second has seen.
+  assert.match((await save(keys[first.who], { note: list.note, version: first.version, text: "# List\n\n- none" })).text, /^Nothing was changed, because the note has changed/);
   assert.match((await save(keys.jo, { note: clash.note, version: clash.version, text: "# Plan\n\nLeave at noon." })).text, /^Saved\./);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
 });

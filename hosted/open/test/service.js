@@ -52,6 +52,7 @@ function github(folder) {
     /** Makes an empty repository that is chosen for Desk, and returns it with its folder. */
     make(name, more = {}) {
       const at = join(folder, `${name}.git`);
+      if (state.repositories.some((one) => one.full_name === name)) throw new Error(`There is a repository called ${name} already`);
       mkdirSync(at, { recursive: true });
       execFileSync("git", ["init", "-q", "--bare", "-b", "main", at]);
       // As GitHub: it takes pushes, can leave files out, and sends any object by its name.

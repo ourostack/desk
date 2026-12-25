@@ -276,7 +276,7 @@ test("small changes that waited while GitHub was out of reach are made to what i
 });
 
 test("small changes that waited in a desk from before each save kept its own commit are made to what is there too", async (t) => {
-  const { desk, repository } = await moved("sam/before", [{ title: "List", text: "- milk" }]);
+  const { desk, repository } = await moved("sam/earlier", [{ title: "List", text: "- milk" }]);
   const note = `${new Date().toISOString().slice(0, 7)}/list`;
   const { installation } = repository;
   repository.installation = 0;
