@@ -1,28 +1,59 @@
 // One desk's Git repository, without a working tree: every save is one commit, written straight into the object's database and then pushed.
+import { deflateSync } from "node:zlib";
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
-// Where a pack is downloaded, away from the repository.
+// Where packs are downloaded, each in a folder of its own, away from the repository.
 const ASIDE = "/new";
-// Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23).
+// Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23). On GitHub a bigger one is held in part: the folders and the Markdown files as they are now, without its history and other files.
 export const FULL = 50_000_000;
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
+// Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since.
+const NEWS = 3_000_000;
+// Files asked for by name at once.
+export const BATCH = 400;
 const text = new TextEncoder();
 // A stalled request must fail, because everything else on the desk waits behind it.
-const within = (seconds) => ({
-  async request(options) {
-    const response = await web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) });
-    return { ...response, body: upToFull(response.body) };
-  },
-});
-async function* upToFull(body) {
+const within = (seconds) => ({ request: (options) => web.request({ ...options, signal: AbortSignal.timeout(seconds * 1000) }) });
+async function ask({ url, authorization }, service, seconds, body) {
+  const type = `application/x-git-${service}`;
+  const response = await fetch(`${url}/git-${service}`, { method: "POST", signal: AbortSignal.timeout(seconds * 1000), body, headers: { authorization, "content-type": `${type}-request`, accept: `${type}-result`, "user-agent": "git/desk", ...(service === "upload-pack" && { "git-protocol": "version=2" }) } });
+  if (!response.ok) throw new Error(`The repository answered ${response.status}`);
+  return response.body;
+}
+// Git's messages come and go in lines that start with their own length.
+const line = (words) => (words.length + 4).toString(16).padStart(4, "0") + words;
+async function* lines(body, most = FULL) {
+  let left = new Uint8Array();
+  for await (const part of upTo(most, body)) {
+    left = joined([left, part]);
+    let at = 0;
+    for (let size; left.length - at >= 4 && left.length - at >= (size = parseInt(plainText(left.subarray(at, at + 4)), 16)); at += Math.max(size, 4)) if (size > 4) yield left.slice(at + 4, at + size);
+    left = left.slice(at);
+  }
+}
+const plainText = (bytes) => new TextDecoder().decode(bytes);
+// The objects `wants` and what they need, as one pack. After the commit `from`, only what is new since comes. `part` leaves out what is in files, and the history before that.
+async function packOf(remote, wants, { from, part } = {}) {
+  const asked = ["no-progress", "ofs-delta", part && "filter blob:none", part && !from && "deepen 1", ...wants.map((oid) => `want ${oid}`), from && `have ${from}`, "done"];
+  const pack = [];
+  let began = false;
+  for await (const one of lines(await ask(remote, "upload-pack", 120, `${line("command=fetch")}${line("object-format=sha1")}0001${asked.filter(Boolean).map(line).join("")}0000`), part && from ? NEWS : FULL)) {
+    if (!began) began = plainText(one).startsWith("packfile");
+    else if (one[0] === 1) pack.push(one.subarray(1));
+    else if (one[0] === 3) throw new Error(plainText(one.subarray(1)));
+  }
+  if (!began) throw new Error("The repository sent nothing");
+  return joined(pack);
+}
+async function* upTo(most, body) {
   let size = 0;
   for await (const part of body) {
-    if ((size += part.byteLength) > FULL) throw new Error("That repository is too big to be a desk");
+    if ((size += part.byteLength) > most) throw new Error("That repository is too big to be a desk");
     yield part;
   }
 }
@@ -34,10 +65,13 @@ export function openRepo(sql) {
   const at = { fs: sqlFiles(sql), gitdir };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
-  const clear = () => sql.exec("DELETE FROM files WHERE path = ? OR (path > ? AND path < ?)", ASIDE, `${ASIDE}/`, `${ASIDE}0`);
+  const clear = (folder) => sql.exec("DELETE FROM files WHERE path = ?1 OR (path > ?1 || '/' AND path < ?1 || '0')", folder);
   // What a download that was stopped left behind.
-  clear();
-  const head = () => git.resolveRef({ ...at, ref: MAIN }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
+  clear(ASIDE);
+  let downloads = 0;
+  const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
+  const head = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
+  const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
   const entries = async (tree) => (tree ? (await git.readTree({ ...at, oid: tree })).tree : []);
 
   // The tree `oid` with `bytes` at `path`, or without that file when `bytes` is null. Null when nothing is left in it.
@@ -58,45 +92,68 @@ export function openRepo(sql) {
     return kept.length ? git.writeTree({ ...at, tree: kept }) : null;
   }
 
+  // Every commit in the history of `oid` that is here and isn't in `seen`, which grows. Every parent, because someone who pulls before they push can have ours as the second.
+  async function* history(oid, seen = new Set()) {
+    const next = [oid];
+    for (const one of next) {
+      if (!one || seen.has(one)) continue;
+      seen.add(one);
+      const found = await commitAt(one).catch(missing);
+      if (!found) continue;
+      yield [one, found];
+      next.push(...found.parent);
+    }
+  }
   // Whether `commit` is in the history of `oid`. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
   async function reaches(oid, commit) {
-    const read = (one) => git.readCommit({ ...at, oid: one }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
-    if (!(await read(commit))) return false;
-    // Every parent, because someone who pulls before they push can have ours as the second. The set grows while it is read.
-    const seen = new Set([oid].filter(Boolean));
-    for (const one of seen) {
-      if (one === commit) return true;
-      const found = await read(one);
-      if (!found) return false;
-      for (const parent of found.commit.parent) seen.add(parent);
-    }
+    if (await commitAt(commit).catch(missing)) for await (const [one] of history(oid)) if (one === commit) return true;
     return false;
   }
 
-  // Fetches `main` into ASIDE and adds each object to this repository, noting its path in `objects`. After the commit `from`, only what is new since comes. Returns the last commit.
-  async function download({ url, authorization }, objects, from) {
-    const files = at.fs.promises;
-    const aside = { fs: at.fs, gitdir: ASIDE, cache: {} };
-    clear();
-    await git.init({ ...aside, bare: true, defaultBranch: BRANCH });
-    if (from) {
-      const { object } = await git.readObject({ ...at, oid: from, format: "deflated" });
-      await files.writeFile(`${ASIDE}/objects/${from.slice(0, 2)}/${from.slice(2)}`, object);
-      await git.writeRef({ ...aside, ref: MAIN, value: from, force: true });
+  // Calls `each(path, before, after)` for every file and folder that isn't the same in two trees. Folders that are the same aren't opened.
+  async function walk(was, is, each, folder = "") {
+    if (was === is) return;
+    const [before, after] = (await Promise.all([was, is].map(entries))).map((list) => new Map(list.map((entry) => [entry.path, entry])));
+    for (const path of new Set([...before.keys(), ...after.keys()])) {
+      const [a, b] = [before.get(path), after.get(path)];
+      if (a?.oid === b?.oid) continue;
+      each(folder + path, a, b);
+      const inside = (one) => (one?.type === "tree" ? one.oid : null);
+      if (inside(a) || inside(b)) await walk(inside(a), inside(b), each, `${folder}${path}/`);
     }
-    const { fetchHead } = await git.fetch({ ...aside, http: within(120), url, ref: MAIN, remoteRef: MAIN, singleBranch: true, tags: false, headers: { authorization } });
-    const packs = `${ASIDE}/objects/pack`;
-    for (const pack of fetchHead ? (await files.readdir(packs)).filter((name) => name.endsWith(".pack")) : []) {
-      const { oids } = await git.indexPack({ ...aside, dir: packs, filepath: pack });
+  }
+  async function markdown(was, is) {
+    const found = new Map();
+    const file = (one) => (one?.type === "blob" ? one.oid : null);
+    await walk(was, is, (path, a, b) => { if (path.endsWith(".md") && file(a) !== file(b)) found.set(path, [file(a), file(b)]); });
+    return found;
+  }
+
+  // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
+  const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
+
+  // Calls `each(oid, type, object)` for every object in the pack that `get` downloads, which isn't held twice. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time.
+  async function unpack(get, each) {
+    const aside = { fs: at.fs, gitdir: `${ASIDE}/${(downloads += 1)}`, cache: {} };
+    const dir = `${aside.gitdir}/objects/pack`;
+    try {
+      await at.fs.promises.writeFile(`${dir}/new.pack`, await get());
+      // An empty one is only its own name.
+      if ((await at.fs.promises.stat(`${dir}/new.pack`)).size <= 32) return;
+      const { oids } = await git.indexPack({ ...aside, dir, filepath: "new.pack" });
       for (const oid of oids) {
         const { type, object } = await git.readObject({ ...aside, oid, format: "content" });
-        const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-        await files.writeFile(path, await loose(type, object));
-        objects.add(path);
+        await each(oid, type, object);
       }
+    } finally {
+      clear(aside.gitdir);
     }
-    return fetchHead ?? null;
   }
+
+  const refs = async ({ url, authorization }) => {
+    const all = await git.listServerRefs({ http: within(20), url, protocolVersion: 1, headers: { authorization } });
+    return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
+  };
 
   return {
     head,
@@ -123,91 +180,110 @@ export function openRepo(sql) {
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
     async commit(files, message, by) {
       const parent = await head();
-      let tree = parent && (await git.readCommit({ ...at, oid: parent })).commit.tree;
+      let tree = parent && (await commitAt(parent)).tree;
       for (const { path, content } of files) tree = await edit(tree, path.split("/"), content === null ? null : text.encode(content));
       tree ??= await git.writeTree({ ...at, tree: [] });
       return git.commit({ ...at, ref: MAIN, message, tree, parent: parent ? [parent] : [], author: authorOf(by), committer: authorOf() });
     },
 
-    /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back. */
+    /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
-      const markdown = async (was, is, folder, found) => {
-        if (was === is) return found;
-        const [before, after] = (await Promise.all([was, is].map(entries))).map((list) => new Map(list.map((entry) => [entry.path, entry])));
-        for (const path of new Set([...before.keys(), ...after.keys()])) {
-          const [a, b] = [before.get(path), after.get(path)];
-          if (a?.oid === b?.oid) continue;
-          const inside = (one) => (one?.type === "tree" ? one.oid : null);
-          if (inside(a) || inside(b)) await markdown(inside(a), inside(b), `${folder}${path}/`, found);
-          if (path.endsWith(".md") && b?.type === "blob") found.push(folder + path);
-        }
-        return found;
-      };
       let oid = await head();
       for (let far = 0; oid && oid !== until && far < 2000; far += 1) {
-        const { commit } = await git.readCommit({ ...at, oid });
-        const parent = commit.parent[0];
-        const was = parent ? (await git.readCommit({ ...at, oid: parent })).commit.tree : null;
-        for (const path of await markdown(was, commit.tree, "", [])) each(path, plain(commit.author.name), commit.author.timestamp * 1000);
+        const { author, tree, parent: [parent] } = await commitAt(oid);
+        const before = parent && (await commitAt(parent).catch(missing));
+        if (parent && !before) return;
+        for (const path of (await markdown(before?.tree, tree)).keys()) each(path, plain(author.name), author.timestamp * 1000);
         oid = parent;
       }
     },
 
-    // Sends every commit `remote` doesn't have. A long history goes `batch` commits at a time, because each push is built in memory.
-    async push({ url, authorization }, { from = null, batch = 20 } = {}) {
+    // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
+    async push(remote, { from = null, batch = 20 } = {}) {
       const to = await head();
+      const refused = (why) => Object.assign(new Error(why), { code: "GitPushError" });
+      // An earlier try can have landed some of it.
+      let there = from ?? (await refs(remote)).get(MAIN);
+      if (there && !from && !(await reaches(to, there))) throw refused("The repository has something else");
+      const sent = new Set();
+      if (from) sent.add(from);
+      else for await (const _ of history(there, sent));
       const waiting = [];
-      for (let oid = to; oid && oid !== from; oid = (await git.readCommit({ ...at, oid })).commit.parent[0] ?? null) waiting.push(oid);
-      waiting.reverse();
-      for (let next = Math.min(batch, waiting.length); waiting.length; next = Math.min(next + batch, waiting.length)) {
-        await git.writeRef({ ...at, ref: "refs/heads/sending", value: waiting[next - 1], force: true });
-        await git.push({ ...at, http: within(20), url, ref: "sending", remoteRef: MAIN, headers: { authorization } }).catch((error) => {
-          // An earlier try can have landed this batch and later ones. Only the last batch says whether the repository has gone another way.
-          if (error.code !== "PushRejectedError" || next === waiting.length) throw error;
-        });
-        if (next === waiting.length) break;
+      for (let oid = to; oid && !sent.has(oid); oid = (await commitAt(oid)).parent[0]) waiting.unshift(oid);
+      while (waiting.length) {
+        const next = waiting.splice(0, batch).at(-1);
+        const objects = new Set();
+        for await (const [oid, { tree, parent: [parent] }] of history(next, sent)) {
+          objects.add(oid).add(tree);
+          await walk(parent && (await commitAt(parent)).tree, tree, (_path, _was, is) => { if (is && is.type !== "commit") objects.add(is.oid); });
+        }
+        const { packfile } = await git.packObjects({ ...at, oids: [...objects] });
+        const answer = [];
+        for await (const one of lines(await ask(remote, "receive-pack", 20, joined([text.encode(`${line(`${there ?? "0".repeat(40)} ${next} ${MAIN}\0report-status`)}0000`), packfile])))) answer.push(plainText(one).trim());
+        if (!answer.includes(`ok ${MAIN}`)) throw refused(answer.join("; "));
+        there = next;
       }
       return to;
     },
 
     /** What `remote` has: each branch and tag, and its commit. */
-    async refs({ url, authorization }) {
-      const all = await git.listServerRefs({ http: within(20), url, protocolVersion: 1, headers: { authorization } });
-      return new Map(all.filter(({ ref }) => ref.startsWith("refs/")).map(({ ref, oid }) => [ref, oid]));
+    refs,
+
+    differ,
+
+    /** The Markdown files in `commit`, as a map of path to blob. */
+    files: async (commit) => new Map([...(await differ(null, commit))].map(([path, [, oid]]) => [path, oid])),
+
+    /** The blob at `path` in `commit`, or null. */
+    async find(commit, path) {
+      let one = commit && { type: "tree", oid: (await commitAt(commit)).tree };
+      for (const name of path.split("/")) one = one?.type === "tree" && (await entries(one.oid)).find((entry) => entry.path === name);
+      return one?.type === "blob" ? one.oid : null;
     },
 
-    // The Markdown files in `commit`, as a map of path to blob.
-    async files(commit) {
-      const found = new Map();
-      const walk = async (tree, folder) => {
-        for (const { path, oid, type } of await entries(tree)) {
-          if (type === "tree") await walk(oid, `${folder}${path}/`);
-          else if (type === "blob" && path.endsWith(".md")) found.set(folder + path, oid);
-        }
-      };
-      if (commit) await walk((await git.readCommit({ ...at, oid: commit })).commit.tree, "");
-      return found;
-    },
+    /** How many objects are here. */
+    count: () => sql.exec("SELECT count(*) AS n FROM files WHERE part = 0 AND folder > ? AND folder < ?", `${gitdir}/objects/`, `${gitdir}/objects0`).one().n,
 
-    read: async (oid) => new TextDecoder().decode((await git.readBlob({ ...at, oid })).blob),
+    /** What is in each of the files `oids`, in any order, as `[oid, text]`. The ones that aren't here come from what `remote` answers, or fail without it. */
+    async *read(oids, remote = null) {
+      const away = [];
+      for (const oid of new Set(oids)) {
+        const found = await git.readBlob({ ...at, oid }).catch((error) => { if (!remote) throw error; return missing(error); });
+        if (found) yield [oid, plainText(found.blob)];
+        else away.push(oid);
+      }
+      while (away.length) {
+        const found = [];
+        const from = await remote();
+        await unpack(() => packOf(from, away.splice(0, BATCH)), (oid, _type, object) => { found.push([oid, plainText(object)]); });
+        yield* found;
+      }
+    },
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * that one, at once. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
+     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there. */
     async restore(remote, from = null) {
+      const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
+      const download = async (from) => unpack(() => packOf(remote, [there], { part: remote.part, from }), async (oid, type, object) => {
+        const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+        await at.fs.promises.writeFile(path, loose(type, object));
+        objects.add(path);
+      });
       // A repository that can't send only a part is asked for all of it.
-      let fetched = from && (await download(remote, objects, from).catch((error) => { if (error.name === "TimeoutError") throw error; }).finally(clear));
-      const whole = !(fetched && (await reaches(fetched, from)));
-      if (whole) {
+      if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
+      const whole = !(there && from && (await reaches(there, from)));
+      if (there && whole) {
         objects.clear();
-        fetched = await download(remote, objects).finally(clear);
+        await download();
       }
       return {
-        head: fetched,
+        head: there,
+        whole,
         take() {
-          if (!fetched) return;
+          if (!there) return;
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
-          at.fs.writeText(`${gitdir}/${MAIN}`, `${fetched}\n`);
+          at.fs.writeText(`${gitdir}/${MAIN}`, `${there}\n`);
         },
       };
     },
@@ -215,8 +291,4 @@ export function openRepo(sql) {
 }
 
 // An object as Git keeps it in a file of its own.
-async function loose(type, object) {
-  const body = typeof object === "string" ? text.encode(object) : object;
-  const stream = new Blob([`${type} ${body.byteLength}\0`, body]).stream().pipeThrough(new CompressionStream("deflate"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+const loose = (type, object) => deflateSync(joined([text.encode(`${type} ${object.byteLength}\0`), object]));
