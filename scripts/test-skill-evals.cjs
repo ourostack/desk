@@ -1239,7 +1239,7 @@ try {
         assert.equal(meta.caseId, "case-1");
         assert.equal(meta.subjectModel, "sub");
         assert.equal(meta.judgeModel, "jud");
-        assert.equal(meta.reasoningEffort, "low");
+        assert.deepEqual(meta.reasoningEffort, { subject: "low", judge: "low" });
         assert.equal(meta.runtimeRevision, "Fake Harness 1.2.3");
         assert.equal(meta.subjectExitCode, 0);
         assert.equal(meta.subjectTimedOut, false);
@@ -2013,6 +2013,8 @@ isolation.confined = (command, { env }) => {
 
   require("./test-core-meeting-capture-model-choice.cjs");
   require("./test-skill-evals-isolation.cjs");
+  require("./test-skill-evals-3376.cjs");
+  require("./test-skill-evals-3334.cjs");
   console.log("Skill eval tests passed.");
 } finally {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });

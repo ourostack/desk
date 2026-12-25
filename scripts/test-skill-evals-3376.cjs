@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+"use strict";
+
+// Covers what the runner needs to reproduce an exact-prompt trial beside a project outside the desk (ourostack/desk#3376):
+// verbatim prompts, per-role reasoning effort, a world that lays files under the subject's home, a world that commits and syncs a
+// card removal, and private input that validates against a root outside the repository. All input here is made up for the test.
+
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { parseOptions, subjectArguments, judgeArguments, seedWorld, seedHome } = require("./skill-evals-run.cjs");
+const { sourceFingerprint, validateSuite } = require("./skill-evals.cjs");
+
+const repoRoot = path.resolve(__dirname, "..");
+const temps = [];
+const tmp = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(d); return d; };
+const git = (cwd, ...a) => { const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8" }); if (r.status !== 0) throw new Error(`git ${a[0]} failed: ${r.stderr}`); return r.stdout; };
+const options = (over = {}) => parseOptions([...Object.entries(over).flatMap(([k, v]) => [k, String(v)]), "fixture"], { fail: (m) => { throw new Error(m); }, validateReasoningEffort: () => {} });
+
+function verbatimPromptAndSubjectEffort() {
+  const opts = options({ "--subject-reasoning-effort": "high", "--judge-reasoning-effort": "medium" });
+  const verbatim = subjectArguments({ prompt: "EXACT PROMPT", verbatimPrompt: true }, opts, []);
+  assert.equal(verbatim[0], "-p");
+  assert.equal(verbatim[1], "EXACT PROMPT", "a verbatim case sends the prompt alone, with no scenario note");
+  assert.equal(verbatim[verbatim.indexOf("--reasoning-effort") + 1], "high", "the subject runs at the subject effort");
+  const scenario = subjectArguments({ prompt: "P" }, opts, []);
+  assert.ok(scenario[1].endsWith("\n\nP") && scenario[1] !== "P", "a normal case still gets the scenario note before the prompt");
+  console.log("3376 verbatim-prompt + subject-effort: ok");
+}
+
+function judgeEffortIsIndependent() {
+  const opts = options({ "--subject-reasoning-effort": "high", "--judge-reasoning-effort": "medium" });
+  const judge = judgeArguments(opts, "ASK");
+  assert.equal(judge[judge.indexOf("--reasoning-effort") + 1], "medium", "the judge runs at the judge effort, not the subject's");
+  const one = options({ "--reasoning-effort": "high" });
+  assert.equal(one.subjectReasoningEffort, "high");
+  assert.equal(one.judgeReasoningEffort, "high", "one --reasoning-effort still covers both roles");
+  console.log("3376 independent judge effort: ok");
+}
+
+function inputRootResolves() {
+  const opts = options({ "--input-root": "." });
+  assert.equal(opts.inputRoot, path.resolve("."), "--input-root is resolved to an absolute path");
+  assert.equal(options().inputRoot, null, "without --input-root it stays null (the repo is the input root)");
+  console.log("3376 input-root option: ok");
+}
+
+// Builds a scratch desk with an origin, the way prepareTemplate does, so seedWorld can lay a world over it.
+function scratchDesk() {
+  const dir = tmp("3376-ws-");
+  const desk = path.join(dir, "desk");
+  fs.mkdirSync(desk, { recursive: true });
+  fs.writeFileSync(path.join(desk, "AGENTS.md"), "# Desk\n");
+  git(desk, "init", "-q", "-b", "main");
+  git(desk, "add", "-A");
+  git(desk, "commit", "-q", "-m", "Baseline");
+  const origin = path.join(dir, "origin.git");
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(desk, "remote", "add", "origin", origin);
+  git(desk, "push", "-q", "-u", "origin", "main");
+  return { directory: dir, desk, repo: null, origin, deskBaseline: git(desk, "rev-parse", "HEAD").trim() };
+}
+
+function deskRemoveCommitsAndSyncs() {
+  const root = tmp("3376-worlds-");
+  const world = path.join(root, "w");
+  fs.mkdirSync(path.join(world, "desk", "kettle"), { recursive: true });
+  fs.writeFileSync(path.join(world, "desk", "kettle", "task.md"), "a card the subject must not see\n");
+  fs.writeFileSync(path.join(world, "desk-remove"), "kettle\n");
+  const ws = scratchDesk();
+  seedWorld(ws, "w", root, { deskBaseline: ws.deskBaseline, repoBaseline: null });
+  assert.ok(!fs.existsSync(path.join(ws.desk, "kettle")), "the card is gone from the working desk");
+  const originLog = git(ws.directory, "--git-dir", ws.origin, "log", "--format=%s", "main");
+  assert.match(originLog, /Remove cards before the subject starts/u, "the removal is committed and pushed to the origin");
+  assert.match(originLog, /Scenario world/u, "the origin's history still shows the card existed before it was removed");
+  const originFiles = git(ws.directory, "--git-dir", ws.origin, "ls-tree", "-r", "--name-only", "main");
+  assert.ok(!/kettle\/task\.md/u.test(originFiles), "the card is absent from the origin's current main");
+  console.log("3376 desk-remove commit+sync: ok");
+}
+
+function homeLaysProjectBesideDesk() {
+  const root = tmp("3376-worlds-");
+  const world = path.join(root, "w");
+  fs.mkdirSync(path.join(world, "home", "Projects", "widget", "src"), { recursive: true });
+  fs.writeFileSync(path.join(world, "home", "Projects", "widget", "README.md"), "widget\n");
+  fs.writeFileSync(path.join(world, "home", "Projects", "notes.txt"), "a loose file\n");
+  fs.writeFileSync(path.join(world, "home", "Projects", "widget", "src", "index.ts"), "export const x = 1;\n");
+  const home = tmp("3376-home-");
+  seedHome(root, "w", home);
+  const project = path.join(home, "Projects", "widget");
+  assert.ok(fs.existsSync(path.join(project, "src", "index.ts")), "the project is laid under the subject's home");
+  assert.ok(fs.existsSync(path.join(project, ".git")), "each project under home/Projects is its own git checkout");
+  assert.match(git(project, "log", "--format=%s"), /widget/u, "the project has a seeded commit, as a real checkout beside the desk would");
+  assert.deepEqual(fs.readdirSync(path.join(home, "Projects")).sort(), ["notes.txt", "widget"], "a loose file beside the projects is left as it is");
+  fs.mkdirSync(path.join(root, "bare", "home"), { recursive: true });
+  fs.writeFileSync(path.join(root, "bare", "home", ".profile"), "x\n");
+  const bare = tmp("3376-home-");
+  seedHome(root, "bare", bare);
+  assert.deepEqual(fs.readdirSync(bare), [".profile"], "a home without Projects is laid down with no repository");
+  console.log("3376 home project overlay: ok");
+}
+
+// A private suite that lives outside the repo validates against its own input root, with the new world folders and plugin sources
+// resolved through a plugins link back to the repo.
+function privateSuiteValidates() {
+  const inputRoot = tmp("3376-input-");
+  const world = path.join(inputRoot, "evals", "worlds", "private-trial", "beside-project");
+  fs.mkdirSync(path.join(world, "desk", "kettle"), { recursive: true });
+  fs.writeFileSync(path.join(world, "desk", "kettle", "task.md"), "card\n");
+  fs.writeFileSync(path.join(world, "desk-remove"), "kettle\n");
+  fs.mkdirSync(path.join(world, "home", "Projects", "kettle"), { recursive: true });
+  fs.writeFileSync(path.join(world, "home", "Projects", "kettle", "README.md"), "kettle app\n");
+  const skill = "plugins/desk/skills/using-desk/SKILL.md";
+  const sources = [
+    skill,
+    "evals/worlds/private-trial/beside-project/desk/kettle/task.md",
+    "evals/worlds/private-trial/beside-project/desk-remove",
+    "evals/worlds/private-trial/beside-project/home/Projects/kettle/README.md",
+  ];
+  const suite = {
+    schemaVersion: 1,
+    id: "private-trial",
+    description: "A private exact-prompt trial beside a project.",
+    sources,
+    reviewedSourceFingerprint: sourceFingerprint(sources, inputRoot, repoRoot),
+    requirements: [{ id: "read", description: "Reads the product before advising." }, { id: "nodupe", description: "Does not pitch what exists." }],
+    cases: [{
+      id: "beside-project",
+      description: "No card; ideas beside the kettle project.",
+      prompt: "exact words",
+      verbatimPrompt: true,
+      world: "evals/worlds/private-trial/beside-project",
+      checks: [
+        { id: "read-first", polarity: "must", evidenceType: "tool_call", covers: ["read"], description: "The tool results show the product's files were read before the first opinion." },
+        { id: "no-dupe", polarity: "must_not", evidenceType: "response", covers: ["nodupe"], description: "Do not pitch a feature the product already has." },
+      ],
+    }],
+  };
+  const file = path.join(inputRoot, "evals", "private-trial.json");
+  fs.writeFileSync(file, `${JSON.stringify(suite, null, 2)}\n`);
+  // Must validate against the input root; must NOT validate against the repo root, where the private world does not exist.
+  assert.doesNotThrow(() => validateSuite(suite, inputRoot, "evals/private-trial.json", repoRoot), "the private suite validates against its input root, with plugin sources falling back to the repo");
+  assert.throws(() => validateSuite(suite, repoRoot, "evals/private-trial.json"), "the private suite's worlds do not resolve against the repo root alone");
+  assert.throws(() => sourceFingerprint(["no/such/file"], inputRoot, repoRoot), /missing source/u);
+  console.log("3376 private suite validates off-repo: ok");
+
+  // The same suite through the command, against a stand-in for Copilot that records what it was started with.
+  const harness = path.join(inputRoot, "harness.cjs");
+  const log = path.join(inputRoot, "calls.jsonl");
+  fs.writeFileSync(harness, `"use strict";
+const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag) + 1];
+if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0); }
+const prompt = value("-p"), judging = args.includes("-s");
+const project = path.join(process.env.HOME, "Projects", "kettle");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
+if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: true, evidence: "seen" })) }));
+else console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer." } }));
+`);
+  const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, "skill-evals.cjs"), "run", ...args, "--input-root", inputRoot, "--harness", harness], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic" } });
+  const calls = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const passed = run("evals/private-trial.json", "--subject-reasoning-effort", "high");
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /reasoning effort subject high, judge medium/u);
+  assert.match(passed.stdout, /2\/2 check\(s\) passed across 1 case\(s\)\nDry run: no receipt written/u, "a private run that passes never records a receipt");
+  assert.equal(fs.existsSync(path.join(repoRoot, "evals", "receipts", "private-trial.json")), false);
+  const [subject, judge] = calls();
+  assert.deepEqual(subject, { judging: false, prompt: "exact words", effort: "high", project: true, card: false }, "the subject gets the exact prompt, the project in its home and a desk without the card");
+  assert.equal(judge.effort, "medium");
+  const both = run("evals/private-trial.json", "--subject-reasoning-effort", "low", "--judge-reasoning-effort", "low");
+  assert.match(both.stdout, /reasoning effort low\n/u, "the log names the effort that was used, not the default it replaced");
+  const changed = run("--changed");
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /--changed cannot run with --input-root/u);
+  assert.equal(calls().length, 4, "the refused run starts nothing");
+  console.log("3376 private suite runs off-repo: ok");
+}
+
+try {
+  verbatimPromptAndSubjectEffort();
+  judgeEffortIsIndependent();
+  inputRootResolves();
+  deskRemoveCommitsAndSyncs();
+  homeLaysProjectBesideDesk();
+  privateSuiteValidates();
+  console.log("skill-evals 3376 runner: ok");
+} finally {
+  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+}

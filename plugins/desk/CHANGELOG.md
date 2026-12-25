@@ -1,5 +1,55 @@
 # desk plugin — changelog
 
+## 3.2.1517 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1372, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1516 — 2026-12-25
+
+If a heartbeat push fails or times out, [the keeper](docs/keep-the-work-moving.md#4-the-keeper-outside-agent-sessions) checks once whether the shared repo received that exact commit. A confirmed heartbeat lets peer alerts through. The keeper now judges each peer’s timestamp when it finishes reading the heartbeat, so a heartbeat signed during a slow check no longer looks like it came from the future.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1515 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1371, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1514 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1370, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1513 — 2026-12-25
+
+`node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire` lets you [give up a landed legacy run without delivery credit](docs/schedules.md#give-up-one-legacy-run-without-delivery-credit). Desk checks the gate again at the next interval. Shepherd keeps the landing and all blocked copies.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1512 — 2026-12-25
+
+A [shared merge relay](docs/relays.md#running-a-relay-on-two-machines) now finishes the status comment when GitHub makes it visible after the merge. Either machine can post the edit once if the journal proves it was never sent.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1511 — 2026-12-25
+
+[Refresh the drain launcher before the first poll](docs/issue-drains.md#a-runner-that-needs-no-checkout) when upgrading. The old launcher can still remove a release a wake needs to report delivery. The updated launcher keeps that release after the poll exits and checks for matching receipts before cleanup. `prune-held` explains any missing evidence.
+
+[Schedules](docs/schedules.md) now identify the exact offer that landed, even when a later Desk release retries it. Changing the prompt, destination, alert mode or gate withdraws the old offer. If Desk cannot verify a waiting offer from an older release, `schedule status` explains why it is held.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1510 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1369, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1509 — 2026-12-25
 
 A passing idea is not a go. When a person muses about a change ("hm, kinda feel like the newsletter would be better weekly"), agents should say what they think and wait, not start on it. In trials of that request on Claude Opus they started in 1 of 30 sessions, against 13 of 60 without the rule. The same rule says a plain ask inside work the person already said go to needs no second go; in the same trials, agents under such a go committed their finished work, and merged it into local `main`, more often. It is in the always-on [foundation](skills/using-desk/SKILL.md).

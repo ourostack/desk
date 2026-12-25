@@ -276,12 +276,18 @@ async function account(_args, { env }) {
 
 const offeredTo = ({ link }) => (link ? BY_LINK : generated.tools);
 
+// An app can hold a list of tools from before this one, whose tools had the same names and other inputs.
+function wrongInput({ name, inputSchema: { properties } }, args) {
+  const unknown = Object.keys(args).filter((one) => !Object.hasOwn(properties, one));
+  if (unknown.length) return `${name} has no input called ${unknown.join(" or ")}. It ${Object.keys(properties).length ? `has ${Object.keys(properties).join(", ")}` : "takes no inputs"}. If your list of tools says otherwise, that list is old, so go by this and call it again.`;
+}
+
 async function run({ name, arguments: args = {} }, context) {
   const offered = offeredTo(context.account);
   if (!offered.some((one) => one.name === name)) return refuse("unknown_door", `There is no tool called ${name}. Desk has ${offered.map((one) => one.name).join(", ")}.`);
   const tool = tools.get(name);
   const { valid, errorMessage } = tool.check(args);
-  if (!valid) return refuse("wrong_input", `Nothing was done, because an input wasn't right: ${errorMessage}`);
+  if (!valid) return refuse("wrong_input", `Nothing was done, because ${wrongInput(offered.find((one) => one.name === name), args) ?? `an input wasn't right: ${errorMessage}`}`);
   const began = Date.now();
   try {
     const result = await tool.run(args, context);
