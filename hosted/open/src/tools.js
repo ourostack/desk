@@ -279,7 +279,7 @@ const offeredTo = ({ link }) => (link ? BY_LINK : generated.tools);
 // An app can hold a list of tools from before this one, whose tools had the same names and other inputs.
 function wrongInput({ name, inputSchema: { properties } }, args) {
   const unknown = Object.keys(args).filter((one) => !Object.hasOwn(properties, one));
-  if (unknown.length) return `${name} has no input called ${unknown.join(" or ")}. It has ${Object.keys(properties).join(", ")}. If your list of tools says otherwise, that list is old: call it again with these.`;
+  if (unknown.length) return `${name} has no input called ${unknown.join(" or ")}. It ${Object.keys(properties).length ? `has ${Object.keys(properties).join(", ")}` : "takes no inputs"}. If your list of tools says otherwise, that list is old, so go by this and call it again.`;
 }
 
 async function run({ name, arguments: args = {} }, context) {

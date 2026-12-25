@@ -280,4 +280,5 @@ test("a deleted desk is shut at once, then erased with everything only its owner
 test("Claude gets the address of the account page, and changes nothing", async () => {
   const sam = await connect(service, person());
   assert.match((await sam.call("desk_account", {})).text, /\/account\n/);
+  assert.match((await sam.call("desk_account", { page: "download" })).text, /desk_account has no input called page\. It takes no inputs\. /);
 });
