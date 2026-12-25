@@ -8,6 +8,7 @@ import { promises as fs } from "node:fs"
 import * as os from "node:os"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
 import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
@@ -545,6 +546,45 @@ test("task_update checks the wait against the resulting step table, and says whe
   const result = await pause("review-copy", { id: "review-copy", repo: "—", depends_on: [], state: "blocked", reason: "Waiting on review" })
   assert.deepEqual(result.pause_reason, { blocker: { step: "review-copy" } })
   assert.equal(result.pause_note, undefined)
+})
+
+test("evidence recorded before done counts, evidence that was sent back doesn't, and a second done by hand is still seen", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const ref = "https://github.com/acme/widgets/pull/1"
+  const update = (slug, change) => task_update({ deskRoot: root, input: { track: "t", slug, ...change }, schedulePush: () => {} })
+  const create = (slug) => task_create({ deskRoot: root, input: { track: "t", slug, title: "T", status: "processing" }, schedulePush: () => {} })
+  const file = (slug) => path.join(root, "t", slug, "task.md")
+  const byHand = async (slug, from, to) => fs.writeFile(file(slug), (await fs.readFile(file(slug), "utf8")).replace(`status: ${from}`, `status: ${to}`))
+
+  await create("early")
+  await update("early", { status: "validating", frontmatter: { evidence: { kind: "pr", ref } } })
+  const early = await update("early", { status: "done" })
+  assert.deepEqual([early.done_gaps, early.signoff_packet[1]], [undefined, `Delivered: ${ref}`])
+
+  // A return made by hand is recorded by the next call, and takes the evidence with it.
+  await byHand("early", "done", "paused")
+  await update("early", { note: "x" })
+  assert.equal((await readFront(file("early"))).data.evidence, undefined)
+  gapped(await update("early", { status: "done" }), /^no evidence was given/u)
+
+  await create("twice")
+  await update("twice", { status: "done", frontmatter: { evidence: ref } })
+  assert.equal((await readFront(file("twice"))).data.evidence.kind, "pr", "a bare link in the frontmatter is taken as it is meant")
+  await byHand("twice", "done", "processing")
+  await update("twice", { note: "x" })
+  await byHand("twice", "processing", "done")
+  gapped(await update("twice", { note: "y" }), /^the card was marked done by hand/u)
+})
+
+test("a paused task that was blocked or cancelled carries on at processing, and a moved one where it was", async () => {
+  const root = await mkTempDeskRoot()
+  for (const [status, resume] of [["blocked", "processing"], ["cancelled", "processing"], ["validating", "validating"]]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug: status, title: "T", status } })
+    assert.match((await task_update({ deskRoot: root, input: { track: "t", slug: status, status: "paused" } })).pause_note, new RegExp(`"status":"${resume}"`, "u"))
+  }
+  const moved = await moveTask({ deskRoot: root, input: { track: "t", slug: "validating", to_slug: "renamed" } })
+  assert.match(moved.pause_note, /"slug":"renamed","status":"validating"/u)
 })
 
 test("task_update preserves a pause through notes, clears it on resume and never reuses it", async () => {

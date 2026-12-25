@@ -479,10 +479,11 @@ test("task_archive records evidence given for a card already at done, and leaves
   const ref = "https://github.com/acme/widgets/pull/3"
   await task_create({ deskRoot: root, input: { ...task, title: "T", status: "processing" } })
   await task_update({ deskRoot: root, input: { ...task, status: "done" } })
+  await taskSignoff({ deskRoot: root, input: { ...task, outcome: "accepted" }, schedulePush: () => {} })
   const result = await task_archive({ deskRoot: root, input: { ...task, evidence: { kind: "pr", ref } } })
-  assert.deepEqual([result.done_gaps, result.signoff_packet[1]], [undefined, `Delivered: ${ref}`])
+  assert.deepEqual([result.done_gaps, result.signoff_packet], [undefined, undefined])
   const { data } = await readFront(path.join(root, "t", "_archive", "late-proof", "task.md"))
-  assert.deepEqual([data.evidence.ref, data.evidence_gaps, data.flow.deliveries], [ref, undefined, 1])
+  assert.deepEqual([data.evidence.ref, data.evidence_gaps, data.flow.deliveries, data.signoff.state], [ref, undefined, 1, "accepted"])
 })
 
 test("task_archive refuses `evidence` and `outcome` together, moving nothing", async () => {
@@ -629,7 +630,7 @@ test("task_archive preserves an unsigned delivery packet without adding a delive
   assert.deepEqual((await readFront(path.join(root, "t", "_archive", "kept-record", "task.md"))).data, data)
 })
 
-test("archive does not invent a pending packet for an accepted delivery or evidence-free done card", async () => {
+test("archive shows no pending packet for an accepted delivery, and shows what is missing for a card created done", async () => {
   const root = await mkTempDeskRoot()
   for (const slug of ["accepted", "no-proof"]) {
     await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: slug === "no-proof" ? "done" : "drafting" } })
@@ -641,8 +642,9 @@ test("archive does not invent a pending packet for an accepted delivery or evide
       await writeMarkdown(file, card.data, card.content)
     }
     const result = await task_archive({ deskRoot: root, input: { track: "t", slug } })
-    assert.equal(result.signoff_packet, undefined)
-    assert.equal((await task_archive({ deskRoot: root, input: { track: "t", slug } })).signoff_packet, undefined)
+    const packet = slug === "accepted" ? undefined : ["Asked: no-proof", "Delivered: no evidence was given", "Accept or send back?"]
+    assert.deepEqual(result.signoff_packet, packet)
+    assert.deepEqual((await task_archive({ deskRoot: root, input: { track: "t", slug } })).signoff_packet, packet)
   }
 })
 

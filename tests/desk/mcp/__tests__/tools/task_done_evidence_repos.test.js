@@ -399,6 +399,18 @@ test("removing every repo is recorded on the card with its reason, or that none 
   assert.equal((await card(root)).evidence_gaps, undefined, "evidence that holds up clears the gaps")
 })
 
+test("a reason for removing repos also covers an earlier removal that had none", async () => {
+  const root = await mkTempDeskRoot()
+  const repos = [{ name: "a/one", mode: "remote", local_path: "" }]
+  await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", repos } })
+  const update = (change) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", ...change } })
+  await update({ frontmatter: { repos: [] } })
+  await update({ frontmatter: { repos } })
+  const done = await update({ status: "done", frontmatter: { repos: [] }, repos_removed_reason: "docs only", evidence: { kind: "non_code", ref: "https://example.com/doc", screenshot: "https://example.com/doc.png" } })
+  assert.equal(done.done_gaps, undefined)
+  assert.deepEqual((await readFront(path.join(root, "t", "ship-it", "task.md"))).data.repos_removed.map((entry) => entry.reason), ["docs only", "docs only"])
+})
+
 test("an earlier repos_removed list is kept when a later removal appends to it", async () => {
   const root = await codeTask([{ name: "a/one", local_path: "", mode: "remote" }])
   const update = (input) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", ...input } })
