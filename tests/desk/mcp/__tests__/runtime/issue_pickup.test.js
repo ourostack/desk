@@ -184,6 +184,15 @@ test("a same-count reader edit in the listing second cannot be adopted as old wi
   assert.equal((await w.poll(62)).errors[0]?.code, "drains_seed_history_unknown")
 })
 
+// Simulate the trusted operator accounting for this issue only through the frozen revision.
+async function reconcileHeld(journal, before, number) {
+  const after = structuredClone(before)
+  after.seen[number] = after.seedRemaining[number].held
+  delete after.seedRemaining[number]
+  assert.equal(await journal.swap(before, after), true)
+  assert.deepEqual(await journal.read(), after)
+}
+
 test("a trusted journal reconciliation covers only the held revision, not the next reader change", async () => {
   const w = await observers()
   const [a, b] = w.hosts
@@ -202,11 +211,7 @@ test("a trusted journal reconciliation covers only the held revision, not the ne
   w.comments = [{ id: 42, user: { login: "reader" }, body: "Another detail", updated_at: at(2) }]
   assert.deepEqual((await b.poll(2)).pickups, [])
   assert.deepEqual(await w.journal.read(), before)
-  // The operator has independently accounted for work only through the frozen snapshot.
-  const after = structuredClone(before)
-  after.seen[7] = held
-  delete after.seedRemaining[7]
-  assert.equal(await w.journal.swap(before, after), true)
+  await reconcileHeld(w.journal, before, 7)
   const resumed = await b.poll(3)
   assert.deepEqual(resumed.errors, [])
   assert.deepEqual(resumed.pickups.map(item => item.why), ["comment 42 by reader"])
@@ -301,6 +306,42 @@ test("a previously closed issue absent from both passes can return on a verified
   const next = await w.poll(2)
   assert.deepEqual(next.pickups.map(item => item.why), ["reopened"])
   assert.deepEqual((await w.poll(3, { peer: true })).pickups, [])
+})
+
+test("a verified reopen during a quota pause and a new issue each have one recoverable winner", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.window = { from: at(1), through: at(1) }
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  meterWindow(w, 37, 60)
+  assert.equal((await a.poll(1)).errors[0]?.code, "drains_rate_limited")
+  w.issues.push({ number: 7, title: "Returned", created_at: at(-5), updated_at: at(2) },
+    { number: 8, title: "New", created_at: at(3), updated_at: at(3) })
+  w.events = [{ id: 11, event: "closed", created_at: at(0) }, { id: 12, event: "reopened", created_at: at(2) }]
+  meterWindow(w, 5000, 121)
+  const resumed = await b.poll(61)
+  assert.deepEqual(resumed.errors, [])
+  assert.deepEqual(resumed.pickups.map(item => [item.number, item.why]), [[7, "reopened"], [8, "new issue"]])
+  const peer = await a.run(62, "poll", "--resume", `${repo}#7`)
+  assert.deepEqual(peer.pickups, [])
+  assert.equal(peer.resumed, undefined)
+  const owner = await b.run(63, "poll", "--resume", `${repo}#7`)
+  assert.deepEqual(owner.pickups, [])
+  assert.equal(owner.resumed.claimMarker, resumed.pickups[0].claimMarker)
+})
+
+test("old and tied reopen events are not proof that an omitted issue returned after the first listing", async () => {
+  for (const minute of [0, 1]) {
+    const w = await localQueue()
+    w.window = { from: at(1), through: at(1) }
+    w.firstListing = []
+    w.set(2)
+    w.events = [{ id: 12, event: "reopened", created_at: at(minute) }]
+    const result = await w.poll(2)
+    assert.deepEqual(result.pickups, [])
+    assert.equal(result.errors[0]?.code, "drains_seed_history_unknown")
+    assert.equal(w.current.seedRemaining[7].held.snapshot.issueId, 707)
+  }
 })
 
 test("a missing or backward server observation cannot seed work", async () => {
@@ -480,24 +521,62 @@ test("an unread issue with indistinguishable comment history cannot silently com
 })
 
 test("unread reports use creation history and hold an edited bot report without its original text", async () => {
-  const w = await localQueue()
+  const w = await observers()
+  const [a, b] = w.hosts
   w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(1) }))
   const original = { id: 41, user: { login: "checks[bot]" }, body: "Passed run #61", created_at: at(0), updated_at: at(1) }
   w.commentsByIssue = { 2: [original], 3: [original] }
   meterWindow(w, 37, 60)
-  await w.poll(1)
+  await a.poll(1)
   w.issues[1].updated_at = at(2)
   w.issues[2].updated_at = at(2)
   w.commentsByIssue[2] = [{ ...original, body: "Passed run #62", updated_at: at(2) }]
   w.commentsByIssue[3].push({ ...original, id: 42, body: "Passed run #63", created_at: at(2), updated_at: at(2) })
   meterWindow(w, 5000, 121)
-  const held = await w.poll(61)
+  const held = await b.poll(61)
   assert.equal(held.errors[0]?.code, "drains_seed_history_unknown")
   assert.deepEqual(held.pickups, [])
-  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2"])
+  const before = await w.journal.read()
+  assert.deepEqual(Object.keys(before.seedRemaining), ["2"])
+  assert.equal(before.seedRemaining[2].held?.snapshot.issueId, 702)
   w.commentsByIssue[2][0].body = "<!-- ouro-drain-status -->"
-  assert.deepEqual((await w.poll(62)).pickups, [])
-  assert.equal(w.current.seeded, true)
+  assert.deepEqual((await a.poll(62)).pickups, [])
+  assert.deepEqual(await w.journal.read(), before)
+  await reconcileHeld(w.journal, before, 2)
+  assert.deepEqual((await a.poll(63)).pickups, [])
+  assert.equal((await w.journal.read()).seeded, true)
+  w.issues[1].updated_at = at(64)
+  w.commentsByIssue[2].push({ id: 43, user: { login: "reader" }, body: "Another detail", updated_at: at(64) })
+  assert.deepEqual((await b.poll(64)).pickups.map(item => item.why), ["comment 43 by reader"])
+})
+
+test("a deleted original reply holds only after complete reads and reconciliation cannot absorb a later reply", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.issues = [1, 7].map(number => ({ number, title: "Existing", updated_at: at(1) }))
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "Original", updated_at: at(1) }]
+  meterWindow(w, 37, 60)
+  assert.equal((await a.poll(1)).errors[0]?.code, "drains_rate_limited")
+  meterWindow(w, 5000, 121)
+  const comments = w.api.comments
+  w.api.comments = async () => []
+  assert.equal((await b.poll(61)).errors[0]?.code, "drains_pickup_snapshot_incomplete")
+  assert.equal((await w.journal.read()).seedRemaining[7].held, undefined)
+  w.api.comments = comments
+  w.comments = []
+  w.issues[1].updated_at = at(62)
+  const deleted = await b.poll(62)
+  assert.equal(deleted.errors[0]?.code, "drains_seed_history_unknown")
+  assert.deepEqual(deleted.pickups, [])
+  const before = await w.journal.read()
+  assert.deepEqual(before.seedRemaining[7].held?.snapshot.comments, {})
+  w.comments = [{ id: 42, user: { login: "reader" }, body: "New detail", updated_at: at(63) }]
+  w.issues[1].updated_at = at(63)
+  assert.deepEqual((await a.poll(63)).pickups, [])
+  assert.deepEqual(await w.journal.read(), before)
+  await reconcileHeld(w.journal, before, 7)
+  assert.deepEqual((await a.poll(64)).pickups.map(item => item.why), ["comment 42 by reader"])
+  assert.deepEqual((await b.poll(65)).pickups, [])
 })
 
 test("an unread changed body cannot be dismissed as bot-only behind a full window with no original edit", async () => {
