@@ -138,9 +138,9 @@ test("track_update takes a new name it would word differently, and refuses one t
   await mkTrack(root, "old-track", { rows: [] })
   commitAll(root)
 
-  await assert.rejects(renameTrack({ deskRoot: root, input: { track: "old-track", to: "old|track" } }), (error) => {
+  await assert.rejects(renameTrack({ deskRoot: root, input: { track: "old-track", to: "old|zzyzx" } }), (error) => {
     assert.equal(error.code, "name_cannot_be_a_folder")
-    assertNoCandidateLeak(error.message, "old|track")
+    assertNoCandidateLeak(error.message, "old|zzyzx")
     return true
   })
   assert.ok(await exists(path.join(root, "old-track")), "source must be untouched on refusal")
