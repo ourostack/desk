@@ -253,8 +253,35 @@ function validOffer(offer, slot, occurrence) {
   return UUID.test(offer.wakeId) && offer.wakeId.replaceAll("-", "") === id.toString("hex", 0, 16)
 }
 
+const acknowledged = (slot, offer) => offer?.offerId && offer === slot.pin && slot.claimed !== false && offer.phase === "acked" &&
+  !offer.blocked && !offer.rejected && !offer.lastError && typeof offer.ackedAt === "string" && typeof offer.landedAt === "string" &&
+  Date.parse(offer.ackedAt) >= Date.parse(offer.landedAt)
+
+// Shepherd can retire a blocked copy only with the original schedule's confirmed receipt. Each retired record
+// must prove its own identity. The receipt UUID by itself never establishes which copies Shepherd has seen.
+function readRetirements(dir, slot, settled) {
+  const { pin, scheduleSettlement: { id, retired } } = slot
+  if (!Array.isArray(retired) || !UUID.test(id) || !acknowledged(slot, pin) || slot.claimed !== true ||
+      pin.manifest.receipt !== "desk-schedule-v1" || pin.manifest.id !== id || !pin.done) throw new Error("unconfirmed schedule")
+  const [, script, kind, verb, ...args] = pin.done
+  if (args[0] === "--config") args.splice(0, 2)
+  if (args[4] === "--state" && args.length === 6) args.splice(4)
+  if (kind !== "schedule" || verb !== "ack" || !callbackCopy(dir, script) ||
+      args.length !== 4 || args[0] !== "--name" || args[1] !== pin.manifest.name || args[2] !== "--wake" || args[3] !== id) throw new Error("unknown schedule")
+  const seen = new Set([pin.offerId, ...slot.held.map(offer => offer.offerId)])
+  for (const copy of retired) {
+    if (!validOffer(copy, slot, slot.occurrence) || !copy.offerId || seen.has(copy.offerId) || copy.blocked !== true || copy.phase !== "pending" ||
+        copy.attempts !== 0 || copy.dispatched || copy.lastTriedAt || copy.landedAt || copy.ackedAt || copy.rejected ||
+        copy.session !== pin.session || copy.host !== pin.host || copy.delivery !== pin.delivery || JSON.stringify(copy.manifest) !== JSON.stringify(pin.manifest) ||
+        copy.done?.length !== pin.done.length || copy.done[1] === script || !callbackCopy(dir, copy.done[1]) ||
+        copy.done.some((arg, index) => index !== 1 && arg !== pin.done[index])) throw new Error("invalid retirement")
+    seen.add(copy.offerId)
+    settled.add(callbackKey(copy.manifest, copy.done))
+  }
+}
+
 // Shepherd keeps a pin and any replacements separately. Landing is not an acknowledgement. Older records were bare pins.
-function callbackEvidence(home) {
+function callbackEvidence(dir, home) {
   const records = path.join(home, "Library", "Caches", "shepherd", "remote-wakes")
   const held = new Set(), settled = new Set()
   const stat = lstatSync(records, { throwIfNoEntry: false })
@@ -271,9 +298,7 @@ function callbackEvidence(home) {
       if (!validOffer(offer, slot, record.occurrence)) throw new Error("bad pin")
       if (offer.done === undefined && offer.offerId) continue
       if (!offer.done) throw new Error("unknown legacy callback")
-      const acked = offer.offerId && offer === slot.pin && slot.claimed !== false && offer.phase === "acked" && !offer.blocked && !offer.rejected && !offer.lastError &&
-        typeof offer.ackedAt === "string" && typeof offer.landedAt === "string" && Date.parse(offer.ackedAt) >= Date.parse(offer.landedAt)
-      if (acked) {
+      if (acknowledged(slot, offer)) {
         settled.add(callbackKey(offer.manifest, offer.done))
         continue
       }
@@ -281,6 +306,7 @@ function callbackEvidence(home) {
         for (const match of arg.matchAll(/(?:^|[\\/])releases[\\/]([0-9a-f]{40})(?:[\\/]|$)/giu)) held.add(match[1].toLowerCase())
       }
     }
+    if (slot.scheduleSettlement !== undefined) readRetirements(dir, slot, settled)
   }
   return { held, settled }
 }
@@ -326,7 +352,7 @@ function pruneIdle(dir, current, runner, home, complain) {
   }
   if (candidates.length) {
     let evidence
-    try { evidence = callbackEvidence(home) } catch {
+    try { evidence = callbackEvidence(dir, home) } catch {
       complain("prune-held", "kept older releases because Shepherd's callback records are incomplete or unreadable; check shepherd wakes status")
       return
     }

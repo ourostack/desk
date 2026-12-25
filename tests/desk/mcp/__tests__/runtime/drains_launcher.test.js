@@ -561,10 +561,10 @@ const landedAt = "2026-12-01T11:59:00Z"
 const acknowledged = { phase: "acked", landedAt, ackedAt: "2026-12-01T12:00:00Z" }
 
 // A synthetic Shepherd contract-1 record: the wake id binds the exact offer, destination and callback.
-function offerRecord(manifest, done, { legacy = false, ...fields } = {}) {
+function offerRecord(manifest, done, { legacy = false, generation = 1, ...fields } = {}) {
   const { occurrence, message } = manifest
   const runner = "test", session = "11111111-2222-4333-8444-555555555555", host = "far", delivery = "immediate"
-  const generation = 1, offerId = randomUUID()
+  const offerId = randomUUID()
   const payload = digest(message)
   const wire = legacy ? occurrence : `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
   const bytes = createHash("sha1").update(Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")).update(JSON.stringify([wire, session, payload])).digest()
@@ -649,12 +649,12 @@ test("a poll protects its copy before printing, even before Shepherd has written
   assert.equal(existsSync(script(first)), false, "the next refresh can reclaim a settled release")
 })
 
-test("the first release's acknowledgement cannot release a replacement before or after Shepherd records it", async () => {
+test("only explicit retirement frees each blocked schedule callback, never the original acknowledgement alone", async () => {
   const { records, commit, refresh, script } = await copies()
   const first = commit("1")
   const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-  const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", message: "wake" }
-  const done = sha => ["/node", script(sha), "schedule", "ack", "--name", "example", "--wake", id]
+  const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", name: "example", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
+  const done = sha => ["/node", script(sha), "schedule", "ack", "--config", "/config", "--name", "example", "--wake", id, "--state", "/state"]
   const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
   refresh({ output: output(first) })
   const pin = offerRecord(manifest, done(first))
@@ -662,13 +662,61 @@ test("the first release's acknowledgement cannot release a replacement before or
   const next = commit("2")
   refresh({ output: output(next) })
   saveSlot(records, Object.assign(pin, acknowledged))
-  commit("3")
-  refresh()
+  const third = commit("3")
+  refresh({ output: output(third) })
   assert.equal(existsSync(script(first)), false)
   assert.ok(existsSync(script(next)), "the second offer has not reached Shepherd yet")
-  saveSlot(records, pin, [offerRecord(manifest, done(next), { blocked: true })])
+  const blocked = { generation: 2, blocked: true, attempts: 0, lastError: "checking the original only" }
+  const secondOffer = offerRecord(manifest, done(next), blocked)
+  const thirdOffer = offerRecord(manifest, done(third), { ...blocked, generation: 3 })
+  const file = saveSlot(records, pin, [secondOffer, thirdOffer])
+  const slot = JSON.parse(readFileSync(file, "utf8"))
+  commit("4")
   refresh()
-  assert.ok(existsSync(script(next)))
+  const present = () => [next, third].map(sha => existsSync(script(sha)))
+  assert.deepEqual(present(), [true, true])
+  const settle = (retired, extra = {}) => {
+    const record = JSON.stringify({ ...slot, held: [], scheduleSettlement: { id, retired }, ...extra })
+    writeFileSync(file, record)
+    const result = refresh()
+    assert.equal(readFileSync(file, "utf8"), record)
+    return result
+  }
+  for (const bad of [{ blocked: false }, { attempts: 1 }, { attempts: undefined }, { dispatched: true }, { phase: "landed" }, { digest: undefined }, { wakeId: randomUUID() }, { offerId: undefined }]) {
+    assert.match(settle([secondOffer, { ...thirdOffer, ...bad }]).err.join(""), /prune-held/u)
+    assert.deepEqual(present(), [true, true], "damaged evidence cannot free even the first entry")
+  }
+  for (const extra of [{ scheduleSettlement: { id: randomUUID(), retired: [secondOffer] } }, { pin: { ...pin, phase: "landed" } }, { pin: { ...pin, rejected: true } }]) {
+    settle([secondOffer], extra)
+    assert.deepEqual(present(), [true, true])
+  }
+  for (const wrong of [
+    offerRecord({ ...manifest, message: "other" }, done(next), blocked),
+    offerRecord(manifest, [...done(next).slice(0, -1), "/other"], blocked),
+  ]) {
+    settle([thirdOffer, wrong])
+    assert.deepEqual(present(), [true, true], "a valid wire id cannot authorize an unrelated offer")
+  }
+  settle([secondOffer])
+  assert.deepEqual(present(), [false, true], "a matching UUID does not release the unlisted copy")
+  settle([secondOffer, thirdOffer])
+  assert.deepEqual(present(), [false, false])
+})
+
+test("a generic callback never settles through a schedule retirement record", async () => {
+  const { records, commit, refresh, script } = await copies()
+  const first = commit("1")
+  const id = randomUUID()
+  const manifest = { id, occurrence: "one", message: "wake" }
+  const done = sha => ["/node", script(sha), "ack", "--repo", "owner/repo", "--wake", id]
+  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done: done(first) }] }) })
+  const next = commit("2")
+  const file = saveSlot(records, offerRecord(manifest, done(next), acknowledged))
+  const slot = JSON.parse(readFileSync(file, "utf8"))
+  const retired = [offerRecord(manifest, done(first), { generation: 2, blocked: true, attempts: 0 })]
+  writeFileSync(file, JSON.stringify({ ...slot, scheduleSettlement: { id, retired } }))
+  assert.match(refresh().err.join(""), /prune-held/u)
+  assert.ok(existsSync(script(first)))
 })
 
 test("a damaged acknowledgement cannot prove settlement; a verified callback-free wake does not block cleanup", async () => {
