@@ -1,1 +1,0 @@
-When merges arrive faster than CI finishes, Desk can release the newest commit that passed both main suites. Later changes keep their own release notes and get the `released` label only when a release carries them.
