@@ -32,7 +32,7 @@ const BUSY_WAIT_MS = 3000
  * @param {boolean} [opts.activeOnly] — leave the archive and its indexed rows alone.
  * @param {boolean} [opts.reread] — read every document, even one whose size and time match the index.
  * @param {boolean} [opts.strict] — reject when a file cannot be read, instead of leaving it out.
- * @param {() => void} [opts.onActive] — called once every document outside the archive is in; those are read first.
+ * @param {(listed: Set<string>) => void} [opts.onActive] — called with the listed paths once every document outside the archive is in.
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{ docs_indexed: number, docs_skipped: number,
  *                     docs_removed: number, docs_tombstoned: number,
@@ -119,7 +119,7 @@ export async function rebuildIndex(deskRoot, opts = {}) {
           await new Promise((resolve) => setImmediate(resolve))
         } while (batch.length > 0)
       }
-      done?.()
+      done?.(found)
     }
     await populateFileUpdatedAt(deskRoot, undated, opts.signal)
     const dated = undated.filter((doc) => doc.updated_at !== known.get(doc.path).updated_at)

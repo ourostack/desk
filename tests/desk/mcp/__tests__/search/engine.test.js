@@ -309,7 +309,7 @@ async function moveDuringStartup(t, name = "old") {
   return { deskRoot, engine, hits, first, archive, move }
 }
 
-for (const name of ["old.v1", "old.md"]) {
+for (const name of ["old.v1", "old.md", "_archive/old.md"]) {
   test(`a vanished task folder named ${name} moves its other files too`, async (t) => {
     const { hits, first, archive } = await moveDuringStartup(t, name)
     const active = await hits()
@@ -382,6 +382,25 @@ test("saving two named files in a new task does not reread unrelated folders", a
   }
   const { results } = await engine.lexical({ query: "flowers" })
   assert.deepEqual(results.map((r) => r.path).sort(), ["garden/new/recipe.md", "garden/new/task.md"])
+})
+
+test("an archived file notification does not widen a new card's startup search", async (t) => {
+  const archived = "food/_archive/old/task.md"
+  const deskRoot = await desk({ "food/other/task.md": SOUP, [archived]: CAR })
+  const reading = holdRead(t, path.join(deskRoot, archived))
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const first = engine.lexical({ query: "car", scope: "all" })
+  await reading.started
+  await fs.mkdir(path.join(deskRoot, "food/other/.gitignore"))
+  await writeFile(deskRoot, "garden/new/task.md", GARDEN)
+  engine.noteChange("garden/new/task.md")
+  engine.noteChange(archived)
+  const { results } = await engine.lexical({ query: "flowers" })
+  assert.deepEqual(results.map((r) => r.path), ["garden/new/task.md"])
+  assert.ok(reading.paused())
+  assert.equal(reading.reads(), 1)
+  reading.resume()
+  await first
 })
 
 for (const change of ["move back", "exclusion", "exclusion seen only by the full refresh"]) {

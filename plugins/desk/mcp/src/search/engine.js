@@ -305,7 +305,7 @@ export function createSearchEngine(options) {
   }
 
   // A vanished folder can look like a file, even one ending in .md. Check the first indexed path at or after its prefix.
-  async function movesFiles(paths, files, activeOnly = false) {
+  async function movesFiles(paths, files, listed) {
     let next
     const hadChildren = (rel) => {
       next ??= db.prepare("SELECT path FROM docs WHERE path >= ? ORDER BY path LIMIT 1").pluck()
@@ -313,7 +313,7 @@ export function createSearchEngine(options) {
     }
     let newCard
     for (const rel of files) {
-      if (activeOnly && isArchived(rel)) continue
+      if (listed && isArchived(rel)) continue
       if (hadChildren(rel)) return true
       if (files.size + paths.size > 1 && rel.endsWith("/task.md") && !hadChildren(path.posix.dirname(rel))) newCard = rel
     }
@@ -322,7 +322,12 @@ export function createSearchEngine(options) {
     const candidates = newCard ? [...paths, ...files] : paths
     for (const rel of candidates) {
       if (rel === newCard) continue
-      if (activeOnly && isArchived(rel)) return true
+      if (listed && isArchived(rel)) {
+        // A watcher names files and folders alike. The first listing can identify a restored task
+        // folder without opening the archive or widening a save because an archived file changed.
+        if (listed.has(`${rel}/task.md`)) return true
+        continue
+      }
       if (rel.split("/").at(-1) === ".gitignore") return true
       const found = await stat(path.join(deskRoot, rel)).catch(() => null)
       if (found === null) {
@@ -402,13 +407,13 @@ export function createSearchEngine(options) {
 
   // Share a pass until another change. The indexer checks the signal before each transaction, so a slower
   // pass cannot remove a restored file or put an excluded one back after a newer pass.
-  function refreshActive() {
+  function refreshActive(listed) {
     if (activeRefresh?.revision === revision && !watcherFailed) return activeRefresh.pending
     const controller = new AbortController()
     const { signal } = controller
     const pending = (async () => {
       const files = new Set(changedFiles)
-      const scan = fullScan || watcherFailed || await movesFiles(new Set(otherPaths), files, true)
+      const scan = fullScan || watcherFailed || await movesFiles(new Set(otherPaths), files, listed)
       signal.throwIfAborted()
       // A full refresh must still see a move even after this pass removes the old folder's last indexed child.
       if (scan) fullScan = true
@@ -431,10 +436,10 @@ export function createSearchEngine(options) {
     if (!built || dirty || watcherFailed || db === null || refreshing !== null) {
       const joined = refreshing !== null
       const refreshed = refresh()
-      await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
+      const listed = await (active && activeIndexed !== null ? Promise.race([refreshed, activeIndexed]) : refreshed)
       if (!joined) return
       if (refreshing === refreshed) {
-        if (dirty || watcherFailed) await refreshActive()
+        if (dirty || watcherFailed) await refreshActive(listed)
         return
       }
       // A refresh that was already running may have listed the desk's files before a save this search follows.
