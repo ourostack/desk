@@ -190,6 +190,8 @@ In a batch, skip `task_archive_live_readers` and continue. Set aside `task_archi
 
 Sync before sweeping. Desk checks local Git history and the last fetched branch. If the publish fetch first reveals a reader, Desk leaves the remote path intact. For a worktree, preserve the staged move and reconcile it with the published card before retrying (`archive_pending` for a folder or `commit.status: "failed"` for a file). Background delivery skips the conflicting archive commit while replaying other work.
 
+If Git cannot list the paths a commit changed, Desk checks once more when it can read the same Git objects. If the paths are still unknown, it keeps the whole batch pending and reports the Git failure.
+
 To retire the dependency, redirect or stop every listed reader. Verify that each works without the old path, then call `task_update` with `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":[]}}`. Once the update lands, call `task_archive` as usual.
 
 ## How consumers wire this up

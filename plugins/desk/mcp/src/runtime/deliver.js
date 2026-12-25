@@ -497,13 +497,37 @@ export const unreadDate = (unread) => (unread.length === 0 ? {} : { date_unread:
 // A sparse-checkout pattern (gitignore syntax, non-cone) that matches exactly one path from the top of the tree.
 const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace(/ $/u, "\\ ")}`
 
+function replayPathFields(result) {
+  if (result.status !== 0 || result.error || result.signal || result.stderr || result.stdout.includes("\uFFFD")) return null
+  const fields = result.stdout.split("\0")
+  if (fields.pop() !== "" || !fields.length || fields.some(file => file.split("/").some(part => !part || part === "." || part === ".."))) return null
+  return fields
+}
+
 // Every path the commits add, change, delete or rename, from both sides of a rename, from the repository's top.
 // (`git log --no-walk` lists each commit against its own parent; `git diff-tree` given exactly two commits would compare
 // them with each other instead.) If this optimization fails, check each commit separately before replay.
 function touchedPaths(git, commits) {
   const listed = git(["log", "--no-walk=unsorted", "--no-relative", "--format=", "--name-only", "-z", "--no-renames", ...commits])
-  if (listed.status !== 0) return null
-  return [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))]
+  const files = replayPathFields(listed)
+  return files && [...new Set(files)]
+}
+
+function replayChanges(read, commit, canRetry) {
+  // --always includes the commit ID even for an empty save. No output is never proof that no paths changed.
+  const once = () => {
+    const listed = read(["diff-tree", "--root", "--no-relative", "--always", "-r", "--no-renames", "--name-only", "-z", commit, "--"])
+    const paths = replayPathFields(listed)
+    if (paths?.shift() !== commit) return { failure: readFailureOf(listed) }
+    return { paths, archivedSlug: /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1] }
+  }
+  let result = once()
+  if (result.failure && canRetry) result = once()
+  if (!result.failure) return result
+  const { failure } = result
+  if (failure.status === 0 && !failure.code && !failure.signal && !failure.stderr) failure.stderr = "missing or incomplete path list"
+  const detail = scrubGitFailureDetail({ command: "git diff-tree", ...failure, retried: canRetry })
+  return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} to check the paths for live readers. ${detail}` }
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
@@ -616,15 +640,14 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   for (const commit of commits) {
     let archivedSlug
     if (hasArchive) {
-      const listed = read(["diff-tree", "--root", "--no-relative", "--no-commit-id", "-r", "--no-renames", "--name-only", "-z", commit])
-      if (listed.status !== 0) return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} before retrying delivery. Git returned no reliable list of paths to check for live readers.` }
-      const changed = listed.stdout.split("\0")
-      const held = protectedArchivePaths(wt, "HEAD", changed, prefix)
+      const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
+      if (changed.error) return changed
+      const held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix)
       if (held.length) {
         skipped.push({ commit, paths: held.map(item => item.card) })
         continue
       }
-      archivedSlug = /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1]
+      archivedSlug = changed.archivedSlug
     }
     const picked = pick("--allow-empty-message", commit)
     if (failedPick(picked)) return { pickFailure: picked }
