@@ -39,8 +39,10 @@ var REACHES = {
   attach: "attach connects this context to a browser that is already running, which may be another session's or the person's own, and later commands act on it. For a browser of your own, use browser_context action \"open\".",
   "open --profile": "open --profile starts a browser on that profile folder itself, not on a copy, so it can change a profile another browser is using. For a copy of the person's sign-ins, use browser_context action \"open\" with browser \"mine\"."
 };
-// Options the Playwright CLI takes no value for, so the word after one is still the command.
-var CLI_SWITCHES = ["all", "g", "help", "json", "raw", "version", "h", "v"];
+// Options the Playwright CLI takes no value for, beside the ones its own help.json lists (program.js adds these).
+var CLI_SWITCHES = ["all", "g", "help", "json", "raw", "version"];
+// How long a note given before an open counts as read: every chat on this server shares it.
+var OPEN_NOTE_MS = 600000;
 // Keep authorized sessions in Cookies and Local Storage, not saved passwords in Login Data.
 var PASSWORD_STORE = /^Login Data(?:$|[ .-])/i;
 // Parts of a profile that are large caches, belong to extensions, or would reopen the person's own tabs.
@@ -682,12 +684,19 @@ function debuggingNote(on) {
     ", which can write pages and cookies to a log or a debugger. To avoid that, start desk-web without it.";
 }
 
+// The note under `key`, recorded as told by this turn's reply; null once this turn was sent after reading it.
+function noteFor(turn, notes, key) {
+  if (authBrowser.hasRead(turn, notes[key])) return null;
+  notes[key] = notes[key] || {};
+  turn.notes.push(notes[key]);
+  return notes[key];
+}
+
 // A context that opened before debugging came on is told once; the same call again, and every later one, runs.
-function noteDebugging(s, record) {
-  if (!record || record.kind !== "mine" || record.notes.debugging) return;
+function noteDebugging(s, record, turn) {
+  if (!record || record.kind !== "mine") return;
   var on = debuggingOn(s);
-  if (!on.length) return;
-  record.notes.debugging = true;
+  if (!on.length || !noteFor(turn, record.notes, "debugging")) return;
   throw plain("Run the same command again to go ahead. " + debuggingNote(on), "BROWSER_DEBUGGING_ON");
 }
 
@@ -762,7 +771,7 @@ async function openAuth(s, notes) {
       : (unreadable || copied.uninspectedCookies || copied.missingCookies
         ? "GitHub uses whatever account carried in the copied profile (see sessionWarning, which says sign-ins may not have carried); "
         : "GitHub uses the account already active in the copied profile; ") +
-        "signing in or out, switching accounts or single sign-on on GitHub here can sign the person out in their live browser, so Desk holds back the first such request to tell you, and the same command again goes ahead. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or open browser: \"fresh\" for an independent sign-in.";
+        "signing in or out, switching accounts or single sign-on on GitHub here can sign the person out in their live browser, so Desk holds back the first request of each kind and tells you, and from your next action on that kind goes through. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or open browser: \"fresh\" for an independent sign-in.";
     var opened = {
       contextId: id, browser: "mine", headless: true, app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
       note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. " + githubNote
@@ -865,23 +874,32 @@ function homeLacksKeychain(s) {
 }
 
 // Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
-function noteBeforeOpen(s, kind, notes) {
-  var home = !(notes && notes.home) && homeLacksKeychain(s);
-  var on = kind === "mine" && !(notes && notes.debugging) ? debuggingOn(s) : [];
-  if (s.openNoted[kind] || !(home || on.length)) return;
-  s.openNoted[kind] = true;
+function noteBeforeOpen(s, kind, notes, turn) {
+  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
+  function untold(key) {
+    if (authBrowser.hasRead(turn, notes && notes[key])) return false;
+    var note = noteFor(turn, told, key);
+    if (note) note.since = note.since || Date.now();
+    return Boolean(note);
+  }
+  var home = homeLacksKeychain(s) && untold("home");
+  var on = kind === "mine" ? debuggingOn(s) : [];
+  if (on.length && !untold("debugging")) on = [];
+  if (!home && !on.length) return;
   var parts = [];
   if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME; if a dialog does show, tell the person Desk's browser caused it.");
   if (on.length) parts.push(debuggingNote(on));
   throw plain("Make the same call again to open the browser anyway. " + parts.join(" "), home ? "BROWSER_HOME_UNSAFE" : "BROWSER_DEBUGGING_ON");
 }
 
-async function open(s, kind, notes) {
+async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  noteBeforeOpen(s, kind, notes);
-  notes = Object.assign({}, notes, { home: homeLacksKeychain(s), debugging: kind === "mine" && debuggingOn(s).length > 0 });
+  noteBeforeOpen(s, kind, notes, turn);
+  // The browser keeps what its agent has read; the next open says it again.
+  notes = Object.assign({}, notes, s.openNoted[kind]);
   var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
-  s.openNoted[kind] = false;
+  s.openNoted[kind] = {};
   return opened;
 }
 
@@ -1111,13 +1129,21 @@ function checkId(id) {
   if (typeof id !== "string" || !ID.test(id)) throw plain("contextId must be the id that browser_context open returned.");
 }
 
-// The command as the CLI finds it: the first argument that is neither an option nor an option's value.
-function commandName(args) {
+// The options the pinned CLI lists as taking no value.
+function cliSwitches(s) {
+  try { return CLI_SWITCHES.concat(JSON.parse(fs.readFileSync(path.join(path.dirname(cliPath(s)), "help.json"), "utf8")).booleanOptions); }
+  catch (error) { return CLI_SWITCHES; }
+}
+
+// The command as the CLI's own parser (its minimist.js) finds it: the first argument that is neither an option nor an option's value.
+function commandName(args, switches) {
   for (var i = 0; i < args.length; i += 1) {
     if (args[i] === "--") return args[i + 1];
-    if (!/^-./.test(args[i])) return args[i];
-    var takesNext = !/=|^--no-/.test(args[i]) && CLI_SWITCHES.indexOf(args[i].replace(/^-+/, "")) === -1;
-    if (takesNext && args[i + 1] !== undefined && !/^-/.test(args[i + 1])) i += 1;
+    if (!/^(?:--.|-[A-Za-z])/.test(args[i])) return args[i];
+    if (/=|^--no-|^-[^-].*\d$/.test(args[i])) continue;
+    var key = args[i].slice(0, 2) === "--" ? args[i].slice(2) : args[i].slice(-1);
+    var next = args[i + 1];
+    if (next !== undefined && (switches.indexOf(key) === -1 ? !/^--?[^-]/.test(next) : /^(?:true|false)$/.test(next))) i += 1;
   }
   return undefined;
 }
@@ -1127,10 +1153,9 @@ function hasOption(args, name) {
 }
 
 // The first time a context's agent asks for a command that reaches other browsers, it is told; the same call again runs.
-function noteReach(notes, name, args) {
+function noteReach(notes, name, args, turn) {
   var reach = name === "open" && hasOption(args, "profile") ? "open --profile" : name;
-  if (!Object.prototype.hasOwnProperty.call(REACHES, reach) || notes[reach]) return;
-  notes[reach] = true;
+  if (!Object.prototype.hasOwnProperty.call(REACHES, reach) || !noteFor(turn, notes, reach)) return;
   throw plain("Run the same command again to go ahead. " + REACHES[reach], "BROWSER_REACHES_OTHERS");
 }
 
@@ -1145,7 +1170,7 @@ function afterCommand(name, args) {
   return "";
 }
 
-function command(s, id, args) {
+function command(s, id, args, turn) {
   checkId(id);
   var dir = contextDir(s, id);
   if (!fs.existsSync(path.join(dir, "config.json"))) throw plain("There is no open browser with that contextId. Open one with browser_context.");
@@ -1155,7 +1180,7 @@ function command(s, id, args) {
     if (owner.browser !== "mine" || owner.transport !== "auth-api" || owner.profilePolicy !== AUTH_PROFILE_POLICY ||
       owner.pid !== process.pid || !record.adapter) throw plain("AUTH_CONTEXT_POLICY: This context has no current password-store exclusion policy and owned native handle. Open a new context; no profile was migrated.", "AUTH_CONTEXT_POLICY");
     // The reply carries the snapshot's text; its JSON tree says the same at twice the size (a saved artifact keeps it).
-    return record.adapter.call(args).then(function (result) {
+    return record.adapter.call(args, turn).then(function (result) {
       if (!result || typeof result !== "object" || !("snapshot" in result)) return result;
       var reply = Object.assign({}, result);
       delete reply.snapshot;
@@ -1168,8 +1193,8 @@ function command(s, id, args) {
   if (!Array.isArray(args) || args.length === 0 || args.some(function (arg) { return typeof arg !== "string"; })) {
     throw plain("args must be a list of strings, for example [\"snapshot\"].");
   }
-  var name = commandName(args);
-  noteReach(record.notes, name, args);
+  var name = commandName(args, cliSwitches(s));
+  noteReach(record.notes, name, args, turn);
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
   return runCli(s, dir, args, s.commandMs).then(function (result) {
@@ -1258,9 +1283,9 @@ function createController(options) {
       return { content: [{ type: "text", text: safe ? safe.message : "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE." }], structuredContent: structured, isError: true };
     });
   }
-  function context(input) {
+  function context(input, turn) {
     if (input.action === "open") {
-      return open(s, input.browser || "fresh").then(function (opened) {
+      return open(s, input.browser || "fresh", null, turn).then(function (opened) {
         return Object.assign({}, opened, { runtime: runtimeIdentity(s) });
       });
     }
@@ -1277,25 +1302,35 @@ function createController(options) {
     return id;
   }
   // Brings back a browser that was closed for sitting unused: a new one of the same kind, sent to the page it was last on.
-  function reopen(id) {
+  function reopen(id, turn) {
     var gone = s.idleClosed[id];
     if (!gone.reopening) {
-      gone.reopening = open(s, gone.kind, gone.notes).then(function (opened) {
+      gone.reopening = open(s, gone.kind, gone.notes, turn).then(function (opened) {
         var fresh = opened.contextId;
         s.aliases[id] = fresh;
         delete s.idleClosed[id];
-        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url]); }).then(function () { return ""; }, function (error) {
+        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url], turn); }).then(function (reply) {
+          return reply && reply.githubSession ? " Going back to that page: " + reply.githubSession : "";
+        }, function (error) {
           // The command that follows reports what the page does, except a note, which is given only once.
           var safe = safeErrorData(error);
           return safe && safe.code === "AUTH_GITHUB_SESSION_PROTECTED" ? " Going back to that page: " + safe.message : "";
         }) : Promise.resolve("");
         return back.then(function (told) {
           if (s.contexts[fresh] && gone.url) s.contexts[fresh].url = gone.url;
-          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + Math.round(s.idleMs / 60000) + " minutes unused" + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." + told };
+          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + (gone.after || Math.round(s.idleMs / 60000) + " minutes unused") + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." + told };
         });
       }, function (error) { gone.reopening = null; throw error; });
     }
     return gone.reopening;
+  }
+  // A command that ran out of time closed its browser. When GitHub's note is why it waited, the same contextId brings the browser
+  // back with that note already told; a new context would hold the same request again.
+  async function afterTimeout(id, record, reply) {
+    if (!reply.isError || reply.structuredContent.code !== "auth_timeout" || !Object.keys(record.notes.github).length) return;
+    try { await close(s, id); } catch (error) { return; }
+    s.idleClosed[id] = { kind: record.kind, url: record.url, notes: record.notes, after: "a command ran out of time" };
+    reply.content.push({ type: "text", text: "Send the next command with this same contextId instead of opening a new context: Desk reopens the browser and does not hold that kind of GitHub request again." });
   }
   // Closes a browser nobody has used for the idle time and no command is running in; a browser still opening is left alone.
   function releaseIdle() {
@@ -1310,37 +1345,44 @@ function createController(options) {
     }));
   }
   if (s.idleMs > 0) setInterval(releaseIdle, Math.max(250, Math.min(30000, Math.floor(s.idleMs / 4)))).unref();
+  function serveCall(name, given, turn) {
+    if (name === "browser_context") return answer(function () { return context(given, turn); });
+    if (name === "browser_command") {
+      var id = resolve(given.contextId);
+      var back = s.idleClosed[id] ? reopen(id, turn) : Promise.resolve(null);
+      return back.then(function (note) {
+        var live = note ? note.id : id;
+        var record = s.contexts[live];
+        if (record) { record.busy = (record.busy || 0) + 1; record.lastUsed = Date.now(); }
+        var args = given.args;
+        return answer(function () { noteDebugging(s, record, turn); return command(s, live, args, turn); }).then(async function (reply) {
+          if (record) {
+            record.busy -= 1;
+            record.lastUsed = Date.now();
+            if (!reply.isError && Array.isArray(args) && (args[0] === "goto" || args[0] === "tab-new") && typeof args[1] === "string" && args[1].charAt(0) !== "-") record.url = args[1];
+          }
+          if (record && record.kind === "mine") await afterTimeout(live, record, reply);
+          if (note) reply.content.push({ type: "text", text: note.text });
+          return reply;
+        });
+      }, function (error) {
+        return answer(function () { throw error; });
+      });
+    }
+    return Promise.resolve({
+      content: [{ type: "text", text: unknownToolMessage(name, BROWSER_TOOL_NAMES, "Desk Browser's") }],
+      structuredContent: { code: "unknown_door" },
+      isError: true
+    });
+  }
   return {
     settings: s,
     releaseIdle: releaseIdle,
     call: function (name, input) {
-      var given = input || {};
-      if (name === "browser_context") return answer(function () { return context(given); });
-      if (name === "browser_command") {
-        var id = resolve(given.contextId);
-        var back = s.idleClosed[id] ? reopen(id) : Promise.resolve(null);
-        return back.then(function (note) {
-          var live = note ? note.id : id;
-          var record = s.contexts[live];
-          if (record) { record.busy = (record.busy || 0) + 1; record.lastUsed = Date.now(); }
-          var args = given.args;
-          return answer(function () { noteDebugging(s, record); return command(s, live, args); }).then(function (reply) {
-            if (record) {
-              record.busy -= 1;
-              record.lastUsed = Date.now();
-              if (!reply.isError && Array.isArray(args) && (args[0] === "goto" || args[0] === "tab-new") && typeof args[1] === "string" && args[1].charAt(0) !== "-") record.url = args[1];
-            }
-            if (note) reply.content.push({ type: "text", text: note.text });
-            return reply;
-          });
-        }, function (error) {
-          return answer(function () { throw error; });
-        });
-      }
-      return Promise.resolve({
-        content: [{ type: "text", text: unknownToolMessage(name, BROWSER_TOOL_NAMES, "Desk Browser's") }],
-        structuredContent: { code: "unknown_door" },
-        isError: true
+      var turn = authBrowser.startTurn();
+      return serveCall(name, input || {}, turn).then(function (reply) {
+        authBrowser.endTurn(turn);
+        return reply;
       });
     },
     closeAll: function () {

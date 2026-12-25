@@ -338,6 +338,30 @@ for (const browser of ["fresh", "mine"]) {
   })
 }
 
+test("opens sent together are both told, a new hazard still gets its word, and a note goes stale after 10 minutes", async () => {
+  const { root, options, profiles } = await setup({ platform: "darwin" })
+  makeProfile(path.join(profiles, "edge"))
+  const home = path.join(root, "app-home")
+  fs.mkdirSync(home)
+  let active = false
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, homeDir: root, env: { ...options.env, HOME: home }, authDriver: native.driver, runtimeStateReader: () => ({ execArgv: [], inspectorActive: active }) })
+  const open = () => controller.call("browser_context", { action: "open", browser: "mine" })
+  try {
+    for (const told of await Promise.all([open(), open()])) assert.equal(told.structuredContent.code, "browser_home_unsafe")
+    assert.deepEqual(native.calls, [], "no browser started before the note was read")
+    active = true
+    const debugging = await open()
+    assert.equal(debugging.structuredContent.code, "browser_debugging_on")
+    assert.doesNotMatch(text(debugging), /keychain/u, "HOME was already told")
+    const now = Date.now
+    Date.now = () => now() + 601000
+    try { assert.equal((await open()).structuredContent.code, "browser_home_unsafe", "another chat may be asking by now") } finally { Date.now = now }
+    for (const note of Object.values(controller.settings.openNoted.mine)) note.since = Date.now()
+    assert.equal((await open()).isError, false)
+  } finally { await controller.closeAll() }
+})
+
 test("only macOS needs a Keychains directory in the browser's HOME", async () => {
   const { root, options } = await setup()
   const home = path.join(root, "app-home")
@@ -1693,7 +1717,8 @@ test("browser_command runs whatever the CLI has, and reports failures plainly", 
 })
 
 test("a command that reaches other sessions' browsers is told once per context, and the same call again runs", async () => {
-  const { options, calls } = await setup()
+  const { options, calls, cliDir } = await setup()
+  fs.writeFileSync(path.join(cliDir, "help.json"), JSON.stringify({ booleanOptions: ["headed", "persistent", "all"] }))
   const controller = web.createController(options)
   const open = async () => json(await controller.call("browser_context", { action: "open" })).contextId
   const contextId = await open()
@@ -1701,7 +1726,7 @@ test("a command that reaches other sessions' browsers is told once per context, 
   for (const [args, says] of [
     [["kill-all"], /stops every Playwright browser on this machine, including ones other sessions are using/u],
     [["--session", "x", "attach", "--cdp=chrome"], /already running, which may be another session's or the person's own/u],
-    [["open", "--profile=/someone/else"], /on that profile folder itself, not on a copy/u],
+    [["--headed", "open", "--profile=/someone/else"], /on that profile folder itself, not on a copy/u],
   ]) {
     const before = calls().length
     const told = await controller.call("browser_command", { contextId, args })
@@ -1713,10 +1738,13 @@ test("a command that reaches other sessions' browsers is told once per context, 
     assert.equal(calls().length, before + 2)
   }
   const other = await open()
-  for (const args of [["--json", "kill-all"], ["--no-color", "kill-all"], ["--", "kill-all"]]) {
+  for (const args of [["--json", "kill-all"], ["--json", "true", "kill-all"], ["--persistent", "kill-all"], ["-s", "x", "kill-all"], ["-s=x", "kill-all"], ["-n5", "kill-all"], ["--no-color", "kill-all"], ["--", "kill-all"]]) {
     delete controller.settings.contexts[other].notes["kill-all"]
     assert.equal((await controller.call("browser_command", { contextId: other, args })).structuredContent.code, "browser_reaches_others", JSON.stringify(args))
   }
+  delete controller.settings.contexts[other].notes["kill-all"]
+  const together = await Promise.all([1, 2].map(() => controller.call("browser_command", { contextId: other, args: ["kill-all"] })))
+  for (const told of together) assert.equal(told.structuredContent.code, "browser_reaches_others", "sent together, so neither had read the note")
   await controller.closeAll()
 })
 
@@ -2550,6 +2578,59 @@ test("a page that asks for a GitHub session address on idle reopen says so in th
   await controller.closeAll()
 })
 
+test("going back to a page on idle reopen passes on a GitHub note the page itself brought", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const asks = () => { native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } }) }
+  let reopened = false
+  // The page asks between commands, so the goto that follows succeeds and carries the note.
+  const controller = web.createController({ ...options, idleMs: 0, authDriver: native.driver })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  await controller.call("browser_command", { contextId, args: ["goto", "https://github.com/example/app"] })
+  await idleOut(controller)
+  const send = native.browserCdp.send
+  native.browserCdp.send = async (...args) => {
+    const answer = await send(...args)
+    if (args[0] === "Fetch.enable" && !reopened) { reopened = true; setImmediate(asks) }
+    return answer
+  }
+  const goto = native.page.goto
+  native.page.goto = async (...args) => { await new Promise((resolve) => setImmediate(resolve)); return goto(...args) }
+  const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
+  assert.match(reply.content.at(-1).text, /reopened this browser.*Going back to that page: .*Held back: https:\/\/github\.com\/login\./u)
+  await controller.closeAll()
+})
+
+test("a timeout that a held GitHub request caused does not loop: the same contextId reopens the browser with the note already told", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const answers = []
+  native.page.evaluateHandle = async () => ({ dispose: async () => {} })
+  native.page.evaluate = () => {
+    native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } })
+    answers.push(native.calls.filter((call) => call[2]?.requestId === "r").at(-1)[1])
+    return answers.at(-1) === "Fetch.failRequest" ? new Promise((_, reject) => { closed = reject }) : Promise.resolve("went")
+  }
+  // As in Playwright, closing the context ends a script that was still waiting.
+  let closed = () => {}
+  const close = native.context.close
+  native.context.close = async () => { closed(new Error("Target closed")); return close() }
+  const controller = web.createController({ ...options, idleMs: 0, commandMs: 400, authDriver: native.driver })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  const run = () => controller.call("browser_command", { contextId, args: ["eval", "() => 1"] })
+  const timedOut = await run()
+  assert.equal(timedOut.structuredContent.code, "auth_timeout")
+  assert.match(text(timedOut), /this context was closed.*Held back: https:\/\/github\.com\/login\./u)
+  assert.match(timedOut.content.at(-1).text, /^Send the next command with this same contextId/u)
+  const again = await run()
+  assert.equal(again.isError, false, text(again))
+  assert.match(again.content.at(-1).text, /which had been closed after a command ran out of time/u)
+  assert.deepEqual(answers, ["Fetch.failRequest", "Fetch.continueRequest"])
+  await controller.closeAll()
+})
+
 test("a HOME that lost its keychain folder is told on idle reopen, and the same command again reopens the browser", async () => {
   const { options, root, calls } = await setup({ platform: "darwin" })
   let discoveries = 0
@@ -3165,7 +3246,7 @@ test("mine says once that a GitHub sign-out or account switch can sign the perso
   try {
     const mineOpened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
     assert.doesNotMatch(mineOpened.note, /switch_account/u)
-    assert.match(mineOpened.note, /holds back the first such request to tell you, and the same command again goes ahead/u)
+    assert.match(mineOpened.note, /holds back the first request of each kind and tells you, and from your next action on that kind goes through/u)
     assert.match(mineOpened.note, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
     assert.match(mineOpened.note, /browser: "fresh"/u)
 
@@ -3176,7 +3257,7 @@ test("mine says once that a GitHub sign-out or account switch can sign the perso
     const told = await switchAccount()
     assert.equal(told.isError, true)
     assert.deepEqual(told.structuredContent, { code: "auth_github_session_protected" })
-    assert.match(text(told), /^Run the same command again to go ahead: .*Held back: https:\/\/github\.com\/switch_account\./u)
+    assert.match(text(told), /^Run that step again only if it was meant to switch accounts: .*Held back: https:\/\/github\.com\/switch_account\./u)
     assert.equal(text(told).includes("SECRET_QUERY"), false)
     assert.equal((await switchAccount()).isError, false)
 

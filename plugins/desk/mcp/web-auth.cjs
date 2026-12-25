@@ -211,18 +211,34 @@ function fail(code, applied, detail) {
   return error;
 }
 
-// What an agent is told when a GitHub request that touches the shared session was held back; `again` says how to go ahead.
-function githubNote(again, addresses) {
-  return again + ": Desk held back a GitHub request that can sign the person out of GitHub. This browser is a copy of theirs and shares its live GitHub session, " +
-    "and signing in or out, switching accounts or single sign-on here can end that session in their own browser. Held back: " + addresses.join(", ") +
-    ". Anything else the command did still happened. To leave their session alone, use gh or the GitHub API, the harness's live browser extension " +
-    "(browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or browser: \"fresh\" for a sign-in of its own.";
+// A note counts as read by a call that arrived after the reply carrying it went out. Calls sent together all arrive first,
+// so none of them is "the same call again". Every server call is one turn; `notes` are the ones its reply carries.
+var moment = 0;
+function startTurn() {
+  return { at: ++moment, notes: [] };
+}
+function endTurn(turn) {
+  moment++;
+  turn.notes.forEach(function (note) { note.sent = note.sent || moment; });
+}
+function hasRead(turn, note) {
+  return Boolean(note && note.sent < turn.at);
 }
 
-function heldGitHub(addresses) {
-  var message = githubNote("Run the same command again to go ahead", addresses);
-  var error = Object.assign(new Error(message), { plain: true, authCode: "AUTH_GITHUB_SESSION_PROTECTED" });
-  failures.set(error, Object.freeze({ code: "AUTH_GITHUB_SESSION_PROTECTED", message: message }));
+// What an agent is told when GitHub requests that touch the shared session were held back. `held` lists each { kind, address }.
+function githubNote(held) {
+  function every(key) { return Array.from(new Set(held.map(function (request) { return request[key]; }))); }
+  var kinds = every("kind").join(" or ");
+  return "Run that step again only if it was meant to " + kinds + ": Desk held back its GitHub request. Everything else the step did has already happened, " +
+    "so running it again does that a second time. This browser is a copy of the person's and shares their live GitHub session, so a request to " + kinds +
+    " here can sign them out in their own browser. Held back: " + every("address").join(", ") +
+    ". From your next action in this browser on, requests to " + kinds + " go through, including ones a page makes by itself. To leave their session alone, use gh or the GitHub API, " +
+    "the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or browser: \"fresh\" for a sign-in of its own.";
+}
+
+function heldGitHub(note) {
+  var error = Object.assign(new Error(note), { plain: true, authCode: "AUTH_GITHUB_SESSION_PROTECTED" });
+  failures.set(error, Object.freeze({ code: "AUTH_GITHUB_SESSION_PROTECTED", message: note }));
   return error;
 }
 
@@ -1127,11 +1143,11 @@ function evidenceLine(d) {
   ].join("; ");
 }
 
-// The same failure, with the evidence kept before its context closed added to its line.
-function withEvidence(error, evidence) {
-  if (!evidence) return error;
+// The same failure, with the evidence kept before its context closed and any note about held GitHub requests added.
+function withEvidence(error, evidence, note) {
+  if (!evidence && !note) return error;
   var safe = safeFailure(error);
-  var message = safe.message.replace(/\.$/u, "") + "; evidence kept before the close: " + evidence + ".";
+  var message = (evidence ? safe.message.replace(/\.$/u, "") + "; evidence kept before the close: " + evidence + "." : safe.message) + (note ? " " + note : "");
   var next = Object.assign(new Error(message), { plain: true, authCode: safe.code });
   failures.set(next, Object.freeze({ code: safe.code, message: message }));
   return next;
@@ -1144,12 +1160,10 @@ function create(context, outputDir, timeoutMs, options) {
   var cookiesLocked = Boolean(options && options.cookiesLocked);
   var protectGitHubSession = !cookiesLocked;
   var githubHosts = options && Array.isArray(options.githubSessionHosts) ? options.githubSessionHosts : undefined;
-  // held: addresses of GitHub requests held back that no reply has told yet.
-  var guard = { ready: null, cdp: null, listener: null, held: [], call: null, acting: false };
-  // What this context's agent was told and went ahead with. The caller keeps it when it closes and reopens an idle context.
+  // held: GitHub requests held back that no reply has told yet, each with the turn it came up in (none between commands).
+  var guard = { ready: null, cdp: null, listener: null, held: [], turn: null };
+  // The note given for each kind of request, and whether that kind is open. The caller keeps it when it reopens a context.
   var github = (options && options.notes) || {};
-  github.calls = github.calls || [];
-  github.addresses = github.addresses || [];
   var closed = false;
   // Set once a command timed out: its context is closed, but its evidence is still read before the close.
   var evidencing = false;
@@ -1169,22 +1183,17 @@ function create(context, outputDir, timeoutMs, options) {
   var stagings = new Set();
   var stageHandles = new Set();
   var contextClosing;
-  function tellGitHub() {
-    var addresses = Array.from(new Set(guard.held));
+  function tellGitHub(turn) {
+    var held = guard.held;
     guard.held = [];
-    github.addresses = github.addresses.concat(addresses);
-    return addresses;
+    held.forEach(function (request) {
+      var note = github[request.kind] = github[request.kind] || {};
+      if (turn.notes.indexOf(note) === -1) turn.notes.push(note);
+    });
+    return githubNote(held);
   }
   function throwIfGitHubHeld() {
-    if (!guard.held.length) return;
-    github.calls.push(guard.call);
-    throw heldGitHub(tellGitHub());
-  }
-  // The same command again, or another action that asks for an address already told, goes ahead; from then on the whole
-  // context does, because one sign-in passes through several of these addresses.
-  function goesAhead(address) {
-    if (guard.acting && (github.calls.indexOf(guard.call) !== -1 || github.addresses.indexOf(address) !== -1)) github.open = true;
-    return github.open === true;
+    if (guard.turn && guard.held.some(function (request) { return request.turn === guard.turn; })) throw heldGitHub(tellGitHub(guard.turn));
   }
   // Browser-level CDP Fetch interception holds back GitHub requests that change the shared session (form POSTs, scripts,
   // popups, child frames and HTTP 3xx redirects included) before a byte reaches GitHub, until the agent has been told.
@@ -1197,8 +1206,9 @@ function create(context, outputDir, timeoutMs, options) {
         var session = await browser.newBrowserCDPSession();
         var listener = function (event) {
           var rawUrl = event && event.request && event.request.url;
-          if (githubSession.isProtectedTarget(addressOf(rawUrl), githubHosts) && !goesAhead(pageAddress(rawUrl))) {
-            guard.held.push(pageAddress(rawUrl));
+          var kind = githubSession.guardedKind(addressOf(rawUrl), githubHosts);
+          if (kind && !(github[kind] && github[kind].open)) {
+            guard.held.push({ kind: kind, address: pageAddress(rawUrl), turn: guard.turn });
             session.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "Aborted" }).catch(function () {});
             return;
           }
@@ -1338,6 +1348,7 @@ function create(context, outputDir, timeoutMs, options) {
       var session = reader.outside.get(frame);
       if (session === undefined) {
         session = null;
+        var own = true;
         var cdp;
         try {
           // Only an out-of-process frame has a session of its own; for any other frame the browser says no.
@@ -1345,13 +1356,13 @@ function create(context, outputDir, timeoutMs, options) {
           session = { cdp: cdp, frame: frame, alive: true };
           await send(session, "DOM.enable");
         } catch (error) {
-          if (cdp) {
-            if (unread) unread.push(framePart(frame));
-            try { await cdp.detach(); } catch (detachError) { /* the frame went with it */ }
-          }
+          own = cdp || !/separate CDP session/.test(String(error && error.message));
+          if (own && unread) unread.push(framePart(frame));
+          if (cdp) { try { await cdp.detach(); } catch (detachError) { /* the frame went with it */ } }
           session = null;
         }
-        reader.outside.set(frame, session);
+        // One that has a session Desk could not start is tried again at the next read, so every picture says it is unread.
+        if (session || !own) reader.outside.set(frame, session);
       }
       if (!session) continue;
       try {
@@ -1914,22 +1925,20 @@ function create(context, outputDir, timeoutMs, options) {
       throw fail(scripted ? "AUTH_SCRIPT_FAILED" : "AUTH_ACTION_FAILED", !scripted, scripted && error ? error.message : undefined);
     }
   }
-  // Runs one command. A GitHub request held back while no command ran, or during a look, is told in this reply instead of
-  // failing it: running this command again would not be the way to go ahead.
-  async function told(args) {
-    var earlier = guard.held;
-    guard.held = [];
-    guard.call = crypto.createHash("sha256").update(JSON.stringify(args)).digest("hex");
-    guard.acting = LOOKS.indexOf(args && args[0]) === -1;
+  // Runs one command. Once a kind's note has been read, the agent's next action opens that kind for good, whenever the
+  // request comes: a page may ask for it well after the command returned, and one sign-in passes through several addresses.
+  // A request held back while no command ran, or during a look, is told in this reply instead of failing it.
+  async function told(args, turn) {
+    var looking = LOOKS.indexOf(args && args[0]) !== -1;
+    if (!looking) Object.keys(github).forEach(function (kind) { if (hasRead(turn, github[kind])) github[kind].open = true; });
+    guard.turn = turn;
     try {
       var result = await execute(args);
-      guard.held = earlier.concat(guard.held);
-      if (guard.held.length) result.githubSession = githubNote("Repeat the step that asked for it to go ahead", tellGitHub());
+      // A look does not repeat a kind's note.
+      if (looking) guard.held = guard.held.filter(function (request) { return !hasRead(turn, github[request.kind]); });
+      if (guard.held.length) result.githubSession = tellGitHub(turn);
       return result;
-    } catch (error) {
-      guard.held = earlier.concat(guard.held);
-      throw error;
-    } finally { guard.acting = false; }
+    } finally { if (guard.turn === turn) guard.turn = null; }
   }
   async function execute(args, inner) {
     var commandStarted = Date.now();
@@ -2100,24 +2109,28 @@ function create(context, outputDir, timeoutMs, options) {
     })]).finally(function () { clearTimeout(timer); });
   }
   return {
-    call: function (args) {
+    // `given` is the server call this command came in; without one, the command is its own turn.
+    call: function (args, given) {
+      var turn = given || startTurn();
       var result = queue.then(function () {
-        var work = told(args);
+        var work = told(args, turn);
         pending.add(work);
         work.then(function () { pending.delete(work); }, function () { pending.delete(work); });
         return bounded(work);
       }).catch(async function (error) {
         var evidence = null;
+        var note;
         if (knownFailure(error) && safeFailure(error).code === "AUTH_TIMEOUT") {
+          if (guard.held.length) note = tellGitHub(turn);
           evidence = await timeoutEvidence().catch(function () { return null; });
           try {
-            try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence); }
+            try { await bounded(closeContext()); } catch (closeError) { throw withEvidence(fail("AUTH_TIMEOUT_CLOSE_FAILED", true), evidence, note); }
           } finally {
             await bounded(Promise.all(Array.from(stagings))).catch(function () {});
           }
         }
-        throw knownFailure(error) ? withEvidence(error, evidence) : fail("AUTH_OPERATION_FAILED");
-      });
+        throw knownFailure(error) ? withEvidence(error, evidence, note) : fail("AUTH_OPERATION_FAILED");
+      }).finally(function () { if (!given) endTurn(turn); });
       queue = result.catch(function () {});
       return result;
     },
@@ -2149,4 +2162,4 @@ function create(context, outputDir, timeoutMs, options) {
   };
 }
 
-module.exports = { create: create, prepare: prepare, inspect: inspect, fingerprint: fingerprint, HOLDS: HOLDS, FOCUSED: FOCUSED, STORE: STORE, CALL: CALL, checkArgs: checkArgs, fail: fail, safeFailure: safeFailure, FAILURES: FAILURES, renderText: renderText, TEXT_BUDGET: TEXT_BUDGET, FAILURE_CODES: Object.keys(FAILURES) };
+module.exports = { create: create, prepare: prepare, inspect: inspect, fingerprint: fingerprint, HOLDS: HOLDS, FOCUSED: FOCUSED, STORE: STORE, CALL: CALL, checkArgs: checkArgs, fail: fail, safeFailure: safeFailure, FAILURES: FAILURES, renderText: renderText, TEXT_BUDGET: TEXT_BUDGET, FAILURE_CODES: Object.keys(FAILURES), startTurn: startTurn, endTurn: endTurn, hasRead: hasRead };

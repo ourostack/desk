@@ -2893,6 +2893,21 @@ test("a screenshot keeps the picture when part of the page cannot be read, and n
   assert.deepEqual(shot.page, { url: "https://app.example.test/work" })
 })
 
+test("every picture with a frame whose session cannot start says so, after a snapshot or another picture too", async () => {
+  for (const before of [["snapshot"], ["screenshot"]]) {
+    const failing = outOfProcess()
+    failing.outside.hook = ({ method }) => { if (method === "DOM.enable") throw new Error(PASSWORD) }
+    const native = fakeDriver(failing)
+    const adapter = adapterFor(native, await mkTempRoot("auth-shot-unread-"))
+    try {
+      await adapter.call(before)
+      for (let again = 0; again < 2; again++) assert.match((await adapter.call(["screenshot"])).blurNote, /did not read: the frame at/u)
+      native.context.newCDPSession = async () => { throw new Error("Target closed") }
+      assert.match((await adapter.call(["screenshot"])).blurNote, /did not read: the frame at/u, "no session for another reason than sharing the tab's")
+    } finally { await adapter.close() }
+  }
+})
+
 test("a screenshot of a page with a closed shadow root names it", async () => {
   const native = fakeDriver()
   const send = native.cdp.send
@@ -3097,7 +3112,7 @@ test("an out-of-process frame's session follows the frame: let go when it goes, 
       noPassword(result)
       assert.ok(broken.calls.some((call) => call[0] === "oop.detach"))
       await other.call(["snapshot"])
-      assert.equal(broken.calls.filter((call) => call[0] === "newCDPSession" && call[1] === "oop").length, 1, "a frame without its own session is not asked again until it navigates")
+      assert.equal(broken.calls.filter((call) => call[0] === "newCDPSession" && call[1] === "oop").length, 2, "a frame whose session could not start is tried again at the next read")
     } finally { await other.close() }
   }
 })
@@ -3811,7 +3826,7 @@ test("an SSO page that never leaves after Continue is reported as stalled (cooki
 })
 
 const HELD = (address) => (error) => {
-  assert.match(error.message, /^Run the same command again to go ahead: Desk held back a GitHub request that can sign the person out of GitHub\. /u)
+  assert.match(error.message, /^Run that step again only if it was meant to (?:sign out|switch accounts|sign in): Desk held back its GitHub request\. Everything else the step did has already happened/u)
   assert.ok(error.message.includes(`Held back: ${address}. `), error.message)
   assert.match(error.message, /gh or the GitHub API/u)
   assert.match(error.message, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
@@ -3859,8 +3874,10 @@ test("in mine, the first GitHub request that can sign the person out is held bac
       const again = await adapter.call(["goto", url])
       assert.ok(again.snapshot)
       assert.equal(again.githubSession, undefined, "told once")
-      // One sign-in passes through several of these addresses, so the go-ahead covers the rest of them.
-      assert.equal((await adapter.call(["goto", "https://github.com/orgs/other/saml/consume"])).githubSession, undefined)
+      // One sign-in passes through several of these addresses, so the go-ahead covers the rest of its kind, and no other kind.
+      const sso = adapter.call(["goto", "https://github.com/orgs/other/saml/consume"])
+      if (/logout|switch/u.test(url)) await assert.rejects(sso, HELD("https://github.com/orgs/other/saml/consume"))
+      else assert.equal((await sso).githubSession, undefined)
     } finally { await adapter.close() }
   }
 })
@@ -3872,10 +3889,12 @@ test("in mine, a redirect to single sign-on is told, and one the page starts by 
   const adapter = adapterFor(native, await mkTempRoot("auth-gh-redirect-"), 8000)
   try {
     await assert.rejects(adapter.call(["goto", "https://github.com/example/app"]), HELD(sso))
-    await adapter.call(["goto", "https://github.com/ourostack/desk"])
-    assert.equal(githubAsks(native, sso), false, "a page asking again by itself is not the agent going ahead")
+    await adapter.call(["snapshot"])
+    assert.equal(githubAsks(native, sso), false, "looking at the page is not the agent going on")
+    assert.equal((await adapter.call(["snapshot"])).githubSession, undefined, "a kind already told is not told again")
+    githubAsks(native, "https://github.com/logout")
     const read = await adapter.call(["snapshot"])
-    assert.match(read.githubSession, /^Repeat the step that asked for it to go ahead: Desk held back a GitHub request/u)
+    assert.match(read.githubSession, /^Run that step again only if it was meant to sign out: Desk held back its GitHub request\./u)
     assert.ok(read.snapshot, "the read itself is kept")
     assert.equal((await adapter.call(["snapshot"])).githubSession, undefined, "nothing new, nothing said")
     assert.ok((await adapter.call(["goto", "https://github.com/example/app"])).snapshot, "the same command again goes ahead")
@@ -3926,6 +3945,69 @@ test("in mine, clicks, waits, eval and run-code that reach a GitHub session addr
     await assert.rejects(thrown.adapter.call(script), HELD("https://github.com/login"))
     assert.deepEqual((await thrown.adapter.call(script)).page, { url: "https://app.example.test/work" })
   } finally { await thrown.adapter.close() }
+})
+
+test("a GitHub request that starts after its command returned goes ahead once its note is read, and opens no other kind", async () => {
+  const native = fakeDriver({ packet: buttonSnapshot("Continue") })
+  navigates(native)
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-late-"), 8000)
+  const button = async () => (await adapter.call(["snapshot"])).text.match(/\[ref=(e\d+)\]/u)[1]
+  try {
+    await adapter.call(["click", await button()])
+    assert.equal(githubAsks(native, "https://github.com/login"), false)
+    assert.match((await adapter.call(["snapshot"])).githubSession, /meant to sign in: .*Held back: https:\/\/github\.com\/login\./u)
+    await adapter.call(["click", await button()])
+    assert.equal(githubAsks(native, "https://github.com/login"), true, "the click's own late request goes on")
+    // A page polling sudo while the agent scrolls opens signing in, never signing out.
+    assert.equal(githubAsks(native, "https://github.com/sessions/in_sudo"), true)
+    await assert.rejects(adapter.call(["goto", "https://github.com/logout"]), HELD("https://github.com/logout"))
+    await assert.rejects(adapter.call(["goto", "https://github.com/switch_account"]), HELD("https://github.com/switch_account"))
+    assert.ok((await adapter.call(["goto", "https://github.com/logout"])).snapshot)
+  } finally { await adapter.close() }
+})
+
+test("GitHub steps sent together are each told, because none was sent after reading the note", async () => {
+  const native = fakeDriver()
+  navigates(native)
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-parallel-"), 8000)
+  try {
+    const url = "https://github.com/logout"
+    const both = await Promise.allSettled([adapter.call(["goto", url]), adapter.call(["goto", url])])
+    for (const reply of both) HELD(url)(reply.reason)
+    assert.ok((await adapter.call(["goto", url])).snapshot)
+  } finally { await adapter.close() }
+})
+
+test("the GitHub note's first sentence stays short when every kind was held", async () => {
+  const native = fakeDriver()
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-kinds-"), 8000)
+  try {
+    await adapter.call(["snapshot"])
+    for (const where of ["logout", "switch_account", "login"]) githubAsks(native, `https://github.com/${where}`)
+    const { githubSession } = await adapter.call(["snapshot"])
+    const first = githubSession.split(". ")[0] + "."
+    assert.equal(first, "Run that step again only if it was meant to sign out or switch accounts or sign in: Desk held back its GitHub request.")
+    assert.ok(first.length <= 120)
+  } finally { await adapter.close() }
+})
+
+test("a script that waits on a held GitHub request until its time runs out says so in the timeout", async () => {
+  for (const closes of [true, false]) {
+    const native = fakeDriver()
+    const adapter = adapterFor(native, await mkTempRoot("auth-gh-timeout-"), 300)
+    native.page.evaluateHandle = async () => ({ dispose: async () => {} })
+    native.page.evaluate = () => { githubAsks(native, "https://github.com/login"); return new Promise(() => {}) }
+    const close = native.context.close
+    if (!closes) native.context.close = async () => { throw new Error(PASSWORD) }
+    await assert.rejects(adapter.call(["eval", "() => new Promise(() => {})"]), (error) => {
+      assert.ok(error.message.startsWith(closes ? "AUTH_TIMEOUT: " : "AUTH_TIMEOUT_CLOSE_FAILED: "), error.message)
+      assert.match(error.message, / Run that step again only if it was meant to sign in: Desk held back its GitHub request\..*Held back: https:\/\/github\.com\/login\./u)
+      assert.deepEqual(vagueFailuresIn(error.message), [])
+      return true
+    })
+    native.context.close = close
+    await adapter.close().catch(() => {})
+  }
 })
 
 test("a command that fails for another reason leaves a held GitHub request for the next reply to tell", async () => {
@@ -4367,7 +4449,10 @@ test("in a real browser, mine holds back the first GitHub session request of a d
   let adapter
   try {
     context = await launch(root)
-    adapter = auth.create(context, root, 30000, { githubSessionHosts: ["127.0.0.1"] })
+    // Forgets each kind's note, so every way of asking below meets it for the first time.
+    const notes = {}
+    const forget = () => { for (const kind of Object.keys(notes)) delete notes[kind] }
+    adapter = auth.create(context, root, 30000, { githubSessionHosts: ["127.0.0.1"], notes })
 
     // 1. Normal repo page loads cleanly.
     const repo = await adapter.call(["goto", `${base}/ourostack/desk/issues/2730`])
@@ -4375,25 +4460,28 @@ test("in a real browser, mine holds back the first GitHub session request of a d
     assert.match(repo.text, /ourostack\/desk/u)
 
     // 2. Direct goto to /session is held before any network request.
-    await assert.rejects(adapter.call(["goto", `${base}/session?return_to=x`]), /^Run the same command again to go ahead: /u)
+    await assert.rejects(adapter.call(["goto", `${base}/session?return_to=x`]), /^Run that step again only if it was meant to sign in: /u)
 
     // 3. Clicking a form submit button posting to /switch_account is intercepted before reaching the server.
     const selectRef = repo.text.match(/button \[ref=(e\d+)\][\s\S]*?"Select account"/u)?.[1] || repo.text.match(/button "Select account" \[ref=(e\d+)\]/u)?.[1]
     assert.ok(selectRef, `missing Select account ref in:\n${repo.text}`)
-    await assert.rejects(adapter.call(["click", selectRef]), /^Run the same command again to go ahead: .*Held back: \S*\/switch_account\. /u)
+    await assert.rejects(adapter.call(["click", selectRef]), /^Run that step again only if it was meant to .*Held back: \S*\/switch_account\. /u)
 
     // 4. Clicking a /logout link is intercepted before reaching the server.
     const afterForm = await adapter.call(["snapshot"])
     const logoutRef = afterForm.text.match(/link \[ref=(e\d+)\][\s\S]*?"Sign out"/u)?.[1] || afterForm.text.match(/link "Sign out" \[ref=(e\d+)\]/u)?.[1]
     assert.ok(logoutRef, `missing Sign out ref in:\n${afterForm.text}`)
-    await assert.rejects(adapter.call(["click", logoutRef]), /^Run the same command again to go ahead: .*Held back: \S*\/logout\. /u)
+    await assert.rejects(adapter.call(["click", logoutRef]), /^Run that step again only if it was meant to .*Held back: \S*\/logout\. /u)
 
     // 5. eval fetch() and run-code page.goto() are intercepted before reaching the server.
-    await assert.rejects(adapter.call(["eval", "async () => { await fetch('/sessions/switch', { method: 'POST' }).catch(() => 'swallowed'); return 'ok'; }"]), /^Run the same command again to go ahead: .*Held back: \S*\/sessions\/switch\. /u)
-    await assert.rejects(adapter.call(["run-code", `async (page) => page.goto(${JSON.stringify(`${base}/login`)})`]), /^Run the same command again to go ahead: .*Held back: \S*\/login\. /u)
+    forget()
+    await assert.rejects(adapter.call(["eval", "async () => { await fetch('/sessions/switch', { method: 'POST' }).catch(() => 'swallowed'); return 'ok'; }"]), /^Run that step again only if it was meant to .*Held back: \S*\/sessions\/switch\. /u)
+    forget()
+    await assert.rejects(adapter.call(["run-code", `async (page) => page.goto(${JSON.stringify(`${base}/login`)})`]), /^Run that step again only if it was meant to .*Held back: \S*\/login\. /u)
 
     // 6. Server 302 redirect from a normal repo URL to /orgs/microsoft/sso is aborted before hitting /orgs/microsoft/sso.
-    await assert.rejects(adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`]), /^Run the same command again to go ahead: .*Held back: \S*\/orgs\/microsoft\/sso\. /u)
+    forget()
+    await assert.rejects(adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`]), /^Run that step again only if it was meant to .*Held back: \S*\/orgs\/microsoft\/sso\. /u)
 
     assert.deepEqual(mutatingHits, [], "nothing held back reached the server")
 

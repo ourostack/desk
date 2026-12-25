@@ -252,7 +252,7 @@ export function fakeDriver({ packet = nativeSnapshot(), hook, launchError, close
   context.browser = () => ({ newBrowserCDPSession: async () => browserCdp })
   context.newCDPSession = async (target) => {
     if (oop && target === away.frames[0]) { calls.push(["newCDPSession", "oop"]); return oop }
-    if (target !== page) throw new Error(PASSWORD)
+    if (target !== page) throw new Error("browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session")
     calls.push(["newCDPSession"])
     return cdp
   }
