@@ -1384,6 +1384,34 @@ test("a growing comment count without the new comment cannot advance the look-ag
   assert.equal((await w.poll()).wakes[0].events[0].why, "look-again time passed")
 })
 
+test("a comment at the inclusive cutoff cannot stand in for a missing new look-again comment", async t => {
+  const w = await deltaWorld([{ ...issue(1, T(1)), comments: 1 }])
+  const replies = [{ ...statusComment(1, T(1)), created_at: T(0) }]
+  w.api.newsOf = async () => new Map([[1, {
+    since: T(0), commentsWhole: true, comments: replies, eventsWhole: true, events: [], references: [], heads: [],
+  }]])
+  await w.poll()
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(2) })
+  w.delta = async () => ({ issues: w.issues, etag: '"pending"' })
+  const incomplete = await w.poll(NOW + 60_000)
+  assert.equal(incomplete.errors[0]?.code, "drains_comments_incomplete")
+  assert.equal(w.state().seen[1].updatedAt, T(1))
+  assert.equal(w.state().etag, undefined)
+  assert.deepEqual(incomplete.wakes, [])
+  replies.push(replies[0])
+  const duplicate = await w.poll(NOW + 90_000)
+  assert.equal(duplicate.errors[0]?.code, "drains_comments_incomplete")
+  assert.equal(w.state().seen[1].updatedAt, T(1))
+  replies.pop()
+  replies.push({ ...statusComment(2, T(2)), created_at: T(2), body: `${DRAIN_STATUS_MARKER}\nLook again by: 2026-11-13T06:01Z` })
+  const retry = await w.poll(NOW + 120_000)
+  assert.deepEqual(retry.wakes[0].events[0].lookAgain, ["2026-11-13T06:01Z"])
+  assert.equal(w.calls.comments.length, 0, "the complete batched answer needs no REST history lookup")
+  w.delta = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+  t.diagnostic(`${incomplete.errors[0].code}; after the missing reply arrived: ${retry.wakes[0].message}`)
+})
+
 test("the active account can change without a config edit; look-again ignores its predecessor and reuses the new identity", async () => {
   const drain = { repo: DRAIN.repo, session: DRAIN.session }
   const w = await world([{ ...issue(1, T(0)), comments: 2 }], { drain })

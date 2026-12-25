@@ -1926,6 +1926,33 @@ test("an unresolved ordinary pickup and a later look-again review travel togethe
   assert.equal(news.lookAgain, undefined, "a simultaneous receipt settled the earlier review")
 })
 
+test("confirmation after a rejected mixed pickup fences the draft and retries only the outstanding review", async t => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.set(1)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:02Z\n<!-- ouro-drain-status -->", updated_at: at(1) }]
+  const [original] = (await w.poll(1, receipts)).pickups
+  w.beforePush = () => { throw new Error("Mixed proposal did not land") }
+  const rejected = await w.poll(2, receipts)
+  assert.equal(rejected.errors.length, 1)
+  assert.deepEqual(rejected.pickups, [])
+  const draft = JSON.parse(readFileSync(w.paths.state))[repo].pickupAttempts[7].replacement
+  assert.equal(draft.event.why, "new issue")
+  assert.deepEqual(draft.event.lookAgain, ["2026-12-01T01:02Z"])
+  delete w.beforePush
+  w.set(3)
+  w.comments.push({ id: 2, user: { login: "maintainer" }, body: `Done.\n${original.answerMarker}`, updated_at: at(3) })
+  const [retry] = (await w.poll(3, receipts)).pickups
+  assert.equal(retry.why, "look-again time passed")
+  assert.deepEqual(retry.lookAgain, draft.event.lookAgain)
+  assert.equal(retry.claimMarker.includes(draft.token), false)
+  assert.equal(retry.seenAt, new Date(at(3)).toISOString())
+  assert.equal(w.current.issues[7].news, undefined)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [retry])
+  assert.deepEqual(await w.ack(original.pickupId), stale)
+  t.diagnostic(`Rejected draft: ${draft.event.why} and ${draft.event.lookAgain.join(", ")}. After confirmation: ${retry.why}, ${retry.lookAgain.join(", ")}.`)
+})
+
 test("new ordinary news cannot drop the unresolved look-again part of a shared pickup", async () => {
   const w = await localQueue()
   w.set(0)

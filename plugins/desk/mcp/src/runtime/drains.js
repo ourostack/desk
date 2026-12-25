@@ -35,6 +35,7 @@ const TURNS_KEPT = 50
 const GONE_MS = 30 * 24 * 3_600_000
 const MAX_TITLES = 20
 const PAGE = 100
+const ALL_COMMENTS_SINCE = "1970-01-01T00:00:00Z"
 /** A comment-history lookup (`repeatsPrevious`, `selfCaused`) stops after this many newest pages, so a long issue with no match is never paged whole. */
 const COMMENT_LOOKBACK_PAGES = 3
 const EDIT_FIELDS = "totalCount pageInfo { hasNextPage hasPreviousPage startCursor endCursor } nodes { id editedAt deletedAt editor { __typename login } }"
@@ -647,7 +648,7 @@ function repeatableText(body) {
 async function commentTail(api, repo, issue, tail, match) {
   if (tail.exhausted || tail.list?.some(match)) return tail.list
   let capped = false
-  tail.list = await api.comments(repo, issue.number, "1970-01-01T00:00:00Z", (page, read = 0) => {
+  tail.list = await api.comments(repo, issue.number, ALL_COMMENTS_SINCE, (page, read = 0) => {
     if (page.some(match)) return true
     if (read >= COMMENT_LOOKBACK_PAGES) {
       capped = true
@@ -1081,6 +1082,10 @@ async function seedPickups(api, drain, state, issues, rules, now) {
   return { completed, deferred }
 }
 
+function distinctComments(replies, since) {
+  return new Set(replies.filter(c => Number.isSafeInteger(c.id) && c.id > 0 && (!since || beforeTime(since, c.created_at))).map(c => c.id)).size
+}
+
 async function recordChanges(api, drain, state, { full, issues, deferred = [] }, { now, desk, pickups }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
@@ -1155,11 +1160,18 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
       else {
         // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
         // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
-        const whole = item.baseline || !before?.lookAgain || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
-        const since = whole && issue.comments > 0 ? "1970-01-01T00:00:00Z" : before?.updatedAt
-        const replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
-        const growth = issue.comments - (before?.lookAgain?.count ?? 0)
-        if (issue.comments > 0 && (whole ? replies.length !== issue.comments : replies.length < growth)) {
+        const previousCount = before?.lookAgain?.count ?? 0
+        let whole = item.baseline || !previousCount || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        const since = whole && issue.comments > 0 ? ALL_COMMENTS_SINCE : before?.updatedAt
+        let replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
+        // The update window includes the cutoff itself and edits of old comments. Only
+        // distinct creations strictly after the cutoff prove growth without a full count.
+        const growth = issue.comments - previousCount
+        if (!whole && growth > 0 && distinctComments(replies, since) < growth) {
+          replies = await view.comments(drain.repo, issue.number, ALL_COMMENTS_SINCE)
+          whole = true
+        }
+        if (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments)) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login)
@@ -1232,8 +1244,9 @@ function recordEvents(state, recorded, deferred, now, desk, pickups) {
       delete pickups[key]
       continue
     }
-    if (pickups) pickupReason(marker.change, marker, [[REVIEW, reviews]])
     const event = news.get(number) ?? { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: ordinary ?? pending.get(number)?.why ?? REVIEW }
+    // A receipt can settle the ordinary part of a rejected mixed draft without changing its times.
+    if (pickups) pickupReason(marker.change, marker, [[REVIEW, reviews, event.why]])
     if (reviews.length) event.lookAgain = reviews
     news.set(number, event)
   }
@@ -1810,7 +1823,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     },
     comments: (repo, issue, since, stop) => {
       const route = `/repos/${repo}/issues/${issue}/comments?since=${encodeURIComponent(since)}`
-      return stop ? recent(route, stop) : all(route, since === "1970-01-01T00:00:00Z")
+      return stop ? recent(route, stop) : all(route, since === ALL_COMMENTS_SINCE)
     },
     issueEvents: (repo, issue, since) => (since ? recent(`/repos/${repo}/issues/${issue}/events`, reachesBack(since)) : all(`/repos/${repo}/issues/${issue}/events`)),
     changedIssues: async (repo, since, etag) => {
