@@ -1665,7 +1665,7 @@ test("task_update notes an uncommitted status: done on an unborn HEAD, untracked
   await fs.writeFile(unbornFile, "---\nschema_version: 1\ntitle: New\nstatus: done\n---\n\nBody\n", "utf8")
   gapped(
     await task_update({ deskRoot: unborn, input: { track: "t", slug: "brand-new", note: "note" }, schedulePush: () => {} }),
-    /committed status is absent \(not committed yet\)/u,
+    /marked done by hand; it was never committed before/u,
   )
   const unbornOk = await task_update({
     deskRoot: unborn,
@@ -1681,7 +1681,7 @@ test("task_update notes an uncommitted status: done on an unborn HEAD, untracked
   await fs.writeFile(untrackedFile, "---\nschema_version: 1\ntitle: Second\nstatus: done\n---\n\nBody\n", "utf8")
   gapped(
     await task_update({ deskRoot: unborn, input: { track: "t", slug: "second-new", note: "note" }, schedulePush: () => {} }),
-    /committed status is absent \(not committed yet\)/u,
+    /marked done by hand; it was never committed before/u,
   )
 
   // 3. Committed card missing a status field, edited on disk to status: done.
@@ -1693,10 +1693,10 @@ test("task_update notes an uncommitted status: done on an unborn HEAD, untracked
   await fs.writeFile(noStatusFile, "---\nschema_version: 1\ntitle: Missing status\nstatus: done\n---\n\nBody\n", "utf8")
   gapped(
     await task_update({ deskRoot: unborn, input: { track: "t", slug: "no-status-head", note: "note" }, schedulePush: () => {} }),
-    /committed status is missing/u,
+    /the last commit gives it no status/u,
   )
 
-  // 4. Corrupt YAML in committed HEAD fails closed as unreadable.
+  // 4. Corrupt YAML in committed HEAD is said to be unreadable.
   const corruptFile = path.join(unborn, "t", "corrupt-head", "task.md")
   await fs.mkdir(path.dirname(corruptFile), { recursive: true })
   await fs.writeFile(corruptFile, "---\ntitle: [unclosed\n---\n\nBody\n", "utf8")
@@ -1704,11 +1704,11 @@ test("task_update notes an uncommitted status: done on an unborn HEAD, untracked
   spawnSync("git", ["-C", unborn, "commit", "-q", "-m", "seed corrupt"], { encoding: "utf8" })
   await fs.writeFile(corruptFile, "---\nschema_version: 1\ntitle: Fixed\nstatus: done\n---\n\nBody\n", "utf8")
   gapped(
-    await task_update({ deskRoot: unborn, input: { track: "t", slug: "corrupt-head", note: "note" }, schedulePush: () => {} }),
-    /committed status is unreadable/u,
+    await task_update({ deskRoot: unborn, input: { track: "t", slug: "corrupt-head", note: "note", frontmatter: { live_readers: [] } }, schedulePush: () => {} }),
+    /Desk couldn't read its last commit/u,
   )
 
-  // 5. Git read failures (rev-parse HEAD error, --show-toplevel, ls-tree, non-blob entry, cat-file) all fail closed as unreadable.
+  // 5. A card Desk itself moved to done is never called hand-marked because Git can't be read (rev-parse HEAD error, --show-toplevel, ls-tree, non-blob entry, cat-file).
   const doneCard = path.join(unborn, "t", "brand-new", "task.md")
   const intercept = (predicate, fake) => (cmd, args, opts) => (predicate(args) ? fake : spawnSync(cmd, args, opts))
   for (const [label, fn] of [
@@ -1719,10 +1719,9 @@ test("task_update notes an uncommitted status: done on an unborn HEAD, untracked
     ["non-blob entry", intercept((a) => a.includes("ls-tree"), { status: 0, stdout: `160000 commit ${"a".repeat(40)}\tt/brand-new/task.md\0`, stderr: "" })],
     ["cat-file fail", intercept((a) => a.includes("cat-file"), { status: 128, stdout: "", stderr: "boom" })],
   ]) {
-    gapped(
-      await task_update({ deskRoot: unborn, input: { track: "t", slug: "brand-new", note: "note" }, spawnGit: fn, schedulePush: () => {} }),
-      /committed status is unreadable/u,
-    )
+    const result = await task_update({ deskRoot: unborn, input: { track: "t", slug: "brand-new", note: "note", frontmatter: { live_readers: [] } }, spawnGit: fn, schedulePush: () => {} })
+    assert.equal(result.status, "updated", label)
+    assert.equal(result.done_gaps, undefined, label)
   }
   // Confirm card itself stayed valid and committed.
   assert.equal((await readFront(doneCard)).data.status, "done")
