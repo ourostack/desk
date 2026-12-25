@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { savePolled, updateStates } from "./poll-state.js"
 import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
+import { validSnapshot } from "./issue-snapshot.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
@@ -29,7 +30,7 @@ function validRecord(record, card, policy) {
   if (record.seeded !== true || record.policy !== policy) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && timestamp(value?.updatedAt) &&
     digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) && (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
-    (value.change === undefined || digest(value.change)) && (value.boundary === undefined || (Array.isArray(value.boundary) && value.boundary.every(digest)))) &&
+    (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot)) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       Date.parse(record.seen[number]?.updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
@@ -86,30 +87,12 @@ export function readPickupReceipt(entry, comments, account) {
   }
 }
 
-// GitHub may give the issue and its first answer the same second. A final answer can also leave the open list with the issue.
-export async function checkPickupBoundaries(api, repo, issues, state, listed) {
-  const latest = new Map(listed.issues.map(issue => [issue.number, issue]))
-  const checked = {}
-  for (const [key, entry] of Object.entries(issues)) {
-    const before = state.seen[key]
-    if (entry.status !== "unconfirmed" || before.goneAt !== undefined) continue
-    const issue = latest.get(Number(key))
-    const closed = issue?.state === "closed" || (listed.full && !issue)
-    checked[key] = entry.owner
-    if (!closed && (issue || state.pickupChecked?.[key] === entry.owner)) continue
-    const since = new Date(Date.parse(entry.updatedAt) - 1000).toISOString()
-    const comments = await api.comments(repo, Number(key), since)
-    readPickupReceipt(entry, closed ? comments : comments.filter(item => Date.parse(item.updated_at) <= Date.parse(before.updatedAt)), api.login)
-  }
-  state.pickupChecked = checked
-}
-
 export const sameIssueTitle = (before, title) => before.titleHash ? before.titleHash === hash(title) : before.title === title
 const sharedMarker = ({ title, ...seen }) => ({ ...seen, titleHash: title === undefined ? seen.titleHash : hash(title) })
 const noOffer = state => ({ state, observation: { cycle: "failed" } })
 const publicState = issues => Object.entries(issues).map(([number, { owner, ...entry }]) => ({ number: Number(number), ...entry }))
 
-function releaseOffers(repo, state, issues, seen, deferred, resume) {
+function releaseOffers(repo, state, issues, seen, verified, resume) {
   const attempts = state.pickupAttempts
   const offers = []
   let resumed
@@ -122,11 +105,12 @@ function releaseOffers(repo, state, issues, seen, deferred, resume) {
       delete attempts[key]
       continue
     }
-    if (seen[key].goneAt !== undefined || deferred.has(event.number)) continue
+    if (seen[key].goneAt !== undefined) continue
+    if (!verified.has(event.number) && !offered) continue
     const issue = `${repo}#${key}`
     const status = state.pickupState.find(item => item.number === event.number)
     status.resume = ["poll", "--resume", issue]
-    if (offered && issue !== resume) continue
+    if (offered && (issue !== resume || !verified.has(event.number))) continue
     const pickup = {
       repo, ...event, claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
@@ -154,6 +138,8 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
     Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, pending: [] })
+    if (Object.entries(previous?.pickupAttempts ?? {}).some(([key, attempt]) =>
+      !attempt.offered && issues[key]?.owner === hash(attempt.token))) delete state.syncedAt
     const observation = await poll(issues)
     if (!observation || observation.cycle === "unknown") {
       if (!state.lastError) throw invalid()
@@ -161,6 +147,8 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     }
     const seen = Object.fromEntries(Object.entries(state.seen).map(([key, value]) => [key, sharedMarker(value)]))
     for (const key of Object.keys(issues)) if (!seen[key]) delete issues[key]
+    const verified = new Set((observation.revisions ?? []).filter(([, value]) => !value.closed).map(([number]) => number))
+    for (const number of observation.deferred ?? []) verified.delete(number)
     const attempts = { ...previous?.pickupAttempts }
     for (const event of state.pending) {
       const key = event.number
@@ -178,6 +166,10 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     const next = { ...current, seeded: true, policy, seen, issues }
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
+      // work-journal.js reads record.json through a 1 MiB Git output buffer, including its final newline.
+      if (Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) {
+        throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
+      }
       if (state.pending.length) {
         const prepared = { ...(previous ?? { seeded: false, seen: {}, pending: [] }), pickupPin: pin, pickupAttempts: { ...attempts } }
         const saved = savePolled(paths.state, stored, { [repo]: prepared }, undefined, { partial: true })
@@ -206,11 +198,11 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     }
     const release = resume => {
       if (!same(drain, configured())) throw invalid()
-      return releaseOffers(repo, state, issues, seen, new Set(observation.deferred), resume)
+      return releaseOffers(repo, state, issues, seen, verified, resume)
     }
     return { state, observation, verify, release }
   } catch (error) {
-    const failure = error.code === "work_journal_history_mismatch" ? error : invalid()
+    const failure = ["work_journal_history_mismatch", "drains_pickup_journal_full"].includes(error.code) ? error : invalid()
     return noOffer({
       ...(stored[repo] ?? { seeded: false, seen: {}, pending: [] }), lastError: failure.message, lastErrorCode: failure.code,
       lastPollAt: new Date(now).toISOString(), calls: state.calls, quota: state.quota, graphqlQuota: state.graphqlQuota,

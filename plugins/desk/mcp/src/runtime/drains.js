@@ -12,7 +12,8 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { checkPickupBoundaries, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, validatePickup } from "./issue-pickup.js"
+import { openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, validatePickup } from "./issue-pickup.js"
+import { pickupSnapshot } from "./issue-snapshot.js"
 import { readStates, savePolled, writeStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -37,6 +38,7 @@ const PAGE = 100
 const COMMENT_LOOKBACK_PAGES = 3
 const EDIT_FIELDS = "totalCount pageInfo { hasNextPage hasPreviousPage startCursor endCursor } nodes { id editedAt deletedAt editor { __typename login } }"
 const EDITS_FORWARD = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) { rateLimit { cost } repository(owner: $owner, name: $name) { issue(number: $number) { updatedAt userContentEdits(first: 100, after: $cursor) { ${EDIT_FIELDS} } } } }`
+const PICKUP_EDITS = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) { rateLimit { cost } repository(owner: $owner, name: $name) { issue(number: $number) { id title body state updatedAt userContentEdits(first: 100, after: $cursor) { ${EDIT_FIELDS} } } } }`
 const EDITS_BACKWARD = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) { rateLimit { cost } repository(owner: $owner, name: $name) { issue(number: $number) { updatedAt userContentEdits(last: 100, before: $cursor) { ${EDIT_FIELDS} } } } }`
 /** A full listing of the open issues is read again this often; between them only issues updated since the last change are read. */
 const FULL_SYNC_MS = 3_600_000
@@ -473,17 +475,6 @@ const NEWS = { kind: "news" }
 
 const validPage = (page) => Array.isArray(page.edits) && Number.isInteger(page.total) && typeof page.updatedAt === "string" && typeof page.hasMore === "boolean"
 
-async function editPageFor(api, repo, issue, scan, options) {
-  const page = await api.editPage(repo, issue.number, options)
-  if (scan.revision) {
-    const listed = Date.parse(issue.updated_at)
-    if (!page || !validPage(page) || Date.parse(page.updatedAt) !== listed || page.edits.some(edit => Date.parse(edit?.editedAt) > listed)) {
-      throw Object.assign(new Error("Wait for the next poll: GitHub's edit history does not match the listed issue revision."), { code: "drains_edit_revision_changed" })
-    }
-  }
-  return page
-}
-
 // GitHub caps `Issue.userContentEdits` at a rolling window of the newest 100 edits (`totalCount` stays 100 as older edits roll off).
 // When one complete side read every node in that window, every edit from the previous baseline's `tail` is still present (so nothing
 // newer rolled off), and every node is either old or in `found`, every edit since the baseline is accounted for even when `total` did not grow.
@@ -525,7 +516,7 @@ async function advance(api, repo, issue, scan) {
   if (!Number.isFinite(Date.parse(scan.floor)) || typeof api.editPage !== "function") return NEWS
   if (scan.lag) {
     // The history was behind the issue: the first page, read again, tells whether it has caught up and whether more edits arrived.
-    const page = await editPageFor(api, repo, issue, scan, { backward: false, cursor: null })
+    const page = await api.editPage(repo, issue.number, { backward: false, cursor: null })
     if (!page || !validPage(page)) return NEWS
     scan.total = page.total
     scan.stamp = page.updatedAt
@@ -538,7 +529,7 @@ async function advance(api, repo, issue, scan) {
   /* istanbul ignore if */
   if (scan[direction].done) direction = direction === "fwd" ? "bwd" : "fwd"
   const side = scan[direction]
-  const page = await editPageFor(api, repo, issue, scan, { backward: direction === "bwd", cursor: side.cursor })
+  const page = await api.editPage(repo, issue.number, { backward: direction === "bwd", cursor: side.cursor })
   if (!page || !validPage(page)) return NEWS
   scan.total = page.total
   scan.stamp = page.updatedAt
@@ -600,13 +591,9 @@ async function attribute(api, drain, state, needs, now) {
   const pending = new Set()
   // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
   const joinTurn = drain.causeOfferSeconds ? state.scanTurn ?? 0 : 0
-  for (const { issue, before, digest } of needs) {
+  for (const { issue, before } of needs) {
     const key = String(issue.number)
-    const revision = drain.pickupJournal ? JSON.stringify([issue.updated_at, digest, before.digest, before.edits]) : undefined
-    if (scans[key]?.of !== before.updatedAt || scans[key].revision !== revision || !Array.isArray(scans[key].fwd.tail)) {
-      scans[key] = newScan(before, joinTurn)
-      if (revision) scans[key].revision = revision
-    }
+    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before, joinTurn)
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
@@ -626,7 +613,6 @@ async function attribute(api, drain, state, needs, now) {
         if (verdict.kind !== "deferred") delete scans[item.key]
       } catch (error) {
         pending.delete(item)
-        if (error.code === "drains_edit_revision_changed") delete scans[item.key]
         verdicts.set(item.issue.number, { kind: "deferred", message: error.message, code: error.code })
         if (error.code === "drains_rate_limited") halted = { message: error.message, code: error.code }
       }
@@ -706,55 +692,21 @@ function newsEvent(event, rules, claims, login, openedAt) {
 const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
 /** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
-async function changedByOthers(api, repo, issue, before, marker, rules, edited) {
-  if (!rules.pickups && !before && filedByDrain(issue)) return null
-  if (!rules.pickups && (!before || edited)) return edited ?? "new issue"
-  const news = (why, evidence) => {
-    if (rules.pickups) marker.change = createHash("sha256").update(JSON.stringify([why, evidence])).digest("hex")
-    return why
-  }
-  const since = before?.updatedAt ?? issue.updated_at
-  // A follow-up read can outrun the listing. Leave that activity for the revision that actually contains it.
-  const listed = at => !rules.pickups || Date.parse(at) <= Date.parse(issue.updated_at)
-  const from = rules.pickups ? isoSeconds(Date.parse(since) - 1000) : since
-  const observed = (await api.comments(repo, issue.number, from)).filter(comment => listed(comment.updated_at))
-  const events = async () => (await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))).filter(event => listed(event.created_at))
-  let feed, freshEvents
-  let comments = observed.filter(comment => comment.updated_at > since)
-  if (rules.pickups) {
-    // GitHub timestamps have second precision. Remember the content seen at that boundary, even when the next poll lists the same second.
-    const known = new Set(before?.boundary)
-    const boundary = new Set(since === issue.updated_at ? known : [])
-    const fresh = (at, identity) => {
-      if (at !== since && at !== issue.updated_at) return at > since
-      const id = createHash("sha256").update(JSON.stringify(identity)).digest("hex")
-      if (at === issue.updated_at) boundary.add(id)
-      return at > since || (before?.boundary && !known.has(id))
-    }
-    comments = observed.filter(comment => fresh(comment.updated_at, [comment.id, comment.body]))
-    feed = await events()
-    freshEvents = feed.filter(event => fresh(event.created_at, [event.event, event.actor?.login, event.label?.name, event.assignee?.login]))
-    marker.boundary = [...boundary].sort()
-    if (before?.change) marker.change = before.change
-    if (!rules.seeded || (!before && filedByDrain(issue))) return null
-    readPickupReceipt(rules.pickups[issue.number], observed, api.login)
-    if (!before || edited) return news(edited ?? "new issue", [issue.created_at, marker.digest, marker.edits?.tail])
-  }
+async function changedByOthers(api, repo, issue, before, rules, edited) {
+  if (!before) return filedByDrain(issue) ? null : "new issue"
+  if (edited) return edited
+  const since = before.updatedAt
+  const comments = (await api.comments(repo, issue.number, since)).filter((comment) => comment.updated_at > since)
   const tail = {}
   for (const entry of comments) {
-    if (ownStatus(entry, api.login) || (rules.pickups && isBot(entry) && entry.body?.includes(DRAIN_STATUS_MARKER)) ||
-        ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
-    return news(`comment ${entry.id} by ${entry.user?.login ?? "nobody"}`, [entry.updated_at, entry.body])
+    if (ownStatus(entry, api.login) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
+    return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
   }
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
-  feed ??= await events()
+  const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
-  freshEvents ??= feed.filter(event => event.created_at > since)
-  for (const event of freshEvents) {
-    const why = newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))
-    if (why) return news(why, [event.created_at, event.actor?.login, event.assigner?.login])
-  }
-  return since === issue.updated_at ? null : crossReference(api, repo, issue, since, comments, tail, listed, news)
+  const news = feed.filter((event) => event.created_at > since).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
+  return news ?? (await crossReference(api, repo, issue, since, comments, tail))
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -784,12 +736,12 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
 }
 
 /** An issue whose `updated_at` moved with nothing else news: a cross-reference that is not the drain's own work is, and says where from. */
-async function crossReference(api, repo, issue, since, recentComments, tail, listed, news) {
-  const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since && listed(event.created_at))
+async function crossReference(api, repo, issue, since, recentComments, tail) {
+  const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since)
   for (const event of events) {
     if (await selfCaused(api, repo, issue, event, recentComments, tail)) continue
     const source = event.source?.issue ?? {}
-    return news(`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`, event.created_at)
+    return `cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`
   }
   return null
 }
@@ -834,7 +786,6 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups }) 
       state.loginAt = new Date(now).toISOString()
     }
     const listed = await listIssues(api, drain, state, now)
-    if (pickups) await checkPickupBoundaries(api, drain.repo, pickups, state, listed)
     if (!listed.untouched) {
       const { deferred } = await recordChanges(api, drain, state, listed, { now, desk, pickups })
       if (drain.causeOfferSeconds || pickups) observation = causeObservation(listed, deferred)
@@ -842,6 +793,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups }) 
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
+        if (pickups) delete state.syncedAt
         const shown = deferred.slice(0, 3).map((item) => `#${item.number} (${item.message})`).join(", ")
         left = { message: `Wait for the next poll: ${deferred.length} issue(s) were left for it: ${shown}${deferred.length > 3 ? ", …" : ""}`, code: "drains_issues_deferred" }
         const specific = deferred.find((item) => item.code)?.code
@@ -870,12 +822,66 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups }) 
   return observation
 }
 
+// The first reason is for the worker. All meaningful differences, bound to the previous observation, identify the admission.
+async function pickupChanges(api, repo, issue, before, marker, rules, evidence) {
+  if (!before && filedByDrain(issue)) return null
+  const changes = []
+  if (!before) changes.push(["new issue", marker.digest])
+  else if (before.digest !== marker.digest) {
+    const title = !sameIssueTitle(before, issue.title)
+    if (!title && !evidence.added.length) {
+      throw Object.assign(new Error(`Wait for GitHub to return the edits behind the change to #${issue.number}.`), { code: "drains_edit_revision_changed" })
+    }
+    const human = evidence.added.filter(edit => !botEdit(edit)).map(edit => edit.id).sort()
+    if (title || human.length) changes.push(["title or body edited", marker.digest, human])
+  }
+  const tail = { exhausted: true, list: evidence.comments }
+  for (const comment of evidence.changes) {
+    if (ownStatus(comment, api.login) || ignoredComment(comment, rules.comments) ||
+        (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) || await repeatsPrevious(api, repo, issue, comment, tail)))) continue
+    changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
+  }
+  for (const event of evidence.newEvents) {
+    const why = newsEvent(event, rules, [], api.login, Date.parse(issue.created_at))
+    if (why) changes.push([why, event.id])
+  }
+  for (const event of evidence.newReferences) {
+    if (await selfCaused(api, repo, issue, event, evidence.comments, tail)) continue
+    const source = event.source.issue
+    changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
+  }
+  if (!changes.length) return null
+  marker.change = createHash("sha256").update(JSON.stringify([issue.id, before?.change, changes.map(item => JSON.stringify(item)).sort()])).digest("hex")
+  return changes[0][0]
+}
+
+async function inspectPickup(api, drain, state, item, rules, seen, now) {
+  const { key, before, missing } = item
+  const { repo } = drain
+  const issue = missing ? (await api.get(`/repos/${repo}/issues/${key}`)).body : item.issue
+  if (issue?.number !== item.issue.number || (missing && issue.state !== "closed") || (before && beforeTime(issue.updated_at, before.updatedAt))) {
+    throw Object.assign(new Error(`Wait for GitHub to return the current revision of #${key}, then run drains poll again.`), { code: "drains_pickup_stale" })
+  }
+  const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
+  const evidence = await pickupSnapshot(api, repo, issue, before, affordable)
+  const marker = {
+    updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
+    snapshot: evidence.snapshot, ...(before?.change && { change: before.change }),
+  }
+  let why = null
+  if (issue.state === "closed") marker.goneAt = before?.goneAt ?? now
+  else if (state.seeded) why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+  if (!why) readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
+  seen[key] = marker
+  return why
+}
+
 async function recordChanges(api, drain, state, { full, issues }, { now, desk, pickups }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, seeded: state.seeded, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { pickups, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seen = full ? {} : { ...state.seen }
   const recorded = []
   const closed = new Set()
@@ -888,7 +894,11 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     if (issue.pull_request) continue
     const key = String(issue.number)
     const before = seenIssue(state.seen[key])
-    if (pickups && before && beforeTime(issue.updated_at, before.updatedAt)) throw Object.assign(new Error(`Wait for GitHub to return the current revision of #${issue.number}, then run drains poll again.`), { code: "drains_pickup_stale" })
+    if (pickups) {
+      if (full && issue.updated_at > cursor) cursor = issue.updated_at
+      if (before || issue.state !== "closed") todo.push({ issue, key, before })
+      continue
+    }
     if (issue.state === "closed") {
       closed.add(issue.number)
       if (before) seen[key] = { ...before, goneAt: before.goneAt ?? now }
@@ -897,15 +907,23 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
     const digest = digestOf(issue, trailers)
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
-    if (!pickups && (!state.seeded || before?.updatedAt === issue.updated_at)) continue
+    if (!state.seeded || before?.updatedAt === issue.updated_at) continue
     // A body that changed is news unless bots alone edited it, whoever created the issue.
     const bodyChanged = Boolean(before?.digest) && (before.ignored ?? "") === ignored && before.digest !== digest
     // A record from before titles were kept cannot show the title is unchanged, so its first changed poll is news as it always was.
-    const edited = bodyChanged && !sameIssueTitle(before, issue.title) ? "title or body edited" : null
+    const edited = bodyChanged && before.title !== issue.title ? "title or body edited" : null
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
-  const verdicts = await attribute(api, drain, state, todo.filter((item) => item.scan), now)
-  const reads = todo.filter((item) => pickups ? verdicts.get(item.issue.number)?.kind !== "deferred" : item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
+  if (pickups && full) {
+    const present = new Set(todo.map(item => item.key))
+    for (const [key, before] of Object.entries(state.seen)) {
+      if (!present.has(key) && (before.goneAt === undefined || pickups[key]?.status === "unconfirmed")) {
+        todo.push({ issue: { number: Number(key), updated_at: before.updatedAt }, key, before, missing: true })
+      }
+    }
+  }
+  const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now)
+  const reads = pickups ? [] : todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before?.updatedAt ?? issue.updated_at) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
@@ -915,7 +933,8 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
       if (verdict?.baseline) seen[key].edits = verdict.baseline
-      const why = await changedByOthers(view, drain.repo, issue, before, seen[key], rules, item.edited)
+      const why = pickups ? await inspectPickup(api, drain, state, item, rules, seen, now)
+        : await changedByOthers(view, drain.repo, issue, before, rules, item.edited)
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
       if (!state.seeded) throw error
@@ -1401,9 +1420,9 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
   }
   // One page of an issue's edit history, from its start or, with `backward`, from its end, after `cursor`. `hasMore` says whether
   // more lies beyond in that direction; `total` and `updatedAt` are the issue's as this page saw them.
-  const editPage = async (repo, number, { backward = false, cursor = null } = {}) => {
+  const editPage = async (repo, number, { backward = false, cursor = null, snapshot = false } = {}) => {
     const [owner, name] = repo.split("/")
-    const data = await graphql(backward ? EDITS_BACKWARD : EDITS_FORWARD, { owner, name, number, cursor })
+    const data = await graphql(snapshot ? PICKUP_EDITS : backward ? EDITS_BACKWARD : EDITS_FORWARD, { owner, name, number, cursor })
     if (Number.isFinite(data.rateLimit?.cost)) meter.graphqlCost = data.rateLimit.cost
     const found = data.repository?.issue
     if (!found) return null
@@ -1412,6 +1431,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     if (!Array.isArray(connection?.nodes) || typeof info?.[backward ? "hasPreviousPage" : "hasNextPage"] !== "boolean") return { edits: null }
     return {
       updatedAt: found.updatedAt,
+      ...(snapshot ? { nodeId: found.id, title: found.title, body: found.body, state: found.state?.toLowerCase() } : {}),
       total: connection.totalCount,
       edits: connection.nodes.map((node) => ({ id: node?.id ?? null, editedAt: node?.editedAt ?? null, deletedAt: node?.deletedAt ?? null, editor: node?.editor ? { type: node.editor.__typename ?? null, login: node.editor.login ?? null } : null })),
       hasMore: backward ? info.hasPreviousPage : info.hasNextPage,

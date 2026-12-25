@@ -16,6 +16,38 @@ const seed = () => ({ schema: "desk.issue-pickup/1", card, seeded: false, seen: 
 const at = minute => new Date(Date.UTC(2026, 11, 1, 1, minute)).toISOString().replace(".000Z", "Z")
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }).trim()
 
+function snapshotApi(w) {
+  const known = new Map()
+  const comments = number => number === 7 ? w.comments : []
+  const row = issue => ({ id: 700 + issue.number, node_id: `I_${issue.number}`, state: "open", created_at: at(0), body: "",
+    comments: comments(issue.number).length, ...issue })
+  const current = number => {
+    const live = w.actual ?? w.issues.find(issue => issue.number === number)
+    if (live) return row(live)
+    const last = known.get(number)
+    return row({ ...last, state: "closed", comments: comments(number).length,
+      updated_at: comments(number).reduce((time, item) => item.updated_at > time ? item.updated_at : time, last.updated_at) })
+  }
+  return {
+    login: "maintainer",
+    openIssues: async () => w.issues.map(issue => {
+      const listed = row(issue)
+      known.set(issue.number, listed)
+      return listed
+    }),
+    get: async route => ({ body: current(Number(route.split("/").at(-1))) }),
+    comments: async (_, number) => comments(number).map(c => ({ created_at: c.updated_at, ...c })),
+    issueEvents: async (_, number) => number === 7 ? structuredClone(w.events) : [],
+    timeline: async () => [],
+    editPage: async (_, number) => {
+      const issue = current(number)
+      const edits = w.edits ?? []
+      return { updatedAt: issue.updated_at, nodeId: issue.node_id, title: issue.title, body: issue.body, state: issue.state,
+        total: edits.length, hasMore: false, edits: structuredClone(edits), ...w.page }
+    },
+  }
+}
+
 async function observers() {
   const root = await mkTempRoot("desk-issue-pickup-")
   const remote = path.join(root, "origin.git")
@@ -31,13 +63,7 @@ async function observers() {
   const head = () => git("-C", remote, "rev-parse", journal.ref)
   const initialCommit = head()
   const w = { issues: [], comments: [], events: [], journal, head, initialCommit, remote }
-  const api = {
-    login: "maintainer",
-    openIssues: async () => w.issues,
-    comments: async () => w.comments,
-    issueEvents: async () => w.events,
-    timeline: async () => [],
-  }
+  const api = snapshotApi(w)
   w.hosts = clones.map(clone => {
     const config = `${clone}.config.json`
     const state = `${clone}.state.json`
@@ -69,7 +95,7 @@ async function localQueue() {
   }))
   w.configure()
   w.set = minute => { w.issues = [{ number: 7, title: "Repair", state: "open", created_at: at(0), updated_at: at(minute) }] }
-  const api = { login: "maintainer", openIssues: async () => w.issues, comments: async () => w.comments, issueEvents: async () => w.events, timeline: async () => [] }
+  const api = snapshotApi(w)
   w.api = api
   const openPickup = async () => ({ current: w.current, policy: "policy", journal: {
     read: async () => w.current,
@@ -86,16 +112,188 @@ async function localQueue() {
   return w
 }
 
+const bodyEdit = (id, minute, bot = false) => ({ id, editedAt: at(minute), deletedAt: null,
+  editor: bot ? { type: "Bot", login: "updates[bot]" } : { type: "User", login: "reader" } })
+
+test("a shared snapshot rejects a bot listing paired with a different human body in the same second", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  w.issues[0].body = "Bot refresh"
+  w.actual = { ...w.issues[0], body: "A correction" }
+  w.edits = [bodyEdit("B1", 1, true), bodyEdit("H1", 1)]
+  const skew = await w.poll(1)
+  w.issues = [w.actual]
+  const next = await w.poll(2, { peer: true })
+  assert.deepEqual([skew.pickups.length, next.pickups.length], [0, 1])
+  assert.equal(skew.errors.length, 1)
+  assert.doesNotMatch(JSON.stringify(w.current), /A correction|Repair|Bot refresh/u)
+})
+
+test("a shared snapshot seeds the initial human edit before a bot-only refresh", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.edits = [bodyEdit("H0", 0)]
+  await w.poll(0)
+  w.set(1)
+  w.issues[0].body = "Automated table"
+  w.edits.push(bodyEdit("B1", 1, true))
+  const result = await w.poll(1, { peer: true })
+  assert.deepEqual(result.pickups, [])
+  assert.deepEqual(result.errors, [])
+  w.issues[0].body = "Correction"
+  w.edits.push(bodyEdit("H1", 1))
+  assert.equal((await w.poll(2)).pickups.length, 1)
+})
+
+test("a shared snapshot counts distinct reopen IDs from one actor within one second across a close", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  const event = (id, event) => ({ id, event, actor: { login: "maintainer" }, created_at: at(1) })
+  w.set(1)
+  w.events.push(event(10, "reopened"))
+  const first = await w.poll(1)
+  w.issues = []
+  w.events.push(event(11, "closed"))
+  const close = await w.poll(2)
+  w.set(1)
+  w.events.push(event(12, "reopened"))
+  const second = await w.poll(3, { peer: true })
+  assert.deepEqual([first.pickups.length, close.pickups.length, second.pickups.length], [1, 0, 1])
+  assert.notEqual(first.pickups[0].claimMarker, second.pickups[0].claimMarker)
+  assert.deepEqual((await w.poll(4)).pickups, [])
+})
+
+test("a shared snapshot compares adjacent versions of one comment, including A to B to A in one second", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  const offers = []
+  for (const [index, body] of ["A", "B", "A"].entries()) {
+    w.comments = [{ id: 41, user: { login: "reader" }, body, updated_at: at(1) }]
+    offers.push(...(await w.poll(index + 1, { peer: index === 1 })).pickups)
+  }
+  assert.equal(offers.length, 3)
+  assert.equal(new Set(offers.map(offer => offer.claimMarker)).size, 3)
+  assert.deepEqual((await w.poll(4)).pickups, [])
+})
+
+test("a shared snapshot holds a winner through truncated history and a disappearing claim", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const [first] = (await w.poll(1)).pickups
+  const resume = { resume: `${repo}#7` }
+  w.page = { total: 101, hasMore: true }
+  const truncated = await w.poll(2, resume)
+  assert.equal(truncated.resumed, undefined)
+  assert.equal(truncated.errors.length, 1)
+  delete w.page
+  w.set(3)
+  w.comments = [{ id: 41, user: { login: "maintainer" }, body: `Taking this.\n${first.claimMarker}`, updated_at: at(3) }]
+  const read = w.api.comments
+  let calls = 0
+  w.api.comments = async (...args) => ++calls === 1 ? read(...args) : []
+  const torn = await w.poll(3, resume)
+  assert.equal(torn.pickupState[repo][0].status, "unconfirmed")
+  assert.equal(torn.resumed, undefined)
+  assert.equal(torn.errors.length, 1)
+  w.api.comments = read
+  w.comments = []
+  assert.equal((await w.poll(4, resume)).resumed.claimMarker, first.claimMarker)
+})
+
+test("a shared snapshot uses one conditional listing and no issue reads on an idle 304", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  await w.poll(1)
+  const calls = []
+  w.api.changedIssues = async () => { calls.push("listing"); return { notModified: true } }
+  for (const method of ["editPage", "comments", "issueEvents", "timeline", "get"]) {
+    w.api[method] = async () => { calls.push(method); throw new Error("Unexpected read") }
+  }
+  const idle = await w.poll(2)
+  assert.deepEqual(calls, ["listing"])
+  assert.deepEqual(idle.errors, [])
+  assert.deepEqual(idle.pickups, [])
+})
+
+test("a shared snapshot holds a disconnected edit window without advancing its last good marker", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.edits = [bodyEdit("H0", 0)]
+  await w.poll(0)
+  const prior = structuredClone(w.current)
+  w.set(1)
+  w.issues[0].body = "Missing history"
+  w.edits = [bodyEdit("H1", 1)]
+  const gap = await w.poll(1)
+  assert.equal(gap.errors.length, 1)
+  assert.deepEqual(gap.pickups, [])
+  assert.deepEqual(w.current, prior)
+  w.edits.unshift(bodyEdit("H0", 0))
+  assert.equal((await w.poll(2)).pickups.length, 1)
+})
+
+test("a shared snapshot cannot replace the last readable journal with an oversized record", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.comments = Array.from({ length: 15_000 }, (_, i) => ({
+    id: i + 1, updated_at: at(0), body: "Existing comment", user: { login: "reader" },
+  }))
+  const held = await w.poll(0)
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_full")
+  assert.equal(w.current.seeded, false)
+})
+
+test("a shared snapshot requires the final issue state and the actual content of the edit page", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  w.actual = { ...w.issues[0], state: "closed" }
+  w.page = { state: "open" }
+  assert.equal((await w.poll(1)).errors.length, 1)
+  delete w.actual
+  w.page = { body: undefined }
+  const absent = await w.poll(2)
+  assert.equal(absent.errors.length, 1)
+  assert.deepEqual(absent.pickups, [])
+  delete w.page
+  assert.equal((await w.poll(3)).pickups.length, 1)
+})
+
+test("a shared snapshot with another meaningful reply cannot reuse an earlier interrupted attempt", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "First", updated_at: at(1) }]
+  let original
+  w.beforePush = next => {
+    original = next.issues[7].owner
+    throw new Error("Interrupted before the push")
+  }
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  delete w.beforePush
+  w.comments.push({ id: 42, user: { login: "reader" }, body: "Second", updated_at: at(1) })
+  assert.equal((await w.poll(2)).pickups.length, 1)
+  assert.notEqual(w.current.issues[7].owner, original)
+})
+
 test("a human body edit beyond a listed bot refresh is admitted only at the human revision", async () => {
   const w = await localQueue()
   w.set(0)
   await w.poll(0)
   w.set(1)
   w.issues[0].body = "Automated table"
-  w.api.editPage = async () => ({ updatedAt: at(2), total: 2, hasMore: false, edits: [
+  w.page = { updatedAt: at(2), total: 2, hasMore: false, edits: [
     { id: "bot", editedAt: at(1), editor: { login: "updates[bot]", type: "Bot" } },
     { id: "reader", editedAt: at(2), editor: { login: "reader", type: "User" } },
-  ] })
+  ] }
   const ahead = await w.poll(1)
   w.set(2)
   w.issues[0].body = "A reader's correction"
@@ -140,8 +338,8 @@ test("a maintainer reopening and removing drain:done replaces the previous answe
   assert.equal((await w.poll(2)).pickupState[repo][0].status, "answered")
   w.set(3)
   w.events = [
-    { event: "reopened", actor: { login: "maintainer" }, created_at: at(3) },
-    { event: "unlabeled", actor: { login: "maintainer" }, label: { name: "drain:done" }, created_at: at(3) },
+    { id: 10, event: "reopened", actor: { login: "maintainer" }, created_at: at(3) },
+    { id: 11, event: "unlabeled", actor: { login: "maintainer" }, label: { name: "drain:done" }, created_at: at(3) },
   ]
   const reopened = await w.poll(3)
   assert.deepEqual(reopened.pickups.map(item => item.why), ["reopened"])
@@ -276,7 +474,7 @@ test("a same-second maintainer reopen after a public answer supersedes the recei
   w.set(2)
   w.comments = [{ id: 3, body: `Resolved.\n${offer.answerMarker}`, user: { login: "maintainer" }, updated_at: at(2) }]
   await w.poll(2)
-  w.events = [{ event: "reopened", actor: { login: "maintainer" }, created_at: at(2) }]
+  w.events = [{ id: 10, event: "reopened", actor: { login: "maintainer" }, created_at: at(2) }]
   const reopened = await w.poll(3)
   assert.equal(reopened.pickups[0]?.why, "reopened")
   assert.equal(reopened.pickupState[repo][0].status, "unconfirmed")
@@ -310,7 +508,7 @@ test("a maintainer reopen during another pickup starts a new issue change", asyn
   w.issues = [{ number: 8, title: "Other", updated_at: at(3) }]
   await w.poll(3)
   w.set(4)
-  w.events = [{ event: "reopened", actor: { login: "maintainer" }, created_at: at(4) }]
+  w.events = [{ id: 10, event: "reopened", actor: { login: "maintainer" }, created_at: at(4) }]
   const result = await w.poll(4)
   assert.equal(result.pickups[0]?.why, "reopened")
   assert.equal(result.pickupState[repo].find(issue => issue.number === 7).status, "unconfirmed")
@@ -453,7 +651,7 @@ test("shared poll admits one observer, waits for its issue-side claim, and admit
   await check(8, "answered")
   w.issues = []
   await a.poll(9)
-  w.events = [{ event: "reopened", created_at: at(10), actor: { login: "reader" } }]
+  w.events = [{ id: 10, event: "reopened", created_at: at(10), actor: { login: "reader" } }]
   w.change(10, "Fix both handles")
   assert.equal((await race(10)).length, 1)
 })
@@ -522,7 +720,7 @@ test("shared pickup keeps the cadence and callback boundary, checks same-second 
   } })
   let issues = []
   let comments = []
-  const api = { login: "maintainer", openIssues: async () => issues, comments: async () => comments, issueEvents: async () => [], timeline: async () => [] }
+  const api = snapshotApi({ get issues() { return issues }, get comments() { return comments }, events: [] })
   const poll = (minute, extra = 0) => pollDrains({ paths, now: Date.parse(at(minute)) + extra, openPickup, connect: async () => api })
   await poll(0)
   issues = [{ number: 7, updated_at: at(1), title: "A" }]
