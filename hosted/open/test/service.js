@@ -2,7 +2,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, createVerify, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createConnection, createServer as createRelay } from "node:net";
@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { localRows, sqliteFiles } from "./sqlite.js";
 
 const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
@@ -216,9 +217,8 @@ export async function startService({ signUps = "open" } = {}) {
     rmSync(store, { recursive: true, force: true });
   };
   const sqlite = (folder, find) => {
-    const at = join(store, "v3", folder);
-    for (const name of readdirSync(at, { recursive: true }).filter((one) => one.endsWith(".sqlite") && !one.endsWith("metadata.sqlite"))) {
-      const db = new DatabaseSync(join(at, name));
+    for (const file of sqliteFiles(store, folder)) {
+      const db = new DatabaseSync(file);
       try {
         if (find(db)) return;
       } finally {
@@ -249,7 +249,10 @@ export async function startService({ signUps = "open" } = {}) {
     stop,
     tick: () => fetch(`${url}/__scheduled?cron=*`),
     /** Rows from the service's database, the way we would look ourselves. */
-    rows: async (sql) => JSON.parse((await promisify(execFile)(...run("d1", "execute", "ouro-desk-open", "--local", "--json", "--command", sql))).stdout)[0].results,
+    rows: localRows(store, async (sql) => {
+      const { stdout } = await promisify(execFile)(...run("d1", "execute", "ouro-desk-open", "--local", "--json", "--command", sql));
+      return JSON.parse(stdout)[0].results;
+    }),
     /** Runs `change` on the one desk whose store has a note with `words`. The service must be stopped. */
     damage: (words, change) =>
       sqlite("do", (db) => {
