@@ -265,6 +265,8 @@ export function openRepo(sql, away = async () => null) {
       else news.set(oid, commit);
       for (const parent of commit.parent) await see(parent, old.get(oid));
     }
+    // One from a clock that was far behind hasn't had its turn.
+    for (const [oid, commit] of next) if (!old.get(oid)) news.set(oid, commit);
     return news;
   }
 

@@ -83,10 +83,10 @@ function begin(t, part) {
     },
   };
 }
-/** 1,500 commits in many folders, with a desk that began at the last of them. */
-async function long(t) {
-  const desk = begin(t, true);
-  run(desk.git("rev-parse", "--absolute-git-dir"), "x", Array.from({ length: 1500 }, (_, n) => `commit refs/heads/main\nauthor Old <x@example.com> ${1_700_000_000 + n} +0000\ncommitter Old <x@example.com> ${1_700_000_000 + n} +0000\ndata 4\nSave\nM 100644 inline a${n % 30}/b${n % 97}/n${n % 7}.md\ndata ${String(n * 7919).length}\n${n * 7919}\n\n`).join(""), "fast-import", "--quiet");
+/** `many` commits in many folders, with a desk that began at the last of them. */
+async function long(t, { part = true, many = 1500 } = {}) {
+  const desk = begin(t, part);
+  run(desk.git("rev-parse", "--absolute-git-dir"), "x", Array.from({ length: many }, (_, n) => `commit refs/heads/main\nauthor Old <x@example.com> ${1_700_000_000 + n} +0000\ncommitter Old <x@example.com> ${1_700_000_000 + n} +0000\ndata 4\nSave\nM 100644 inline a${n % 30}/b${n % 97}/n${n % 7}.md\ndata ${String(n * 7919).length}\n${n * 7919}\n\n`).join(""), "fast-import", "--quiet");
   desk.git("repack", "-qadb");
   const first = await desk.look();
   assert.ok(first.whole);
@@ -122,6 +122,15 @@ test("an undo together with an older branch costs what they change, and both are
   assert.deepEqual(names, right);
   assert.equal(names["branch/one.md"], "Cat");
   assert.ok(!whole && bytes < desk.first.bytes / 10, `whole ${whole}, ${bytes} of ${desk.first.bytes} bytes`);
+});
+
+test("a change from a clock that is far behind is by who made it, however long the history is", async (t) => {
+  const desk = await long(t, { part: false, many: 2100 });
+  const now = clock;
+  clock = 1_600_000_000;
+  desk.push(desk.commit("Eve", [desk.main], { "eve.md": "Eve's\n" }));
+  clock = now;
+  assert.deepEqual((await desk.look()).names, { "eve.md": "Eve" });
 });
 
 test("work that was undone and is put back, commit by commit, is asked for together", async (t) => {
