@@ -252,6 +252,21 @@ test("two hosts check each other: a peer is verified only by a fresh heartbeat s
   assert.equal(peerFindings({ peers, now: NOW, read: beatAt(+500) })[0].kind, "peer_unverifiable")
 })
 
+test("each peer's signed time is judged when its read finishes, including the 30-minute boundary", () => {
+  const ids = { future: newId(), fresh: newId(), silent: newId() }
+  const peers = Object.entries(ids).map(([host, id]) => ({ host, publicKey: id.publicKey }))
+  let time = NOW
+  const result = peerFindings({
+    peers, now: NOW, clock: () => time,
+    read: (_, host) => {
+      time += 1_000
+      return signHeartbeat({ identity: ids[host], host, now: host === "silent" ? time - 1_800_000 : NOW + 2_000 })
+    },
+  })
+  assert.deepEqual(result.map(f => [f.peer, f.kind]), [["future", "peer_unverifiable"], ["silent", "peer_silent"]])
+  assert.match(result[0].why, /dated in the future/u)
+})
+
 test("gaming: another shared-ref writer signing under the absent peer's name, copied other-host data and replays do not read as that peer's health", () => {
   const mini = newId(); const other = newId()
   const peers = [{ host: "mini", publicKey: mini.publicKey }]
