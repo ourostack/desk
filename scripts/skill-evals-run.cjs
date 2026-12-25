@@ -1433,7 +1433,8 @@ async function runSuite(entry, context, api) {
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
-    if (!suiteContext.isolated && (options.harness === "copilot" || context.version?.startsWith("GitHub Copilot CLI"))) {
+    // A wrapper can forward Copilot's version banner without supporting its extraction mode.
+    if (!suiteContext.isolated && options.harness === "copilot") {
       await context.limit(() => prepareSubjectRuntime(suiteContext, suite.cases[0]));
     }
     settled = await Promise.allSettled(suite.cases.map((testCase) => context.limit(async () => {

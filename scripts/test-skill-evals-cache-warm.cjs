@@ -70,6 +70,10 @@ function testSubjectCache(root) {
     fs.writeFileSync(path.join(root, "evals", `${id}.json`), JSON.stringify(suite));
   }
   const fake = path.join(root, "copilot.cjs");
+  const launcher = path.join(root, "copilot");
+  assert.ok(!root.includes(path.delimiter), "the fake launcher needs its own PATH entry");
+  fs.writeFileSync(launcher, "#!/usr/bin/env node\nrequire('./copilot.cjs');\n", { mode: 0o755 });
+  fs.accessSync(launcher, fs.constants.X_OK);
   fs.writeFileSync(fake, String.raw`
     const fs = require("node:fs"), path = require("node:path");
     const env = process.env, args = process.argv;
@@ -101,10 +105,11 @@ function testSubjectCache(root) {
     if (env.COPILOT_SEA_EXTRACT_ONLY === "1") {
       if (!args.includes("--version") || args.includes("-p") || env.COPILOT_OFFLINE !== "true" || env.COPILOT_GITHUB_TOKEN) throw new Error("unsafe extraction");
       record({ role: "extract", cache, home: env.HOME });
+      if (mode === "branded-wrapper") { console.error("wrapper does not support extraction"); process.exit(3); }
       if (mode !== "no-package") unpack();
     } else if (args.includes("--version")) {
       record({ role: "version" });
-      console.log(env.CUSTOM ? "Custom Harness 1" : "GitHub Copilot CLI 1.0.0");
+      console.log(mode === "custom" ? "Custom Harness 1" : "GitHub Copilot CLI 1.0.0");
     } else if (args.includes("-s")) {
       record({ role: "judge", cache: env.COPILOT_PKG_CACHE_HOME });
       const ids = [...args[args.indexOf("-p") + 1].matchAll(/- id: (\S+)/gu)];
@@ -166,9 +171,10 @@ function testSubjectCache(root) {
   const run = (name, extra) => {
     const log = path.join(root, `${name}.jsonl`);
     fs.writeFileSync(path.join(root, "mode"), name);
-    const env = { PATH: process.env.PATH, HOME: root, TMPDIR: scratch, COPILOT_GITHUB_TOKEN: "synthetic", ...extra };
+    const env = { PATH: [root, path.dirname(process.execPath), process.env.PATH].join(path.delimiter), HOME: root, TMPDIR: scratch, COPILOT_GITHUB_TOKEN: "synthetic", ...extra };
     const target = name === "normal" ? ["--changed", "--base", "HEAD"] : ["alpha"];
-    const args = [path.join(__dirname, "skill-evals.cjs"), "run", ...target, "--harness", fake, "--concurrency", "6", "--timeout-seconds", "30", "--suite-timeout-seconds", "75"];
+    const args = [path.join(__dirname, "skill-evals.cjs"), "run", ...target, "--concurrency", "6", "--timeout-seconds", "30", "--suite-timeout-seconds", "75"];
+    if (extra.CUSTOM) args.push("--harness", fake);
     if (name === "vanishing") args.unshift("--require", vanish);
     const result = spawnSync(process.execPath, args, { cwd: root, env, encoding: "utf8", timeout: 120000 });
     assert.equal(result.status, extra.FAIL || name === "warm-failure" ? 1 : 0, result.error?.message ?? result.stderr);
@@ -178,6 +184,12 @@ function testSubjectCache(root) {
     return fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
   };
   const protectedCache = process.platform === "darwin" || (process.platform !== "win32" && process.getuid() !== 0);
+  const host = path.join(root, "host");
+  for (const mode of ["branded-wrapper", "custom"]) {
+    const custom = run(mode, { CUSTOM: "1", COPILOT_CACHE_HOME: host });
+    assert.equal(custom.filter(call => call.role === "extract").length, 0);
+    assert.equal(custom.filter(call => call.role === "subject" && call.cache === host).length, 4, "a custom harness keeps its cache settings regardless of its banner");
+  }
   const noPackage = run("no-package", { NO_PACKAGE: "1" });
   const independent = noPackage.filter(call => call.role === "subject");
   assert.equal(independent.length, 4, "Copilot subjects overlap even when the launcher publishes no package");
@@ -205,7 +217,6 @@ function testSubjectCache(root) {
   }
   assert.equal(calls.filter(call => call.role === "version").length, 1);
   assert.equal(calls.filter(call => call.role === "judge").length, 6);
-  const host = path.join(root, "host");
   const failed = run("failure", { FAIL: "1", COPILOT_PKG_CACHE_HOME: host, COPILOT_CACHE_HOME: host, COPILOT_HOME: host, XDG_CACHE_HOME: host, COPILOT_EVENTS_LOG_DIRECTORY: host, COPILOT_PROCESS_LOG_FILE: host });
   assert.ok(!fs.existsSync(host), "no subject unpacks into the caller's cache");
   for (const call of failed.filter(call => call.role === "subject")) {
@@ -220,8 +231,5 @@ function testSubjectCache(root) {
       assert.equal(new Set(group.map(call => call[key])).size, group.length, `each attempt keeps its own ${key}`);
     }
   }
-  const custom = run("custom", { CUSTOM: "1", COPILOT_CACHE_HOME: host });
-  assert.equal(custom.filter(call => call.role === "extract").length, 0);
-  assert.equal(custom.filter(call => call.role === "subject" && call.cache === host).length, 4, "a custom harness can run concurrently without publishing a package");
   console.log(`subject cache: ${counts.map(call => call.copies).join(", ")} live runtime(s) across two suites; retries, read-only sharing or private fallback, and cleanup: ok`);
 }
