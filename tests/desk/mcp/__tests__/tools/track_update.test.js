@@ -206,28 +206,31 @@ test("track_update sets a well-formed scope", async () => {
   assert.equal(data.scope, newScope)
 })
 
-test("track_update rejects an invalid scope and leaves the file untouched", async () => {
+test("track_update joins a scope with line breaks into one line and says so", async () => {
   const root = await mkTempDeskRoot()
-  await track_create({
-    deskRoot: root,
-    input: { slug: "billing-disputes", title: "T", scope: SCOPE },
-  })
-  const before = await readFront(path.join(root, "billing-disputes", "track.md"))
+  await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "T", scope: SCOPE } })
+  const result = await track_update({ deskRoot: root, input: { slug: "billing-disputes", frontmatter: { scope: "line one\nline two" } } })
+  assert.match(result.scope_note, /had line breaks/u)
+  assert.equal((await readFront(path.join(root, "billing-disputes", "track.md"))).data.scope, "line one line two")
+})
 
-  await assert.rejects(
-    () =>
-      track_update({
-        deskRoot: root,
-        input: {
-          slug: "billing-disputes",
-          frontmatter: { scope: "line one\nline two" },
-        },
-      }),
-    /single line/,
-  )
-
-  const after = await readFront(path.join(root, "billing-disputes", "track.md"))
-  assert.deepEqual(after.data, before.data)
+test("track_update takes a scope given as a list, keeps the one it has when the value isn't text, and says how to undo a removal", async () => {
+  const root = await mkTempDeskRoot()
+  await track_create({ deskRoot: root, input: { slug: "billing-disputes", title: "T", scope: SCOPE } })
+  const set = async (scope) => {
+    const { scope_note: note } = await track_update({ deskRoot: root, input: { slug: "billing-disputes", frontmatter: { scope } } })
+    return [(await readFront(path.join(root, "billing-disputes", "track.md"))).data.scope, note]
+  }
+  assert.deepEqual(await set(["billing", "not ui"]), ["billing; not ui", undefined])
+  const [kept, why] = await set(7)
+  assert.equal(kept, "billing; not ui")
+  assert.match(why, /so the track keeps the scope it had\.$/u)
+  const [removed, undo] = await set("")
+  assert.equal(removed, undefined)
+  assert.match(undo, /^Use track_update .*"scope":"billing; not ui".* put the scope back/u)
+  const [long, both] = await set(`one\r${"x".repeat(250)}`)
+  assert.equal(long, `one ${"x".repeat(250)}`)
+  assert.match(both, /had line breaks.*240 characters or fewer/u)
 })
 
 test("track_update leaves an existing badly named track's scope alone when scope isn't in the update", async () => {

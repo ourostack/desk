@@ -21,7 +21,12 @@ import {
   STATUSES,
   needsReturnReason,
   catchPoint,
+  explainRefusal,
+  refusalGaps,
+  explainReturn,
   formatReturn,
+  NO_RETURN_REASON,
+  returnUnexplained,
   parseReturn,
   move,
   refuse,
@@ -643,6 +648,26 @@ test("a reason off the list is refused and the record is unchanged", () => {
   assert.deepEqual(record, before)
 })
 
+test("a return recorded with no reason counts as unreadable until its reason is filled in", () => {
+  const record = move(flowAt("validating"), { from: "validating", to: "processing", at: R1, returnReason: NO_RETURN_REASON })
+  assert.equal(record.returns[0], `${R1} validating processing unknown at_review`)
+  assert.equal(returnUnexplained(record), true)
+  const open = outcomeSnapshot(record, { status: "processing", now: T3 })
+  assert.deepEqual([open.returns, open.returns_unreadable], [[], 1])
+  assert.equal(codeOf(() => explainReturn(record, "because")), "unknown_return_reason")
+  const before = frozen(record)
+  const named = explainReturn(record, "external")
+  assert.deepEqual(record, before)
+  assert.equal(named.returns[0], `${R1} validating processing external at_review`)
+  assert.equal(named.flow.rev, record.flow.rev + 1)
+  assert.equal(explainReturn({ returns: record.returns }, "external").flow.rev, 1, "a card with a return and no flow record")
+  const closed = outcomeSnapshot(named, { status: "processing", now: T3 })
+  assert.deepEqual([closed.returns.map((item) => item.reason), closed.returns_unreadable], [["external"], 0])
+  assert.equal(returnUnexplained(named), false)
+  assert.equal(returnUnexplained(EMPTY), false)
+  assert.equal(codeOf(() => explainReturn(named, "external")), "return_reason_not_needed")
+})
+
 test("a bad status or time throws and the input is never changed", () => {
   const record = flowAt("validating")
   const before = frozen(record)
@@ -811,6 +836,34 @@ test("refuse checks its inputs the way sign does and changes nothing when it thr
   assert.equal(codeOf(() => refuse(record, { ...args, returnReason: "tired" })), "unknown_return_reason")
   assert.equal(codeOf(() => refuse(record, { ...args, at: "later" })), "invalid_time")
   assert.deepEqual(record, before)
+})
+
+test("a refusal without its reasons is held as unknown, left out of the snapshot's returns, and filled in or corrected later", () => {
+  const args = { at: T2, reason: NO_RETURN_REASON, returnReason: NO_RETURN_REASON }
+  const signed = sign(delivered(), { status: "done", outcome: "refused", ...args }).record
+  assert.equal(signed.signoff.reason, null)
+  const refused = refuse(signed, args)
+  assert.deepEqual(refused.returns, [`${T2} done processing unknown after_delivery refused=unknown`])
+  assert.deepEqual(outcomeSnapshot(refused, { status: "processing", now: T3 }).returns, [])
+
+  const before = frozen(refused)
+  const half = explainRefusal(refused, { reason: "defect", returnReason: NO_RETURN_REASON })
+  assert.deepEqual(refused, before)
+  assert.deepEqual([half.signoff.reason, half.returns], ["defect", [`${T2} done processing unknown after_delivery refused=defect`]])
+  assert.equal(half.flow.rev, refused.flow.rev + 1)
+  const all = explainRefusal(half, { reason: "other", returnReason: "agent_error" })
+  assert.deepEqual([all.signoff.reason, all.returns], ["other", [`${T2} done processing agent_error after_delivery refused=other`]])
+  assert.equal(explainRefusal(all, { reason: "other", returnReason: "agent_error" }), null, "nothing changes")
+  assert.deepEqual([refusalGaps(refused), refusalGaps(half), refusalGaps(all), refusalGaps(delivered())], [{ reason: true, returnReason: true }, { reason: false, returnReason: true }, { reason: false, returnReason: false }, null])
+  // A return the agent made while the work was back open leaves the refusal behind it.
+  const reworked = { ...refused, returns: [...refused.returns, `${T3} validating processing agent_error before_delivery`] }
+  const later = explainRefusal(reworked, { reason: "defect", returnReason: "external" })
+  assert.deepEqual([later.signoff.reason, later.returns], ["defect", [`${T2} done processing external after_delivery refused=defect`, reworked.returns[1]]])
+  const agentOnly = explainRefusal(refused, { reason: NO_RETURN_REASON, returnReason: "external" })
+  assert.deepEqual([agentOnly.signoff.reason, refusalGaps(agentOnly)], [null, { reason: true, returnReason: false }])
+  assert.equal(explainRefusal({ signoff: refused.signoff, returns: refused.returns }, { reason: "defect" }).flow.rev, 1, "a card with a refusal and no flow record")
+  assert.equal(refusalGaps({ signoff: refused.signoff }), null, "a refusal whose return line is gone")
+  assert.equal(explainRefusal(delivered(), { reason: "defect", returnReason: "agent_error" }), null, "no refusal to explain")
 })
 
 test("outcomeSnapshot carries the record's start, the two milestones and each return as codes", () => {

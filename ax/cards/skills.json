@@ -736,7 +736,7 @@
       "effect": "read",
       "errors": [
         { "code": "same-outcome-exists", "means": "desk_search finds a live or archived task with the same outcome, so this is another iteration, not a new task.", "fix": "Add the iteration under the live task, or bring the archived one back with task_update unarchive: true and set it to processing." },
-        { "code": "name-rejected", "means": "task_create rejects the name: a greeting or request word, sensitive text, or outside 2 to 6 kebab-case words and 48 characters.", "fix": "Name the outcome again from what the work achieves rather than trimming the rejected text." },
+        { "code": "name-rejected", "means": "task_create can't use the name as a folder, or shows once that it looks like it holds a secret's value.", "fix": "Name the outcome from what the work achieves, in letters, digits and hyphens. If the name holds no secret, make the same call again." },
         { "code": "no-track-fits", "means": "No active track's scope line clearly fits the work; the nearest track is not good enough.", "fix": "Create a track with track_create, giving it an outcome name and a scope line, then create the task in it." },
         { "code": "track-missing-scope", "means": "An existing track has no scope: line to route against.", "fix": "Write one from its tasks with track_update before routing work against it." },
         { "code": "capability-existed", "means": "Repo history (git log -S, closed PRs and issues) shows the capability existed before, so the work is a regression.", "fix": "Find the change that broke it and restore it instead of designing it again." }
@@ -749,10 +749,10 @@
       "when": "Before writing fields, steps, resources or done evidence into a desk job's frontmatter, or interpreting fields the tools wrote",
       "effect": "read",
       "errors": [
-        { "code": "evidence-missing", "means": "task_update or task_archive refuses a move to done because the call passes no evidence: { kind, ref }.", "fix": "Pass evidence with kind pr, commit, ci_run, non_code or steps and a ref in that kind's shape." },
-        { "code": "code-evidence-required", "means": "The card lists repos:, so non_code and ci_run evidence are refused.", "fix": "Pass a PR URL or a pushed commit from one of the card's repos." },
-        { "code": "commit-unpushed", "means": "The commit sha is in a clone that has a remote but is on no remote-tracking branch.", "fix": "Push it, or open a PR and pass its URL, or leave the task at validating and tell the operator the sha." },
-        { "code": "steps-not-delivered", "means": "A card with a readable Steps table closes only when every step is delivered or dropped; the refusal names each other step.", "fix": "Deliver or drop each named step, then close with evidence: { kind: steps }." },
+        { "code": "evidence-missing", "means": "The task moved to done with no evidence: { kind, ref }, so the card lists that under evidence_gaps.", "fix": "Call task_update again with status done and evidence of kind pr, commit, ci_run, non_code or steps, with a ref in that kind's shape." },
+        { "code": "code-evidence-required", "means": "The card lists repos:, and the evidence given is non_code or ci_run, so the card says it shows no code.", "fix": "Pass a PR URL or a pushed commit from one of the card's repos." },
+        { "code": "commit-unpushed", "means": "The commit sha is in a clone that has a remote but is on no remote-tracking branch, so the card says Desk could not find it there.", "fix": "Push it, or open a PR, then pass its URL or the sha as evidence, and tell the operator until then." },
+        { "code": "steps-not-delivered", "means": "The task moved to done while the Steps table has steps that are neither delivered nor dropped; evidence_gaps names them.", "fix": "Deliver or drop each named step, or move the task back if the work is still open." },
         { "code": "steps-table-unreadable", "means": "Desk cannot read the Steps table (missing column, bad or repeated step name, unknown dependency, cycle), so step writes are refused.", "fix": "Correct the table problem the refusal names, then write the step again through task_update." },
         { "code": "step-state-moved", "means": "The step's current state differs from the expect value passed, so the write is refused and the row is shown.", "fix": "Read the shown row, then repeat the write with its current state as expect." },
         { "code": "tool-owned-field", "means": "task_update and task_create refuse signoff, flow, returns, factory_report or factory_report_unavailable in frontmatter.", "fix": "Record an operator answer with task_signoff and leave the other fields to the task tools." }
@@ -765,7 +765,7 @@
       "when": "Moving a job between drafting, processing, validating, done or another status, recording a return, or deciding whether a follow-up reopens an old job",
       "effect": "read",
       "errors": [
-        { "code": "return-reason-missing", "means": "task_update refuses a move out of done, or below the furthest status reached, without return_reason.", "fix": "Pass return_reason as agent_error, changed_ask, new_information or external, read honestly." },
+        { "code": "return-reason-missing", "means": "A move out of done, or below the furthest status reached, had no return_reason, so the card records the return as unknown.", "fix": "Call task_update with only return_reason: agent_error, changed_ask, new_information or external, read honestly." },
         { "code": "not-deliverable", "means": "task_signoff refuses a task that is not delivered, and acceptance is not asked before every completion check passes.", "fix": "Tell the operator what is left instead of asking for acceptance." },
         { "code": "archive-unresolved", "means": "task_archive refused the archive or returned archive_pending, so archival is not done.", "fix": "Follow the repair or next action it names and keep reporting the card's actual path." },
         { "code": "next-step-unclear", "means": "The card's recorded next step is unclear, blocked or contradicted by what was found.", "fix": "Say so and move the task to blocked or collaborating rather than guessing." },
@@ -781,8 +781,8 @@
       "when": "Making a new drawer of related jobs on the desk, editing its routing sentence, or checking that a piece of work fits an existing drawer",
       "effect": "read",
       "errors": [
-        { "code": "scope-invalid", "means": "track_create or track_update rejects a scope that is missing, spans several lines or runs past 240 characters.", "fix": "Write one line in the form <what belongs>; not <what doesn't>, at most 240 characters." },
-        { "code": "track-name-rejected", "means": "track_create and track_update reject a track named after a person or a catch-all such as misc, general or inbox.", "fix": "Name the track from the outcome its work delivers." },
+        { "code": "scope-invalid", "means": "scope_note says a track's scope is missing, had line breaks or runs past 240 characters. The track was still written.", "fix": "Write one line in the form <what belongs>; not <what doesn't>, at most 240 characters." },
+        { "code": "track-name-unclear", "means": "name_note says a track is named after a person or a catch-all such as misc, general or inbox. The track was still written.", "fix": "Name the track from the outcome its work delivers." },
         { "code": "track-missing-scope", "means": "desk_doctor reports track_missing_scope for a track made before the scope line existed.", "fix": "Add the line with track_update frontmatter.scope while tidying." },
         { "code": "operating-files-invalid", "means": "An invalid operating_files list produces track_operating_files_invalid and applies no exemptions.", "fix": "List exact names of the track folder's immediate children, with a trailing / for folders." }
       ],

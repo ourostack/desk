@@ -26,13 +26,13 @@ An iteration goes where `directory-structure` puts it: `<task>/<repo>/<YYYY-MM-D
 
 ## Name the task from the outcome
 
-Name the task yourself from the outcome it delivers, with no proposal step and no wait for confirmation. The name is 2 to 6 lowercase kebab-case words and at most 48 characters, such as `oauth-login-fix` or `api-validation-layer`. Build it from what the work achieves, never from the words the human typed: a name never starts with a greeting or request word (`hi`, `please`, `can`, `lets`, `help`), and never carries a secret, an address or other sensitive text. `task_create` enforces these rules; when it rejects a name, name the outcome again rather than trimming the rejected text.
+Name the task yourself from the outcome it delivers, with no proposal step and no wait for confirmation. The name is 2 to 6 lowercase kebab-case words and at most 48 characters, such as `oauth-login-fix` or `api-validation-layer`. Build it from what the work achieves, never from the words the human typed: a name never starts with a greeting or request word (`hi`, `please`, `can`, `lets`, `help`), and never carries a secret, an address or other sensitive text. `task_create` takes a name that breaks these rules and says so in `name_note`; when a clearer name would help, name the outcome again and rename it. It shows a name that looks like a secret once before writing it: pass another name if it is one, or make the same call again if it isn't.
 
 A name that turns out weak is cheap to fix later with `task_update`, so choose a good name quickly and move on.
 
 ## Route by scope line
 
-Read the `scope:` line of every active track (`track-card-format`). File the task in a track only when that scope clearly fits; the nearest track is not good enough. When none clearly fits, create a new track with `track_create`, giving it an outcome name and a scope line, then create the task in it. Never file work under a track named after a person or a catch-all track such as `misc` or `general`, and never create one; `track_create` rejects both names.
+Read the `scope:` line of every active track (`track-card-format`). File the task in a track only when that scope clearly fits; the nearest track is not good enough. When none clearly fits, create a new track with `track_create`, giving it an outcome name and a scope line, then create the task in it. Never file work under a track named after a person or a catch-all track such as `misc` or `general`, and never create one.
 
 If an existing track has no scope line, write one from its tasks with `track_update` before routing against it.
 

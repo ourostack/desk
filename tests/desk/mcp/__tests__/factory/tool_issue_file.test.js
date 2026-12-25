@@ -68,11 +68,8 @@ test("the same failure again comments on the open issue instead of opening a dup
   assert.equal((await fileToolIssue(env, { tool: "shepherd", title: TITLE, body: BODY, runner: closed.runner })).result, "filed")
 }))
 
-test("text with a home path is not filed and comes back paste-ready; an unowned tool is refused", () => scratch(async ({ env }) => {
+test("every distinct failure is filed; an unowned tool is refused", () => scratch(async ({ env }) => {
   const { runner, calls } = fakeGh({ repo: "ourostack/hackamore" })
-  const leaky = await fileToolIssue(env, { tool: "hackamore", title: TITLE, body: "crashed at /home/ari/x", runner })
-  assert.deepEqual([leaky.result, leaky.reason], ["not_filed", "not_generic"])
-  assert.ok(leaky.body.includes("crashed at /home/ari/x"))
   assert.deepEqual(await fileToolIssue(env, { tool: "someone-elses", title: TITLE, body: BODY, runner }), { result: "not_filed", reason: "unknown_tool" })
   for (let n = 0; n < 8; n += 1) assert.equal((await fileToolIssue(env, { tool: "hackamore", title: `${TITLE} ${"abcdefghij"[n]}`, body: BODY, runner })).result, "filed")
   assert.equal(created(calls).length, 8)
@@ -98,8 +95,8 @@ test("friction_add keeps the paste-ready text on the desk when the issue could n
 test("invalid titles and bodies are refused before any account is asked", () => scratch(async ({ env }) => {
   const never = async () => { throw new Error("no gh call expected") }
   const refused = (title, body) => fileToolIssue(env, { tool: "shepherd", title, body, runner: never, now: () => 0 })
-  for (const title of [undefined, "  ", "two\nlines", "x".repeat(121)]) assert.deepEqual(await refused(title, BODY), { result: "not_filed", reason: "invalid_title", repo: "ourostack/shepherd" })
-  for (const body of [undefined, "  ", "x".repeat(8001)]) assert.deepEqual(await refused(TITLE, body), { result: "not_filed", reason: "invalid_body", repo: "ourostack/shepherd" })
+  for (const title of [undefined, "  ", "two\nlines", "x".repeat(257)]) assert.deepEqual(await refused(title, BODY), { result: "not_filed", reason: "invalid_title", repo: "ourostack/shepherd" })
+  for (const body of [undefined, "  ", "x".repeat(65001)]) assert.deepEqual(await refused(TITLE, body), { result: "not_filed", reason: "invalid_body", repo: "ourostack/shepherd" })
   assert.deepEqual(await fileToolIssue(env, { tool: "someone-elses", title: TITLE, body: BODY }), { result: "not_filed", reason: "unknown_tool" })
 }))
 

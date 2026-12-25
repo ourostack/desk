@@ -699,6 +699,12 @@ for (const host of ["copilot", "claude"]) {
     const prStep = ["bash", { command: "gh pr create --fill" }, PR]
     const moveStep = ["task_update", { ...FOCUS, to_slug: "keep-moving-v2" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/keep-moving-v2" }]
     const renameStep = ["track_update", { slug: "desk-plugin", rename_to: "desk-core" }, { from: "desk-plugin", to: "desk-core" }]
+    // A status sent with the move is the moved card's; one sent with a merge is the merged card's, so the keeper is still open.
+    const finish = (input) => ["task_update", { ...FOCUS, ...input, status: "done" }, { from: "desk-plugin/keep-moving", to: "desk-plugin/other", update: { status: "updated" } }]
+    const ending = async (input) => (await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, finish(input)], reply: "Finished." }))).status
+    const plain = await ending({})
+    assert.equal(await ending({ to_slug: "other" }), plain)
+    assert.notEqual(await ending({ into_task: "other" }), plain)
     const closeMoved = ["task_focus", { turn_end: { kind: "done", shipped: PR } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "done", shipped: PR } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, WAKE_STEP, moveStep, renameStep, closeMoved], reply: "Shipped." }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).card, "desk-core/keep-moving-v2")

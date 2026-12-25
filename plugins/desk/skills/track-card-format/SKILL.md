@@ -46,9 +46,9 @@ consumer agents extending this with their own work-tracker schema (e.g. enterpri
 
 `scope:` is one line, at most 240 characters, in the form `<what belongs>; not <what doesn't>`, for example `scope: "Billing service invoicing and payment retries; not the storefront checkout UI"`. The scope line is how new work is routed: `start-task` reads every active track's scope line and files work in a track only when the scope clearly fits, and otherwise creates a new track. Write it so a reader who has never seen the track can decide in seconds whether a piece of work belongs there; the `not` half names the neighbour work most likely to be misfiled.
 
-`track_create` requires it and rejects a missing, multi-line or over-long scope. `track_update` sets or changes it with the same check (`frontmatter.scope`). Tracks created before the scope line existed stay readable; `desk_doctor` reports each one as `track_missing_scope`, and the agent adds the line when it tidies (`interaction-style` section 2).
+`track_update` sets or changes it (`frontmatter.scope`). Both tools write what you give and answer with `scope_note` when it is missing, over-long or had line breaks, which Desk joins into one line. Tracks created before the scope line existed stay readable; `desk_doctor` reports each one as `track_missing_scope`, and the agent adds the line when it tidies (`interaction-style` section 2).
 
-A track name follows the same rules as a task name (see `start-task`), and in addition a track is never named after a person and never a catch-all such as `misc`, `general` or `inbox`: `track_create` and `track_update` reject both. A track is created together with its first task; a track with no live tasks is archived (`archive-workflow`).
+A track name follows the same rules as a task name (see `start-task`), and in addition a track is never named after a person and never a catch-all such as `misc`, `general` or `inbox`. The tools take such a name and say in `name_note` what would be easier to find. A track is created together with its first task; a track with no live tasks is archived (`archive-workflow`).
 
 ## Operating files
 

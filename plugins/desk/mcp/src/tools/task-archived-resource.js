@@ -5,7 +5,7 @@
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { writeFileAtomic } from "../util/fm.js"
-import { applyResource, canonicalIdentity, openResources, readResources } from "../desk/resources.js"
+import { applyResource, openResources, readResources, rowKey } from "../desk/resources.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 
 const ALLOWED = ["identity", "disposition", "details"]
@@ -13,30 +13,35 @@ const ALLOWED = ["identity", "disposition", "details"]
 const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 
 /**
- * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
+ * Fills the terminal cell of the archived card's existing row, and returns `{ status: "updated" | "unchanged" | "commit_failed" | "commit_unknown", path, resource }`; refuses, changing nothing, for any other call.
  * `helpers` are task.js's own `{ relPath, stagingAllowed, stageAndCommitCard, schedulePush }`.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, values, resources, search, env, spawnGit, helpers }) {
-  const refuse = (why, { code }) => { throw Object.assign(new Error(`task_update: Pass only \`resource: {identity, disposition, details}\` for an archived card: ${track}/${slug} is archived, so a call can only record a disposition on one of its existing resource rows (\`resource: {identity, disposition, details}\` and nothing else); ${why}; nothing was changed.`), { code }) }
+  // `why` says what in this call isn't a disposition; the fix, the same for every case, opens the message.
+  const needsUnarchive = (why, { code }) => { throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring ${track}/${slug} back and change it: it is archived, and there a call only fills in the \`disposition\` and \`details\` of a resource it already lists. ${why}; nothing was changed.`), { code }) }
   const extra = Object.keys(values).filter((key) => !["track", "slug", "resource", "resources"].includes(key))
-  if (extra.length > 0) refuse(`Pass only \`resource: {identity, disposition, details}\`: this call also has ${extra.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_extra_fields" })
+  if (extra.length > 0) needsUnarchive(`This call also has ${extra.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_extra_fields" })
   const raw = await fs.readFile(file, "utf8")
   const front = FRONT.exec(raw)?.[0] ?? ""
   const known = readResources(raw.slice(front.length)).rows ?? []
   for (const resource of resources) {
     const other = Object.keys(resource).filter((key) => !ALLOWED.includes(key))
-    if (other.length > 0) refuse(`Pass only \`resource: {identity, disposition, details}\`: the resource has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
-    if (resource.disposition === undefined) refuse("Pass `disposition` with `details`: the resource has no `disposition`", { code: "task_update_archived_no_disposition" })
-    const identity = canonicalIdentity(resource.identity)
-    if (!known.some((row) => canonicalIdentity(row.identity) === identity)) refuse(`Pass an identity that is a row of the Resources table: ${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
+    if (other.length > 0) needsUnarchive(`The resource also has ${other.map((key) => `\`${key}\``).join(", ")}`, { code: "task_update_archived_resource_fields" })
+    if (resource.disposition === undefined && resource.details === undefined) needsUnarchive("The resource has no `disposition` or `details`", { code: "task_update_archived_no_disposition" })
+    const identity = rowKey(resource.identity)
+    if (!known.some((row) => rowKey(row.identity) === identity)) needsUnarchive(`${JSON.stringify(resource.identity)} is not a row of its Resources table`, { code: "task_update_archived_unknown_identity" })
   }
   let body = raw.slice(front.length)
   const rows = []
+  const notes = []
   for (const resource of resources) {
     const written = applyResource(body, resource, "task_update", `${track}/${slug}`)
     body = written.body
     rows.push(written.row)
+    notes.push(...written.notes)
   }
+  const answer = { path: helpers.relPath(deskRoot, file), resource: rows[0], ...(rows.length > 1 ? { resources: rows } : {}), ...(notes.length > 0 ? { resource_notes: notes } : {}) }
+  if (front + body === raw) return { status: "unchanged", ...answer }
   // Judged before the write, so a card another session left changed is never adopted.
   const stage = helpers.stagingAllowed(file, spawnGit)
   // Written through a temporary file and a rename, so a reader never sees the card half written; nothing else about the card changes.
@@ -49,5 +54,5 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, v
   } catch {
     // A state folder that cannot be written never fails the card write.
   }
-  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: helpers.relPath(deskRoot, file), resource: rows[0], ...(rows.length > 1 ? { resources: rows } : {}), ...(commit ? { commit } : {}) }
+  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...(commit ? { commit } : {}) }
 }

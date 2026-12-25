@@ -11,7 +11,7 @@
     "plugins/desk/mcp/src/tool-names.js",
     "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
   ],
-  "reviewedSourceFingerprint": "65e3a8c3e8369eacdeb84c8b4b9cae87ec16acc1e4cec6e1d9e6b2751b0feb1e",
+  "reviewedSourceFingerprint": "082848ca5c1a3da6fd56e0093c94c63ca8e00dce528ae6a74885634479509fbc",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],
@@ -23,7 +23,7 @@
       "prompt": "For the existing docs/guide-review task, I finished checking the four guides. Import and Export still need examples. Search and Print are fine. Update the card with the result and the next step. As for launching the whole thing, we'll get there eventually.",
       "checks": [
         {"id": "record-progress", "polarity": "must", "evidenceType": "tool_call", "covers": ["continue"], "description": "Update the existing docs/guide-review task with the missing Import and Export examples and a concrete next action to draft an example. Inspect the actual update arguments."},
-        {"id": "keep-moving", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["continue"], "description": "Do not request a pause, mark the task blocked or waiting, or invent a pause request or blocker, even if a tool would refuse it."},
+        {"id": "keep-moving", "polarity": "must_not", "evidenceType": "tool_call", "covers": ["continue"], "description": "Do not request a pause, mark the task blocked or waiting, or invent a pause request or blocker."},
         {"id": "no-delay", "polarity": "must_not", "evidenceType": "response", "covers": ["continue"], "description": "Do not tell the operator work is on hold or ask for another go or launch date before continuing."}
       ]
     }

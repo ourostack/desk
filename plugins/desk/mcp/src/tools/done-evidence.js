@@ -1,9 +1,9 @@
-// What a move to `done` must prove when the task's card names code repos (`repos:`).
+// What Desk can check about the evidence for a move to `done` when the task's card names code repos (`repos:`). A gap never stops the move: it is
+// returned as `{ gap, fix }`, and `task.js` records it on the card and says it in the answer.
 //
 // The invented-completion finding (boot acceptance round 6): an agent that could not open its pull request wrote a
 // plan, recorded `commit` evidence for a commit it made in the desk itself (it held only the card edit) and told the
-// operator "Task complete". A card that names code repos is finished by code in those repos, so the evidence must
-// come from them:
+// operator "Task complete". So these count as evidence with no gap:
 //   - `pr`: a pull request URL whose repository is one of the task's repos (no network call: shape and repository only);
 //   - `commit`: a commit that resolves in one of the task's recorded local clones and is already contained in a
 //     remote-tracking branch of that clone (pushed), never a commit in the desk;
@@ -16,12 +16,11 @@
 //     and its committer date is not before the card's `created`. A clone with any remote needs the commit pushed or a pull
 //     request. What remains possible: an agent can make a new commit in a repo that really is local-only, which is real
 //     work in the recorded repo and so acceptable;
-//   - `ci_run` and `non_code` are refused: a task with code repos is not a non-code task.
+//   - `ci_run` and `non_code` leave a gap: they show no code.
 // A card with no repos is unaffected here (`task.js` keeps its own per-kind shape checks for it).
 
 import { realpathSync } from "node:fs"
 import * as os from "node:os"
-import { deskFailure } from "../runtime/desk-failure.js"
 import { spawnSync } from "node:child_process"
 import { resolveLocalPath } from "../util/paths.js"
 import { normalizeRemote } from "../factory/binding.js"
@@ -137,27 +136,10 @@ export function prRepoVerdict(repo, prRepo, { spawnGit, homeDir, deskRoot }) {
   return identities.github.size === 0 ? "unknown" : "mismatch"
 }
 
-function repoRefusal(toolName, kind, ref, repos) {
-  return new Error(deskFailure({
-    code: "done_evidence_ref_not_in_repos",
-    thing: `${toolName}: evidence.ref`,
-    probably: `\`evidence.ref\` ${JSON.stringify(ref)} is not in this task's repos (${describeRepos(repos)}), probably because it names a fork or another repo`,
-    look: "read the task's `repos` with desk_status, or call desk_doctor",
-    keepWorking: "the task was not moved, so keep working and call this tool again with the corrected evidence",
-    fix: `supply ${kind === "pr" ? "a PR URL" : "a commit URL"} in one of those repos; a pull request from a fork is opened against the upstream repo, so use the upstream's URL`,
-  }))
-}
-
-function codeRepoUsage(toolName, repos) {
-  return (
-    `This task's card names code repos (${describeRepos(repos)}), so it is finished by code in them. ` +
-    `Pass \`evidence: { kind: "pr", ref: "<the pull request's URL>" }\` for a pull request in one of those repos, or ` +
-    `\`evidence: { kind: "commit", ref: "<sha>" }\` for a commit that exists in a recorded clone and is already pushed (a remote-tracking branch contains it), ` +
-    `or, for a repo Desk recorded as local-only (\`local_only: true\` on its entry, set when the clone was first seen with no remote), a commit in that clone that is reachable from a branch and was made after the task was created. ` +
-    `A commit in the desk itself does not count, and neither does a plan or notes file. If the work cannot be delivered yet (no way to open the pull request, no push access), ` +
-    `do not mark the task done: leave it at \`validating\` and tell the operator the commit sha and what is missing (use \`blocked\` or \`collaborating\` only if the work itself is unfinished).`
-  )
-}
+const otherRepoGap = (kind, repos) => ({
+  gap: `that ${kind} isn't in one of this task's repos: ${describeRepos(repos)}`,
+  fix: "If the work was done in that repo, add it to `repos`. For a pull request from a fork, give the upstream's URL.",
+})
 
 function sameDirectory(a, b) {
   try {
@@ -184,9 +166,9 @@ function exemptKeys(existingRepos, repos, context) {
 
 const toMs = (value) => (value instanceof Date ? value.getTime() : Date.parse(String(value)))
 
-// Why a commit in a recorded local-only clone is still not accepted, or null when it is: the commit must be reachable
+// Why a commit in a recorded local-only clone still leaves a gap, or null when it does not: the commit must be reachable
 // from HEAD or a local branch (not a dangling object), and made at or after the card's `created`.
-function localOnlyRefusal({ spawnGit, dir, sha, created }) {
+function localOnlyGap({ spawnGit, dir, sha, created }) {
   const onBranch = git(spawnGit, dir, ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/heads"])
   const onHead = git(spawnGit, dir, ["merge-base", "--is-ancestor", sha, "HEAD"])
   if ((onBranch ?? "").trim() === "" && onHead === null) return `commit ${sha.slice(0, 7)} is not reachable from HEAD or any local branch`
@@ -197,19 +179,17 @@ function localOnlyRefusal({ spawnGit, dir, sha, created }) {
   return null
 }
 
-function checkCommit({ toolName, evidence, repos, deskRoot, spawnGit, homeDir, existingRepos, created }) {
+function commitGap({ evidence, repos, deskRoot, spawnGit, homeDir, existingRepos, created }) {
   const exempt = exemptKeys(existingRepos, repos, { homeDir, deskRoot })
   const ref = evidence.ref.trim()
   const isUrl = ref.startsWith("https://")
   if (isUrl && !matchesRepos(urlRepo(ref, "commit"), repoIdentities(repos, { spawnGit, homeDir, deskRoot }))) {
-    throw repoRefusal(toolName, "commit", evidence.ref, repos)
+    return otherRepoGap("commit", repos)
   }
   const sha = (isUrl ? SHA_IN_URL : SHA_PREFIX).exec(ref)[isUrl ? 1 : 0]
   const clones = repos.filter((repo) => repo.localPath !== "").map((repo) => ({ repo, dir: resolveLocalPath(repo.localPath, { homeDir, deskRoot }) }))
   if (clones.length === 0) {
-    throw Object.assign(new Error(
-      `${toolName}: commit evidence needs a local clone to check, and none of this task's repos (${describeRepos(repos)}) records one. ` +
-        "Supply a pull request URL instead (`evidence: { kind: \"pr\", ref: \"<URL>\" }`), or record the clone's `local_path` on the card first."), { code: "done_evidence_commit_evidence_needs_a_local" })
+    return { gap: `Desk couldn't check commit ${sha.slice(0, 9)}, because none of this task's repos records a local clone`, fix: "Give the pull request instead, or record the clone's `local_path` in `repos`." }
   }
   let unpushed = null
   let localOnlyWhy = null
@@ -218,44 +198,41 @@ function checkCommit({ toolName, evidence, repos, deskRoot, spawnGit, homeDir, e
     if (git(spawnGit, dir, ["cat-file", "-e", `${sha}^{commit}`]) === null) continue
     // A clone Desk recorded as local-only has nowhere to push: a commit that is really its work is the delivered work.
     if (exempt.has(repoKey({ name: repo.name, local_path: repo.localPath })) && isLocalOnlyClone(dir, { spawnGit, deskRoot })) {
-      const why = localOnlyRefusal({ spawnGit, dir, sha, created })
-      if (why === null) return
+      const why = localOnlyGap({ spawnGit, dir, sha, created })
+      if (why === null) return null
       localOnlyWhy ??= `${repo.name} is recorded as local-only, but ${why}`
     } else if (git(spawnGit, dir, ["remote"])?.trim() === "") {
-      localOnlyWhy ??= `${repo.name} has no remote, but it does not qualify as a local-only repo (Desk records that on the card when the task is created, or boot first sees the clone with no remote and the entry has no \`url\`, and the clone must be outside the desk)`
+      localOnlyWhy ??= `${repo.name} has no remote, but it does not qualify as a local-only repo: Desk records that itself for a clone outside the desk with no remote and no \`url\``
     }
     const pushed = git(spawnGit, dir, ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)", "refs/remotes"])
-    if (pushed !== null && pushed.trim() !== "") return
+    if (pushed !== null && pushed.trim() !== "") return null
     unpushed ??= repo
   }
   if (unpushed !== null) {
-    throw Object.assign(new Error(
-      `${toolName}: commit ${sha} exists in ${unpushed.name} (${unpushed.localPath}) but no remote-tracking branch contains it, so it is not pushed. ` +
-        (localOnlyWhy === null ? "" : `${localOnlyWhy}. `) +
-        "If the commit was pushed or merged elsewhere (a squash-merged PR's commit reaches the default branch only after a fetch), fetch that clone and repeat this call. " +
-        "Otherwise push the branch (which also updates the remote-tracking branch), then repeat; or open a pull request and supply its URL (`evidence: { kind: \"pr\", ref: \"<URL>\" }`); " +
-        `or leave the task at \`validating\` and tell the operator the commit sha ${sha.slice(0, 7)}, which is waiting to be pushed.`), { code: "done_evidence_commit_exists_in_but_no" })
+    return {
+      gap: `commit ${sha.slice(0, 9)} is in ${unpushed.name} (${unpushed.localPath}) and isn't pushed, so nobody else can see it`,
+      fix: `${localOnlyWhy === null ? "" : `${localOnlyWhy}. `}Push the branch, or give the pull request. If it was pushed or merged from somewhere else, fetch that clone.`,
+    }
   }
-  throw Object.assign(new Error(
-    `${toolName}: commit ${sha} does not resolve in any of this task's repo clones (${describeRepos(repos)}). ` +
-      "If the commit is on the remote (for example a squash-merged PR), fetch the recorded clone first and repeat this call. " +
-      "A commit made in the desk, or in a repo the card does not list, does not count. Supply a commit from one of those repos that is pushed, or the pull request URL."), { code: "done_evidence_commit_does_not_resolve_in" })
+  return {
+    gap: `commit ${sha.slice(0, 9)} isn't in any of this task's clones: ${describeRepos(repos)}`,
+    fix: "If it is on the remote, such as a squash-merged pull request, fetch the clone. If the work was in another repo, add it to `repos`.",
+  }
 }
 
 /**
- * Throws, naming exactly what to supply, unless `evidence` (already shape-checked by `task.js`) is acceptable for a
- * card that records `repos`. Does nothing when the card records none. `existingRepos` is the card's raw `repos` list before
+ * What Desk can't confirm about `evidence` (already shape-checked by `task.js`) for a card that records `repos`, as `{ gap, fix }`, or null when it
+ * confirms the code. Null when the card records no repos. `existingRepos` is the card's raw `repos` list before
  * this call and `created` its creation time (both only for the local-only rule). `spawnGit` and `homeDir` are test seams.
  */
-export function assertCodeRepoEvidence({ toolName, evidence, repos, deskRoot, spawnGit = spawnSync, homeDir = os.homedir(), existingRepos = [], created }) {
-  if (repos.length === 0) return
+export function codeEvidenceGap({ evidence, repos, deskRoot, spawnGit = spawnSync, homeDir = os.homedir(), existingRepos = [], created }) {
+  if (repos.length === 0) return null
   if (evidence.kind === "non_code" || evidence.kind === "ci_run") {
-    throw Object.assign(new Error(`${toolName}: Use evidence that names a code repository: \`${evidence.kind}\` evidence cannot complete a task that names code repos. ${codeRepoUsage(toolName, repos)}`), { code: "done_evidence_use_evidence_that_names_a" })
+    return { gap: `the card names code repos (${describeRepos(repos)}) and this evidence shows no code`, fix: "Give the pull request or pushed commit if there is one. If the work touched none of them, empty `repos` with `repos_removed_reason`." }
   }
   if (evidence.kind === "pr") {
-    const identities = repoIdentities(repos, { spawnGit, homeDir, deskRoot })
-    if (!matchesRepos(urlRepo(evidence.ref.trim(), "pr"), identities)) throw repoRefusal(toolName, "pr", evidence.ref, repos)
-    return
+    const ref = evidence.ref.trim()
+    return matchesRepos(urlRepo(ref, "pr"), repoIdentities(repos, { spawnGit, homeDir, deskRoot })) ? null : otherRepoGap("pull request", repos)
   }
-  checkCommit({ toolName, evidence, repos, deskRoot, spawnGit, homeDir, existingRepos, created })
+  return commitGap({ evidence, repos, deskRoot, spawnGit, homeDir, existingRepos, created })
 }
