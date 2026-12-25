@@ -553,7 +553,7 @@ test("a repository too big to hold takes saves while others change it, and keeps
 });
 
 for (const lost of [false, true]) test(`too much came since for a desk held in part to take every commit, and a save that ${lost ? "got there, though the answer didn't come back," : "never got there"} is there once, by who made it`, { timeout: 200_000 }, async (t) => {
-  const { id, repository } = await big(t, lost ? "sam/lost" : "sam/never", 20);
+  const { id, repository } = await big(t, lost ? "sam/days-lost" : "sam/days", 20);
   const { github } = service;
   const key = randomBytes(24).toString("base64url");
   await service.rows(`INSERT INTO links VALUES ('${createHash("sha256").update(key).digest("hex")}', '${id}', 'jo')`);
