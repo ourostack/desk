@@ -26,7 +26,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, asked: [] };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, asked: [], meanwhile: [], taken: [] };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "" } });
@@ -37,6 +37,7 @@ function github(folder) {
       const end = all.indexOf("\r\n\r\n");
       const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
       const { Status: status = "200", ...rest } = headers;
+      if (path.endsWith("/git-upload-pack")) state.taken.push(all.length - end - 4);
       response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
     });
     // Git may answer without reading the whole request, and then its answer says why.
@@ -86,6 +87,8 @@ function github(folder) {
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
+      // What someone else does just before a save arrives, once each.
+      if (rest === "/git-receive-pack") state.meanwhile.shift()?.();
       git(request, `/${name}.git${rest}`, url.search.slice(1), body, response);
     },
   };

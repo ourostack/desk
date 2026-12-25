@@ -21,6 +21,7 @@ const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
 // Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
 const INDEX = "3";
 const RETRY = 60_000;
+const TRIES = 8;
 // How long the same small change, asked for again, is taken for one whose answer was lost.
 const REPEAT = 10 * RETRY;
 const WHOLE = 5;
@@ -368,10 +369,12 @@ export class Desk extends DurableObject {
 
   async #reindex(head) {
     this.#fact("indexed", "");
-    this.sql.exec("INSERT INTO words (words) VALUES ('delete-all')");
-    this.sql.exec("DELETE FROM notes");
+    const there = await this.repo.files(head);
+    const had = new Map(this.sql.exec("SELECT name, version FROM notes").toArray().map(({ name, version }) => [name, version]));
+    for (const path of had.keys()) if (!there.has(path)) this.#index(path, null);
     // One at a time, so a large desk never sits in memory whole.
-    for (const [path, oid] of await this.repo.files(head)) {
+    for (const [path, oid] of there) {
+      if (had.get(path) === oid.slice(0, 12)) continue;
       const body = await this.repo.read(oid);
       const [title, long] = [titleOf(body), body.length > LONGEST];
       this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
@@ -394,8 +397,8 @@ export class Desk extends DurableObject {
   }
 
   // Takes everything from the repository, then puts `carried` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
-  async #restore(carried = [], ours = null) {
-    const { head, take } = await this.repo.restore(await this.#remote());
+  async #restore(carried = [], ours = null, from = null) {
+    const { head, take } = await this.repo.restore(await this.#remote(), from);
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
     this.#fact("ours", ours);
@@ -417,7 +420,7 @@ export class Desk extends DurableObject {
       const [was, is] = [before.get(path), now.get(path)];
       if (was !== is) carried.push({ path, was: was ?? null, content: is ? await this.repo.read(is) : null });
     }
-    await this.#restore(carried, ours);
+    await this.#restore(carried, ours, this.#fact("sent"));
     await this.#ready();
   }
 
@@ -489,17 +492,22 @@ export class Desk extends DurableObject {
     return { url: remote, authorization: `Bearer ${plaintext}`, until: Date.now() + 3_000_000 };
   }
 
+  // Refused before it was sent, or at the last moment, which a repository that takes nothing from us says in the same way.
+  #beaten = async ({ code }) => code === "PushRejectedError" || (code === "GitPushError" && (await this.repo.refs(await this.#remote())).get(MAIN) !== this.#fact("sent"));
+
   // True when the repository has every commit.
   async #send() {
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") }));
       try {
-        await push().catch(async (error) => {
-          if (error?.code !== "PushRejectedError") throw error;
+        for (let tries = 1; ; tries += 1) {
+          const error = await push().then(() => null, (refused) => refused);
+          if (!error) break;
+          // Someone else's change got there first: take that in, and try again on top of it.
+          if (tries === TRIES || !(await this.#beaten(error))) throw error;
           await this.#rejoin();
-          await push();
-        });
+        }
       } catch {
         this.#token = null;
         return false;

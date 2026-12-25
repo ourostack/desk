@@ -58,12 +58,29 @@ export function openRepo(sql) {
     return kept.length ? git.writeTree({ ...at, tree: kept }) : null;
   }
 
-  // Fetches `main` into ASIDE and adds each object to this repository, noting its path in `objects`. Returns the last commit.
-  async function download({ url, authorization }, objects) {
+  // Whether `commit` is in the history of `oid`. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
+  async function reaches(oid, commit) {
+    const read = (one) => git.readCommit({ ...at, oid: one }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
+    if (!(await read(commit))) return false;
+    while (oid) {
+      const found = await read(oid);
+      if (!found || oid === commit) return Boolean(found);
+      oid = found.commit.parent[0];
+    }
+    return false;
+  }
+
+  // Fetches `main` into ASIDE and adds each object to this repository, noting its path in `objects`. After the commit `from`, only what is new since comes. Returns the last commit.
+  async function download({ url, authorization }, objects, from) {
     const files = at.fs.promises;
     const aside = { fs: at.fs, gitdir: ASIDE, cache: {} };
     clear();
     await git.init({ ...aside, bare: true, defaultBranch: BRANCH });
+    if (from) {
+      const { object } = await git.readObject({ ...at, oid: from, format: "deflated" });
+      await files.writeFile(`${ASIDE}/objects/${from.slice(0, 2)}/${from.slice(2)}`, object);
+      await git.writeRef({ ...aside, ref: MAIN, value: from, force: true });
+    }
     const { fetchHead } = await git.fetch({ ...aside, http: within(120), url, ref: MAIN, remoteRef: MAIN, singleBranch: true, tags: false, headers: { authorization } });
     const packs = `${ASIDE}/objects/pack`;
     for (const pack of fetchHead ? (await files.readdir(packs)).filter((name) => name.endsWith(".pack")) : []) {
@@ -96,17 +113,8 @@ export function openRepo(sql) {
         ...objects.map(({ path }) => [path.slice(gitdir.length + 1), () => read(path)]),
       ];
     },
-    // Whether `commit` is in this desk's history. That it can be read isn't enough: a download that was stopped leaves commits the desk doesn't have yet.
-    async has(commit) {
-      const read = (oid) => git.readCommit({ ...at, oid }).catch((error) => { if (error.code === "NotFoundError") return null; throw error; });
-      if (!(await read(commit))) return false;
-      for (let oid = await head(); oid; ) {
-        const found = await read(oid);
-        if (!found || oid === commit) return Boolean(found);
-        oid = found.commit.parent[0];
-      }
-      return false;
-    },
+    /** Whether `commit` is in this desk's history. */
+    has: async (commit) => reaches(await head(), commit),
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
 
     // Commits `files`, each `{path, content}` with null content to remove it, and returns the commit.
@@ -181,15 +189,17 @@ export function openRepo(sql) {
     read: async (oid) => new TextDecoder().decode((await git.readBlob({ ...at, oid })).blob),
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * exactly that one, at once. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
-    async restore({ url, authorization }) {
+     * that one, at once. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
+    async restore(remote, from = null) {
       const objects = new Set();
-      const fetched = await download({ url, authorization }, objects).finally(clear);
+      let fetched = await download(remote, objects, from).finally(clear);
+      const whole = !from || !(await reaches(fetched, from));
+      if (from && whole) fetched = await download(remote, objects).finally(clear);
       return {
         head: fetched,
         take() {
           if (!fetched) return;
-          for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
+          if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
           at.fs.writeText(`${gitdir}/${MAIN}`, `${fetched}\n`);
         },
       };
