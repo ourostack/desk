@@ -473,6 +473,17 @@ const NEWS = { kind: "news" }
 
 const validPage = (page) => Array.isArray(page.edits) && Number.isInteger(page.total) && typeof page.updatedAt === "string" && typeof page.hasMore === "boolean"
 
+async function editPageFor(api, repo, issue, scan, options) {
+  const page = await api.editPage(repo, issue.number, options)
+  if (scan.revision) {
+    const listed = Date.parse(issue.updated_at)
+    if (!page || !validPage(page) || Date.parse(page.updatedAt) !== listed || page.edits.some(edit => Date.parse(edit?.editedAt) > listed)) {
+      throw Object.assign(new Error("Wait for the next poll: GitHub's edit history does not match the listed issue revision."), { code: "drains_edit_revision_changed" })
+    }
+  }
+  return page
+}
+
 // GitHub caps `Issue.userContentEdits` at a rolling window of the newest 100 edits (`totalCount` stays 100 as older edits roll off).
 // When one complete side read every node in that window, every edit from the previous baseline's `tail` is still present (so nothing
 // newer rolled off), and every node is either old or in `found`, every edit since the baseline is accounted for even when `total` did not grow.
@@ -514,7 +525,7 @@ async function advance(api, repo, issue, scan) {
   if (!Number.isFinite(Date.parse(scan.floor)) || typeof api.editPage !== "function") return NEWS
   if (scan.lag) {
     // The history was behind the issue: the first page, read again, tells whether it has caught up and whether more edits arrived.
-    const page = await api.editPage(repo, issue.number, { backward: false, cursor: null })
+    const page = await editPageFor(api, repo, issue, scan, { backward: false, cursor: null })
     if (!page || !validPage(page)) return NEWS
     scan.total = page.total
     scan.stamp = page.updatedAt
@@ -527,7 +538,7 @@ async function advance(api, repo, issue, scan) {
   /* istanbul ignore if */
   if (scan[direction].done) direction = direction === "fwd" ? "bwd" : "fwd"
   const side = scan[direction]
-  const page = await api.editPage(repo, issue.number, { backward: direction === "bwd", cursor: side.cursor })
+  const page = await editPageFor(api, repo, issue, scan, { backward: direction === "bwd", cursor: side.cursor })
   if (!page || !validPage(page)) return NEWS
   scan.total = page.total
   scan.stamp = page.updatedAt
@@ -589,9 +600,13 @@ async function attribute(api, drain, state, needs, now) {
   const pending = new Set()
   // A fresh edit on an issue just settled must join behind waiting scans, even if every poll has only one page to spend.
   const joinTurn = drain.causeOfferSeconds ? state.scanTurn ?? 0 : 0
-  for (const { issue, before } of needs) {
+  for (const { issue, before, digest } of needs) {
     const key = String(issue.number)
-    if (scans[key]?.of !== before.updatedAt || !Array.isArray(scans[key].fwd.tail)) scans[key] = newScan(before, joinTurn)
+    const revision = drain.pickupJournal ? JSON.stringify([issue.updated_at, digest, before.digest, before.edits]) : undefined
+    if (scans[key]?.of !== before.updatedAt || scans[key].revision !== revision || !Array.isArray(scans[key].fwd.tail)) {
+      scans[key] = newScan(before, joinTurn)
+      if (revision) scans[key].revision = revision
+    }
     pending.add({ issue, key, scan: scans[key] })
   }
   let halted = null
@@ -611,6 +626,7 @@ async function attribute(api, drain, state, needs, now) {
         if (verdict.kind !== "deferred") delete scans[item.key]
       } catch (error) {
         pending.delete(item)
+        if (error.code === "drains_edit_revision_changed") delete scans[item.key]
         verdicts.set(item.issue.number, { kind: "deferred", message: error.message, code: error.code })
         if (error.code === "drains_rate_limited") halted = { message: error.message, code: error.code }
       }
@@ -671,6 +687,7 @@ const duringTurn = (event, login, turns) => {
 /** What made a reopen or a label change news, or null: a label outside the drain's namespace, ignored list and ignored patterns, a reopen that is not the drain claiming the issue, or an assignment change (assigned or unassigned) outside the drain's turn (its own `drain:` label change within a minute). A label or assignee applied within a minute of the issue being opened was part of filing it, and the "new issue" wake shows it. A label, reopen or assignment change by the polling account during the drain's turn is its own work. Closes and mentions are not news. */
 function newsEvent(event, rules, claims, login, openedAt) {
   if (event.event === "reopened") {
+    if (rules.pickups) return "reopened"
     const own = event.actor?.login?.toLowerCase() === login.toLowerCase() && claims.some((claim) => claim.actor?.login?.toLowerCase() === login.toLowerCase() && Math.abs(Date.parse(claim.created_at) - Date.parse(event.created_at)) <= CLAIM_SLACK_MS)
     return own || duringTurn(event, login, rules.turns) ? null : "reopened"
   }
@@ -690,8 +707,12 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 /** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
 async function changedByOthers(api, repo, issue, before, marker, rules, edited) {
-  if (!before && filedByDrain(issue)) return null
+  if (!rules.pickups && !before && filedByDrain(issue)) return null
   if (!rules.pickups && (!before || edited)) return edited ?? "new issue"
+  const news = (why, evidence) => {
+    if (rules.pickups) marker.change = createHash("sha256").update(JSON.stringify([why, evidence])).digest("hex")
+    return why
+  }
   const since = before?.updatedAt ?? issue.updated_at
   // A follow-up read can outrun the listing. Leave that activity for the revision that actually contains it.
   const listed = at => !rules.pickups || Date.parse(at) <= Date.parse(issue.updated_at)
@@ -714,21 +735,26 @@ async function changedByOthers(api, repo, issue, before, marker, rules, edited) 
     feed = await events()
     freshEvents = feed.filter(event => fresh(event.created_at, [event.event, event.actor?.login, event.label?.name, event.assignee?.login]))
     marker.boundary = [...boundary].sort()
+    if (before?.change) marker.change = before.change
+    if (!rules.seeded || (!before && filedByDrain(issue))) return null
     readPickupReceipt(rules.pickups[issue.number], observed, api.login)
-    if (!before || edited) return edited ?? "new issue"
+    if (!before || edited) return news(edited ?? "new issue", [issue.created_at, marker.digest, marker.edits?.tail])
   }
   const tail = {}
   for (const entry of comments) {
     if (ownStatus(entry, api.login) || (rules.pickups && isBot(entry) && entry.body?.includes(DRAIN_STATUS_MARKER)) ||
         ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
-    return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
+    return news(`comment ${entry.id} by ${entry.user?.login ?? "nobody"}`, [entry.updated_at, entry.body])
   }
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
   feed ??= await events()
   const claims = feed.filter(isDrainLabel)
   freshEvents ??= feed.filter(event => event.created_at > since)
-  const news = freshEvents.map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
-  return news ?? (since === issue.updated_at ? null : await crossReference(api, repo, issue, since, comments, tail, listed))
+  for (const event of freshEvents) {
+    const why = newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))
+    if (why) return news(why, [event.created_at, event.actor?.login, event.assigner?.login])
+  }
+  return since === issue.updated_at ? null : crossReference(api, repo, issue, since, comments, tail, listed, news)
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -758,12 +784,12 @@ async function selfCaused(api, repo, issue, event, recentComments, tail) {
 }
 
 /** An issue whose `updated_at` moved with nothing else news: a cross-reference that is not the drain's own work is, and says where from. */
-async function crossReference(api, repo, issue, since, recentComments, tail, listed) {
+async function crossReference(api, repo, issue, since, recentComments, tail, listed, news) {
   const events = (await api.timeline(repo, issue.number, since)).filter((event) => event.event === "cross-referenced" && event.created_at > since && listed(event.created_at))
   for (const event of events) {
     if (await selfCaused(api, repo, issue, event, recentComments, tail)) continue
     const source = event.source?.issue ?? {}
-    return `cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`
+    return news(`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number ?? "unknown"}`, event.created_at)
   }
   return null
 }
@@ -849,7 +875,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
-  const rules = { pickups, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const rules = { pickups, seeded: state.seeded, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seen = full ? {} : { ...state.seen }
   const recorded = []
   const closed = new Set()
@@ -871,7 +897,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
     const digest = digestOf(issue, trailers)
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
-    if (!state.seeded || (before?.updatedAt === issue.updated_at && (!pickups || (!pickups[key] && !before.boundary && before.digest === digest)))) continue
+    if (!pickups && (!state.seeded || before?.updatedAt === issue.updated_at)) continue
     // A body that changed is news unless bots alone edited it, whoever created the issue.
     const bodyChanged = Boolean(before?.digest) && (before.ignored ?? "") === ignored && before.digest !== digest
     // A record from before titles were kept cannot show the title is unchanged, so its first changed poll is news as it always was.
@@ -888,10 +914,11 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     try {
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
-      const why = await changedByOthers(view, drain.repo, issue, before, seen[key], rules, item.edited)
       if (verdict?.baseline) seen[key].edits = verdict.baseline
+      const why = await changedByOthers(view, drain.repo, issue, before, seen[key], rules, item.edited)
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
+      if (!state.seeded) throw error
       // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
       if (before) seen[key] = before
       else delete seen[key]

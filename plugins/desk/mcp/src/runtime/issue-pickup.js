@@ -29,7 +29,7 @@ function validRecord(record, card, policy) {
   if (record.seeded !== true || record.policy !== policy) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && timestamp(value?.updatedAt) &&
     digest(value.titleHash) && /^[a-f0-9]{16}$/u.test(value.digest) && (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
-    (value.boundary === undefined || (Array.isArray(value.boundary) && value.boundary.every(digest)))) &&
+    (value.change === undefined || digest(value.change)) && (value.boundary === undefined || (Array.isArray(value.boundary) && value.boundary.every(digest)))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       Date.parse(record.seen[number]?.updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
@@ -165,10 +165,15 @@ export async function pollPickup({ drain, state, stored, paths, now, env, openPi
     for (const event of state.pending) {
       const key = event.number
       const prior = attempts[key]
-      if (prior?.event.updatedAt !== event.updatedAt || prior.digest !== seen[key].digest || issues[key]?.owner === hash(prior.token)) {
-        attempts[key] = { event, token: randomUUID(), digest: seen[key].digest, predecessor: issues[key]?.owner }
-      }
-      issues[key] = { updatedAt: event.updatedAt, offeredAt: event.seenAt, owner: hash(attempts[key].token), status: "unconfirmed" }
+      const predecessor = current.issues[key]?.owner
+      const change = seen[key].change
+      if (!digest(change)) throw invalid()
+      // A quiet status update can move the listing time without changing the work that this observer tried to admit.
+      const retry = prior && !prior.offered && prior.predecessor === predecessor && prior.change === change
+      const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
+      if (Date.parse(attempt.event.updatedAt) > Date.parse(event.updatedAt)) throw invalid()
+      attempts[key] = attempt
+      issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed" }
     }
     const next = { ...current, seeded: true, policy, seen, issues }
     if (!same(drain, configured())) throw invalid()

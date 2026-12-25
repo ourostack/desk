@@ -70,20 +70,167 @@ async function localQueue() {
   w.configure()
   w.set = minute => { w.issues = [{ number: 7, title: "Repair", state: "open", created_at: at(0), updated_at: at(minute) }] }
   const api = { login: "maintainer", openIssues: async () => w.issues, comments: async () => w.comments, issueEvents: async () => w.events, timeline: async () => [] }
+  w.api = api
   const openPickup = async () => ({ current: w.current, policy: "policy", journal: {
     read: async () => w.current,
     swap: async (before, after) => {
-      await w.beforePush?.()
+      await w.beforePush?.(after)
       if (before !== w.current) return false
       w.current = after
       await w.afterPush?.()
       return true
     },
   } })
-  w.poll = minute => pollDrains({ paths, now: Date.parse(at(minute)), openPickup, ackCommand: ["node", script],
+  w.poll = (minute, { peer, resume } = {}) => pollDrains({ paths: peer ? { ...paths, state: `${paths.state}.peer` } : paths, resume, now: Date.parse(at(minute)), openPickup, ackCommand: ["node", script],
     connect: async account => account === "other" ? w.other : api })
   return w
 }
+
+test("a human body edit beyond a listed bot refresh is admitted only at the human revision", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  w.issues[0].body = "Automated table"
+  w.api.editPage = async () => ({ updatedAt: at(2), total: 2, hasMore: false, edits: [
+    { id: "bot", editedAt: at(1), editor: { login: "updates[bot]", type: "Bot" } },
+    { id: "reader", editedAt: at(2), editor: { login: "reader", type: "User" } },
+  ] })
+  const ahead = await w.poll(1)
+  w.set(2)
+  w.issues[0].body = "A reader's correction"
+  const current = await w.poll(2, { peer: true })
+  assert.deepEqual([...ahead.pickups, ...current.pickups].map(item => item.updatedAt), [at(2)])
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
+test("the initial inventory remembers existing comments and detects a later reply in its own second", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.comments = [{ id: 40, user: { login: "reader" }, body: "Existing", updated_at: at(0) }]
+  assert.deepEqual((await w.poll(0)).pickups, [])
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  w.comments.push({ id: 41, user: { login: "reader" }, body: "One more detail", updated_at: at(0) })
+  const same = await w.poll(2, { peer: true })
+  w.set(3)
+  w.comments.push({ id: 42, user: { login: "updates[bot]" }, body: "<!-- ouro-drain-status -->", updated_at: at(3) })
+  const refresh = await w.poll(3)
+  assert.deepEqual(same.pickups.map(item => item.why), ["comment 41 by reader"])
+  assert.deepEqual(refresh.pickups, [])
+})
+
+test("an unreadable inventory boundary cannot turn existing issues into new work on retry", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.api.comments = async () => { throw new Error("Unavailable history") }
+  const failed = await w.poll(0)
+  assert.equal(failed.errors.length, 1)
+  assert.deepEqual(failed.pickups, [])
+  w.api.comments = async () => []
+  assert.deepEqual((await w.poll(1)).pickups, [])
+})
+
+test("a maintainer reopening and removing drain:done replaces the previous answer", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const [first] = (await w.poll(1)).pickups
+  w.set(2)
+  w.comments = [{ id: 8, user: { login: "maintainer" }, body: `Resolved.\n${first.answerMarker}`, updated_at: at(2) }]
+  assert.equal((await w.poll(2)).pickupState[repo][0].status, "answered")
+  w.set(3)
+  w.events = [
+    { event: "reopened", actor: { login: "maintainer" }, created_at: at(3) },
+    { event: "unlabeled", actor: { login: "maintainer" }, label: { name: "drain:done" }, created_at: at(3) },
+  ]
+  const reopened = await w.poll(3)
+  assert.deepEqual(reopened.pickups.map(item => item.why), ["reopened"])
+  assert.equal(reopened.pickupState[repo][0].status, "unconfirmed")
+  assert.deepEqual((await w.poll(4)).pickups, [])
+})
+
+test("alternating observers admit distinct same-second replies and cannot resume or confirm with a stale marker", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const [first] = (await w.poll(1)).pickups
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "More", updated_at: at(1) }]
+  const [second] = (await w.poll(2, { peer: true })).pickups
+  w.comments.push({ id: 42, user: { login: "reader" }, body: "Another detail", updated_at: at(1) })
+  const [third] = (await w.poll(3)).pickups
+  assert.equal(third?.why, "comment 42 by reader")
+  assert.equal(new Set([first, second, third].map(offer => offer.claimMarker)).size, 3)
+  const retried = await w.poll(4, { resume: `${repo}#7` })
+  assert.deepEqual(retried.pickups, [])
+  assert.deepEqual(retried.resumed, third)
+  w.set(5)
+  w.comments.push({ id: 45, user: { login: "maintainer" }, body: `Old claim.\n${first.claimMarker}`, updated_at: at(5) })
+  assert.equal((await w.poll(5)).pickupState[repo][0].status, "unconfirmed")
+  w.set(6)
+  w.comments.push({ id: 46, user: { login: "maintainer" }, body: `Taking this.\n${third.claimMarker}`, updated_at: at(6) })
+  assert.equal((await w.poll(6, { peer: true })).pickupState[repo][0].commentId, 46)
+})
+
+test("only a retry of the same pending evidence reuses its prepared marker", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "Original", updated_at: at(1) }]
+  const proposed = []
+  w.beforePush = next => {
+    proposed.push(next.issues[7].owner)
+    if (proposed.length < 3) throw new Error("Interrupted before the push")
+  }
+  for (const minute of [1, 2]) assert.deepEqual((await w.poll(minute)).pickups, [])
+  w.comments[0].body = "Corrected in the same second"
+  const confirmed = await w.poll(3)
+  assert.equal(confirmed.pickups.length, 1)
+  assert.equal(proposed[0], proposed[1])
+  assert.notEqual(proposed[1], proposed[2])
+  assert.deepEqual((await w.poll(4)).pickups, [])
+})
+
+test("a pending reply gets a fresh marker when another observer admits a different predecessor", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  const reply = { id: 42, user: { login: "reader" }, body: "More details", updated_at: at(1) }
+  w.comments = [reply]
+  let interrupted
+  w.beforePush = next => {
+    interrupted = next.issues[7].owner
+    throw new Error("Interrupted before the push")
+  }
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  delete w.beforePush
+  w.comments = [{ ...reply, id: 41, body: "Earlier comment" }]
+  assert.equal((await w.poll(2, { peer: true })).pickups[0].why, "comment 41 by reader")
+  w.comments.push(reply)
+  assert.equal((await w.poll(3)).pickups[0].why, "comment 42 by reader")
+  assert.notEqual(w.current.issues[7].owner, interrupted)
+})
+
+test("an ignored status refresh does not change the identity of a pending comment retry", async () => {
+  const w = await localQueue()
+  w.set(0)
+  await w.poll(0)
+  w.set(1)
+  w.comments = [{ id: 41, user: { login: "reader" }, body: "More details", updated_at: at(1) }]
+  let interrupted
+  w.beforePush = next => {
+    interrupted = next.issues[7].owner
+    throw new Error("Interrupted before the push")
+  }
+  assert.deepEqual((await w.poll(1)).pickups, [])
+  delete w.beforePush
+  w.set(2)
+  w.comments.push({ id: 42, user: { login: "updates[bot]" }, body: "<!-- ouro-drain-status -->", updated_at: at(2) })
+  const retried = await w.poll(2)
+  assert.deepEqual(retried.pickups.map(item => item.why), ["comment 41 by reader"])
+  assert.equal(w.current.issues[7].owner, interrupted)
+})
 
 test("the shared poll never admits a comment newer than the listed issue twice", async () => {
   const w = await localQueue()
