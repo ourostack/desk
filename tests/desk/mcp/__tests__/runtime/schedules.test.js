@@ -1324,8 +1324,29 @@ test("an alert-only gate that exits 0 sends only its first line, sanitized and c
 test("an alert-only gate that fails, times out or cannot run withholds all of its output", async () => {
   const secret = { stdout: "stdout secret", stderr: "stderr secret" }
   for (const [run, kind] of [[{ exit: 1, ...secret }, "exit 1"], [{ exit: 2, ...secret }, "exit 2"], [{ timedOut: 30, ...secret }, "timeout"], [{ startError: "ENOENT", ...secret }, "error"], [{ exit: null, signal: "SIGKILL", ...secret }, "error"]]) {
-    const { reason } = await alertWake({ ...ALERT, when: ["gate"] }, run)
-    assert.equal(reason, `The gate could not be evaluated (${kind}); its output is withheld.`)
+    const { wake, reason } = await alertWake({ ...ALERT, when: ["gate"] }, run)
+    assert.equal(reason, `Gate attempt finished at 2026-11-14T13:00:00.000Z. The gate could not be evaluated (${kind}); its output is withheld.`)
+    assert.doesNotMatch(wake.message, /secret|ENOENT|SIGKILL|Gate checked at|Condition:/u)
+  }
+})
+
+test("a failed alert retry keeps its attempt time or the original clock warning", async () => {
+  for (const [elapsed, expected] of [[7000, "Gate attempt finished at 2026-11-14T13:10:07.000Z"], [-1000, "Gate check time unknown"]]) {
+    const w = await world([{ ...ALERT, when: ["gate"] }])
+    await w.poll(NOW)
+    const now = NOW + 70 * MIN
+    let clock = now
+    const first = await pollSchedules({ paths: w.paths, now, clock: () => clock, ackCommand: [], gate: () => {
+      clock += elapsed
+      return { exit: 2, stdout: "private output", stderr: "private error" }
+    } })
+    const [wake] = first.wakes
+    assert.ok(wake.message.includes(`${expected}. The gate could not be evaluated (exit 2)`))
+    assert.doesNotMatch(wake.message, /private|Gate checked at|Condition:/u)
+    w.ack(wake.name, wake.id, now + MIN, "held: busy")
+    const retry = await pollSchedules({ paths: w.paths, now: now + 90 * MIN, ackCommand: [], gate: () => assert.fail("reran a failed gate") })
+    assert.deepEqual(retry.wakes, first.wakes)
+    assert.equal(w.ack(wake.name, wake.id, now + 91 * MIN).changed, true)
   }
 })
 
