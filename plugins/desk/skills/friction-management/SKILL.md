@@ -1,6 +1,6 @@
 ---
 name: friction-management
-description: Use to capture friction about how the agent worked or about Desk itself, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
+description: Use to capture friction about how the agent worked or about Desk itself, or two rules that contradict each other, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
 ---
 
 # Friction management

@@ -341,7 +341,7 @@ function main() {
     "Record the answer later with task_signoff, never in this turn.",
   ]);
   assertSectionPhrases(section(skill, "Child agents"), "using-desk the foundation tells a child agent never to call task_signoff", [
-    "a child never asks for acceptance or calls task_focus or task_signoff.",
+    "a child never asks for acceptance or calls task_focus/task_signoff.",
   ]);
   assert.match(section(skill, "Delivery"), /```text\nAsked: <outcome>\nDelivered: <result and proof>\nAccept or send back\?\n```/u);
 
@@ -387,7 +387,7 @@ function main() {
   // The Alignment section keeps its protocol and gates; the how-to-ask rules it used to repeat live in interaction-style §6
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
-    /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
@@ -518,9 +518,8 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that",
-    "it turning the real red case green is the proof",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a review they asked for: just do it.",
+    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof.",
+    "If it's harming someone, stop the harm by hand first and say so. A typo, or a review, hunt or drain they asked for: just do it.",
     "That turn, unasked, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
@@ -597,7 +596,7 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "we build the line that builds it"]) {
+  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: so we build the line that builds it."]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

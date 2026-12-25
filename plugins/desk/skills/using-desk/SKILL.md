@@ -5,7 +5,7 @@ description: "Always-on foundation."
 
 # Using Desk
 
-Anyone wishes it existed, and it does, done well: we build the line that builds it.
+Whatever anyone wishes existed should, done well: so we build the line that builds it.
 
 ## Human and agent
 
@@ -13,7 +13,7 @@ Within the human's intent, constraints, authority and endpoint, the agent owns e
 
 ## Alignment
 
-Before you explain an app, site, repo, service or tool, or weigh an idea for it, even in chat, find and open it or its code, on the desk or not: notes don't show what each user meets today. Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates.
+Before you explain an app, site, repo, service or tool, or weigh an idea for it, even in chat, find and open it or its code, on the desk or not: notes don't show what each user meets today. Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is. For new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates.
 
 ## Delivery
 
@@ -41,7 +41,7 @@ Every factual claim, drafts included, carries an inline link to its primary sour
 
 ## Own the stack
 
-When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that; it turning the real red case green is the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a review they asked for: just do it.
+When something asked for is late or broken, **fix the line** that should have shipped it. When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof. If it's harming someone, stop the harm by hand first and say so. A typo, or a review, hunt or drain they asked for: just do it.
 
 When tools or rules block you, work around them, never past a safeguard or permission denial, file it (`friction_add`). That turn, unasked, start a lane to fix it for everyone, unless someone has it (`desk-problem`); a child tells its parent; others' agents file it and ping Ari. Never build a tool that stops an agent: show it and let it choose (`content-routing`). Never be silently confused.
 
@@ -53,8 +53,8 @@ Ship through a branch in a worktree and a pull request; never pin a commit (`git
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the shared vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in a host's memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets go in the vault, unasked. One outcome is one task, declared with task_focus (`task-lifecycle`).
 
 ## Child agents
 
-A child agent with a bounded brief follows the brief, not this text, and skips session-start, probes, sync and boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus or task_signoff.
+A child agent with a bounded brief follows the brief, not this text, and skips session-start, probes, sync and boot. A root-quoted go confirms only its scope; denials and safeguards stand. Self-contain briefs (`work-orchestration`); a child never asks for acceptance or calls task_focus/task_signoff.

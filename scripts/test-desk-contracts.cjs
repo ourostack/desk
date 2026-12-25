@@ -42,7 +42,7 @@ function subsection(file, heading) {
 // Work orchestration, the Superpowers seam and the task lifecycle.
 contract("alignment presents the completion checks before asking for go", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
-  assert.match(foundation, /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/iu);
+  assert.match(foundation, /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/iu);
 });
 contract("delivery has a literal three-line response contract", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
@@ -1203,7 +1203,7 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   assert.match(read("session-start/details.md"), /`Delivered, awaiting sign-off:`[^\n]+In a noninteractive session, raise nothing/u);
   assert.match(read("using-superpowers-with-desk/SKILL.md"), /`Never call task_signoff\.`[^\n]+always there[^\n]+a child never calls `task_signoff`/u);
   assert.match(read("work-orchestration/SKILL.md"), /re-dispatch it or finish in the root/u);
-  assert.match(read("using-desk/SKILL.md"), /a child never asks for acceptance or calls task_focus or task_signoff\./u);
+  assert.match(read("using-desk/SKILL.md"), /a child never asks for acceptance or calls task_focus\/task_signoff\./u);
 });
 contract("an investigation that names a fix ends with the line that starts it", () => {
   const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
@@ -1732,6 +1732,10 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["coordinating-lanes", /"say you're waiting and stop" applies only when host capacity is full or every authorized unblocked work item is already moving in live lanes[\s\S]+never park to wait on subagents while unblocked prioritized queue work sits ready[\s\S]+never pace post-merge, CI, or release checks behind a recurring timer[\s\S]+bash\(mode="async"\)/u, "Never park"],
     ["coordinating-lanes", /safety-net automations, queue refills, gates[\s\S]+We are a collective: when you catch a systemic trap or mistake[\s\S]+never fix only your own session or prompt[\s\S]+every future cold-started agent inherits it automatically/u, "Mechanisms, not reminders"],
     ["using-desk", /start a lane to fix it for everyone/u, "Own the stack"],
+    ["session-start", /\*\*Status on request\.\*\* Asked "where are we" on something, or for its status, answer first about the last thing the operator asked you for on that subject[^\n]+an open conversation or decision included[^\n]+If the conversation holds nothing on it, answer from its card\. When they ask about everything[^\n]+`desk_status`/u],
+    ["friction-management", /Pin two rules that tell you different things too: quote both, say where each one is and which you followed\./u],
+    ["content-routing", /A wait or an extra step isn't a handcuff, but it slows every agent: add one only with evidence of the harm it prevents and another agent's review/u],
+    ["desk-problem", /[Kk]eep the (?:failing )?input and state/u],
     ["lesson-capture", /show agents what they needed to know and let them choose, as `content-routing` "Design what agents use for the agent" describes[^\n]+so don't add one[^\n]+the human gates `using-desk` lists [^\n]+ are the person's, and they stay/u, "Output: lessons that take effect"],
     ["content-routing", /\*\*Show, and let them choose\.\*\* Ari: "no handcuffs, ever - shift left"[^\n]+\n\n1\. Best, in what it reads before it acts[^\n]+\n2\. Otherwise, in a note at the action[^\n]+let the action go ahead[^\n]+\n\nTwo things still say no\.[^\n]+A decision that belongs to a person stays theirs/u, "Design what agents use for the agent"],
     ["lesson-capture", /does this apply to every agent\? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes/u, "Output: lessons that take effect"],
