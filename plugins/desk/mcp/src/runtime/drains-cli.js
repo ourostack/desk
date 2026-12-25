@@ -112,7 +112,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
   return defineCli({
     name: "drains",
     about: [
-      "poll lists each configured repository's open issues, records what changed and prints the wakes to deliver.",
+      "poll lists each configured repository's open issues, records what changed and prints the wakes to deliver. Take shared pickups directly and include the supplied marker in your claim or answer on the issue.",
       "A runner delivers each wake's message to its session, then runs the wake's `done` command, adding --error <text> when delivery failed.",
     ],
     groups: {
@@ -125,9 +125,9 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       runtimes: "Copilot server runtimes started without Desk's plugin, whose sessions have no desk-* tools, and how to recover; see docs/schedules.md.",
     },
     commands: [
-      command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
+      command("poll", { effect: "private", summary: "List each configured repository's open issues, record what changed and print the wakes to deliver. With pickupJournal, record changes in shared Git and print this observer’s pickups.", flags: { config: CONFIG, state: STATE }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, desk: deskLabel(deskInUse({ script, env })) }), { script, env })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },

@@ -43,7 +43,8 @@ export function createWorkJournal({ repo, card, env = process.env, spawn = runWo
     }
     if (last !== head) {
       const saved = await run(["update-ref", "--no-deref", continuation, head, last], undefined, [1, 128])
-      if (saved.status !== 0) throw historyMismatch()
+      // An overlapping reader can have recorded exactly this head while we checked its ancestry.
+      if (saved.status !== 0 && await lastSeen() !== head) throw historyMismatch()
     }
     requireContinuation = true
     trustedCommit = undefined

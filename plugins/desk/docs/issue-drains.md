@@ -1,6 +1,6 @@
 # Issue drains
 
-A drain is an agent session that works one repository's issues. Desk owns the part that notices work: a deterministic poll that spends no model turns. It records which issues are new or changed and prints the wakes to deliver. It never delivers one. Whatever runs it (an always-on agent runtime, a launchd job, cron) delivers each wake to the named session. [How to work a drain](../skills/draining-issues/SKILL.md) is the skill; the code is [drains.js](../mcp/src/runtime/drains.js) and its [command line](../mcp/scripts/drains.js). The same runner also sends a coordinator's [scheduled prompts](schedules.md), runs [relays](relays.md) and turns [webhooks](webhooks.md) into wakes.
+A drain watches one repository's issues. Desk records what changed without spending a model turn. By default, the runner delivers each wake to the named session. With [shared pickup](#shared-pickup), several agents can watch the repository and one takes each change directly from the poll. [How to work a drain](../skills/draining-issues/SKILL.md) is the skill; the code is [drains.js](../mcp/src/runtime/drains.js) and its [command line](../mcp/scripts/drains.js). The same runner also sends a coordinator's [scheduled prompts](schedules.md), runs [relays](relays.md) and turns [webhooks](webhooks.md) into wakes.
 
 ```sh
 node <desk>/plugins/desk/mcp/scripts/drains.js poll      # record changes, print wakes
@@ -37,9 +37,34 @@ Both live in Desk's state folder, `$XDG_STATE_HOME/ouroboros-skills/desk/drains/
 ] }
 ```
 
-Only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. `account` picks the `gh` login whose token the poll uses; without it the active account is used. `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
+For a named session, only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. `account` picks the `gh` login whose token the poll uses; without it the active account is used. `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
 
 `state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. A first poll on a repository only records what is open. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
+
+## Shared pickup
+
+Use this when whichever agent notices a change can take it. **Only enable it on runners that consume `poll.pickups`.** A runner that only delivers `wakes` will leave work unclaimed. Stop the named drain and reconcile waiting work first. Give each observer its own state file and dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+
+Initialize once, outside the poller, after verifying there is no prior history for this queue. With the [work journal](../mcp/src/factory/work-journal.js), set `card` to `issue-pickup:github.com/<lowercase-owner>/<lowercase-repo>` and `repo` to a journal clone. Check that `await createWorkJournal({ repo, card }).swap(null, { schema: "desk.issue-pickup/1", card, seeded: false, seen: {}, issues: {} })` returns `true`. Save the full commit ID as `initialCommit`. Protect the journal ref against deletion and rewrites.
+
+Before joining, get the latest verified commit ID from an existing observer or independent backup and set `trustedCommit` to it. On a new queue it can equal `initialCommit`. A fresh clone cannot detect a rollback past changes nobody has pinned. Replace `session` with `pickupJournal` in the drain entry:
+
+```json
+{ "repo": "example/widgets", "account": "maintainer",
+  "pickupJournal": {
+    "clone": "/absolute/path/to/journal-clone",
+    "origin": "https://github.com/example/shared-journal.git",
+    "initialCommit": "0123456789abcdef0123456789abcdef01234567",
+    "trustedCommit": "abcdef0123456789abcdef0123456789abcdef01"
+  }
+}
+```
+
+Run `drains.js poll` as usual. The first shared poll records the open issues. On a change, one observer gets a `pickups` entry with the repository, issue number, title, revision and reason. Recheck ownership and the current request. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
+
+`poll` and `status` show `pickupState` by repository. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. A real edit or reopen can produce another pickup.
+
+Keep the observer's state and its clone's `refs/desk-journal-seen/` ref. After a lost admission reply, only the observer whose saved attempt matches the journal can recover the offer. If an offer already printed but remains unconfirmed, check the issue and that observer before intervening. For a missing or divergent journal, restore the verified history at the original origin before polling again. Never initialize a replacement to clear an error.
 
 ## Which issues still need attention?
 

@@ -23,22 +23,25 @@ export function validateRelayJournal(entry, at, bad) {
       !(dispatch ? repository.test(entry.watch?.repo) && repository.test(entry.fire?.repo) : repository.test(entry.repo))) {
     throw bad(`${at} requires ${field}, owner/name repositories and an explicit writing account`)
   }
+  validateJournalBinding(binding, `${at}.${field}`, bad, dispatch)
+  return { [field]: binding }
+}
+
+export function validateJournalBinding(binding, at, bad, dispatch = false) {
   const fields = ["clone", "origin", "initialCommit", "trustedCommit"]
   if (dispatch) fields.push("evidence")
   if (!binding || typeof binding !== "object" || Object.keys(binding).some((key) => !fields.includes(key)) ||
       !absolute(binding.clone) || typeof binding.origin !== "string" ||
       !(address.test(binding.origin) || binding.origin.startsWith("file:///")) || !commit(binding.initialCommit) ||
       (binding.trustedCommit !== undefined && !commit(binding.trustedCommit)) || (dispatch && !absolute(binding.evidence))) {
-    throw bad(`${at}.${field} needs an absolute clone path, an exact credential-free origin, full commit IDs${dispatch ? " and an absolute evidence file path" : ""}`)
+    throw bad(`${at} needs an absolute clone path, an exact credential-free origin, full commit IDs${dispatch ? " and an absolute evidence file path" : ""}`)
   }
-  return { [field]: binding }
 }
 
 const invalid = () => Object.assign(new Error("Check the relay journal clone, its single fetch and push origin, and the initialized record before polling"), { code: "relays_journal_invalid" })
 
-/** Validate every configured journal before starting any relay. Use the verified URL, never a mutable remote name, for subsequent transport. */
-export async function openRelayJournal(relay, env, requireContinuation) {
-  const { clone, origin, initialCommit, trustedCommit, evidence } = relay.mergeJournal ?? relay.dispatchJournal
+/** Use the verified URL, never a mutable remote name, for subsequent transport. */
+export async function openPinnedJournal({ clone, origin, initialCommit, trustedCommit }, card, env, requireContinuation, invalid) {
   const gitEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" }
   const read = async (...args) => {
     const result = await runWorkCommand("git", ["-C", clone, ...args], { env: gitEnv, encoding: "utf8", timeout: 10_000 })
@@ -53,10 +56,23 @@ export async function openRelayJournal(relay, env, requireContinuation) {
         await read("config", "--get-regexp", "^remote\\.origin\\.(url|pushurl|mirror|receivepack|uploadpack)$") !== `remote.origin.url ${origin}` ||
         await read("remote", "get-url", "--all", "origin") !== origin ||
         await read("remote", "get-url", "--push", "--all", "origin") !== origin) throw invalid()
-    const card = relayCard(relay)
     const journal = createWorkJournal({ repo: clone, card, env: gitEnv, destination: origin, initialCommit, trustedCommit, requireContinuation })
     const current = await journal.read()
     const seed = JSON.parse(await read("show", `${initialCommit}:record.json`))
+    return { journal, current, seed }
+  } catch (error) {
+    if (error.code === "work_journal_history_mismatch") throw error
+    // Git diagnostics may echo a misconfigured URL, including its credentials.
+    throw invalid()
+  }
+}
+
+export async function openRelayJournal(relay, env, requireContinuation) {
+  const binding = relay.mergeJournal ?? relay.dispatchJournal
+  const { evidence } = binding
+  const card = relayCard(relay)
+  const { journal, current, seed } = await openPinnedJournal(binding, card, env, requireContinuation, invalid)
+  try {
     if (evidence) {
       if (!current || !validDispatch(current, card) || !validDispatch(seed, card) || seed.pending ||
           seed.published.generation !== seed.confirmed.generation) throw invalid()

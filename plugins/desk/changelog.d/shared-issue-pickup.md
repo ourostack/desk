@@ -1,0 +1,1 @@
+[Shared pickup](docs/issue-drains.md#shared-pickup) lets several agents watch one repository without naming a session. One observer takes each issue change. Desk checks the issue for that observer’s marked claim or answer before reporting it confirmed.
