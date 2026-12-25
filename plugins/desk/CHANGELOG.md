@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1505 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1368, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1504 — 2026-12-25
 
 [Alert-only schedules](docs/schedules.md#alert-only-schedules) now say when the check finished, even if it failed. If delivery stalls, `schedule status` flags a stale report or unreliable check time. Retries keep the original alert. A gate decision or a refused retry no longer settles an earlier unconfirmed delivery.
