@@ -425,12 +425,12 @@ export class Desk extends DurableObject {
     });
   }
 
-  // Why the repository didn't answer or take something is only counted, such as push_403: an error's own words can hold a name, and this Worker keeps no log.
+  // Why the repository didn't answer or take something is only counted, such as push_403, or key_403 when it gave no key to it: an error's own words can hold a name, and this Worker keeps no log.
   #failed(what, error) {
     console.error(error);
     this.#token = null;
     const [, status] = /(?:answered|HTTP Error:) (\d{3})\b/.exec(error.message) ?? [];
-    count(this.env, false, `${what}_${status ?? (error.name === "TimeoutError" ? "timeout" : error.code === "GitPushError" ? "refused" : "other")}`);
+    count(this.env, false, `${error.step ?? what}_${status ?? (error.name === "TimeoutError" ? "timeout" : error.code === "GitPushError" ? "refused" : "other")}`);
     return false;
   }
 
@@ -628,8 +628,8 @@ export class Desk extends DurableObject {
   // Where this desk's repository is and a key to it, both good for an hour.
   async #remote() {
     if (this.#token?.until > Date.now()) return this.#token;
-    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("The repository took too long")), 20_000));
-    return (this.#token = await Promise.race([this.#open(), late]));
+    const late = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("The repository took too long"), { name: "TimeoutError" })), 20_000));
+    return (this.#token = await Promise.race([this.#open(), late]).catch((error) => { throw Object.assign(error, { step: "key" }); }));
   }
 
   async #open() {

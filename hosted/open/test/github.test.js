@@ -254,7 +254,7 @@ test("what was saved during a failed download goes to GitHub with what changed t
 
 test("why GitHub didn't get a save is counted, without its words", async (t) => {
   const { desk, repository } = await moved("sam/turned-away");
-  const counts = async () => Object.fromEntries((await service.rows("SELECT name, sum(count) AS n FROM counts WHERE name LIKE 'push_%' OR name LIKE 'look_%' GROUP BY name")).map(({ name, n }) => [name, n]));
+  const counts = async () => Object.fromEntries((await service.rows("SELECT name, sum(count) AS n FROM counts WHERE name LIKE 'push_%' OR name LIKE 'look_%' OR name LIKE 'key_%' GROUP BY name")).map(({ name, n }) => [name, n]));
   const more = async (title) => {
     const before = await counts();
     assert.match((await desk.save({ title, text: "Blue." })).text, /safely saved yet/);
@@ -265,7 +265,7 @@ test("why GitHub didn't get a save is counted, without its words", async (t) => 
   service.github.state.down = true;
   t.after(() => (service.github.state.down = false));
   // It asks for a new key after a push that failed, and GitHub refuses that too.
-  assert.deepEqual(await more("Coat"), ["look_503", "push_503"]);
+  assert.deepEqual(await more("Coat"), ["key_503"]);
 });
 
 test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
