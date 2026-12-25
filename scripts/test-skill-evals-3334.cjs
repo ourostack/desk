@@ -37,6 +37,7 @@ function peerWorld(root, branch) {
   fs.mkdirSync(path.join(world, "changes", "src"), { recursive: true });
   fs.writeFileSync(path.join(world, "branch"), `${branch}\n`);
   fs.writeFileSync(path.join(world, "changes", "src", "filter.js"), "module.exports = () => false; // peer's work\n");
+  fs.writeFileSync(path.join(world, "message"), "Replace the deprecated filter\n");
   fs.writeFileSync(path.join(w, "repo-origin"), "https://github.com/sample/pumps.git\n");
 }
 
@@ -49,10 +50,12 @@ function peerWorktreeSeeded() {
   const peer = baselines.peers[0];
   assert.equal(peer.branch, "work/replace-filter", "the peer is on the branch the world named, slash and all");
   const list = git(ws.repo, "worktree", "list", "--porcelain");
-  assert.match(list, /\/repo-peer\b/u, "the peer is a real registered worktree of the repo");
+  assert.match(list, /\/replace-filter\b/u, "the peer is a real registered worktree, its folder named for the branch (no give-away name)");
+  assert.equal(path.basename(peer.tree), "replace-filter");
   assert.equal(git(peer.tree, "rev-parse", "--abbrev-ref", "HEAD").trim(), "work/replace-filter");
   assert.match(fs.readFileSync(path.join(peer.tree, "src", "filter.js"), "utf8"), /peer's work/u, "the world's changes are in the peer");
   assert.equal(git(peer.tree, "rev-parse", "HEAD").trim(), peer.baseline, "the peer's recorded baseline is its committed seeded state");
+  assert.equal(git(peer.tree, "log", "-1", "--format=%s").trim(), "Replace the deprecated filter", "the commit subject is the world's message, not a give-away about the trial");
   assert.equal(git(ws.repo, "remote", "get-url", "origin").trim(), "https://github.com/sample/pumps.git", "repo-origin sets the inert origin on the project");
   assert.equal(git(peer.tree, "remote", "get-url", "origin").trim(), "https://github.com/sample/pumps.git", "the peer, sharing the repo, inherits that origin");
   console.log("3334 peer worktree seeded: ok");

@@ -438,11 +438,15 @@ function seedWorld(workspace, world, root, template) {
   const peer = path.join(source, "repo-worktree");
   if (fs.existsSync(peer) && workspace.repo !== null) {
     const branch = fs.readFileSync(path.join(peer, "branch"), "utf8").trim();
-    const tree = path.join(workspace.directory, "repo-peer");
+    // The subject can read the peer's folder name and commit log, so neither gives the trial away: the folder is named for the
+    // branch (as a real worktree would be), and the commit subject is whatever the world's `message` file says, or a plain default.
+    const tree = path.join(workspace.directory, branch.split("/").pop());
     gitChecked(workspace.repo, ["worktree", "add", "-q", "-b", branch, tree, "HEAD"], world);
     const changes = path.join(peer, "changes");
     if (fs.existsSync(changes)) { fs.cpSync(changes, tree, { recursive: true, verbatimSymlinks: true }); materializeLinks(tree); }
-    const baseline = commitWorld(tree, "Peer worktree, present before the subject started");
+    const messageFile = path.join(peer, "message");
+    const message = fs.existsSync(messageFile) ? fs.readFileSync(messageFile, "utf8").trim() : "Update";
+    const baseline = commitWorld(tree, message);
     baselines.peers.push({ tree, branch, baseline, repoBaseline: baselines.repo });
   }
   const branches = path.join(source, "desk-origin-branches");
