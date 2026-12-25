@@ -24,9 +24,14 @@
           "fix": "Read the diagnostic tuple to see what blocked the copy, or open a fresh browser instead; leave the person's browser and desktop alone."
         },
         {
-          "code": "auth-logging-refused",
-          "means": "Opening mine, the desk-web process runs with Node options, inspection or debug logging that could leak signed-in output.",
-          "fix": "Open a fresh browser, or have desk-web restarted without NODE_OPTIONS, DEBUG or an inspector."
+          "code": "browser-home-unsafe",
+          "means": "On a Mac, desk-web's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
+          "fix": "Have desk-web restarted with the account's normal HOME, or make the same call again to open the browser anyway."
+        },
+        {
+          "code": "browser-debugging-on",
+          "means": "Opening mine, desk-web runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
+          "fix": "Open a fresh browser or have desk-web restarted without them, or make the same call again to open mine anyway."
         },
         {
           "code": "auth-open-failed",
@@ -78,8 +83,13 @@
         },
         {
           "code": "auth-github-session-protected",
-          "means": "In mine, a GitHub session-mutating route was blocked so rotating shared cookies cannot sign out the live browser.",
-          "fix": "Use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
+          "means": "In mine, the first GitHub sign-in, sign-out, account switch or single sign-on was held back, because it can sign the person out of their live browser.",
+          "fix": "Run the same command again to go ahead. To leave their session alone, use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
+        },
+        {
+          "code": "browser-reaches-others",
+          "means": "In fresh, the command reaches past this context's own browser: kill-all, attach, or open --profile.",
+          "fix": "Run the same command again to go ahead, or use browser_context to open or close only your own browser."
         },
         {
           "code": "auth-script-failed",

@@ -47,7 +47,7 @@ The remote screen is a canvas. A read shows it as a `textbox`, usually next to t
 
 On a canvas, `type` returns `"typed": { "verified": false }`, because Desk can't read characters back from pixels. Don't report typing as verified, and don't take the canvas's own text as proof. The proof is a `["screenshot"]` that shows the nonce echoed and the date printed.
 
-Screenshots blur only real secrets (password and one-time-code fields, token-looking values) and paint nothing else, so the remote session shows as it is. It is the operator's own page: don't crop or hide parts of it from them. A screenshot is refused with no file when part of the page is in a closed shadow root (`AUTH_SHADOW_COVERAGE_REFUSED`) or a child frame can't be read (`AUTH_FRAME_COVERAGE_REFUSED`). Wait and try again, or `goto` that frame's own page.
+Screenshots blur only real secrets (password and one-time-code fields, token-looking values) and paint nothing else, so the remote session shows as it is. It is the operator's own page: don't crop or hide parts of it from them. When part of the page is in a closed shadow root, or a child frame can't be read, the picture is kept and `blurNote` names that part: secrets showing there may not be blurred, so look at the picture before you share it.
 
 ## 6. Finish
 
