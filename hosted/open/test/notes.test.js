@@ -18,3 +18,12 @@ test("the Desk plugin's notes and cards read the same", () => {
   assert.deepEqual([titleOf(left), statusOf(left), marksOf(left)], ["Keys: the pot", "done", { by: "sam", for: "jo" }]);
   assert.equal(statusOf(marked("---\nschema_version: 1\nstatus: processing\n---\n\n# T\n", { status: "done" })), "done");
 });
+
+test("a task card is called by the title in its top lines, and a heading at the start wins", () => {
+  const top = "---\nschema_version: 1\ntitle: 'Renew Sam''s passport'\nstatus: processing\n---\n\n";
+  assert.equal(titleOf(`${top}**Next step:** Book it.\n\n\`\`\`\n# not a title\n\`\`\`\n`), "Renew Sam's passport");
+  assert.equal(titleOf(`${top}# Passports\n\nBoth.\n`), "Passports");
+  assert.equal(titleOf("Milk.\n\n# List\n"), "List");
+  assert.equal(titleOf("Milk."), "Milk.");
+  assert.deepEqual([statusOf(top), statusOf("---\ntitle: trips\nstatus: active\n---\n\n## Tasks\n"), statusOf("---\nstatus: constructor\n---\n")], ["open", null, "open"]);
+});

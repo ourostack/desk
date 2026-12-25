@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAUDE, browser, client, connect, person, rpc, startService } from "./service.js";
+import { browser, CLAUDE, client, connect, HERE, person, rpc, startService } from "./service.js";
 
 let service;
 before(async () => { service = await startService(); });
@@ -96,7 +96,25 @@ test("signing out everywhere or closing a desk works at once, for tokens and ref
   await assert.rejects(connect(service, who), /This desk is closed/);
 });
 
-test("a sign-in goes only to Claude's own address", async () => {
+test("the same person finds their notes from an app that isn't Claude, and is told which app is asking", async () => {
+  const who = person();
+  await (await connect(service, who)).save(key);
+  const other = await connect(service, who, undefined, HERE);
+  assert.match((await other.search({ words: "spare key" })).text, /Jo/);
+  assert.ok(!(await other.save({ title: "Boiler", text: "Serviced in May." })).isError);
+  assert.match((await (await connect(service, who, undefined, "https://chatgpt.com/connector/oauth/made-up_1")).search({ words: "boiler" })).text, /May/);
+  const asks = async (redirect, someone) => {
+    const web = browser(service);
+    service.ouro.person = someone;
+    const first = await web.visit((await client(service, redirect)).address);
+    return first.html + (await web.press(first, "Continue")).html;
+  };
+  assert.match(await asks(HERE, who), /lets an app on this computer save[\s\S]*Connect this desk to an app on this computer\?[\s\S]*didn't just connect an app/);
+  assert.match(await asks("https://vscode.dev/redirect", person()), /lets VS Code save[\s\S]*Make your desk[\s\S]*your own VS Code/);
+  assert.doesNotMatch(await asks("https://vscode.dev/redirect", person()), /Claude/);
+});
+
+test("a sign-in goes only to an app we know or to the person's own computer", async () => {
   const other = encodeURIComponent("https://claude.ai.example.com/api/mcp/auth_callback");
   assert.match((await client(service, decodeURIComponent(other))).address, /client_id=undefined/, "no such app can register");
   const { address } = await client(service);

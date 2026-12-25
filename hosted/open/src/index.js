@@ -5,6 +5,7 @@ import { forgetOld, openAccount } from "./accounts.js";
 import { byLink, keyIn } from "./links.js";
 import { tellSlugger } from "./news.js";
 import { pages } from "./pages.js";
+import { NOT_YET, redirects } from "./signin.js";
 import { eraseClosed, eraseEmpty } from "./spaces.js";
 import { api } from "./tools.js";
 
@@ -28,7 +29,7 @@ const signIn = {
   refreshTokenIdleTTL: 180 * DAY,
   clientRegistrationTTL: 720 * DAY,
   clientRegistrationCallback({ clientMetadata }) {
-    if (!clientMetadata.redirect_uris?.every((one) => settings.CALLBACKS.split(" ").includes(one))) return { code: "invalid_redirect_uri", description: "Desk works with Claude for now", status: 400 };
+    if (!clientMetadata.redirect_uris?.every(redirects.allows)) return { code: "invalid_redirect_uri", description: NOT_YET, status: 400 };
   },
   async tokenExchangeCallback({ grantType, props, env }) {
     if (grantType === "refresh_token" && !(await openAccount(env, props))) throw new OAuthError("invalid_grant", { description: "This desk was signed out" });
