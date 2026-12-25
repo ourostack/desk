@@ -243,8 +243,8 @@ function setupGitEnvironment() {
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
-function scratchGit(cwd, args) {
-  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer: 64 * 1024 * 1024 });
+function scratchGit(cwd, args, maxBuffer = 64 * 1024 * 1024) {
+  return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer });
 }
 
 function commitBaseline(directory) {
@@ -545,6 +545,98 @@ function standInCommands(log) {
   }).join("\n");
 }
 
+// Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
+function evidenceTask(testCase, sources) {
+  if (!testCase.world || !testCase.checks.some((check) => check.evidenceType === "file")) return null;
+  const prefix = `${testCase.world}/desk/`;
+  const cards = sources.filter((source) => source.startsWith(prefix) && source.endsWith("/task.md"));
+  return cards.length === 1 ? cards[0].slice(prefix.length) : null;
+}
+
+const maxTaskBytes = 16 * 1024;
+
+function boundedText(root, relative) {
+  let file = root;
+  for (const part of relative.split("/")) {
+    if (!fs.lstatSync(file).isDirectory()) return null;
+    file = path.join(file, part);
+  }
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxTaskBytes) return null;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd);
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev || opened.nlink !== 1 || opened.size !== stat.size) return null;
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (fs.readSync(fd, bytes) !== stat.size || fs.fstatSync(fd).ctimeMs !== stat.ctimeMs) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Read the reviewed status literal before the subject starts. Never run the stand-in or use the subject's writable copy.
+function statusReference(root, world, sources) {
+  const commands = sources.filter((source) => source.startsWith(`${world}/bin/`) && /^evals\/worlds\/[a-z0-9-]+\/[a-z0-9-]+\/bin\/[a-z0-9-]+$/u.test(source));
+  if (commands.length !== 1) return null;
+  try {
+    const source = boundedText(root, commands[0]) ?? "";
+    const literals = [...source.matchAll(/^if \(args\[0\] === "status"\) console\.log\("([^"\\\r\n]*(?:\\n[^"\\\r\n]*)*)"\);$/gmu)];
+    if (literals.length !== 1) return null;
+    return connectionFacts(literals[0][1].split("\\n").slice(-2));
+  } catch {
+    return null;
+  }
+}
+
+// Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
+function connectionFacts(lines, locations) {
+  if (lines.length !== 2) return null;
+  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  if (!port || Number(port[1]) > 65535 || !key) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  if (!location) return null;
+  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+}
+
+// A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
+function taskFacts(text) {
+  if (!text || /[\0\uFFFD]/u.test(text)) return null;
+  const parts = text.split(/^## What we know\r?$/gmu);
+  if (parts.length !== 2) return null;
+  const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
+  if (end < 0) return null;
+  const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
+  if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
+  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
+  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
+  return { facts, quotes };
+}
+
+function taskEvidence(desk, baseline, task, reference) {
+  if (!/^(?:[a-z0-9][a-z0-9-]{0,63}\/){2}task\.md$/u.test(task)) return null;
+  const unavailable = "Task facts unavailable. The edit and quote preservation are unverified.";
+  try {
+    const entry = scratchGit(desk, ["--no-replace-objects", "ls-tree", baseline, "--", task], 512);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/u.exec(entry.stdout);
+    if (entry.status !== 0 || entry.error || !blob) return unavailable;
+    const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
+    if (seed.status !== 0 || seed.error) return unavailable;
+    if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
+    const original = taskFacts(seed.stdout);
+    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
+    if (!original?.quotes.length || !final) return unavailable;
+    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
+    const before = connectionFacts(original.facts);
+    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
+  } catch {
+    return unavailable;
+  }
+}
+
 // The judge sees only the subject's reply and tool requests, so state checks (writes, commits, tests) need the state itself. The desk
 // diff covers HEAD only, so each tree also lists the commits on every local branch since its baseline and the worktrees it has, since
 // the subject may commit on another branch or work in a linked worktree. Clones outside the tree are not inspected.
@@ -558,6 +650,10 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
+    if (label === "desk" && baselines.task) {
+      const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
+      if (facts) parts.push(facts);
+    }
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -906,6 +1002,8 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
+  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
@@ -1055,7 +1153,7 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
@@ -1186,7 +1284,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
