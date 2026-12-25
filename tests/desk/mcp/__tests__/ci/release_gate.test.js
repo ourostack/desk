@@ -6,14 +6,18 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 
 const scripts = path.resolve(import.meta.dirname, "..", "..", "..", "..", "..", ".github", "scripts")
-const { gate, gh, mainVerified, movedSince } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
+const { gate, gh, mainVerified } = await import(pathToFileURL(path.join(scripts, "release-gate.mjs")).href)
 
 const REPO = "o/r"
 const SHA = "a".repeat(40)
+const parent = "c".repeat(40)
+const prHead = "b".repeat(40)
 const run = (conclusion, extra = {}) => ({ event: "push", head_branch: "main", head_sha: SHA, status: "completed", conclusion, created_at: "2026-11-14T02:00:00Z", ...extra })
+const prRun = (base) => run("success", { event: "pull_request", head_sha: prHead, run_started_at: "2026-11-14T01:00:05Z",
+  pull_requests: [{ number: 7, base: { ref: "main", sha: base }, head: { sha: prHead } }] })
 
-// A fake GitHub: `prs` for the commit, the pull request's CI runs, main's commits after the run started, and main's own runs.
-function fakeApi({ prs, prRuns = [{ conclusion: "success", created_at: "2026-11-14T01:00:00Z", run_started_at: "2026-11-14T01:00:05Z" }], commits = [], mainRuns = {}, compare = {} }) {
+// Return a clean timestamp window even if a queued run names an older base.
+function fakeApi({ prs, prRuns = [prRun(parent)], windows = prRuns, mainRuns = {}, compare = {} }) {
   return (route) => {
     if (route.includes("/compare/")) {
       const status = compare[route.split("/compare/")[1].split("...")[0]]
@@ -21,8 +25,9 @@ function fakeApi({ prs, prRuns = [{ conclusion: "success", created_at: "2026-11-
       return { status }
     }
     if (route.includes("/pulls")) return prs
-    if (route.includes("event=pull_request")) return { workflow_runs: prRuns }
-    if (route.includes("/commits?")) return commits
+    if (route.includes("event=pull_request")) return { workflow_runs: route.includes("windows") ? windows : prRuns }
+    if (route.endsWith(`/commits/${SHA}`)) return { sha: SHA, parents: [{ sha: parent }] }
+    if (route.includes("/commits?")) return []
     const workflow = /workflows\/([^/]+)\/runs/u.exec(route)[1]
     return { workflow_runs: mainRuns[workflow] ?? [] }
   }
@@ -32,17 +37,17 @@ const green = { "desk-mcp-tests.yml": [run("success")], "desk-windows-suite.yml"
 const decide = (options) => gate({ repo: REPO, head: SHA, event: "push", redMain: () => [], ...options })
 
 test("a merge whose pull request was tested against the main it landed on is released at once, with no main run yet", () => {
-  const result = decide({ api: fakeApi({ prs: mergedPr, commits: [{ sha: SHA, author: { login: "someone" }, commit: { message: "Change (#7)" } }, { sha: "c".repeat(40), author: { login: "github-actions[bot]" }, commit: { message: "Release Desk 3.2.1" } }] }) })
+  const result = decide({ api: fakeApi({ prs: mergedPr }) })
   assert.equal(result.release, true)
 })
 
 test("when another change landed on main while the pull request's checks ran, the release holds until main's own runs passed", () => {
-  const other = { sha: "d".repeat(40), author: { login: "someone" }, commit: { message: "Other change (#8)" } }
-  const held = decide({ api: fakeApi({ prs: mergedPr, commits: [other] }) })
-  assert.equal(held.release, false)
-  assert.match(held.reason, /main moved while #7/u)
-  assert.equal(decide({ api: fakeApi({ prs: mergedPr, commits: [other], mainRuns: green }) }).release, true, "main's own runs passed on the combination")
-  assert.equal(decide({ api: fakeApi({ prs: mergedPr, commits: [other], mainRuns: { ...green, "desk-windows-suite.yml": [run("failure")] } }) }).release, false)
+  const queued = prRun("d".repeat(40))
+  for (const proof of [{ prRuns: [queued] }, { windows: [queued] }, { windows: [] }, { prRuns: [{ ...prRun(parent), pull_requests: [] }] }]) {
+    assert.equal(decide({ api: fakeApi({ prs: mergedPr, ...proof }) }).release, false, "a clean timestamp window cannot prove which base the PR tested")
+  }
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, prRuns: [queued], mainRuns: green }) }).release, true, "main's own runs passed on the combination")
+  assert.equal(decide({ api: fakeApi({ prs: mergedPr, mainRuns: { ...green, "desk-windows-suite.yml": [run("failure")] } }) }).release, false)
 })
 
 test("a commit no pull request's passing checks cover is released only after main's runs passed on it", () => {
@@ -108,10 +113,42 @@ test("a full page of recent runs does not hide the only eligible commit", () => 
   assert.equal(result.sha, ready)
 })
 
+test("a partial dispatch at the page boundary cannot hide a newer full pass or failure", () => {
+  const newer = "4".repeat(40)
+  const older = "5".repeat(40)
+  const full = (head_sha, conclusion = "success") => run(conclusion, { head_sha })
+  const partial = Array.from({ length: 100 }, (_, id) => run("success", { id, head_sha: newer, event: "workflow_dispatch", display_title: "Partial: only x" }))
+  for (const conclusion of ["success", "failure"]) {
+    const verdict = decide({
+      event: "schedule", candidates: () => [newer, older],
+      api: (route) => {
+        if (route.includes(`head_sha=${SHA}`)) return { workflow_runs: [] }
+        if (!route.includes("windows")) return { workflow_runs: [full(newer), full(older)] }
+        if (route.includes(`head_sha=${newer}`)) return { workflow_runs: route.includes("&page=2") ? [full(newer, conclusion)] : partial }
+        return { workflow_runs: [...partial.slice(1), full(older)] }
+      },
+    })
+    assert.equal(verdict.sha, conclusion === "success" ? newer : undefined)
+    assert.equal(verdict.release, conclusion === "success")
+  }
+})
+
 test("an open main is red issue holds every release, whatever the pull request showed", () => {
   const result = decide({ api: fakeApi({ prs: mergedPr }), redMain: () => [{ label: "#9 main is red: CI gate", shas: [] }] })
   assert.equal(result.release, false)
   assert.deepEqual(result.red, ["#9 main is red: CI gate"])
+})
+
+test("a post-build check cannot reuse an earlier pass after main turns red or a workflow reruns", () => {
+  const recheck = (mainRuns, issues = [], current = SHA) => decide({
+    api: fakeApi({ mainRuns }), redMain: () => issues, event: "schedule", current,
+  })
+  assert.equal(recheck(green).release, true)
+  assert.equal(recheck(green, [{ label: "new red main", shas: [] }]).release, false)
+  const rerun = run(null, { status: "in_progress", created_at: "2026-11-14T03:00:00Z" })
+  assert.equal(recheck({ ...green, "desk-windows-suite.yml": [rerun, run("success")] }).release, false)
+  const tip = "d".repeat(40)
+  assert.equal(recheck({ ...green, "desk-windows-suite.yml": [run("failure", { head_sha: tip }), run("success")] }, [], tip).release, false)
 })
 
 test("a main is red issue the judged commit already outran does not hold the release, but any other still does", () => {
@@ -162,7 +199,6 @@ test("main's newest run counts, a partial dispatch never does, and a missing run
   assert.equal(mainVerified(SHA, () => [newer, run("success", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" })]).ok, true)
   assert.equal(mainVerified(SHA, () => [run("failure", { event: "workflow_dispatch", display_title: "Partial: only x", created_at: "2026-11-14T03:00:00Z" }), newer]).ok, true)
   assert.match(mainVerified(SHA, () => []).reason, /has no run on this commit/u)
-  assert.equal(movedSince(SHA, []), false)
 })
 
 test("the gate retries a GitHub gateway timeout but fails at once on any other error", () => {

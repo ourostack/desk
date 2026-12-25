@@ -435,6 +435,24 @@ test("the shared release queue retains pending RC intent without allowing concur
   }
 })
 
+test("publication requires a fresh read-only verdict for the original input even when main has not moved", () => {
+  const { jobs } = releaseWorkflow().workflow
+  assert.ok(jobs.confirm, "the initial gate cannot detect a red verdict during the build")
+  assert.deepEqual(jobs.confirm.needs, ["main-ci", "build"])
+  assert.deepEqual(jobs.confirm.permissions, jobs["main-ci"].permissions)
+  assert.equal(jobs.confirm.if, "needs.build.outputs.released == 'true'")
+  assert.ok(jobs.push.needs.includes("confirm"))
+  const step = stepNamed(jobs.confirm, "Recheck the release input")
+  assert.equal(step.env.PROOF, "${{ needs.main-ci.outputs.proof }}")
+  const proof = "a".repeat(40)
+  for (const [answer, success] of [["exit 1", false], ["echo release=false", false], [`echo release=true; echo head=${"b".repeat(40)}`, false], [`echo release=true; echo head=${proof}; echo full=true`, true]]) {
+    const result = spawnSync("bash", ["-c", `git() { echo "$PROOF"; }\nnode() { ${answer}; }\n${step.run}`], {
+      encoding: "utf8", timeout: 10000, env: { ...bareEnv, PROOF: proof, EVENT: "schedule", GITHUB_REPOSITORY: "fixture/desk", GITHUB_OUTPUT: "/dev/null" },
+    })
+    assert.equal(result.status === 0, success, result.stdout + result.stderr)
+  }
+})
+
 test("the release workflow runs on main one at a time and daily, checks the release, pushes it and reports a failure", () => {
   const { text, workflow } = releaseWorkflow()
   assert.deepEqual(workflow.on.push, { branches: ["main"], paths: ["plugins/desk/changelog.d/**"] })
@@ -442,7 +460,7 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.match(workflow.on.schedule[0].cron, /\S/u)
   assert.deepEqual(workflow.permissions, {})
   assert.deepEqual(workflow.concurrency, { group: "desk-release", "cancel-in-progress": false, queue: "max" })
-  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "push", "announce", "report"])
+  assert.deepEqual(Object.keys(workflow.jobs), ["main-ci", "build", "confirm", "push", "announce", "report"])
   // The release never waits for a run. main-ci decides from the pull request's checks, main's finished runs and the "main is red" issues, and a held release starts again when main's run finishes.
   const mainCi = workflow.jobs["main-ci"]
   assert.deepEqual(mainCi.permissions, { actions: "read", contents: "read", issues: "read", "pull-requests": "read" })
@@ -472,9 +490,10 @@ test("the release workflow runs on main one at a time and daily, checks the rele
   assert.match(sharedScript(), /node scripts\/release-desk\.cjs --date/u)
   assert.match(sharedScript(), /node scripts\/check-release-integrity\.cjs/u)
   const report = workflow.jobs.report
-  assert.deepEqual(report.needs, ["main-ci", "build", "push", "announce"])
+  assert.deepEqual(report.needs, ["main-ci", "build", "confirm", "push", "announce"])
   assert.deepEqual(report.permissions, { issues: "write" })
-  assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
+  assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
+  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.confirm\.result != 'failure'/u)
   assert.match(stepNamed(report, "Report the failed release").run, /gh issue create --repo "\$GITHUB_REPOSITORY" --title "\$ISSUE_TITLE"/u)
   // A run that handed its release to a new run leaves the issue open: its fragments are still pending.
   assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.push\.outputs\.handed_off != 'true'/u)
@@ -504,7 +523,7 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(stepNamed(build, "Build and check the release").run, /git bundle create "\$RUNNER_TEMP\/desk-release\/release\.bundle" refs\/heads\/main "\^\$base"/u)
   assert.match(checks, /output "released=true" "summary=\$summary" "sha=\$sha" "base=\$base"/u)
   // The push job uses only actions and git: no npm, no node and no script from the repository.
-  assert.deepEqual(push.needs, ["main-ci", "build"])
+  assert.deepEqual(push.needs, ["main-ci", "build", "confirm"])
   assert.equal(push.if, "needs.build.outputs.released == 'true'")
   for (const step of push.steps) {
     assert.ok(step.uses === undefined || /^actions\/(checkout|download-artifact)@v4$/u.test(step.uses), step.uses)
@@ -517,6 +536,8 @@ test("the release workflow checks every release surface in a read-only job and p
   assert.match(verify.run, /git -c core\.hooksPath=\/dev\/null push --atomic --porcelain --no-verify origin "\$\{refspecs\[@\]\}"/u, "the push sends the recorded commit with hooks disabled")
   assert.equal(verify.env.CHECKED, "${{ needs.main-ci.outputs.head }}")
   assert.equal(verify.env.TIP, "${{ needs.main-ci.outputs.tip }}")
+  assert.equal(verify.env.FULL, "${{ needs.confirm.outputs.full }}")
+  assert.equal(verify.env.LAST, "${{ needs.main-ci.outputs.last }}")
   assert.match(verify.run, /if \[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]; then refspecs\+=\("\$SHA:refs\/heads\/release"\); fi/u, "only a stable release moves the release channel")
   assert.doesNotMatch(verify.run, /HEAD:main/u)
   assert.match(verify.run, /::add-mask::\$credential/u)
@@ -536,7 +557,7 @@ test("the release workflow marks every released pull request that lacks the mark
   const { announce } = workflow.jobs
   assert.deepEqual(announce.needs, ["build", "push"])
   assert.match(announce.if, /needs\.build\.result == 'success'/u)
-  assert.doesNotMatch(announce.if, /outputs\.released/u, "a run with nothing to release still catches up")
+  assert.match(announce.if, /needs\.build\.outputs\.released != 'true' \|\| needs\.push\.result == 'success'/u, "a run with nothing to release still catches up; a failed confirmation does not")
   assert.match(announce.if, /needs\.push\.outputs\.handed_off != 'true'/u)
   assert.deepEqual(announce.permissions, { contents: "read", issues: "write", "pull-requests": "write" })
   assert.doesNotMatch(JSON.stringify(announce), /secrets\.|DEPLOY_KEY|\bnpm\b|\bnode\b/u, "marking holds no deploy key and runs no dependency or repository code")
@@ -629,16 +650,16 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   const publish = (name, passed) => {
     const build = path.join(work, `${name}-build`)
     const push = path.join(work, `${name}-push`)
-    for (const dir of [build, push]) git(work, "clone", "--quiet", origin, dir)
-    const tip = git(push, "rev-parse", "HEAD")
+    git(work, "clone", "--quiet", origin, build)
+    const tip = git(build, "rev-parse", "HEAD")
     const decision = gate({
       repo: "fixture/desk", head: tip, event: "workflow_run", trigger: { sha: passed, conclusion: "success" },
       api: () => ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
-      redMain: () => [], candidates: () => releaseCandidates(tip, push),
+      redMain: () => [], candidates: () => releaseCandidates(tip, build),
     })
     assert.equal(decision.sha, passed)
     const extra = {
-      TIP: tip, CHECKED: decision.sha, RUNNER_TEMP: path.join(work, name), PROOF: path.join(work, `${name}-proof`),
+      TIP: tip, CHECKED: decision.sha, FULL: "true", LAST: git(build, "rev-parse", "origin/release"), RUNNER_TEMP: path.join(work, name), PROOF: path.join(work, `${name}-proof`),
       GITHUB_STEP_SUMMARY: path.join(work, `${name}-summary`), GITHUB_OUTPUT: path.join(work, `${name}-output`),
     }
     mkdirSync(extra.RUNNER_TEMP)
@@ -647,10 +668,36 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     const output = Object.fromEntries(readFileSync(extra.GITHUB_OUTPUT, "utf8").trim().split(/\r?\n/u).map((line) => line.split("=")))
     assert.equal(output.base, passed)
     assert.deepEqual(readFileSync(extra.PROOF, "utf8").trim().split(/\r?\n/u), Array(5).fill(output.sha))
+    if (name === "first") {
+      writeFileSync(path.join(root, "during-build.txt"), "pending")
+      commit("Main moved during the build")
+      git(root, "push", "--quiet", origin, "main")
+      writeFileSync(path.join(root, "during-push.txt"), "pending")
+      commit("Main moved during the first atomic push")
+    }
+    git(work, "clone", "--quiet", origin, push)
     const verify = stepNamed(jobs.push, "Verify and push the release").run
-    const args = ["-c", `gh() { exit 91; }\n${verify}`]
-    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary }
+    const race = `git() {
+      if [[ "$*" == *"push --atomic"* && ! -e "$RUNNER_TEMP/moved" ]]; then
+        command git -C "$SOURCE" push --quiet "$ORIGIN" main
+        touch "$RUNNER_TEMP/moved"
+      fi
+      command git "$@"
+    }`
+    const args = ["-c", `gh() { exit 91; }\n${name === "first" ? race : ""}\n${verify}`]
+    const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: root, ORIGIN: origin }
     assert.throws(() => run(push, "bash", args, { ...inputs, CHECKED: "e".repeat(40) }), "build cannot substitute its own base")
+    if (name === "first") {
+      assert.throws(() => run(push, "bash", args, { ...inputs, LAST: ready }), (error) => error.stdout.includes("stable channel advanced"))
+      for (const unsafe of [{ FULL: "false" }, { RELEASE_STAGE: "rc" }]) {
+        assert.throws(() => run(push, "bash", args, { ...inputs, ...unsafe }), (error) => error.status === 91, "must hand off an unsafe stage or PR-only proof")
+      }
+      const changed = path.join(work, "changed")
+      git(work, "clone", "--quiet", origin, changed)
+      fragment(changed, "ready.md", "Changed on main.")
+      git(changed, "commit", "-qam", "Edit an old fragment")
+      assert.throws(() => run(changed, "bash", args, inputs), (error) => error.stdout.includes("fragment changed on main"))
+    }
     run(push, "bash", args, inputs)
     assert.equal(git(origin, "rev-parse", "release"), output.sha)
     assert.equal(git(origin, "rev-parse", "release^"), passed)
@@ -662,10 +709,11 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
   const first = publish("first", ready)
   assert.match(first, /issues\/10\/comments --field body=Released in Desk 3\.2\.981/u)
   assert.doesNotMatch(first, /issues\/11\//u)
-  assert.equal(git(origin, "rev-parse", "main^1"), later)
+  const newest = git(root, "rev-parse", "HEAD")
+  assert.equal(git(origin, "rev-parse", "main^1"), newest)
   assert.equal(git(origin, "rev-parse", "main^2"), git(origin, "rev-parse", "release"))
-  assert.equal(git(origin, "diff", "--name-status", later, "main"), `D\t${fragmentDir}/ready.md`)
-  assert.equal(git(origin, "ls-tree", "--name-only", "release", "later.txt", `${fragmentDir}/later.md`), "")
+  assert.equal(git(origin, "diff", "--name-status", newest, "main"), `D\t${fragmentDir}/ready.md`)
+  assert.equal(git(origin, "ls-tree", "--name-only", "release", "during-build.txt", "during-push.txt", "later.txt", `${fragmentDir}/later.md`), "")
   const record = git(origin, "rev-parse", "main")
   const probe = path.join(work, "probe")
   git(work, "clone", "--quiet", origin, probe)
@@ -876,6 +924,8 @@ function pushFixture(t) {
   git("commit", "-q", "-m", "base")
   const base = git("rev-parse", "HEAD")
   git("update-ref", "refs/remotes/origin/release", base)
+  git("branch", "release", base)
+  git("remote", "add", "origin", repo)
   writeFileSync(path.join(repo, "plugins/desk/plugin.json"), '{\n  "version": "3.2.981"\n}\n')
   writeFileSync(path.join(repo, "plugins/desk/CHANGELOG.md"), "# desk plugin — changelog\n\n## 3.2.981 — 2026-12-09\n")
   git("add", "--all")
@@ -942,6 +992,9 @@ ${stepRun}
         BASE: base,
         TIP: base,
         CHECKED: base,
+        LAST: base,
+        FULL: "true",
+        GIT_ALLOW_PROTOCOL: "file",
         SUMMARY: "Desk 3.2.981 from 1 changelog fragment(s): fixture.md",
         RELEASE_STAGE: "auto",
       },

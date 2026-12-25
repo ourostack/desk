@@ -17,6 +17,7 @@ name: Desk release
 # - build holds only a read token. It installs dependencies, builds the release commit and checks that exact commit,
 #   because a push made with the workflow token starts no CI on main. It skips the release test step the pull request's release
 #   dry run already ran on the same script (desk-mcp-tests.yml), and runs every other check.
+# - confirm checks the same input for reruns and red main after the build, on a fresh read-only runner.
 # - push holds the write token and runs no npm and no repository script. It takes the checked commit from build as a
 #   git bundle, verifies it is one commit on the main build started from that changes only release surfaces and
 #   removes only fragments, and pushes that commit with hooks disabled. If newer changes are waiting for CI, main
@@ -80,6 +81,9 @@ jobs:
     outputs:
       head: ${{ steps.gate.outputs.head }}
       tip: ${{ steps.gate.outputs.tip }}
+      proof: ${{ steps.gate.outputs.proof }}
+      full: ${{ steps.gate.outputs.full }}
+      last: ${{ steps.gate.outputs.last }}
       release: ${{ steps.gate.outputs.release || steps.self.outputs.release }}
     env:
       SELF_PUSH: ${{ github.event_name == 'push' && github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' && startsWith(github.event.head_commit.message, 'Release Desk ') }}
@@ -112,6 +116,8 @@ jobs:
           set -euo pipefail
           head="$(git rev-parse HEAD)"
           echo "tip=$head" >> "$GITHUB_OUTPUT"
+          last="$(git rev-parse --verify refs/remotes/origin/release)"
+          echo "last=$last" >> "$GITHUB_OUTPUT"
           # Without a pending fragment or a requested stage, scripts/release-desk.cjs releases nothing, so there is nothing to decide.
           if [ "$RELEASE_STAGE" = auto ] && [ -z "$(find plugins/desk/changelog.d -maxdepth 1 -name '*.md' ! -name README.md 2>/dev/null)" ]; then
             echo "No changelog fragment is pending on $head, so there is nothing to release." >> "$GITHUB_STEP_SUMMARY"
@@ -162,8 +168,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # main may have moved since main-ci checked it; the release builds on the commit main-ci checked. If main moved, the push job
-      # hands off to a new run, which releases the newer commit.
+      # Keep the selected input even if more merges arrived. Only its checked release can reach the stable channel.
       - name: Release the commit main-ci checked
         if: env.SELF_PUSH != 'true'
         env:
@@ -216,9 +221,45 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  confirm:
+    name: Recheck main after the build
+    needs: [main-ci, build]
+    if: needs.build.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      full: ${{ steps.check.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.main-ci.outputs.tip }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck the release input
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF: ${{ needs.main-ci.outputs.proof }}
+          EVENT: ${{ needs.main-ci.outputs.full == 'false' && 'push' || 'schedule' }}
+        run: |
+          set -euo pipefail
+          [[ "$PROOF" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          current="$(git rev-parse --verify refs/remotes/origin/main)"
+          result="$(node .github/scripts/release-gate.mjs --repo "$GITHUB_REPOSITORY" --head "$PROOF" --event "$EVENT" --current "$current")"
+          if ! grep -qx 'release=true' <<< "$result" || ! grep -qxF "head=$PROOF" <<< "$result"; then
+            echo "::error::The release input is no longer verified. Nothing was pushed."
+            exit 1
+          fi
+          echo "$result" >> "$GITHUB_OUTPUT"
+
   push:
     name: Push the Desk release to main
-    needs: [main-ci, build]
+    needs: [main-ci, build, confirm]
     if: needs.build.outputs.released == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -281,6 +322,8 @@ jobs:
           BASE: ${{ needs.build.outputs.base }}
           CHECKED: ${{ needs.main-ci.outputs.head }}
           TIP: ${{ needs.main-ci.outputs.tip }}
+          LAST: ${{ needs.main-ci.outputs.last }}
+          FULL: ${{ needs.confirm.outputs.full }}
           SUMMARY: ${{ needs.build.outputs.summary }}
           RELEASE_STAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.stage || 'auto' }}
         run: |
@@ -293,12 +336,6 @@ jobs:
           git -c core.hooksPath=/dev/null fetch --quiet --no-tags "$RUNNER_TEMP/desk-release/release.bundle" "+refs/heads/main:refs/desk-release/checked"
           [ "$(git rev-parse refs/desk-release/checked)" = "$SHA" ] || { echo "::error::The release bundle does not hold the checked commit $SHA."; exit 1; }
           [ "$(git rev-list --parents -n 1 "$SHA")" = "$SHA $BASE" ] || { echo "::error::The release commit $SHA is not a single commit on $BASE."; exit 1; }
-          if [ "$(git rev-parse HEAD)" != "$TIP" ]; then
-            gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
-            echo "handed_off=true" >> "$GITHUB_OUTPUT"
-            echo "main moved while this release was checked, so it was not pushed; a new run releases on the current main." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           git merge-base --is-ancestor "$BASE" "$TIP"
           git merge-base --is-ancestor refs/remotes/origin/release "$BASE"
           version="$(git show "$SHA:plugins/desk/plugin.json" | sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' | head -n 1)"
@@ -314,28 +351,45 @@ jobs:
           fi
           allowed="$(sed -n '/^const DESK_VERSION_FILES = \[/,/^\];/s/^ *"\([^"]*\)",$/\1/p; s/^const CHANGELOG = "\([^"]*\)";$/\1/p' scripts/release-desk.cjs)"
           [ "$(printf '%s\n' "$allowed" | wc -l)" -ge 2 ] || { echo "::error::Could not read the release surfaces from scripts/release-desk.cjs."; exit 1; }
-          git read-tree "$TIP"
-          git diff --no-renames --name-status "$BASE" "$SHA" > "$RUNNER_TEMP/release-changes"
-          while IFS=$'\t' read -r status file; do
-            if [ "$status" = "M" ] && printf '%s\n' "$allowed" | grep -qxF -- "$file"; then continue; fi
-            if [ "$status" = "D" ] && [[ "$file" =~ ^plugins/desk/changelog\.d/[^/]+\.md$ ]] && [ "$file" != "plugins/desk/changelog.d/README.md" ]; then
-              if [ "$BASE" != "$TIP" ]; then
-                git --literal-pathspecs diff --quiet "$BASE" "$TIP" -- "$file" || { echo "::error::A released fragment changed on main: $file"; exit 1; }
-                git -c core.hooksPath=/dev/null --literal-pathspecs rm --cached --quiet -- "$file"
-              fi
-              continue
-            fi
-            echo "::error::The release commit changes $file ($status), which is not a release surface or a pending fragment."
-            exit 1
-          done < "$RUNNER_TEMP/release-changes"
-          main="$SHA"
-          if [ "$BASE" != "$TIP" ]; then
-            # The marketplace reads main. Never stamp its unverified code with the checked version. Recording the
-            # checked commit as a parent keeps future releases fast-forward and ancestry-based marking exact.
-            [[ "$RELEASE_STAGE" = auto && "$version" != *-* ]] || { echo "::error::Only an automatic stable release can ship an ancestor."; exit 1; }
-            tree="$(git write-tree)"
-            main="$(git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email="$bot" commit-tree "$tree" -p "$TIP" -p "$SHA" -m "Record Desk $version on main")"
+          current="$(git rev-parse HEAD)"
+          carry=false
+          if [[ "$FULL" = true && "$RELEASE_STAGE" = auto && "$version" != *-* ]]; then carry=true; fi
+          if [ "$current" != "$TIP" ] && [ "$carry" != true ]; then
+            gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
+            echo "handed_off=true" >> "$GITHUB_OUTPUT"
+            echo "This input needs a verified tip. A new run will check the current main." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          git diff --no-renames --name-status "$BASE" "$SHA" > "$RUNNER_TEMP/release-changes"
+          # Rebuild only the bookkeeping parent when main races the atomic push. Never change the checked release.
+          prepare_refs() {
+            git merge-base --is-ancestor "$TIP" "$current"
+            [ "$(git rev-parse refs/remotes/origin/release)" = "$LAST" ] || { echo "::error::The stable channel advanced during the build."; exit 1; }
+            git diff --quiet "$TIP" "$current" -- scripts/release-desk.cjs plugins/desk/CHANGELOG.md || { echo "::error::The release rules or history changed on main."; exit 1; }
+            git -c core.hooksPath=/dev/null read-tree "$current"
+            while IFS=$'\t' read -r status file; do
+              if [ "$status" = "M" ] && printf '%s\n' "$allowed" | grep -qxF -- "$file"; then continue; fi
+              if [ "$status" = "D" ] && [[ "$file" =~ ^plugins/desk/changelog\.d/[^/]+\.md$ ]] && [ "$file" != "plugins/desk/changelog.d/README.md" ]; then
+                if [ "$BASE" != "$current" ]; then
+                  git --literal-pathspecs diff --quiet "$BASE" "$current" -- "$file" || { echo "::error::A released fragment changed on main: $file"; exit 1; }
+                  git -c core.hooksPath=/dev/null --literal-pathspecs rm --cached --quiet -- "$file"
+                fi
+                continue
+              fi
+              echo "::error::The release commit changes $file ($status), which is not a release surface or a pending fragment."
+              exit 1
+            done < "$RUNNER_TEMP/release-changes"
+            main="$SHA"
+            if [ "$BASE" != "$current" ]; then
+              # Never stamp unverified marketplace code. The second parent preserves release ancestry and PR attribution.
+              [ "$carry" = true ] || { echo "::error::Only an automatic stable release with full main CI can ship an ancestor."; exit 1; }
+              tree="$(git write-tree)"
+              main="$(git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' -c user.email="$bot" commit-tree "$tree" -p "$current" -p "$SHA" -m "Record Desk $version on main")"
+            fi
+            refspecs=("$main:refs/heads/main")
+            if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then refspecs+=("$SHA:refs/heads/release"); fi
+          }
+          prepare_refs
           if [ -f "$key" ]; then
             gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/github-known-hosts"
             git remote set-url origin "git@github.com:$GITHUB_REPOSITORY.git"
@@ -343,8 +397,6 @@ jobs:
           fi
           # A stable release also moves the release channel, which consumers that must not run merged-but-unreleased Desk
           # changes track (github:ourostack/desk:plugins/desk@release). One atomic push moves both, so neither runs ahead.
-          refspecs=("$main:refs/heads/main")
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then refspecs+=("$SHA:refs/heads/release"); fi
           credential="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\r\n')"
           echo "::add-mask::$credential"
           attempt=1
@@ -361,6 +413,17 @@ jobs:
             # "[rejected] (non-fast-forward)" when main moved before ref advertisement, or
             # "[remote rejected] (cannot lock ref 'refs/heads/main': is at <sha> but expected <base>)" when main moved mid-push (#2791).
             if printf '%s\n' "$result" | grep -qE $'^!\t[0-9a-f]{40}:refs/heads/main\t(\\[rejected\\] \\((fetch first|non-fast-forward)\\)|\\[remote rejected\\] \\(cannot lock ref \'refs/heads/main\': is at [0-9a-f]{40} but expected [0-9a-f]{40}\\))$'; then
+              if [ "$attempt" = 1 ] && [ "$carry" = true ]; then
+                git -c core.hooksPath=/dev/null fetch --quiet --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main refs/heads/release:refs/remotes/origin/release
+                advanced="$(git rev-parse refs/remotes/origin/main)"
+                if [ "$advanced" != "$current" ]; then
+                  git merge-base --is-ancestor "$current" "$advanced"
+                  current="$advanced"
+                  prepare_refs
+                  attempt=2
+                  continue
+                fi
+              fi
               gh workflow run desk-release.yml --repo "$GITHUB_REPOSITORY" --ref main -f stage="$RELEASE_STAGE"
               echo "handed_off=true" >> "$GITHUB_OUTPUT"
               echo "main moved while this release was pushed, so the push was refused; a new run releases on the current main." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -394,7 +457,7 @@ jobs:
   announce:
     name: Mark the pull requests the releases carry
     needs: [build, push]
-    if: always() && needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && needs.push.outputs.handed_off != 'true'
+    if: always() && needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.build.outputs.released != 'true' || needs.push.result == 'success') && needs.push.outputs.handed_off != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -452,8 +515,8 @@ jobs:
   # closes it. A run that handed its release to a new run leaves it open, because its fragments are still pending.
   report:
     name: Report the release outcome
-    needs: [main-ci, build, push, announce]
-    if: always() && needs.main-ci.result != 'cancelled' && needs.build.result != 'cancelled' && needs.push.result != 'cancelled' && needs.announce.result != 'cancelled'
+    needs: [main-ci, build, confirm, push, announce]
+    if: always() && needs.main-ci.result != 'cancelled' && needs.build.result != 'cancelled' && needs.confirm.result != 'cancelled' && needs.push.result != 'cancelled' && needs.announce.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -465,7 +528,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Report the failed release
-        if: needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'
+        if: needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'
         run: |
           set -euo pipefail
           if [ "${{ needs.main-ci.result }}" = "failure" ]; then
@@ -483,7 +546,7 @@ jobs:
           fi
 
       - name: Close the release issue after a successful run
-        if: needs.build.result == 'success' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.announce.result == 'success' || needs.announce.result == 'skipped') && needs.push.outputs.handed_off != 'true'
+        if: needs.build.result == 'success' && needs.confirm.result != 'failure' && (needs.push.result == 'success' || needs.push.result == 'skipped') && (needs.announce.result == 'success' || needs.announce.result == 'skipped') && needs.push.outputs.handed_off != 'true'
         run: |
           set -euo pipefail
           for number in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$ISSUE_TITLE\" in:title" --json number,title --jq "map(select(.title == env.ISSUE_TITLE)) | .[].number"); do
