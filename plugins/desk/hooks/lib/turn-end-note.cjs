@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const MAX_BYTES = 64 * 1024;
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
 
 function noteFile(env, session) {
@@ -13,8 +14,11 @@ function noteFile(env, session) {
   return path.join(base, "ouroboros-skills", "desk", "turn-end-notes", `${session}.json`);
 }
 
+// What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
   try {
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) throw new Error("not Desk's note file");
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
     return { note: typeof value?.note === "string" ? value.note : null, told: Array.isArray(value?.told) ? value.told : [] };
   } catch { return { note: null, told: [] }; }
@@ -27,13 +31,14 @@ function write(file, value) {
   fs.renameSync(draft, file);
 }
 
-/** Leaves `note` for the session's next prompt. With `once`, a note of that kind is left only the first time in a session. Returns whether it was left. */
-function leaveNote(env, session, note, { once = null } = {}) {
+/** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session. */
+function setNote(env, session, note, { once = null } = {}) {
   const file = noteFile(env, session);
-  if (file === null) return false;
-  const { told } = read(file);
-  if (once !== null && told.includes(once)) return false;
-  try { write(file, { note, told: once === null ? told : [...told, once] }); return true; } catch { return false; }
+  if (file === null) return;
+  const before = read(file);
+  const next = once !== null && before.told.includes(once) ? null : note;
+  if (next === null && before.note === null) return;
+  try { write(file, { note: next, told: next === null || once === null ? before.told : [...before.told, once] }); } catch { /* A note is never worth a failed turn end. */ }
 }
 
 /** Returns the note left for this session and clears it, or null. */
@@ -46,4 +51,4 @@ function takeNote(env, session) {
   try { write(file, { note: null, told }); return note; } catch { return null; }
 }
 
-module.exports = { leaveNote, takeNote };
+module.exports = { setNote, takeNote };

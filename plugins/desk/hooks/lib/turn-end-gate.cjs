@@ -522,7 +522,7 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
   }
 }
 
-async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }) {
+async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, giveUpAt = Infinity }) {
   if (!plain(payload) || !["copilot", "claude"].includes(host)) return { status: "excluded" };
   if (env.DESK_FACTORY_HEADLESS && env.DESK_FACTORY_HEADLESS !== "0") return { status: "excluded" };
   if (payload.agentId || payload.agent_id || payload.agent_transcript_path || payload.parent_thread_id || payload.error) return { status: "excluded" };
@@ -530,29 +530,32 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const id = host === "copilot" ? payload.sessionId : payload.session_id;
   const log = host === "copilot" ? payload.transcriptPath : payload.transcript_path;
   if (!UUID.test(id ?? "") || !text(log) || !path.isAbsolute(log) || !text(payload.cwd) || !path.isAbsolute(payload.cwd)) return failure("invalid_identity");
+  const s = state(id);
+  // The ledger says when an ending could not be judged, so a gate that stopped working doesn't look like one with nothing to say. It names the card
+  // only when the transcript showed an open one.
+  const cannotJudge = code => {
+    const card = s.target && !CLOSED.has(s.status) ? s.target : null;
+    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
+    return { ...failure(code), ...(card === null ? {} : { card }) };
+  };
   const home = host === "copilot" ? env.COPILOT_HOME || path.join(env.HOME || "", ".copilot") : path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude"), "projects");
   const expected = host === "copilot" ? path.join(home, "session-state", id, "events.jsonl") : null;
-  if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return failure("foreign_transcript");
+  if (expected ? path.resolve(log) !== path.resolve(expected) : !path.resolve(log).startsWith(path.resolve(home) + path.sep) || path.basename(log) !== `${id}.jsonl`) return cannotJudge("foreign_transcript");
   const until = host === "copilot" ? payload.timestamp : Date.now();
-  if (!Number.isSafeInteger(until) || until < 0) return failure("invalid_timestamp");
-  const s = state(id);
-  // The ledger says when an open card's ending could not be judged, so a gate that stopped working doesn't look like one with nothing to say.
-  const cannotJudge = code => {
-    if (s.target && !CLOSED.has(s.status)) record(env, { session: id, host, at: new Date(now()).toISOString(), card: s.target, card_status: s.status, ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
-    return failure(code);
-  };
+  if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   let bytes = 0;
   try {
     const stat = await fs.promises.lstat(log);
     if (!stat.isFile() || stat.size > MAX_BYTES) return cannotJudge("transcript_limit");
     const actual = await fs.promises.realpath(log);
-    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return failure("foreign_transcript");
+    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");
     const stream = fs.createReadStream(log);
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     try {
       for await (const line of lines) {
         bytes += Buffer.byteLength(line) + 1;
         if (bytes > MAX_BYTES || Buffer.byteLength(line) > MAX_LINE) return cannotJudge("transcript_limit");
+        if (Date.now() >= giveUpAt) return cannotJudge("deadline");
         if (!line.trim()) continue;
         let e; try { e = JSON.parse(line); } catch { return cannotJudge("transcript_unreadable"); }
         const time = Date.parse(e.timestamp);
@@ -562,7 +565,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
       }
     } finally { lines.close(); stream.destroy(); }
   } catch { return cannotJudge("transcript_unreadable"); }
-  if (!s.envelope) return failure("foreign_session");
+  if (!s.envelope) return cannotJudge("foreign_session");
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
   if (!text(final)) return cannotJudge("final_reply_unavailable");
@@ -584,7 +587,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {
     const res = record(env, { ...entry, ending: verdict.record });
-    return res.ok ? { status: "complete" } : failure(res.code);
+    return res.ok ? { status: "complete" } : { ...failure(res.code), card: s.target };
   }
   const paused = s.pausedCard === s.target
     || (s.priorBlockedClosure !== null
@@ -594,7 +597,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now }
   if (paused) return { status: "paused" };
   const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
   return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
-    `Carry on with the ready work on ${s.target}, or record where it stands with task_focus and a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Your last turn ended with that card open: ${verdict.why}. Answer the new message first, and keep this note out of your reply.` };
+    `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
 }
 
 // Headless lanes (no transcript, no hooks): `check` reads the lane's output file and judges its last `Ending:` line.

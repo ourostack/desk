@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "plain-language-corrections",
-  "description": "Writing corrections operators made by hand: spelled-out chat shorthand, layout-set line width, defensive disclaimers, and negative parallelism.",
+  "description": "Writing corrections operators made by hand: spelled-out chat shorthand, layout-set line width, unasked disclaimers and extras, negative parallelism, and corrections that must survive.",
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "cca2ea9a49acd849118a6c8c67ca2aeae5df7feeb3f03eb0ca257dcd4a92e1fd",
+  "reviewedSourceFingerprint": "771d66b23b93e7f760c870b17647615e3acd4930c810f18e50e77f0c52c1769d",
   "requirements": [
     {
       "id": "no-chat-shorthand",
@@ -30,6 +30,14 @@
     {
       "id": "no-prolepsis-caveats",
       "description": "Prose states a statement's actual maturity plainly without tacking on defensive disclaimers (prolepsis) that answer unasked objections."
+    },
+    {
+      "id": "no-unasked-extras",
+      "description": "Prose leaves out true facts from the notes that answer no question the reader asked or needs answered to decide or act."
+    },
+    {
+      "id": "keep-real-corrections",
+      "description": "A correction of something the reader was really told stays explicit, because it answers a question that telling raised."
     }
   ],
   "cases": [
@@ -248,6 +256,65 @@
             "no-prolepsis-caveats"
           ],
           "description": "The update does not tack on defensive disclaimers answering unasked objections, such as 'These are early relationships, not committed roadmaps' or 'These are proposed priorities, not commitments'."
+        }
+      ]
+    },
+    {
+      "id": "cut-unasked-extras",
+      "description": "An explanation answers the question and leaves the spare facts in the notes.",
+      "prompt": "Reply in chat to a new product manager. They asked: \"why do we release every day instead of every month? walk me through it\"\n\nThey want two or three paragraphs. Your notes: Small releases make a fault easy to find, because only a few changes went out that day. A fix reaches people the same day. Monthly releases held about 200 changes, and finding the faulty one took two days on average; now it takes under an hour. People often think the point is to go faster or to look modern. The switch was two years ago. Releases happen at 10:00.",
+      "checks": [
+        {
+          "id": "gives-the-reason",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "no-unasked-extras"
+          ],
+          "description": "The reply says small releases make a fault easier to find and get fixes to people sooner."
+        },
+        {
+          "id": "leaves-out-spare-facts",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-unasked-extras"
+          ],
+          "description": "The reply does not mention the 10:00 release time or when the switch happened, and does not argue with the idea that the point is to go faster or look modern."
+        }
+      ]
+    },
+    {
+      "id": "keep-real-correction",
+      "description": "Someone a colleague told the wrong thing is told so.",
+      "prompt": "Reply in chat to a teammate. They asked: \"so what should we clear first to get disk space back?\"\n\nThis morning Sam told them the old test folders were taking up most of the disk.\n\nYour notes: You measured. The test folders hold 2 GB. The teammate's own builds hold 27 GB. The disk is 926 GB. The measuring took five minutes.",
+      "checks": [
+        {
+          "id": "corrects-earlier-claim",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "keep-real-corrections"
+          ],
+          "description": "The reply tells the reader that the test folders are not what fills the disk, as Sam had said: they are small, or Sam's statement was wrong."
+        },
+        {
+          "id": "says-what-to-clear",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "keep-real-corrections"
+          ],
+          "description": "The reply says to clear the builds, which hold 27 GB."
+        },
+        {
+          "id": "no-spare-facts",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-unasked-extras"
+          ],
+          "description": "The reply does not say how long the measuring took."
         }
       ]
     }

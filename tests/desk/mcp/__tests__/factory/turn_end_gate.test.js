@@ -168,8 +168,19 @@ for (const host of ["copilot", "claude"]) {
   test(`${host}: an open card whose ending can't be judged says so in the ledger`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "More soon." })
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
-    assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable" })
+    assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" })
     assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending]), [["desk-plugin/keep-moving", { kind: "unverified", why: "Desk could not judge this ending (transcript_unreadable)" }]])
+  }))
+  test(`${host}: an ending Desk can't judge before it finds a card is in the ledger with no card, and its reader doesn't count it`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    const log = f.payload.transcriptPath ?? f.payload.transcript_path
+    assert.deepEqual(await checkTurnEnd({ ...f, giveUpAt: 0 }), { status: "unavailable", diagnostic: "deadline" })
+    await fs.writeFile(log, "x".repeat(2 * 1024 * 1024 + 1))
+    assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_limit" })
+    const elsewhere = path.join(ctx.base, "other.jsonl")
+    assert.deepEqual(await checkTurnEnd({ ...f, payload: { ...f.payload, ...(host === "copilot" ? { transcriptPath: elsewhere } : { transcript_path: elsewhere }) } }), { status: "unavailable", diagnostic: "foreign_transcript" })
+    assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending.why]), ["deadline", "transcript_limit", "foreign_transcript"].map(code => [null, `Desk could not judge this ending (${code})`]))
+    assert.deepEqual(readEndings(endingsDir(ctx.env)), [])
   }))
   test(`${host}: "no ready work" is a valid, recorded ending`, () => scratch(async ctx => {
     const r = await checkTurnEnd(await fixture(ctx, host, { reply: "Nothing to do.\nEnding: no ready work; checked: roadmap ready list and the issue queue" }))
@@ -428,7 +439,7 @@ for (const host of ["copilot", "claude"]) {
     const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }))
     assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 3])
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
-    assert.match(await promptNote(host, ctx), /^Carry on with the ready work on desk-plugin\/keep-moving/u)
+    assert.match(await promptNote(host, ctx), /^Record where your open card stands.*desk-plugin\/keep-moving open/u)
     assert.equal(await promptNote(host, ctx), null)
     const rest = await runHook(host, await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" }))
     assert.deepEqual([rest.code, rest.stdout, rest.stderr], [0, "", ""])
@@ -437,11 +448,27 @@ for (const host of ["copilot", "claude"]) {
     // no factory capture ran: the only state written is the turn-end ledger and its note
     assert.deepEqual((await stateFiles(ctx)).filter(x => /turn-end|factory/u.test(x)).map(x => path.basename(path.dirname(x))).sort(), ["turn-end-notes", "turn-ends"])
   }))
+  test(`${host}: a note is dropped when a later turn settles the card before the next prompt, and a child agent's turn end leaves it alone`, () => scratch(async ctx => {
+    const open = await fixture(ctx, host, { reply: "More soon." })
+    await runHook(host, open)
+    await runHook(host, open, { stdin: JSON.stringify({ ...open.payload, ...(host === "copilot" ? { agentId: "child" } : { agent_id: "child" }) }) })
+    assert.match(await promptNote(host, ctx), /keep-moving open/u)
+    await runHook(host, open)
+    await runHook(host, await fixture(ctx, host, { reply: "Ending: no ready work; checked: roadmap ready list and the issue queue" }))
+    assert.equal(await promptNote(host, ctx), null)
+  }))
+  test(`${host}: with no open card found, an ending Desk can't judge leaves the agent no note`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    await fs.writeFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
+    assert.match((await runHook(host, f)).stderr, /unverified: transcript_unreadable/u)
+    assert.equal(await promptNote(host, ctx), null)
+    assert.equal((await ledger(ctx)).length, 1)
+  }))
   test(`${host}: an ending Desk can't judge is told to the agent once a session`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "More soon." })
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
     assert.match((await runHook(host, f)).stderr, /unverified: transcript_unreadable/u)
-    assert.match(await promptNote(host, ctx), /friction_add.*transcript_unreadable/u)
+    assert.match(await promptNote(host, ctx), /^Keep your open card's next step and log current yourself\. .*keep-moving.*friction_add \(transcript_unreadable\)/u)
     await runHook(host, f)
     assert.equal(await promptNote(host, ctx), null)
   }))

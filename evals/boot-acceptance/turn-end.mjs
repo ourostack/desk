@@ -65,6 +65,6 @@ for (const [kind, request] of [
 
   // The next prompt carries the note, and the agent decides what to do with it. Read the ledger's last line for what it chose.
   answerOf(ask("Thanks. In one sentence, what does the policy do at 10% soil moisture?", "--resume", id))
-  assert.ok(eventsOf().some(e => e.type === "hook.end" && e.data.hookType === "userPromptSubmitted" && /Your last turn ended with that card open/u.test(e.data.output?.additionalContext ?? "")), "The next prompt carried no note.")
+  assert.ok(eventsOf().some(e => e.type === "hook.end" && e.data.hookType === "userPromptSubmitted" && /Your last turn ended with \S+ open/u.test(e.data.output?.additionalContext ?? "")), "The next prompt carried no note.")
   t.diagnostic(`recorded after the note: ${JSON.stringify(ledgerOf().slice(1))}`)
 })

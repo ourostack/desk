@@ -417,7 +417,7 @@
     {
       "id": "hook:desk copilot userPromptSubmitted copilot-boot-prompt.cjs",
       "group": "desk-session-hooks",
-      "when": "Each prompt a person sends in Copilot CLI: starts the desk boot and hands its result beside the message, once per session",
+      "when": "Each prompt a person sends in Copilot CLI: hands over the desk boot's result once per session, and any note the last turn's end left",
       "effect": "write",
       "errors": [
         {
@@ -567,8 +567,13 @@
         },
         {
           "code": "deadline",
-          "means": "The gate did not finish within 1.5 s, so the turn ended unverified.",
-          "fix": "Rerun the turn; if it repeats, shrink the session transcript."
+          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
+        },
+        {
+          "code": "transcript-limit",
+          "means": "Printed as transcript_limit: The session's transcript is over 64 MB, or one of its lines is over 2 MB, so the ending couldn't be judged.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
           "code": "transcript-unreadable",
@@ -606,8 +611,13 @@
         },
         {
           "code": "deadline",
-          "means": "The gate did not finish within 1.5 s, so the turn ended unverified.",
-          "fix": "Rerun the turn; if it repeats, shrink the session transcript."
+          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
+        },
+        {
+          "code": "transcript-limit",
+          "means": "Printed as transcript_limit: The session's transcript is over 64 MB, or one of its lines is over 2 MB, so the ending couldn't be judged.",
+          "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
           "code": "transcript-unreadable",
