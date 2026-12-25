@@ -2021,6 +2021,22 @@ async function cliDispatchFixture(route) {
   return { world, cli, routes, poll, journal, evidence, first, published, git, originDir }
 }
 
+test("relays poll: a missing or mismatched dispatch writer leaves the publication for the configured account", async () => {
+  const { cli, routes, world, poll, git, originDir, journal } = await cliDispatchFixture(IMMEDIATE)
+  for (const [host, login] of [[0, undefined], [1, "other-writer"]]) {
+    const connect = async () => ({ ...await world.connect(), login })
+    const response = await cli(host, NOW, [routes[host]], { connect })
+    assert.equal(response.code, 0, response.err)
+    assert.equal(response.result.errors[0]?.code, "relays_writer_unknown")
+    assert.match(response.result.errors[0].error, /verify the relay writer.*account login/iu)
+    assert.deepEqual(world.writes, [])
+    assert.equal(git(originDir, "rev-parse", journal.ref), routes[host].dispatchJournal.initialCommit)
+  }
+  for (const host of [0, 1]) assert.deepEqual((await poll(host, 1)).result.errors, [])
+  assert.deepEqual(world.writes.map(write => write.body.inputs.delivery_id), ["relay-22"])
+  assert.equal((await journal.read()).pending.status, "accepted")
+})
+
 test("relays poll: a repository event with an unused ref cannot bypass journal coordination", async () => {
   const route = { ...IMMEDIATE, fire: { repo: "o/pages", event: "ready" } }
   const { cli, routes, world, poll } = await cliDispatchFixture(route)
