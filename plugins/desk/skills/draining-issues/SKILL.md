@@ -47,7 +47,7 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 | Existing writer or unmet dependency | Preserve ownership/order; resume when ready. |
 | Meets a rule you can satisfy yourself, such as wording in your own unpublished commit | Satisfy it and carry on; it needs nobody. |
 | Seems to need a person's go or choice | First look up what they've already said: the product's cards and linked issues, `desk_recall`, and the agent who talks with them, if they have one. If they've asked for it, quote them on the issue with the source, and build it. If they do have to decide, ask them where they'll see it, then label the issue, with the exact question and what your search found. A label or an issue comment alone reaches nobody. |
-| Was left for a person earlier, under any label | Look again each time you work the queue: an answer given since, or a pause that ended, puts it back. |
+| Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer given since, a pause that ended, or something you can still measure or try first puts it back. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
 ## Watch without idle model turns
