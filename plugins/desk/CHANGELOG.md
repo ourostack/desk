@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1531 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1376, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1530 — 2026-12-25
 
 The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now gives a check that tells a failed search from an empty queue. Before, a refused GitHub sign-in started an agent, and a lost network looked like nothing to do. Its prompt also has the drain look up what a person has already said before it leaves an issue waiting for them.
