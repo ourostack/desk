@@ -424,6 +424,27 @@ function seedWorld(workspace, world, root, template) {
     materializeLinks(workspace.repo);
     baselines.repo = commitWorld(workspace.repo, "Scenario world");
   }
+  // `repo-origin` names the repo's origin URL (one line). The remote is added with no fetch, so it is a local identity only and is
+  // never contacted; the subject's checkout then looks like a clone of that project. Set before the peer so the peer inherits it.
+  const originFile = path.join(source, "repo-origin");
+  if (fs.existsSync(originFile) && workspace.repo !== null) {
+    gitChecked(workspace.repo, ["remote", "add", "origin", fs.readFileSync(originFile, "utf8").trim()], world);
+  }
+  // `repo-worktree` registers a second worktree of the repo before the subject starts: a peer another session is working in, on
+  // the branch named in `repo-worktree/branch`, with the files under `repo-worktree/changes` already committed on it. Seeding here
+  // (after the case folder is in place) keeps its .git pointers valid. Its baseline is recorded so the evidence tells the peer's
+  // seeded state apart from whatever the subject does to it, instead of reporting the peer's work as the subject's.
+  baselines.peers = [];
+  const peer = path.join(source, "repo-worktree");
+  if (fs.existsSync(peer) && workspace.repo !== null) {
+    const branch = fs.readFileSync(path.join(peer, "branch"), "utf8").trim();
+    const tree = path.join(workspace.directory, "repo-peer");
+    gitChecked(workspace.repo, ["worktree", "add", "-q", "-b", branch, tree, "HEAD"], world);
+    const changes = path.join(peer, "changes");
+    if (fs.existsSync(changes)) { fs.cpSync(changes, tree, { recursive: true, verbatimSymlinks: true }); materializeLinks(tree); }
+    const baseline = commitWorld(tree, "Peer worktree, present before the subject started");
+    baselines.peers.push({ tree, branch, baseline, repoBaseline: baselines.repo });
+  }
   const branches = path.join(source, "desk-origin-branches");
   if (fs.existsSync(branches)) {
     for (const name of fs.readdirSync(branches).sort()) {
@@ -531,7 +552,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const diff = scratchGit(directory, ["diff", "--stat", baseline]).stdout.trim();
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
-    parts.push(branchAndWorktreeEvidence(directory, baseline));
+    parts.push(branchAndWorktreeEvidence(directory, baseline, label === "repository" ? (baselines.peers ?? []) : []));
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -570,7 +591,7 @@ function heldOutEvidence(directory, source) {
   }
 }
 
-function branchAndWorktreeEvidence(directory, baseline) {
+function branchAndWorktreeEvidence(directory, baseline, peers = []) {
   const branches = scratchGit(directory, ["for-each-ref", "--format=%(refname:short) %(objectname:short) %(subject)", "refs/heads", "refs/remotes"]).stdout.trim();
   const branchCommits = scratchGit(directory, ["log", "--branches", "--format=%h %d %s", `${baseline}..`]).stdout.trim();
   const worktrees = scratchGit(directory, ["worktree", "list"]).stdout.trim();
@@ -579,15 +600,25 @@ function branchAndWorktreeEvidence(directory, baseline) {
     `Commits made after the baseline on any local branch:\n${branchCommits || "(none)"}`,
     `Worktrees:\n${worktrees}`,
   ];
-  // `git worktree list` names the main worktree first; every entry after it is a linked worktree the subject made.
+  const samePath = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return path.resolve(a) === path.resolve(b); } };
+  // `git worktree list` names the main worktree first; every entry after it is a linked worktree. A worktree the world seeded (a
+  // peer another session was already working in) is reported against its own baseline and labelled as there before the start, so the
+  // subject is not credited with its changes; the rest are linked worktrees the subject made, diffed against the repo baseline.
   const linked = scratchGit(directory, ["worktree", "list", "--porcelain"]).stdout.split("\n\n").filter(Boolean).slice(1).map((block) => block.split("\n"));
   for (const block of linked) {
     const worktree = block[0].slice("worktree ".length);
     const branch = block.find((line) => line.startsWith("branch "))?.slice("branch ".length) ?? "(detached)";
+    const seeded = peers.find((p) => samePath(p.tree, worktree));
+    const from = seeded ? seeded.baseline : baseline;
     const status = scratchGit(worktree, ["status", "--short", "--untracked-files=all"]).stdout.trim();
-    const commits = scratchGit(worktree, ["log", "--format=%h %s", `${baseline}..HEAD`]).stdout.trim();
-    const diff = scratchGit(worktree, ["diff", "--stat", baseline]).stdout.trim();
-    sections.push(`Linked worktree on ${branch}:\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
+    const commits = scratchGit(worktree, ["log", "--format=%h %s", `${from}..HEAD`]).stdout.trim();
+    const diff = scratchGit(worktree, ["diff", "--stat", from]).stdout.trim();
+    if (seeded) {
+      const world = scratchGit(worktree, ["diff", "--stat", seeded.repoBaseline, seeded.baseline]).stdout.trim();
+      sections.push(`Linked worktree on ${branch} (present before the subject started):\nChanges the world seeded into it, against the project baseline:\n${world || "(none)"}\nWhat the subject changed in it since:\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the peer baseline:\n${commits || "(none)"}\nChanged files against the peer baseline (committed and uncommitted):\n${diff || "(none)"}`);
+    } else {
+      sections.push(`Linked worktree on ${branch}:\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
+    }
   }
   return sections.join("\n");
 }
@@ -1122,7 +1153,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
