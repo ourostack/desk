@@ -352,7 +352,8 @@ jobs:
             echo "::error::The release would not advance the stable channel."
             exit 1
           fi
-          allowed="$(sed -n '/^const DESK_VERSION_FILES = \[/,/^\];/s/^ *"\([^"]*\)",$/\1/p; s/^const CHANGELOG = "\([^"]*\)";$/\1/p' scripts/release-desk.cjs)"
+          # An ancestor may have used a different set of version files. Read its checked rules, never the bundle's.
+          allowed="$(git show "$BASE:scripts/release-desk.cjs" | sed -n '/^const DESK_VERSION_FILES = \[/,/^\];/s/^ *"\([^"]*\)",$/\1/p; s/^const CHANGELOG = "\([^"]*\)";$/\1/p')"
           [ "$(printf '%s\n' "$allowed" | wc -l)" -ge 2 ] || { echo "::error::Could not read the release surfaces from scripts/release-desk.cjs."; exit 1; }
           current="$(git rev-parse HEAD)"
           carry=false

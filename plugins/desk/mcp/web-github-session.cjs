@@ -9,13 +9,15 @@
 var GITHUB_EXACT_HOSTS = ["github.com", "www.github.com"];
 var GHE_TENANT_HOST = /^[a-z0-9-]+\.ghe\.com$/u;
 
+// What a request to each path does to the session, in words that follow "meant to".
 var MUTATING_PATHS = [
-  /^\/(?:switch_account|account_switcher)(?:\/|$)/iu,
-  /^\/(?:logout|signup|password_reset)(?:\/|$)/iu,
-  /^\/login\/?$/iu,
-  /^\/sessions?(?:\/|$)/iu,
-  /^\/(?:orgs|enterprises|businesses)\/[^/]+\/(?:sso|saml)(?:\/|$)/iu,
-  /^\/saml\/(?:consume|sso|login|initiate)(?:\/|$)/iu
+  [/^\/logout(?:\/|$)/iu, "sign out"],
+  [/^\/(?:switch_account|account_switcher|sessions\/switch)(?:\/|$)/iu, "switch accounts"],
+  [/^\/(?:signup|password_reset)(?:\/|$)/iu, "sign in"],
+  [/^\/login\/?$/iu, "sign in"],
+  [/^\/sessions?(?:\/|$)/iu, "sign in"],
+  [/^\/(?:orgs|enterprises|businesses)\/[^/]+\/(?:sso|saml)(?:\/|$)/iu, "sign in"],
+  [/^\/saml\/(?:consume|sso|login|initiate)(?:\/|$)/iu, "sign in"]
 ];
 
 function normalizeHost(hostname) {
@@ -30,19 +32,24 @@ function isGitHubHost(url, extraHosts) {
   return extraHosts.some(function (candidate) { return normalizeHost(candidate) === host; });
 }
 
-function matchesMutatingPath(pathname) {
-  var collapsed = String(pathname).replace(/\/{2,}/gu, "/");
-  if (MUTATING_PATHS.some(function (pattern) { return pattern.test(collapsed); })) return true;
-  var decoded;
-  try { decoded = decodeURIComponent(collapsed); } catch (error) { return false; }
-  if (decoded === collapsed) return false;
-  var normalized = new URL(decoded.replace(/\/{2,}/gu, "/"), "https://github.invalid").pathname.replace(/\/{2,}/gu, "/");
-  return MUTATING_PATHS.some(function (pattern) { return pattern.test(normalized); });
+function kindOfPath(pathname) {
+  var found = MUTATING_PATHS.find(function (entry) { return entry[0].test(pathname); });
+  return found ? found[1] : null;
 }
 
-// Whether a parsed URL targets a GitHub web endpoint that rotates or invalidates shared session cookies.
-function isProtectedTarget(url, extraHosts) {
-  return isGitHubHost(url, extraHosts) && matchesMutatingPath(url.pathname);
+function mutatingKind(pathname) {
+  var collapsed = String(pathname).replace(/\/{2,}/gu, "/");
+  var kind = kindOfPath(collapsed);
+  if (kind) return kind;
+  var decoded;
+  try { decoded = decodeURIComponent(collapsed); } catch (error) { return null; }
+  if (decoded === collapsed) return null;
+  return kindOfPath(new URL(decoded.replace(/\/{2,}/gu, "/"), "https://github.invalid").pathname.replace(/\/{2,}/gu, "/"));
+}
+
+// "sign out", "switch accounts" or "sign in" (single sign-on and sudo included) for a request that can end the session; else null.
+function guardedKind(url, extraHosts) {
+  return isGitHubHost(url, extraHosts) ? mutatingKind(url.pathname) : null;
 }
 
 // CDP Fetch.enable patterns scoped to GitHub web hosts (plus any test hosts), so non-GitHub traffic pays no pause cost.
@@ -58,6 +65,6 @@ function fetchPatterns(extraHosts) {
 }
 
 module.exports = {
-  isProtectedTarget: isProtectedTarget,
+  guardedKind: guardedKind,
   fetchPatterns: fetchPatterns
 };

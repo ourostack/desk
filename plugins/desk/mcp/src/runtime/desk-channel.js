@@ -1,7 +1,6 @@
 // Which channel this Desk follows, so boot compares it with the newest version on that channel and names that channel's own
-// refresh. An Agency install of `plugins/desk@release` follows the `release` branch (stable releases only); an install from
-// before the release channel (`@main`), and Claude Code or Copilot installs from the marketplace, follow `main`. Comparing a
-// `@release` install with `main` would call it stale whenever `main` carries a release candidate it will never receive.
+// refresh. Agency and Claude Code can both track release. Main can carry a release candidate they will never receive,
+// or still name an older version after it records a release.
 
 import { readFileSync } from "node:fs"
 import * as path from "node:path"
@@ -75,13 +74,33 @@ export function deriveAgencySpec({ env, agentHost, pluginRoot, running, homeDir,
   }
 }
 
-/**
- * `{ channel, spec, agency }` for this Desk: `agency` says Agency launched it, `spec` is the Agency cache spec it was loaded from, when `deriveAgencySpec` finds it, and
- * `channel` is that spec's branch. An Agency session whose spec cannot be found is treated as `release`, the older of the two
- * channels, so a guess can only miss a warning, never give a false one; any other host follows `main`.
- */
+/** The marketplace a Claude Code install came from: `<config>/plugins/cache/<marketplace>/<plugin>/<version>`. */
+export function claudeMarketplace({ pluginRoot, name = "desk" }) {
+  const parts = path.resolve(pluginRoot).split(path.sep)
+  const at = parts.lastIndexOf("cache")
+  if (at < 1 || parts[at - 1] !== "plugins" || parts[at + 2] !== name || parts.length !== at + 4) return null
+  return /^[A-Za-z0-9._@:/+-]+$/u.test(parts[at + 1]) ? parts[at + 1] : null
+}
+
+// An old relative listing and the release listing share a cache path. The
+// refreshed catalog determines what `claude plugin update` would fetch.
+function followsClaudeRelease(pluginRoot, readFile = (file) => readFileSync(file, "utf8")) {
+  if (claudeMarketplace({ pluginRoot }) !== "ourostack") return false
+  try {
+    const catalog = path.resolve(pluginRoot, "../../../../marketplaces/ourostack/.claude-plugin/marketplace.json")
+    const { source } = JSON.parse(readFile(catalog)).plugins.find((entry) => entry.name === "desk")
+    return source.source === "git-subdir" && source.url === "ourostack/desk" && source.path === "plugins/desk" && source.ref === "release" && !source.sha
+  } catch {
+    return false
+  }
+}
+
+/** Agency owns its own refresh. When its cache spec is unavailable, retain the release default. */
 export function resolveDeskChannel({ env, agentHost, pluginRoot, running, homeDir, readFile }) {
-  if (!isAgencySession({ env, pluginRoot })) return { channel: "main", spec: null, agency: false }
+  if (!isAgencySession({ env, pluginRoot })) {
+    const release = agentHost === "claude" && followsClaudeRelease(pluginRoot, readFile)
+    return { channel: release ? "release" : "main", spec: null, agency: false }
+  }
   const spec = deriveAgencySpec({ env, agentHost, pluginRoot, running, homeDir, readFile })
   return { channel: spec === null ? "release" : spec.slice(spec.lastIndexOf("@") + 1), spec, agency: true }
 }

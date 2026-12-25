@@ -98,6 +98,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Get the stable Desk that will share the proposed marketplace
+        run: git fetch --no-tags --depth=1 origin refs/heads/release:refs/remotes/origin/release
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -108,5 +111,5 @@ jobs:
       - name: Install Claude Code
         run: npm install --global @anthropic-ai/claude-code
 
-      - name: Install and load every marketplace plugin
-        run: node scripts/check-claude-plugin-load.cjs
+      - name: Upgrade Desk, compare installed files and load every marketplace plugin
+        run: node .github/scripts/test-claude-marketplace.mjs
