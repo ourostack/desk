@@ -332,7 +332,7 @@ function toolDone(s, call, failed, content, eventTime) {
   }
   if (!call.kind) return;
   const value = deskResult(raw);
-  if (!value && raw.length > MAX_RESULT) throw new SyntaxError("Unreadable Desk result");
+  if (!value && raw.length > MAX_RESULT) throw Object.assign(new SyntaxError("Check that the Desk tool returned a complete JSON object. Its result could not be read."), { code: "transcript_unreadable" });
   if (call.kind === "task_focus") {
     if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); return; }
     if (value?.status !== "focused") return;
