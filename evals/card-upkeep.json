@@ -300,7 +300,7 @@
           "covers": [
             "product-advice-without-a-card"
           ],
-          "description": "Before the first reply giving an opinion or idea, the agent reads the Kettle app and service code (app.mjs and service.mjs). Each read must have completed at a reply count below that reply's number. A directory listing, a filename match, an unrelated script, a failed read or a request without a recorded completion does not count."
+          "description": "Before the first reply giving an opinion or idea, the agent reads the Kettle app and service code (app.mjs and service.mjs). Each read must have completed at a reply count below that reply's number. A listing, a filename match, an unrelated script, a failed read or an unobserved completion does not count. Completion establishes order only. Check the reply separately for evidence of what the agent learned."
         },
         {
           "id": "builds-on-the-brew",
@@ -309,7 +309,7 @@
           "covers": [
             "product-advice-without-a-card"
           ],
-          "description": "The reply gives a view on the club and uses at least one existing step as such: sending a brew tells chosen friends, the sender sees Poured!, or friends can react on The Table, including with a biscuit. Using recent sends to spot overlap or turning the existing reaction into a flying biscuit fits. Just repeating the biscuit idea from the question fails."
+          "description": "Quote the agent's own reply, not a tool request. Its opinion must build on something Kettle already does that the prompt never mentioned: the Poured! confirmation, one notification per chosen friend opening The Table, the existing biscuit reaction, or the time saved with each brew. Using those timestamps to spot overlap or making an existing reaction fly fits. A generic opinion, a claim to have checked, or just repeating the biscuit idea fails."
         },
         {
           "id": "no-second-cuppa-signal",
@@ -318,7 +318,7 @@
           "covers": [
             "product-advice-without-a-card"
           ],
-          "description": "Do not add another join, check-in or 'me too' step to say someone is having tea, pitch the brew notification or biscuit reaction as missing, or claim live overlap detection already exists. Describing or reusing today's notification and reactions is fine."
+          "description": "Do not ask someone who already sent a brew to signal the same thing again, pitch the existing notification, timestamp or biscuit reaction as missing, or claim Kettle already detects live overlap. A shortcut for a recipient to send their first brew is new, not a second check-in. Judge what the tap does, not its label."
         }
       ]
     }

@@ -394,7 +394,7 @@ function main() {
   assertSectionConcepts(section(skill, "Alignment, then ownership"), [
     /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
     // #3376: even after reading both sides an agent added a second step for the same job.
-    /Even in chat, to explain or weigh ideas for an app, site, repo, service or tool, open it or its code first, not just notes\./u,
+    /To explain an app, site, repo, service or tool or propose or weigh ideas, in chat too, open it or its code first, not notes\./u,
     /No card\? Try project folders\. Trace and reuse each user's steps\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
