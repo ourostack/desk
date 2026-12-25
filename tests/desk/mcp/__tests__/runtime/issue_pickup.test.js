@@ -1811,6 +1811,90 @@ test("a shared snapshot uses one conditional listing and no issue reads on an id
   assert.deepEqual(idle.pickups, [])
 })
 
+test("two journal observers racing on an untouched look-again time admit one review per time", async t => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.change(1, "Synthetic hold")
+  w.issues[0].body = "Look again by: 2026-12-01T01:05Z\nLook again by: private-note"
+  w.comments = [
+    { id: 1, user: { login: "Maintainer" }, body: "Look again by: 2026-12-01T01:03Z", updated_at: at(1) },
+    { id: 2, user: { login: "reader" }, body: "Look again by: 2026-12-01T01:02Z", updated_at: at(1) },
+  ]
+  assert.deepEqual((await a.poll(1)).pickups, [])
+  assert.deepEqual((await b.poll(1)).pickups, [])
+  const status = (await b.run(1, "status")).status.join(" ")
+  assert.match(status, /#7: invalid look-again time/u)
+  assert.doesNotMatch(status, /private-note/u)
+  const calls = []
+  w.api.changedIssues = async () => { calls.push("listing"); return { notModified: true } }
+  for (const method of ["editPage", "comments", "issueEvents", "timeline", "get"]) {
+    const read = w.api[method]
+    w.api[method] = async (...args) => { calls.push(method); return read(...args) }
+  }
+  const race = async minute => {
+    const results = await Promise.all([a.poll(minute), b.poll(minute)])
+    assert.deepEqual(results.flatMap(result => result.errors), [])
+    return results.flatMap(result => result.pickups)
+  }
+  assert.deepEqual(await race(2), [])
+  assert.deepEqual(calls.splice(0), ["listing", "listing"])
+  const first = await race(3)
+  assert.deepEqual(first.map(pickup => [pickup.number, pickup.why, pickup.lookAgain]), [[7, "look-again time passed", ["2026-12-01T01:03Z"]]])
+  assert.match(first[0].message, /Review only: a passed time does not lift a hold/u)
+  assert.doesNotMatch(JSON.stringify(await w.journal.read()), /Synthetic hold|private-note|Look again by:|Maintainer/u)
+  const dueCalls = calls.splice(0).length
+  assert.deepEqual(await race(4), [])
+  // A loser rechecks the inventory once before using conditional reads again.
+  calls.length = 0
+  assert.deepEqual(await race(4), [])
+  assert.deepEqual(calls.splice(0), ["listing", "listing"])
+  const second = await race(5)
+  assert.deepEqual(second.map(pickup => pickup.lookAgain), [["2026-12-01T01:05Z"]])
+  assert.notEqual(second[0].claimMarker, first[0].claimMarker)
+  assert.deepEqual(await race(6), [])
+  t.diagnostic(`Two observers: 1 request each on quiet 304s before and after; ${dueCalls} total on the first race including snapshot verification.`)
+})
+
+test("look-again pickup survives a lost push reply and unsaved retries, not removal or stale resume", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:01Z\n<!-- ouro-drain-status -->", updated_at: at(0) }]
+  await w.poll(0, receipts)
+  w.afterPush = () => { throw new Error("lost reply") }
+  const lost = await w.poll(1, receipts)
+  assert.deepEqual(lost.pickups, [])
+  assert.equal(lost.errors.length, 1)
+  delete w.afterPush
+  assert.deepEqual((await w.poll(2, { ...receipts, peer: true })).pickups, [])
+  const [offer] = (await w.poll(2, receipts)).pickups
+  assert.equal(offer.why, "look-again time passed")
+  assert.deepEqual((await w.poll(3, receipts)).pickups, [offer])
+  w.comments[0].body = "Still waiting.\n<!-- ouro-drain-status -->"
+  w.comments[0].updated_at = at(4)
+  w.set(4)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(5, check)).resumed, undefined)
+  assert.deepEqual(await w.ack(offer.pickupId), stale)
+})
+
+test("look-again pickup backfills an older journal and cannot wake a closed issue or consume an unverified time", async () => {
+  const w = await localQueue()
+  w.issues = [7, 8].map(number => ({ number, title: "Review", updated_at: at(0), body: "Look again by: 2026-12-01T01:01Z" }))
+  await w.poll(0)
+  for (const marker of Object.values(w.current.seen)) delete marker.lookAgain
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.issues.pop()
+  const read = w.api.comments
+  w.api.comments = async (_, n) => n === 7 ? [{ id: 1 }] : []
+  const incomplete = await w.poll(1)
+  assert.equal(incomplete.errors[0].code, "drains_pickup_snapshot_incomplete")
+  assert.deepEqual(incomplete.pickups, [])
+  w.api.comments = read
+  const retry = await w.poll(2, { peer: true })
+  assert.deepEqual(retry.pickups.map(event => [event.number, event.why]), [[7, "look-again time passed"]])
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
 test("a shared snapshot holds a disconnected edit window without advancing its last good marker", async () => {
   const w = await localQueue()
   w.set(0)

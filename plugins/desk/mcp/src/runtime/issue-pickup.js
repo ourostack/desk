@@ -5,6 +5,7 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
+import { REVIEW, REVIEW_ONLY, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
@@ -50,15 +51,19 @@ function validRecord(record, card, policy) {
   if (record?.schema !== SCHEMA || record.card !== card || !isMap(record.seen) || !isMap(record.issues)) return false
   if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
   if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
+  if (record.reviewed !== undefined && (!isMap(record.reviewed) ||
+    !Object.entries(record.reviewed).every(([key, times]) => /^[1-9]\d*$/u.test(key) && validTimes(times)))) return false
   if (record.seeded === false) {
     if (Object.keys(record.issues).length || !isMap(record.seedRemaining) ||
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && validContent(value) &&
+    (value.lookAgain === undefined || validWaits(value.lookAgain)) &&
     (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
+      (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
 }
@@ -223,7 +228,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it. Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${event.lookAgain ? ` The ${REVIEW}. ${REVIEW_ONLY}` : ""} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
@@ -273,6 +278,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
     Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, seedWindow: current.seedWindow, pending: [] })
+    state.reviewed = current.reviewed && { ...current.reviewed }
     if (current.seedRemaining) state.seedRemaining = { ...current.seedRemaining }
     else delete state.seedRemaining
     const attempts = { ...previous?.pickupAttempts }
@@ -309,9 +315,10 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
       preparedAttempts[key] = winner && owns(winner, current.issues[key]) ? { ...winner, replacement: attempt } : attempt
       attempts[key] = attempt
-      issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed" }
+      issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed",
+        ...(event.why === REVIEW && { lookAgain: event.lookAgain }) }
     }
-    const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues }
+    const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed }
     const pickupWriter = state.pending.length ? await claim() : undefined
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
@@ -335,7 +342,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
         const latest = await journal.read()
         if (!validRecord(latest, current.card, policy) || (!latest.seeded && !latest.seedRemaining)) throw invalid()
         const retained = lostFence ? previous.pickupAttempts : preparedAttempts
-        Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
+        Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, reviewed: latest.reviewed, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
         if (!latest.seeded) {
           delete state.lastOkAt
           state.lastError = "Wait for the next poll to continue the initial issue inventory."

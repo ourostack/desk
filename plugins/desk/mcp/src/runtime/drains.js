@@ -14,6 +14,7 @@ import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
+import { dueTimes, issueWaits, REVIEW, REVIEW_ONLY, waitWarnings } from "./issue-waits.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -258,9 +259,14 @@ const oneLine = (text) => {
 const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
 export function wakeMessage(repo, events) {
-  const shown = events.slice(0, MAX_TITLES).map((event) => `#${event.number} ${oneLine(event.title)}${event.why ? ` (${event.why})` : ""}`)
+  const shown = events.slice(0, MAX_TITLES).map((event) => {
+    const why = event.lookAgain && event.why !== REVIEW ? `${event.why}; ${REVIEW}` : event.why
+    return `#${event.number} ${oneLine(event.title)}${why ? ` (${why})` : ""}`
+  })
   const more = events.length > MAX_TITLES ? `, and ${events.length - MAX_TITLES} more` : ""
-  return `${wakePrefix(repo)} ${shown.join(", ")}${more}. Drain them.`
+  const action = events.length && events.every(event => event.why === REVIEW) ? REVIEW_ONLY
+    : events.some(event => event.lookAgain) ? "Drain them. Passed times are for review only; they do not lift holds." : "Drain them."
+  return `${wakePrefix(repo)} ${shown.join(", ")}${more}. ${action}`
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -693,11 +699,11 @@ function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
 const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
 /** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
-async function changedByOthers(api, repo, issue, before, rules, edited) {
+async function changedByOthers(api, repo, issue, before, rules, edited, replies) {
   if (!before) return filedByDrain(issue) ? null : "new issue"
   if (edited) return edited
   const since = before.updatedAt
-  const comments = (await api.comments(repo, issue.number, since)).filter((comment) => comment.updated_at > since)
+  const comments = replies.filter((comment) => comment.updated_at > since)
   const tail = {}
   for (const entry of comments) {
     if (ownStatus(entry, api.login) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
@@ -775,12 +781,36 @@ async function listIssues(api, drain, state, now) {
     checkSeedListing(second, state.seedWindow.through)
     return { full: true, issues: second.issues }
   }
-  const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS
+  // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
+  const backfill = Object.values(state.seen).some(entry => entry.goneAt === undefined && !entry.lookAgain)
+  const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill
   if (!delta) return { full: true, issues: await api.openIssues(drain.repo) }
   const since = isoSeconds(Date.parse(state.cursor) - DELTA_SLACK_MS)
   const changed = await api.changedIssues(drain.repo, since, state.etag?.since === since ? state.etag.tag : undefined)
   if (changed.notModified) return { full: false, issues: [], untouched: true }
   return { full: false, issues: changed.issues, etag: changed.etag ? { since, tag: changed.etag } : undefined, newEtag: true }
+}
+
+// A shared admission needs a verified snapshot and a title, deliberately absent from the journal.
+// Only an actual deadline outside the delta needs this read. A failure holds that issue, not its siblings.
+async function includeDuePickups(api, repo, state, listed, now) {
+  const present = new Set(listed.issues.map(issue => issue.number))
+  const deferred = []
+  for (const [key, marker] of Object.entries(state.seen)) {
+    const number = Number(key)
+    if (present.has(number) || !dueTimes(marker, state.reviewed?.[key], now).length) continue
+    listed.untouched = false
+    try {
+      const hold = quotaHold(api.quota?.(), null, now)
+      if (hold) throw Object.assign(new Error(hold), { code: "drains_rate_limited" })
+      const { body } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
+      if (body?.number !== number || body.pull_request) throw Object.assign(new Error(`Check #${key} on the next poll before offering its review.`), { code: "drains_pickup_stale" })
+      listed.issues.push(body)
+    } catch (error) {
+      deferred.push({ number, message: error.message, code: error.code })
+    }
+  }
+  return deferred
 }
 
 /** The lower of two quota readings while the earlier one's window is open: GitHub keeps two counts for one token, answers carry one or the other, and which one it enforces is not known. */
@@ -803,28 +833,36 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   let left = null
   let observation
   try {
-    const knownLogin = !verifyLogin && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
+    const sameAccount = state.loginAccount === undefined ? !drain.account || state.login === drain.account : state.loginAccount === (drain.account ?? null)
+    const knownLogin = !verifyLogin && sameAccount && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
     api = await connect(drain.account, verifyLogin ? { verifyLogin } : { login: knownLogin })
     if (drain.pickupJournal && (!pickups || api.login?.toLowerCase() !== drain.account.toLowerCase())) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
     if (!knownLogin) {
+      state.loginAccount = drain.account ?? null
       state.login = api.login
       state.loginAt = new Date(now).toISOString()
     }
+    if (!pickups && state.waitLogin !== api.login) delete state.syncedAt
     const listed = await listIssues(api, drain, state, now)
+    if (pickups && !listed.full) listed.deferred = await includeDuePickups(api, drain.repo, state, listed, now)
     if (!listed.untouched) {
       const { deferred } = await recordChanges(api, drain, state, listed, { now, desk, pickups })
+      if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
       if (drain.causeOfferSeconds || pickups) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
-        if (pickups) delete state.syncedAt
+        if (pickups || deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
         const shown = deferred.slice(0, 3).map((item) => `#${item.number} (${item.message})`).join(", ")
         left = { message: `Wait for the next poll: ${deferred.length} issue(s) were left for it: ${shown}${deferred.length > 3 ? ", …" : ""}`, code: "drains_issues_deferred" }
         const specific = deferred.find((item) => item.code)?.code
         if (specific) left.code = specific
       }
-    } else if (drain.causeOfferSeconds || pickups) observation = { cycle: "unchanged" }
+    } else {
+      if (!pickups) recordEvents(state, [], [], now, desk)
+      if (drain.causeOfferSeconds || pickups) observation = { cycle: "unchanged" }
+    }
     if (!pickups || state.seeded) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -878,12 +916,12 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
     const source = event.source.issue
     changes.push([`cross-reference from ${source.repository_url?.replace(/^.*\/repos\//u, "") ?? repo}#${source.number}`, source.id, event.created_at])
   }
-  return pickupReason(issue, before, marker, changes)
+  return pickupReason(before?.change, marker, changes)
 }
 
-function pickupReason(issue, before, marker, changes) {
+function pickupReason(previousChange, marker, changes) {
   if (!changes.length) return null
-  marker.change = createHash("sha256").update(JSON.stringify([issue.id, before?.change, changes.map(item => JSON.stringify(item)).sort()])).digest("hex")
+  marker.change = createHash("sha256").update(JSON.stringify([marker.snapshot.issueId, previousChange, changes.map(item => JSON.stringify(item)).sort()])).digest("hex")
   return changes[0][0]
 }
 
@@ -962,7 +1000,8 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   const evidence = await pickupSnapshot(api, repo, issue, before, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
   const marker = {
     updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
-    snapshot: evidence.snapshot, ...(before?.change && { change: before.change }),
+    snapshot: evidence.snapshot, lookAgain: issueWaits(issue, evidence.comments, api.login),
+    ...(before?.change && { change: before.change }),
   }
   let why = null
   if (issue.state === "closed") marker.goneAt = before?.goneAt ?? now
@@ -970,7 +1009,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     // An old issue omitted from the first list is not a new arrival. A later reopen is evidence in either phase.
     const reopens = evidence.newEvents.filter(event => event.event === "reopened" && beforeTime(state.seedWindow.through, event.created_at))
     if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown(seed && seedRevision(issue, marker.digest), marker.snapshot)
-    why = pickupReason(issue, before, marker, reopens.map(event => ["reopened", event.id]))
+    why = pickupReason(before?.change, marker, reopens.map(event => ["reopened", event.id]))
   } else if (state.seeded) {
     why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
     if (!why && before?.seedPending) why = "changed during initial inventory"
@@ -980,6 +1019,8 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   if (why && seed) marker.seedPending = true
   if (!why) readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
+  const pickup = rules.pickups[key]
+  if (pickup?.status === "unconfirmed" && pickup.lookAgain && !pickup.lookAgain.some(time => marker.lookAgain.times?.includes(time))) delete rules.pickups[key]
   seen[key] = marker
   return why
 }
@@ -1030,7 +1071,7 @@ async function seedPickups(api, drain, state, issues, rules, now) {
   return { completed, deferred }
 }
 
-async function recordChanges(api, drain, state, { full, issues }, { now, desk, pickups }) {
+async function recordChanges(api, drain, state, { full, issues, deferred = [] }, { now, desk, pickups }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
@@ -1040,9 +1081,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
   if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }
   const recorded = []
-  const closed = new Set()
   const todo = []
-  const deferred = []
   let held = null
   let cursor = state.cursor ?? ""
   for (const issue of issues) {
@@ -1062,19 +1101,23 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
       continue
     }
     if (issue.state === "closed") {
-      closed.add(issue.number)
       if (before) seen[key] = { ...before, goneAt: before.goneAt ?? now }
       continue
     }
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
     const digest = digestOf(issue, trailers)
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
-    if (!state.seeded || before?.updatedAt === issue.updated_at) continue
+    const baseline = !state.seeded || before?.updatedAt === issue.updated_at
+    if (baseline && before?.lookAgain && before.goneAt === undefined && before.digest === digest && state.waitLogin === api.login &&
+        (before.lookAgain.count ?? 0) === (issue.comments ?? 0)) {
+      seen[key].lookAgain = before.lookAgain
+      continue
+    }
     // A body that changed is news unless bots alone edited it, whoever created the issue.
-    const bodyChanged = Boolean(before?.digest) && (before.ignored ?? "") === ignored && before.digest !== digest
+    const bodyChanged = !baseline && Boolean(before?.digest) && (before.ignored ?? "") === ignored && before.digest !== digest
     // A record from before titles were kept cannot show the title is unchanged, so its first changed poll is news as it always was.
     const edited = bodyChanged && before.title !== issue.title ? "title or body edited" : null
-    todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
+    todo.push({ issue, key, before, baseline, edited, scan: bodyChanged && !edited })
   }
   if (pickups && full) {
     const present = new Set(issues.filter(issue => !issue.pull_request).map(issue => String(issue.number)))
@@ -1085,7 +1128,8 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     }
   }
   const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now)
-  const reads = pickups ? [] : todo.filter((item) => item.before && !item.edited && !["news", "deferred"].includes(verdicts.get(item.issue.number)?.kind))
+  const needsNews = item => !item.baseline && item.before && !item.edited && verdicts.get(item.issue.number)?.kind !== "news"
+  const reads = pickups ? [] : todo.filter(item => verdicts.get(item.issue.number)?.kind !== "deferred" && (item.issue.comments > 0 || needsNews(item)))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before?.updatedAt ?? issue.updated_at) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
@@ -1095,13 +1139,26 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
       if (verdict?.baseline) seen[key].edits = verdict.baseline
-      const why = pickups ? await inspectPickup(api, drain, state, item, rules, seen, now)
-        : await changedByOthers(view, drain.repo, issue, before, rules, item.edited)
+      let why
+      if (pickups) why = await inspectPickup(api, drain, state, item, rules, seen, now)
+      else {
+        // Once a comment contains a wait, a deletion can only be distinguished from an untouched old
+        // comment by reading the whole set. Otherwise the normal updated-comments window is sufficient.
+        const whole = item.baseline || !before?.lookAgain || before.lookAgain.replies || before.goneAt !== undefined || state.waitLogin !== api.login
+        const since = whole && issue.comments > 0 ? "1970-01-01T00:00:00Z" : before?.updatedAt
+        const replies = issue.comments > 0 || (issue.comments === undefined && needsNews(item)) ? await view.comments(drain.repo, issue.number, since) : []
+        if (whole && issue.comments > 0 && replies.length !== issue.comments) {
+          throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
+        }
+        seen[key].lookAgain = issueWaits(issue, replies, api.login)
+        if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
+        if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
+      }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
       // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
       if (before) seen[key] = before
-      else delete seen[key]
+      else if (!item.baseline) delete seen[key]
       deferred.push({ number: issue.number, message: error.message, code: error.code })
       if (!held || issue.updated_at < held) held = issue.updated_at
     }
@@ -1111,12 +1168,8 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     const goneAt = gone.goneAt ?? now
     if (full && !(key in seen) && now - goneAt < GONE_MS) seen[key] = { ...gone, goneAt }
   }
-  const open = full ? new Set(issues.map((issue) => issue.number)) : null
-  const numbers = new Set(recorded.map((event) => event.number))
-  const stillOpen = (event) => (open ? open.has(event.number) : !closed.has(event.number))
-  state.pending = [...state.pending.filter((event) => stillOpen(event) && !numbers.has(event.number)), ...recorded]
-  state.history = [...(state.history ?? []), ...recorded.map((event) => (desk ? { ...event, desk } : event))].slice(-HISTORY)
   state.seen = seen
+  recordEvents(state, recorded, deferred, now, desk, pickups)
   state.seeded = true
   state.openCount = Object.values(seen).filter((entry) => !seenIssue(entry).goneAt).length
   if (held && (!cursor || held < cursor)) cursor = held
@@ -1124,6 +1177,51 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
   if (full) state.syncedAt = new Date(now).toISOString()
   return { deferred }
 }
+
+function recordEvents(state, recorded, deferred, now, desk, pickups) {
+  const left = new Set(deferred.map(item => item.number))
+  const pending = new Map()
+  for (const event of state.pending) {
+    const marker = state.seen[event.number]
+    if (!marker || marker.goneAt !== undefined) continue
+    if (event.lookAgain) {
+      if (left.has(event.number)) {
+        pending.set(event.number, { ...event, waitForRead: true })
+        continue
+      }
+      delete event.waitForRead
+      const live = event.lookAgain.filter(time => marker.lookAgain?.times?.includes(time))
+      if (live.length) event.lookAgain = live
+      else if (event.why === REVIEW) continue
+      else delete event.lookAgain
+    }
+    pending.set(event.number, event)
+  }
+  const news = new Map(recorded.map(event => [event.number, event]))
+  for (const [key, marker] of Object.entries(state.seen)) {
+    const number = Number(key)
+    if (left.has(number)) continue
+    const times = dueTimes(marker, state.reviewed?.[key], now)
+    if (!times.length) continue
+    // Keep the receipt independent of the live lines and the bounded wake history, even across removal.
+    state.reviewed ??= {}
+    state.reviewed[key] = [...(state.reviewed[key] ?? []), ...times]
+    if (pickups) pickupReason(marker.change, marker, [[REVIEW, times]])
+    const event = news.get(number) ?? { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: pending.get(number)?.why ?? REVIEW }
+    event.lookAgain = times
+    news.set(number, event)
+  }
+  for (const event of news.values()) {
+    const prior = pending.get(event.number)
+    if (prior?.lookAgain) event.lookAgain = [...prior.lookAgain, ...(event.lookAgain ?? [])]
+    pending.delete(event.number)
+  }
+  state.pending = [...pending.values(), ...news.values()]
+  state.history = [...(state.history ?? []), ...[...news.values()].map(event => desk ? { ...event, desk } : event)].slice(-HISTORY)
+}
+
+// An unread change may have withdrawn the wait. Keep its delivery pending without holding up siblings.
+const deliverable = state => state.pending.filter(event => !event.waitForRead)
 
 function span(ms) {
   const minutes = Math.max(0, Math.round(ms / 60_000))
@@ -1166,7 +1264,7 @@ export function drainStatusLines(drains, states, now, causeState = {}) {
     const saved = unconfirmed.filter(entry => entry.runnerSave === "saved").length
     const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${unconfirmed.length} unconfirmed${pending ? `, ${pending} waiting for runner save` : ""}${saved ? `, ${saved} saved by runner` : ""})` :
       `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
-    const causes = causeSummary(causeState[drain.repo])
+    const causes = causeSummary(causeState[drain.repo]) + (state ? waitWarnings(state) : "")
     if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
     const good = ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded"
@@ -1264,9 +1362,10 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const releases = await releasePickups(shared, resume)
   const { states, moved } = savePolled(paths.state, stored, polled)
   const offered = releases.filter(batch => !moved.has(batch.repo))
-  const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).map((drain) => {
+  const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).flatMap((drain) => {
     const state = states[drain.repo]
-    const events = state.pending
+    const events = deliverable(state)
+    if (!events.length) return []
     const id = wakeId(drain.repo, events)
     const session = sessionOf(drain, state)
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
@@ -1342,16 +1441,17 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
   }
   if (!state || state.pending.length === 0) return { ok: true, changed: false, reason: "nothing is waiting" }
-  if (wakeId(repo, state.pending) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
+  const events = deliverable(state)
+  if (wakeId(repo, events) !== wake) return { ok: true, changed: false, reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
   if (error) {
     state.lastError = `the wake was not delivered: ${error}`
   } else {
     delete state.targetGone
     if (state.successor) delete state.successor.unconfirmed
-    state.lastWakeCount = state.pending.length
+    state.lastWakeCount = events.length
     state.lastWakeAt = new Date(now).toISOString()
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
-    state.pending = []
+    state.pending = state.pending.filter(event => event.waitForRead)
   }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
@@ -1560,11 +1660,13 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     return { body: await response.json(), next: /rel="next"/u.test(link), last: Number.isInteger(last) ? last : null, etag: response.headers.get("etag"),
       ...(observe ? { observedAt: response.headers.get("date") } : {}) }
   }
-  const all = async (route) => {
+  const all = async (route, keepReserve = false) => {
     const items = []
     const join = route.includes("?") ? "&" : "?"
     let more = true
     for (let page = 1; more; page++) {
+      const hold = keepReserve && quotaHold(meter.quota, null, clock())
+      if (hold) throw Object.assign(new Error(`Wait for GitHub's quota to reset: ${hold}`), { code: "drains_rate_limited" })
       const { body, next } = await get(`${route}${join}per_page=${PAGE}&page=${page}`)
       items.push(...body)
       more = next
@@ -1680,7 +1782,10 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
         if (!result.next) return { issues, from, through }
       }
     },
-    comments: (repo, issue, since, stop) => (stop ? recent : all)(`/repos/${repo}/issues/${issue}/comments?since=${encodeURIComponent(since)}`, stop),
+    comments: (repo, issue, since, stop) => {
+      const route = `/repos/${repo}/issues/${issue}/comments?since=${encodeURIComponent(since)}`
+      return stop ? recent(route, stop) : all(route, since === "1970-01-01T00:00:00Z")
+    },
     issueEvents: (repo, issue, since) => (since ? recent(`/repos/${repo}/issues/${issue}/events`, reachesBack(since)) : all(`/repos/${repo}/issues/${issue}/events`)),
     changedIssues: async (repo, since, etag) => {
       const route = `/repos/${repo}/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}&per_page=${PAGE}`
