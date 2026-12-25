@@ -209,7 +209,7 @@ var COPY_FAILURES = {
   policy_violation: "is not a regular file or folder",
   identity_mismatch: "kept changing while Desk copied it",
   concurrent_write: "kept changing while Desk copied it",
-  filesystem_error: "could not be read"
+  filesystem_error: "gave a read error"
 };
 
 function copyPolicyError(diagnostic) {

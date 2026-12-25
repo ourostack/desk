@@ -20,8 +20,8 @@
         },
         {
           "code": "copy-source-policy",
-          "means": "Opening mine, a required profile file failed qualification (identity, single link or readable bytes), with sanitized diagnostics.",
-          "fix": "Read the diagnostic tuple to see what blocked the copy, or open a fresh browser instead; leave the person's browser and desktop alone."
+          "means": "Opening mine, a profile file or folder it needs could not be read, kept changing, isn't a file or folder, or links to saved passwords.",
+          "fix": "Read the diagnostic to see which part failed and how, then open mine again if it was changing, or open a fresh browser."
         },
         {
           "code": "browser-home-unsafe",
@@ -83,8 +83,8 @@
         },
         {
           "code": "auth-github-session-protected",
-          "means": "In mine, the first GitHub sign-in, sign-out, account switch or single sign-on was held back, because it can sign the person out of their live browser.",
-          "fix": "Run the same command again to go ahead. To leave their session alone, use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
+          "means": "In mine, the first GitHub request of a kind (sign out, switch accounts, or sign in) was held back: it can sign the person out of their live browser.",
+          "fix": "Run the step again only if it was meant to do that: that kind goes through from your next action on. Otherwise use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
         },
         {
           "code": "browser-reaches-others",
@@ -114,7 +114,7 @@
         {
           "code": "auth-timeout",
           "means": "In mine, the command ran out of time, and Desk closed the context.",
-          "fix": "Close the old contextId, open a new context and start again from the page you were on, keeping waits under a minute."
+          "fix": "Close it, open a new context and go back to your page, keeping waits under a minute. If the reply says to reuse the contextId, do that instead."
         },
         {
           "code": "browser-failure",

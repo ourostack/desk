@@ -602,7 +602,7 @@ test("a cookie link that leads nowhere fails, and a Network link back to its own
   const cookie = path.join(source, "Profile 1", "Network", "Cookies")
   fs.rmSync(cookie)
   fs.symlinkSync(path.join(root, "gone"), cookie)
-  assert.throws(() => web.copyProfile(source, path.join(root, "dest")), /needs could not be read: diagnostic cookie_main \/ lstat \/ filesystem_error \/ ENOENT\. No authenticated copy was opened\.$/u)
+  assert.throws(() => web.copyProfile(source, path.join(root, "dest")), /needs gave a read error: diagnostic cookie_main \/ lstat \/ filesystem_error \/ ENOENT\. No authenticated copy was opened\.$/u)
   const network = path.join(source, "Profile 1", "Network")
   fs.rmSync(network, { recursive: true })
   fs.symlinkSync("../Profile 1", network)
@@ -2578,25 +2578,24 @@ test("a page that asks for a GitHub session address on idle reopen says so in th
   await controller.closeAll()
 })
 
-test("going back to a page on idle reopen passes on a GitHub note the page itself brought", async () => {
+test("going back to a page on idle reopen passes on a GitHub note its successful goto carries", async () => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
   const native = fakeDriver()
-  const asks = () => { native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } }) }
-  let reopened = false
-  // The page asks between commands, so the goto that follows succeeds and carries the note.
   const controller = web.createController({ ...options, idleMs: 0, authDriver: native.driver })
   const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
   await controller.call("browser_command", { contextId, args: ["goto", "https://github.com/example/app"] })
   await idleOut(controller)
-  const send = native.browserCdp.send
-  native.browserCdp.send = async (...args) => {
-    const answer = await send(...args)
-    if (args[0] === "Fetch.enable" && !reopened) { reopened = true; setImmediate(asks) }
-    return answer
+  // The page asks while Desk reads it, after the goto itself has succeeded.
+  const send = native.cdp.send
+  let asked = false
+  native.cdp.send = async (...args) => {
+    if (args[0] === "DOMSnapshot.captureSnapshot" && !asked) {
+      asked = true
+      native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } })
+    }
+    return send(...args)
   }
-  const goto = native.page.goto
-  native.page.goto = async (...args) => { await new Promise((resolve) => setImmediate(resolve)); return goto(...args) }
   const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
   assert.match(reply.content.at(-1).text, /reopened this browser.*Going back to that page: .*Held back: https:\/\/github\.com\/login\./u)
   await controller.closeAll()
