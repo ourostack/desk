@@ -268,13 +268,13 @@ test("Slugger hears when people keep going to sign in and none come back, until 
   await connect(service, person());
   await stuck(5);
   await connect(service, person());
-  await stuck(3);
+  await stuck(2);
   // A scanner trying addresses isn't someone signing in. A person who opens the same pages is.
   const pages = ["/account", "/spaces/trip-1", "/github"].map((path) => service.url + path);
   for (const page of [...pages, ...pages]) assert.equal((await fetch(page, { redirect: "manual" })).status, 303, page);
   assert.equal((await fetch(pages[0], { method: "POST", redirect: "manual" })).status, 303);
   service.ouro.stuck = true;
-  for (const page of pages.slice(0, 2)) assert.match((await browser(service).visit(page)).html, /Microsoft's own page/, page);
+  for (const page of pages) assert.match((await browser(service).visit(page)).html, /Microsoft's own page/, page);
   service.ouro.stuck = false;
   assert.equal(await news(), undefined);
   await stuck(1);
