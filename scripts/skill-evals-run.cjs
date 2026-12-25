@@ -1213,6 +1213,70 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
   }
 }
 
+function protectRuntime(runtime) {
+  const paths = [runtime.directory, ...fs.readdirSync(runtime.directory, { recursive: true }).map(name => path.join(runtime.directory, name))];
+  const entries = paths.map(file => ({ file, stat: fs.lstatSync(file) }));
+  if (entries.some(({ stat }) => !stat.isDirectory() && !(stat.isFile() && stat.nlink === 1))) return false;
+  if (process.platform === "darwin") return true;
+  for (const { file, stat } of entries) {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const current = fs.fstatSync(fd);
+      if (current.dev !== stat.dev || current.ino !== stat.ino) return false;
+      fs.fchmodSync(fd, stat.mode & 0o555);
+      // Restore directory permissions by descriptor at cleanup, never through a subject-controlled path.
+      if (stat.isDirectory()) runtime.directoryFds.push(fd);
+    } finally {
+      if (runtime.directoryFds.at(-1) !== fd) fs.closeSync(fd);
+    }
+  }
+  return true;
+}
+
+// The native launcher uses this extraction-only invocation before loading the CLI. Give it a private home and no credentials.
+async function prepareSubjectRuntime(context, testCase) {
+  const root = fs.realpathSync(context.template.directory);
+  const runtime = { directory: path.join(root, "copilot-runtime"), directoryFds: [], shared: false };
+  context.runtime = runtime;
+  // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
+  if (process.platform === "win32" || (process.platform !== "darwin" && process.getuid() === 0)) return;
+  const home = path.join(root, "unpack");
+  fs.mkdirSync(home, { mode: 0o700 });
+  const cache = path.join(home, "packages");
+  const env = {
+    PATH: process.env.PATH, HOME: home, TMPDIR: home,
+    COPILOT_HOME: path.join(home, ".copilot"), COPILOT_CACHE_HOME: path.join(home, ".cache"), COPILOT_PKG_CACHE_HOME: cache,
+    COPILOT_SEA_EXTRACT_ONLY: "1", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false",
+  };
+  const result = await runProcess(context.command, ["--no-auto-update", "--version"], { cwd: home, env, timeoutSeconds: budget(context, testCase, 60) });
+  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result).replace(/: $/u, ".")}`);
+
+  // Move only the published version. The launcher's staging entries can disappear at any time.
+  const markers = fs.globSync("pkg/*/*/.extraction-complete", { cwd: cache });
+  if (markers.length === 0) return; // A launcher without a package can still run all its subjects concurrently.
+  if (markers.length !== 1) throw new Error("Copilot extracted more than one runtime");
+  const version = path.dirname(markers[0]);
+  const source = path.join(cache, version);
+  if (fs.realpathSync(source) !== source || !fs.existsSync(path.join(source, "index.js"))) throw new Error("Copilot extracted an invalid runtime");
+  const target = path.join(runtime.directory, version);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.renameSync(source, target);
+  runtime.shared = protectRuntime(runtime);
+}
+
+function runtimeCommand(command, env, runtime) {
+  if (!runtime) return command;
+  env.COPILOT_HOME = path.join(env.HOME, ".copilot");
+  env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
+  env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
+  env.COPILOT_PKG_CACHE_HOME = runtime.shared ? runtime.directory : env.COPILOT_CACHE_HOME;
+  delete env.COPILOT_EVENTS_LOG_DIRECTORY;
+  delete env.COPILOT_PROCESS_LOG_FILE;
+  if (!runtime.shared || process.platform !== "darwin") return command;
+  const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(runtime.directory)}))`;
+  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
+}
+
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
@@ -1229,7 +1293,7 @@ async function runCaseIn(testCase, context, workspace) {
   const cwd = workspace.repo ?? workspace.desk;
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-  const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
@@ -1389,6 +1453,14 @@ async function runSuite(entry, context, api) {
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
+    // A wrapper can forward Copilot's version banner without supporting its extraction mode.
+    if (!suiteContext.isolated && options.harness === "copilot") {
+      try {
+        await context.limit(() => prepareSubjectRuntime(suiteContext, selectedCases[0]));
+      } catch (error) {
+        return { suite: suite.id, outcome: "harness-error", setupError: error.message };
+      }
+    }
     settled = await Promise.allSettled(selectedCases.map((testCase) => context.limit(async () => {
       progress.started += 1;
       try {
@@ -1399,6 +1471,9 @@ async function runSuite(entry, context, api) {
     })));
   } finally {
     clearInterval(heartbeat);
+    for (const fd of suiteContext.runtime?.directoryFds ?? []) {
+      try { fs.fchmodSync(fd, 0o700); } catch { /* scratch cleanup is best effort */ } finally { fs.closeSync(fd); }
+    }
     removeScratch(template.directory, context.model !== null);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
@@ -1515,8 +1590,13 @@ async function runCommand(args, api) {
   })));
   model?.stop();
   if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
-  // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
-  const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
+  // Neither a setup failure nor a missing verdict says anything about the skill.
+  const harness = outcomes.flatMap((outcome) => {
+    if (outcome.setupError !== undefined) {
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\nCheck free space and write access in your temporary folder.`];
+    }
+    return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
+  });
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
   const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
   const messages = [
