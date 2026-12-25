@@ -114,7 +114,7 @@ export class Desk extends DurableObject {
     });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.repo = openRepo(this.sql);
+    this.repo = openRepo(this.sql, async () => (this.#fact("part") ? this.#remote() : null));
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
@@ -308,7 +308,7 @@ export class Desk extends DurableObject {
 
   // One at a time: two chats saving together would otherwise build on the same commit and lose one of them.
   #next(work) {
-    const turn = this.#line.then(work);
+    const turn = this.#line.then(work).finally(() => this.repo.rest());
     this.#line = turn.catch(() => {});
     return turn;
   }
@@ -477,6 +477,7 @@ export class Desk extends DurableObject {
     const credits = new Map();
     await this.repo.changes(this.#fact("credited"), (path, name, at) => { if (!credits.has(path)) credits.set(path, [name === "Desk" ? null : name, at]); });
     this.ctx.storage.transactionSync(() => {
+      const due = new Map(this.sql.exec("SELECT path, oid FROM due").toArray().map(({ path, oid }) => [path, oid.slice(0, 12)]));
       if (!from) {
         this.sql.exec("DELETE FROM due");
         for (const { name } of this.sql.exec("SELECT name FROM notes").toArray()) if (!news.has(name)) news.set(name, []);
@@ -484,9 +485,9 @@ export class Desk extends DurableObject {
       for (const [path, [, oid]] of news) {
         const had = this.#note(path)?.version;
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
-        if (oid && had === oid.slice(0, 12)) continue;
         // Who changed it since isn't known when that commit isn't here.
-        if (had) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if ((due.get(path) ?? had) !== oid?.slice(0, 12)) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if (oid && had === oid.slice(0, 12)) continue;
         if (oid) this.sql.exec("INSERT INTO due VALUES (?, ?)", path, oid);
         else this.#index(path, null);
       }

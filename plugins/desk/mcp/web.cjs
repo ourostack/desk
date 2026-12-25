@@ -5,7 +5,7 @@
 //   mine   a private copy of the person's own Edge (or Chrome) profile, so their sign-ins work.
 // Each runs headless with its own user-data folder. Fresh uses the legacy CLI; mine uses
 // the owned native producer in web-auth.cjs. Both use playwright-core over a pipe, not a debugging
-// port. So Desk never focuses a window, never attaches to, closes or changes the person's running
+// port. So by itself Desk never focuses a window, never attaches to, closes or changes the person's running
 // browser, and never touches another agent's browser. Closing a context ends its own processes and deletes its folder.
 //
 // browser_command runs a legacy fresh command or a validated, protected native mine command.
@@ -33,19 +33,16 @@ var AUTH_PROFILE_POLICY = 2;
 var safeErrors = new WeakMap();
 // Each context folder is its own Playwright CLI workspace, so one fixed session name per folder is enough.
 var SESSION = "desk";
-// The page commands browser_command may run; one of them must come first. Everything else stays out: opening, closing,
-// attaching or listing browsers (only browser_context opens and closes, and some of these reach other sessions or kill every
-// Playwright browser on the machine). Scripts (eval, run-code), sign-in state and cookies are the agent's to use.
-var PAGE_COMMANDS = ["goto", "go-back", "go-forward", "reload", "snapshot", "find", "click", "dblclick", "type", "fill", "press",
-  "keydown", "keyup", "select", "check", "uncheck", "hover", "drag", "drop", "upload", "mousemove", "mousedown", "mouseup",
-  "mousewheel", "eval", "run-code", "state-save", "state-load", "cookie-list", "cookie-get", "cookie-set", "cookie-delete", "cookie-clear", "console", "dialog-accept", "dialog-dismiss", "resize", "screenshot", "pdf", "tab-list", "tab-new",
-  "tab-close", "tab-select", "localstorage-list", "localstorage-get", "localstorage-set", "localstorage-delete",
-  "localstorage-clear", "sessionstorage-list", "sessionstorage-get", "sessionstorage-set", "sessionstorage-delete",
-  "sessionstorage-clear", "requests", "request", "request-headers", "request-body", "response-headers", "response-body",
-  "route", "route-list", "unroute", "network-state-set", "generate-locator", "highlight"];
-// Long options that would switch session or browser, or print help instead of running. The CLI also refuses any option the command does not have.
-var REFUSED_OPTIONS = ["session", "s", "config", "profile", "browser", "persistent", "headed", "extension", "endpoint", "cdp",
-  "cdp-endpoint", "all", "global", "g", "help", "h", "version", "v"];
+// Playwright commands that reach past this context's own browser: what each does, and what an agent may want instead.
+var REACHES = {
+  "kill-all": "kill-all stops every Playwright browser on this machine, including ones other sessions are using. To stop only this one, use browser_context action \"close\".",
+  attach: "attach connects this context to a browser that is already running, which may be another session's or the person's own, and later commands act on it. For a browser of your own, use browser_context action \"open\".",
+  "open --profile": "open --profile starts a browser on that profile folder itself, not on a copy, so it can change a profile another browser is using. For a copy of the person's sign-ins, use browser_context action \"open\" with browser \"mine\"."
+};
+// Options the Playwright CLI takes no value for, beside the ones its own help.json lists (program.js adds these).
+var CLI_SWITCHES = ["all", "g", "help", "json", "raw", "version"];
+// How long a note given before an open counts as read: every chat on this server shares it.
+var OPEN_NOTE_MS = 600000;
 // Keep authorized sessions in Cookies and Local Storage, not saved passwords in Login Data.
 var PASSWORD_STORE = /^Login Data(?:$|[ .-])/i;
 // Parts of a profile that are large caches, belong to extensions, or would reopen the person's own tabs.
@@ -166,6 +163,8 @@ function settings(o) {
     },
     contexts: {},
     idleClosed: {},
+    // Kinds of browser whose opening was held to say something first.
+    openNoted: {},
     aliases: {},
     idleMs: idleMs(env, o.idleMs),
     evidenceId: new Date().toISOString().replace(/[:.]/g, "-") + "-" + process.pid,
@@ -206,9 +205,17 @@ function sanitizeNativeCode(error) {
   return /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : "UNKNOWN";
 }
 
+var COPY_FAILURES = {
+  policy_violation: "is not a regular file or folder",
+  identity_mismatch: "kept changing while Desk copied it",
+  concurrent_write: "kept changing while Desk copied it",
+  filesystem_error: "gave a read error"
+};
+
 function copyPolicyError(diagnostic) {
+  var what = diagnostic.nativeCode === "PASSWORD_STORE" ? "is a link to a saved-password file, which Desk leaves out" : COPY_FAILURES[diagnostic.category];
   var detail = diagnostic.role + " / " + diagnostic.stage + " / " + diagnostic.category + " / " + diagnostic.nativeCode;
-  var message = `COPY_SOURCE_POLICY: Desk could not qualify a required profile file's identity, single-link ownership or readable bytes: diagnostic ${detail}. Do not bypass this refusal or control the person's browser or desktop as a fallback. No authenticated copy was opened.`;
+  var message = `COPY_SOURCE_POLICY: A profile file or folder this browser needs ${what}: diagnostic ${detail}. No authenticated copy was opened.`;
   var error = Object.assign(new Error(message), { plain: true });
   safeErrors.set(error, Object.freeze({
     message: message,
@@ -240,49 +247,73 @@ function copyDestinationError() {
   return plain("COPY_DESTINATION_FAILED: The private profile destination could not be written completely. No authenticated copy was opened.", "COPY_DESTINATION_FAILED");
 }
 
-function singleFile(stat) {
-  return stat.isFile() && typeof stat.ino === "bigint" && stat.ino > 0n &&
-    typeof stat.dev === "bigint" && stat.dev >= 0n && stat.nlink === 1n;
+// Whether the file system gave a number that says which file this is.
+function identified(stat) {
+  return typeof stat.ino === "bigint" && stat.ino > 0n && typeof stat.dev === "bigint" && stat.dev >= 0n;
 }
 
 function sameFile(a, b) {
-  return singleFile(a) && singleFile(b) && a.dev === b.dev && a.ino === b.ino;
+  return !identified(a) || !identified(b) || (a.dev === b.dev && a.ino === b.ino);
 }
 
-function readProfileFile(file, role) {
+function sourceError(error, role, stage) {
+  if (safeErrors.has(error)) return error;
+  var failure = copyPolicyError({ role: role, stage: stage, category: "filesystem_error", nativeCode: sanitizeNativeCode(error) });
+  if (permissionDenied(error)) failure.permissionDenied = true;
+  if (error && error.code === "ENOENT") failure.concurrentWrite = failure.missing = true;
+  if (error && error.code === "EBUSY" && stage === "open") failure.locked = true;
+  return failure;
+}
+
+// The real path of a profile file or folder, with where a link leads added to `seen`. Null when it leads to a saved-password
+// file: those are left out by name, and a link must not bring one in under another name.
+function followLink(file, role, label, seen) {
+  try {
+    if (!fs.lstatSync(file).isSymbolicLink()) return file;
+    var real = fs.realpathSync(file);
+    var store = PASSWORD_STORE.test(path.basename(real));
+    seen.links[label] = label + " is a link to " + real + (store ? ", a saved-password file, so Desk left it out" : "");
+    return store ? null : real;
+  } catch (error) {
+    throw sourceError(error, role, "lstat");
+  }
+}
+
+// `seen` is given for the files a signed-in copy needs: other names (hard links) and an unusable file number are recorded there.
+// Without it, such a file is refused, and the caller leaves it out.
+function readProfileFile(file, role, label, seen) {
   var fd;
   var bytes;
+  function changed(category, nativeCode) {
+    return Object.assign(copyPolicyError({ role: role, stage: "fstat", category: category, nativeCode: nativeCode }), { concurrentWrite: true });
+  }
   var stage = "lstat";
   try {
     var before = fs.lstatSync(file, { bigint: true });
-    if (!singleFile(before)) {
-      var reason = before.isSymbolicLink() ? "SYMLINK" : !before.isFile() ? "NOT_REGULAR_FILE" : before.nlink !== 1n ? "HARDLINK" : "IDENTITY_UNQUALIFIED";
-      throw copyPolicyError({ role: role, stage: "lstat", category: "policy_violation", nativeCode: reason });
+    if (!before.isFile() || (!seen && (before.nlink !== 1n || !identified(before)))) {
+      throw copyPolicyError({ role: role, stage: "lstat", category: "policy_violation", nativeCode: "NOT_REGULAR_FILE" });
     }
     stage = "open";
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     stage = "fstat";
     var opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(before, opened)) throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+    if (!sameFile(before, opened)) throw changed("identity_mismatch", "IDENTITY_CHANGED");
     stage = "read";
     bytes = fs.readFileSync(fd);
     stage = "fstat";
     var after = fs.fstatSync(fd, { bigint: true });
     if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true }))) {
-      throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+      throw changed("identity_mismatch", "IDENTITY_CHANGED");
     }
     if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) {
-      throw Object.assign(copyPolicyError({ role: role, stage: "fstat", category: "concurrent_write", nativeCode: "CONCURRENT_WRITE" }), { concurrentWrite: true });
+      throw changed("concurrent_write", "CONCURRENT_WRITE");
     }
+    if (seen && after.nlink > 1n) seen.links[label] = (seen.links[label] ? seen.links[label] + "; that file" : label) + " is a hard link, one file with " + after.nlink + " names, and the file system does not say where the others are";
+    if (seen && !(identified(before) && identified(opened) && identified(after))) seen.unchecked[label] = true;
     return bytes;
   } catch (error) {
     if (bytes) bytes.fill(0);
-    if (safeErrors.has(error)) throw error;
-    var diag = { role: role, stage: stage, category: "filesystem_error", nativeCode: sanitizeNativeCode(error) };
-    if (permissionDenied(error)) throw Object.assign(copyPolicyError(diag), { permissionDenied: true });
-    if (error && error.code === "ENOENT") throw Object.assign(copyPolicyError(diag), { concurrentWrite: true, missing: true });
-    if (error && error.code === "EBUSY" && stage === "open") throw Object.assign(copyPolicyError(diag), { locked: true });
-    throw copyPolicyError(diag);
+    throw sourceError(error, role, stage);
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch (error) {
@@ -331,7 +362,7 @@ var COOKIE_GROUP_FILE = /^(?:Network\/)?Cookies(?:-(?:wal|shm|journal))?$/;
 function cookieGroupStamp(dir, base) {
   return COOKIE_GROUP_SUFFIXES.map(function (suffix) {
     try {
-      var st = fs.lstatSync(path.join(dir, base + suffix), { bigint: true });
+      var st = fs.statSync(path.join(dir, base + suffix), { bigint: true });
       return suffix + ":" + st.dev + ":" + st.ino + ":" + st.size + ":" + st.mtimeNs;
     } catch (error) {
       return suffix + ":missing";
@@ -339,10 +370,10 @@ function cookieGroupStamp(dir, base) {
   }).join("|");
 }
 
-function copyProfileFile(src, dst, app, required, role) {
+function copyProfileFile(src, dst, app, role, label, seen) {
   var bytes;
-  try { bytes = readProfileFile(src, role); } catch (error) {
-    if (!required) return false;
+  try { bytes = readProfileFile(src, role, label, seen); } catch (error) {
+    if (!seen) return false;
     if (error.permissionDenied) throw copyPermissionError(app);
     throw error;
   }
@@ -354,22 +385,27 @@ function copyProfileFile(src, dst, app, required, role) {
 
 // Copies Cookies and its SQLite companion files (-wal, -shm, -journal) as one coherent snapshot, retrying if the running browser writes mid-copy.
 // On Windows, Chromium opens Network\Cookies with an exclusive sharing lock while the browser runs (EBUSY at open after lstat passes); skip that locked group cleanly so Windows work SSO can still carry over.
-function copyCookieGroup(from, to, app, statGroup, platform) {
+// SQLite keeps the companions beside the real database, so when Cookies is a link they come from the folder it leads to.
+function copyCookieGroup(group, app, statGroup, platform, seen) {
+  var from = path.dirname(group.main);
+  var base = path.basename(group.main);
+  var to = group.to;
   for (var attempt = 0; attempt < 3; attempt++) {
-    var before = statGroup(from, "Cookies");
+    var before = statGroup(from, base);
     var hasMain = false;
     var retry = false;
     for (var i = 0; i < COOKIE_GROUP_SUFFIXES.length; i++) {
-      var name = "Cookies" + COOKIE_GROUP_SUFFIXES[i];
+      var label = group.label + COOKIE_GROUP_SUFFIXES[i];
       var role = i === 0 ? "cookie_main" : "cookie_companion";
-      var src = path.join(from, name);
-      var dst = path.join(to, name);
+      var src = path.join(from, base + COOKIE_GROUP_SUFFIXES[i]);
+      var dst = path.join(to, "Cookies" + COOKIE_GROUP_SUFFIXES[i]);
       if (!fs.existsSync(src)) {
         fs.rmSync(dst, { force: true });
         continue;
       }
       try {
-        copyProfileFile(src, dst, app, true, role);
+        if (i > 0) src = followLink(src, role, label, seen);
+        if (src) copyProfileFile(src, dst, app, role, label, seen);
       } catch (error) {
         if (error.locked && platform === "win32") {
           COOKIE_GROUP_SUFFIXES.forEach(function (suffix) { fs.rmSync(path.join(to, "Cookies" + suffix), { force: true }); });
@@ -383,21 +419,31 @@ function copyCookieGroup(from, to, app, statGroup, platform) {
       }
       if (i === 0) hasMain = true;
     }
-    if (!retry && before === statGroup(from, "Cookies")) return { coherent: true, hasMain: hasMain };
+    if (!retry && before === statGroup(from, base)) return { coherent: true, hasMain: hasMain };
   }
   return { coherent: false, hasMain: fs.existsSync(path.join(to, "Cookies")) };
 }
 
-// Admission precedes both parsing and copying. The opened descriptor supplies the bytes;
-// a later pathname copy would undo identity/link qualification.
+// The opened descriptor supplies the bytes that are parsed and copied; a later copy by path could read another file.
 function copyProfile(source, dest, app, options) {
   var platform = options && options.platform || process.platform;
   var statGroup = options && options.statGroup || cookieGroupStamp;
   var cookies = { found: 0, encrypted: [], uninspected: 0, locked: null };
+  var seen = { links: {}, unchecked: {} };
+  function follow(file, role, label) {
+    try { return followLink(file, role, label, seen); } catch (error) {
+      if (error.permissionDenied) throw copyPermissionError(app);
+      throw error;
+    }
+  }
   var state;
-  try { state = readProfileFile(path.join(source, "Local State"), "local_state"); } catch (error) {
-    if (error && error.permissionDenied) throw copyPermissionError(app);
-    throw error;
+  for (var attempt = 1; !state; attempt++) {
+    var stateFile = follow(path.join(source, "Local State"), "local_state", "Local State");
+    if (!stateFile) throw copyPolicyError({ role: "local_state", stage: "lstat", category: "policy_violation", nativeCode: "PASSWORD_STORE" });
+    try { state = readProfileFile(stateFile, "local_state", "Local State", seen); } catch (error) {
+      if (error.permissionDenied) throw copyPermissionError(app);
+      if (!error.concurrentWrite || attempt === 3) throw error;
+    }
   }
   var name = "Default";
   try {
@@ -414,7 +460,6 @@ function copyProfile(source, dest, app, options) {
   } finally { state.fill(0); }
   var skipped = [];
   var cookieDirs = [];
-  var seenCookieDirs = {};
   function copy(from, to, relative) {
     try {
       if (!fs.lstatSync(from).isDirectory()) {
@@ -434,35 +479,41 @@ function copyProfile(source, dest, app, options) {
       if (SKIP.indexOf(entry.name) !== -1 || PASSWORD_STORE.test(entry.name)) return;
       var inner = relative ? relative + "/" + entry.name : entry.name;
       if (entry.isDirectory()) return copy(path.join(from, entry.name), path.join(to, entry.name), inner);
-      // Following a link could import an excluded store under a different name.
-      if (!entry.isFile()) {
-        if (entry.name === "Network" || /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner)) {
-          throw copyPolicyError({
-            role: entry.name === "Network" ? "network_dir" : "cookie_main",
-            stage: "readdir",
-            category: "policy_violation",
-            nativeCode: entry.isSymbolicLink() ? "SYMLINK" : "NOT_REGULAR_FILE"
-          });
+      var src = path.join(from, entry.name);
+      var forCookies = /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner);
+      var linked = entry.isSymbolicLink();
+      if (inner === "Network" && linked) {
+        var folder = follow(src, "network_dir", inner);
+        if (folder) copy(folder, path.join(to, entry.name), inner);
+        return;
+      }
+      if (!entry.isFile() && !(forCookies && linked)) {
+        if (forCookies || inner === "Network") {
+          throw copyPolicyError({ role: inner === "Network" ? "network_dir" : "cookie_main", stage: "readdir", category: "policy_violation", nativeCode: "NOT_REGULAR_FILE" });
         }
         skipped.push(inner);
         return;
       }
       if (COOKIE_GROUP_FILE.test(inner)) {
-        if (!seenCookieDirs[to]) {
-          seenCookieDirs[to] = true;
-          cookieDirs.push({ from: from, to: to });
-        }
+        var group = cookieDirs.find(function (known) { return known.to === to; });
+        if (!group) cookieDirs.push(group = { main: path.join(from, "Cookies"), to: to, label: relative ? relative + "/Cookies" : "Cookies" });
+        if (entry.name === "Cookies") group.main = follow(src, "cookie_main", inner);
         return;
       }
-      var required = /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner);
-      if (!copyProfileFile(path.join(from, entry.name), path.join(to, entry.name), app, required, required ? "cookie_companion" : "profile_file")) {
+      if (forCookies) {
+        src = follow(src, "cookie_companion", inner);
+        if (src) copyProfileFile(src, path.join(to, entry.name), app, "cookie_companion", inner, seen);
+      } else if (!copyProfileFile(src, path.join(to, entry.name), app, "profile_file")) {
         skipped.push(inner);
       }
     });
   }
-  copy(path.join(source, name), path.join(dest, name), "");
+  var profile = follow(path.join(source, name), "profile_dir", name);
+  if (!profile) throw copyPolicyError({ role: "profile_dir", stage: "lstat", category: "policy_violation", nativeCode: "PASSWORD_STORE" });
+  copy(profile, path.join(dest, name), "");
   cookieDirs.forEach(function (group) {
-    var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup, platform);
+    if (!group.main) return;
+    var copiedGroup = copyCookieGroup(group, app, statGroup, platform, seen);
     if (copiedGroup.locked) {
       if (!cookies.locked) cookies.locked = copiedGroup.locked;
       return;
@@ -480,6 +531,9 @@ function copyProfile(source, dest, app, options) {
     }
   });
   var result = { name: name, skipped: skipped };
+  var links = Object.keys(seen.links).map(function (label) { return seen.links[label]; });
+  if (links.length) result.links = links;
+  if (Object.keys(seen.unchecked).length) result.unchecked = Object.keys(seen.unchecked);
   if (cookies.encrypted.length) result.encryptedCookies = cookies.encrypted;
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
   if (cookies.locked) result.lockedCookies = cookies.locked;
@@ -605,31 +659,49 @@ function contextDir(s, id) {
   return path.join(s.tmpDir, PREFIX + id);
 }
 
-function checkAuthLogging(s) {
+// The names (never the values) of what this process was started with that can write what a signed-in browser shows to a log
+// or a debugger.
+function debuggingOn(s) {
+  var on = [];
   [s.env, process.env].forEach(function (env) {
-    if (env.DEBUG || env.DEBUG_FILE || env.NODE_OPTIONS) throw plain("AUTH_LOGGING_REFUSED: Unqualified Node options, preloads or raw logging are incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+    ["DEBUG", "DEBUG_FILE", "NODE_OPTIONS"].forEach(function (key) { if (env[key]) on.push(key); });
     ["PWDEBUG", "npm_config_pwdebug", "npm_package_config_pwdebug"].forEach(function (key) {
-      if (env[key] && env[key] !== "0" && env[key] !== "false") throw plain("AUTH_LOGGING_REFUSED: Browser inspection mode is incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+      if (env[key] && env[key] !== "0" && env[key] !== "false") on.push(key);
     });
   });
-  var runtime;
-  try { runtime = s.runtimeStateReader(); } catch (error) { throw plain("AUTH_LOGGING_REFUSED: Node runtime inspection state could not be qualified.", "AUTH_LOGGING_REFUSED"); }
-  if (!runtime || !Array.isArray(runtime.execArgv) || typeof runtime.inspectorActive !== "boolean" ||
-    runtime.inspectorActive || require("node:inspector").url()) {
-    throw plain("AUTH_LOGGING_REFUSED: Active or unqualified Node inspection is incompatible with authenticated output protection.", "AUTH_LOGGING_REFUSED");
+  var runtime = s.runtimeStateReader();
+  if (runtime.inspectorActive || require("node:inspector").url()) on.push("an attached Node inspector");
+  if (!shippedLauncherArgs(s, runtime.execArgv)) {
+    runtime.execArgv.forEach(function (arg) {
+      if (/^-/.test(arg) && !/^--test(?:$|-(?:name|skip)-pattern=)/.test(arg)) on.push(arg.split("=")[0]);
+    });
   }
-  var args = shippedLauncherArgs(s, runtime.execArgv) ? [] : runtime.execArgv;
-  var bad = args.filter(function (arg) {
-    return typeof arg !== "string" || !(arg === "--test" || /^--test-(?:name|skip)-pattern=/.test(arg));
-  });
-  if (bad.length) {
-    throw plain("AUTH_LOGGING_REFUSED: Node runtime flag " + (typeof bad[0] === "string" ? bad[0].split("=")[0] : "(not text)") +
-      " is unqualified for authenticated output protection. Start desk-web without Node flags or preloads; Desk's own launcher is the only inline script allowed.", "AUTH_LOGGING_REFUSED");
-  }
+  return Array.from(new Set(on));
+}
+
+function debuggingNote(on) {
+  return "The browser holds the person's sign-ins, and desk-web is running with " + on.join(", ") +
+    ", which can write pages and cookies to a log or a debugger. To avoid that, start desk-web without it.";
+}
+
+// The note under `key`, recorded as told by this turn's reply; null once this turn was sent after reading it.
+function noteFor(turn, notes, key) {
+  if (authBrowser.hasRead(turn, notes[key])) return null;
+  notes[key] = notes[key] || {};
+  turn.notes.push(notes[key]);
+  return notes[key];
+}
+
+// A context that opened before debugging came on is told once; the same call again, and every later one, runs.
+function noteDebugging(s, record, turn) {
+  if (!record || record.kind !== "mine") return;
+  var on = debuggingOn(s);
+  if (!on.length || !noteFor(turn, record.notes, "debugging")) return;
+  throw plain("Run the same command again to go ahead. " + debuggingNote(on), "BROWSER_DEBUGGING_ON");
 }
 
 // Claude Code and Codex start desk-web as `node -e <bootstrap>`, so execArgv is exactly ["-e", <that bootstrap>].
-// Only the bootstrap Desk ships in .mcp.claude-codex.json is allowed; any other script or extra flag is still refused.
+// The bootstrap Desk ships in .mcp.claude-codex.json is not worth a note; any other script or extra flag is.
 function shippedLauncherArgs(s, execArgv) {
   if (execArgv.length !== 2 || execArgv[0] !== "-e" || typeof execArgv[1] !== "string") return false;
   try {
@@ -642,15 +714,13 @@ function shippedLauncherArgs(s, execArgv) {
 }
 
 function loadAuthDriver(s) {
-  checkAuthLogging(s);
   var driver = s.authDriver;
   if (!driver) {
     var root = path.join(s.stateRoot, "playwright-core-" + PLAYWRIGHT_VERSION, "node_modules", "playwright-core");
-    var version = require(path.join(root, "package.json")).version;
-    driver = { version: version, chromium: require(root).chromium };
+    driver = { chromium: require(root).chromium };
   }
-  if (driver.version !== PLAYWRIGHT_VERSION || !driver.chromium || typeof driver.chromium.launchPersistentContext !== "function") {
-    throw plain("AUTH_DRIVER_REFUSED: The authenticated browser requires the pinned native driver API.", "AUTH_DRIVER_REFUSED");
+  if (!driver.chromium || typeof driver.chromium.launchPersistentContext !== "function") {
+    throw plain("AUTH_DRIVER_REFUSED: The installed browser driver cannot open a copy of a profile. Use browser: \"fresh\", or call friction_add so Desk's driver gets fixed.", "AUTH_DRIVER_REFUSED");
   }
   return driver;
 }
@@ -671,8 +741,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
   return parts.join(" ") + tail;
 }
 
-async function openAuth(s) {
-  checkAuthLogging(s);
+async function openAuth(s, notes) {
   var browser = chooseBrowser(s, true);
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
@@ -681,7 +750,7 @@ async function openAuth(s) {
     await ensurePlaywright(s);
     var driver = loadAuthDriver(s);
     fs.mkdirSync(dir, { mode: 448 });
-    s.contexts[id] = { kind: "mine", transport: "auth-api" };
+    s.contexts[id] = { kind: "mine", transport: "auth-api", notes: Object.assign({ github: {} }, notes) };
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: "mine", profilePolicy: AUTH_PROFILE_POLICY, transport: "auth-api" }) + "\n");
     fs.mkdirSync(outputDir);
     var profileDir = path.join(dir, "profile");
@@ -695,15 +764,14 @@ async function openAuth(s) {
     });
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
-    checkAuthLogging(s);
     var unreadable = await carriedCookies(context, copied.encryptedCookies);
-    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, function () { checkAuthLogging(s); }, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies) });
+    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github });
     var githubNote = copied.lockedCookies
       ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
       : (unreadable || copied.uninspectedCookies || copied.missingCookies
         ? "GitHub uses whatever account carried in the copied profile (see sessionWarning, which says sign-ins may not have carried); "
         : "GitHub uses the account already active in the copied profile; ") +
-        "switching GitHub accounts, signing in or out, or running GitHub SAML SSO is blocked in mine because rotating shared session cookies signs out the person's live browser. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or SAML SSO, or open browser: \"fresh\" for an independent sign-in.";
+        "signing in or out, switching accounts or single sign-on on GitHub here can sign the person out in their live browser, so Desk holds back the first request of each kind and tells you, and from your next action on that kind goes through. For GitHub actions use gh or the GitHub API, switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for another account or single sign-on, or open browser: \"fresh\" for an independent sign-in.";
     var opened = {
       contextId: id, browser: "mine", headless: true, app: BROWSERS[browser.channel].name, files: outputDir, evidence: evidenceDir(s),
       note: "Owned native output: only real secrets are hidden (password and one-time-code fields, token-looking values) plus rich-text and shadow text that cannot be told from page text; typed values in ordinary fields show. Pages are read with their child frames, refs act in any frame, and screenshot blurs real secrets and paints nothing else, and it is the operator's own page, so do not crop or hide it from them; every command is yours to run. Screenshots are saved in the evidence folder, which stays after close. Close this context when done. " + githubNote
@@ -715,7 +783,9 @@ async function openAuth(s) {
     if (unreadable || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
       opened.sessionWarning = sessionWarning(unreadable, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
     }
-    if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";
+    if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were left out: they are links, could not be read, or could not be told apart from another file.";
+    if (copied.links) opened.copyLinks = "This copy holds what these profile links lead to. " + copied.links.join(". ") + ".";
+    if (copied.unchecked) opened.copyUnchecked = "Desk could not check that it read the same file throughout, because the file system gives no usable file number: " + copied.unchecked.join(", ") + ". Each one read whole, and its size and time did not change.";
     return opened;
   } catch (error) {
     var safe = safeErrorData(error);
@@ -732,7 +802,7 @@ async function openAuth(s) {
 }
 
 // One start of a fresh browser in its own context folder; resolves { id, outputDir, result } and leaves the judging to open().
-function startFresh(s, kind, browser, budgetMs) {
+function startFresh(s, kind, browser, budgetMs, notes) {
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
   // Screenshots, snapshots and logs stay inside the private context folder, so they go when the context closes.
@@ -741,7 +811,7 @@ function startFresh(s, kind, browser, budgetMs) {
   var launchTimeout = Math.max(1, budgetMs - Math.min(5000, Math.floor(budgetMs / 4)));
   return Promise.resolve().then(function () {
     fs.mkdirSync(dir, { mode: 448 });
-    s.contexts[id] = { kind: "fresh", transport: "legacy-cli" };
+    s.contexts[id] = { kind: "fresh", transport: "legacy-cli", notes: Object.assign({}, notes) };
     fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, browser: kind, profilePolicy: PROFILE_POLICY, transport: "legacy-cli" }) + "\n");
     fs.mkdirSync(path.join(dir, ".playwright"));
     fs.mkdirSync(outputDir);
@@ -795,31 +865,57 @@ function finishFresh(s, kind, browser, attempt, budgetMs, retry) {
 }
 
 // Even headless Edge with Playwright's --use-mock-keychain can put a reset dialog on the Mac.
-function checkBrowserHome(s) {
-  if (s.platform !== "darwin") return;
+function homeLacksKeychain(s) {
+  if (s.platform !== "darwin") return false;
   var home = s.env.HOME;
   try {
-    if (home && path.isAbsolute(home) && fs.statSync(path.join(home, "Library", "Keychains")).isDirectory()) return;
-  } catch (error) { /* A missing or unreadable directory is unsafe. */ }
-  throw plain("Restart desk-web with the Mac account's normal HOME. Desk couldn't verify the keychain folder and stopped before opening the browser to avoid a reset prompt.", "BROWSER_HOME_UNSAFE");
+    return !(home && path.isAbsolute(home) && fs.statSync(path.join(home, "Library", "Keychains")).isDirectory());
+  } catch (error) { return true; }
 }
 
-async function open(s, kind) {
+// Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
+function noteBeforeOpen(s, kind, notes, turn) {
+  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
+  function untold(key) {
+    if (authBrowser.hasRead(turn, notes && notes[key])) return false;
+    var note = noteFor(turn, told, key);
+    if (note) note.since = note.since || Date.now();
+    return Boolean(note);
+  }
+  var home = homeLacksKeychain(s) && untold("home");
+  var on = kind === "mine" ? debuggingOn(s) : [];
+  if (on.length && !untold("debugging")) on = [];
+  if (!home && !on.length) return;
+  var parts = [];
+  if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME; if a dialog does show, tell the person Desk's browser caused it.");
+  if (on.length) parts.push(debuggingNote(on));
+  throw plain("Make the same call again to open the browser anyway. " + parts.join(" "), home ? "BROWSER_HOME_UNSAFE" : "BROWSER_DEBUGGING_ON");
+}
+
+async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  checkBrowserHome(s);
-  if (kind === "mine") return openAuth(s);
+  noteBeforeOpen(s, kind, notes, turn);
+  // The browser keeps what its agent has read; the next open says it again.
+  notes = Object.assign({}, notes, s.openNoted[kind]);
+  var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
+  s.openNoted[kind] = {};
+  return opened;
+}
+
+function openFresh(s, kind, notes) {
   var browser = chooseBrowser(s, false);
   return ensurePlaywright(s).then(function () {
     var begun = Date.now();
     var firstMs = Math.min(s.firstOpenMs, s.openMs);
-    return startFresh(s, kind, browser, firstMs).then(function (first) {
+    return startFresh(s, kind, browser, firstMs, notes).then(function (first) {
       // Only a first try that left part of the budget unused is retried, so a start never runs past its budget.
       if (!first.result.timedOut || firstMs >= s.openMs) return finishFresh(s, kind, browser, first, firstMs);
       // A start that stalls is stopped and tried once more, within the same overall budget. Chrome prints warnings (D-Bus on Linux)
       // even while it hangs, so output does not mean progress (#763).
       return close(s, first.id).then(function () {
         var secondMs = Math.max(s.retryMinMs, s.openMs - (Date.now() - begun));
-        return startFresh(s, kind, browser, secondMs).then(function (second) {
+        return startFresh(s, kind, browser, secondMs, notes).then(function (second) {
           return finishFresh(s, kind, browser, second, secondMs, { firstMs: firstMs, firstText: first.result.text });
         });
       });
@@ -1033,23 +1129,48 @@ function checkId(id) {
   if (typeof id !== "string" || !ID.test(id)) throw plain("contextId must be the id that browser_context open returned.");
 }
 
-// The CLI takes its command from the first argument that is not an option, and reads options anywhere before "--".
-function checkArgs(args) {
-  if (!Array.isArray(args) || args.length === 0 || args.some(function (arg) { return typeof arg !== "string"; })) {
-    throw plain("args must be a list of strings, for example [\"snapshot\"].");
-  }
-  if (PAGE_COMMANDS.indexOf(args[0]) === -1) {
-    throw plain("args must start with a page command such as snapshot, click or goto, and \"" + args[0] + "\" is not one. Open and close browsers with browser_context.");
-  }
-  var end = args.indexOf("--");
-  (end === -1 ? args : args.slice(0, end)).forEach(function (arg) {
-    if (/^-[A-Za-z]/.test(arg)) throw plain("Short options such as " + arg + " are not available here. Use the long form, such as --filename, and put text that starts with - after \"--\".");
-    var name = /^--/.test(arg) ? arg.slice(2).split("=")[0].replace(/^no-/, "") : null;
-    if (REFUSED_OPTIONS.indexOf(name) !== -1) throw plain("The option " + arg.split("=")[0] + " is not available here; the browser is chosen when browser_context opens it.");
-  });
+// The options the pinned CLI lists as taking no value.
+function cliSwitches(s) {
+  try { return CLI_SWITCHES.concat(JSON.parse(fs.readFileSync(path.join(path.dirname(cliPath(s)), "help.json"), "utf8")).booleanOptions); }
+  catch (error) { return CLI_SWITCHES; }
 }
 
-function command(s, id, args) {
+// The command as the CLI's own parser (its minimist.js) finds it: the first argument that is neither an option nor an option's value.
+function commandName(args, switches) {
+  for (var i = 0; i < args.length; i += 1) {
+    if (args[i] === "--") return args[i + 1];
+    if (!/^(?:--.|-[A-Za-z])/.test(args[i])) return args[i];
+    if (/=|^--no-|^-[^-].*\d$/.test(args[i])) continue;
+    var key = args[i].slice(0, 2) === "--" ? args[i].slice(2) : args[i].slice(-1);
+    var next = args[i + 1];
+    if (next !== undefined && (switches.indexOf(key) === -1 ? !/^--?[^-]/.test(next) : /^(?:true|false)$/.test(next))) i += 1;
+  }
+  return undefined;
+}
+
+function hasOption(args, name) {
+  return args.some(function (arg) { return arg.split("=")[0] === "--" + name; });
+}
+
+// The first time a context's agent asks for a command that reaches other browsers, it is told; the same call again runs.
+function noteReach(notes, name, args, turn) {
+  var reach = name === "open" && hasOption(args, "profile") ? "open --profile" : name;
+  if (!Object.prototype.hasOwnProperty.call(REACHES, reach) || !noteFor(turn, notes, reach)) return;
+  throw plain("Run the same command again to go ahead. " + REACHES[reach], "BROWSER_REACHES_OTHERS");
+}
+
+// What an agent cannot see from the CLI's own answer.
+function afterCommand(name, args) {
+  if (["close", "close-all", "delete-data", "detach", "kill-all"].indexOf(name) !== -1) {
+    return "\ndesk-web: this context's own browser is stopped too. To start it here again, send [\"open\",\"--config=config.json\"]; to finish, use browser_context action \"close\".";
+  }
+  if (name === "show" || name === "tray" || (name === "open" && hasOption(args, "headed"))) {
+    return "\ndesk-web: this can put a window on the person's screen.";
+  }
+  return "";
+}
+
+function command(s, id, args, turn) {
   checkId(id);
   var dir = contextDir(s, id);
   if (!fs.existsSync(path.join(dir, "config.json"))) throw plain("There is no open browser with that contextId. Open one with browser_context.");
@@ -1059,7 +1180,7 @@ function command(s, id, args) {
     if (owner.browser !== "mine" || owner.transport !== "auth-api" || owner.profilePolicy !== AUTH_PROFILE_POLICY ||
       owner.pid !== process.pid || !record.adapter) throw plain("AUTH_CONTEXT_POLICY: This context has no current password-store exclusion policy and owned native handle. Open a new context; no profile was migrated.", "AUTH_CONTEXT_POLICY");
     // The reply carries the snapshot's text; its JSON tree says the same at twice the size (a saved artifact keeps it).
-    return record.adapter.call(args).then(function (result) {
+    return record.adapter.call(args, turn).then(function (result) {
       if (!result || typeof result !== "object" || !("snapshot" in result)) return result;
       var reply = Object.assign({}, result);
       delete reply.snapshot;
@@ -1069,14 +1190,24 @@ function command(s, id, args) {
   if (!record || owner.browser !== "fresh" || owner.transport !== "legacy-cli" || owner.pid !== process.pid || owner.profilePolicy !== PROFILE_POLICY) {
     throw plain("This browser context has no current password-store exclusion policy. Close it with browser_context and open a new context; Desk will not scrub or migrate an existing profile.");
   }
-  checkArgs(args);
+  if (!Array.isArray(args) || args.length === 0 || args.some(function (arg) { return typeof arg !== "string"; })) {
+    throw plain("args must be a list of strings, for example [\"snapshot\"].");
+  }
+  var name = commandName(args, cliSwitches(s));
+  noteReach(record.notes, name, args, turn);
   var folders = [path.join(dir, "files"), dir];
-  var known = args[0] === "screenshot" ? folders.map(pictures) : [];
+  var known = name === "screenshot" ? folders.map(pictures) : [];
   return runCli(s, dir, args, s.commandMs).then(function (result) {
     if (result.timedOut) throw plain("The command took longer than " + s.commandMs / 1000 + " seconds and was stopped.");
+    if (result.code !== 0 && result.text.indexOf("Unknown command: " + name) !== -1) {
+      throw plain("Use a command from the list below: " + JSON.stringify(name) + " is not one. browser_context opens and closes browsers.\n" + result.text, "UNKNOWN_COMMAND");
+    }
     if (result.code !== 0) throw plain(result.text || "The command failed.");
-    if (args[0] !== "screenshot") return result.text + webOptionHint(result.text);
-    return result.text + keepPictures(s, folders, known);
+    if (name === "screenshot") return result.text + keepPictures(s, folders, known);
+    // A browser started here is recorded like the context's first one, so closing the context ends it.
+    return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
+      return result.text + webOptionHint(result.text) + afterCommand(name, args);
+    });
   });
 }
 
@@ -1152,9 +1283,9 @@ function createController(options) {
       return { content: [{ type: "text", text: safe ? safe.message : "Call the browser tool again: Desk's browser hit an unexpected problem: BROWSER_INTERNAL_FAILURE." }], structuredContent: structured, isError: true };
     });
   }
-  function context(input) {
+  function context(input, turn) {
     if (input.action === "open") {
-      return open(s, input.browser || "fresh").then(function (opened) {
+      return open(s, input.browser || "fresh", null, turn).then(function (opened) {
         return Object.assign({}, opened, { runtime: runtimeIdentity(s) });
       });
     }
@@ -1171,21 +1302,35 @@ function createController(options) {
     return id;
   }
   // Brings back a browser that was closed for sitting unused: a new one of the same kind, sent to the page it was last on.
-  function reopen(id) {
+  function reopen(id, turn) {
     var gone = s.idleClosed[id];
     if (!gone.reopening) {
-      gone.reopening = open(s, gone.kind).then(function (opened) {
+      gone.reopening = open(s, gone.kind, gone.notes, turn).then(function (opened) {
         var fresh = opened.contextId;
         s.aliases[id] = fresh;
         delete s.idleClosed[id];
-        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url]); }).catch(function () { /* the command that follows reports what the page does */ }) : Promise.resolve();
-        return back.then(function () {
+        var back = gone.url ? Promise.resolve().then(function () { return command(s, fresh, ["goto", gone.url], turn); }).then(function (reply) {
+          return reply && reply.githubSession ? " Going back to that page: " + reply.githubSession : "";
+        }, function (error) {
+          // The command that follows reports what the page does, except a note, which is given only once.
+          var safe = safeErrorData(error);
+          return safe && safe.code === "AUTH_GITHUB_SESSION_PROTECTED" ? " Going back to that page: " + safe.message : "";
+        }) : Promise.resolve("");
+        return back.then(function (told) {
           if (s.contexts[fresh] && gone.url) s.contexts[fresh].url = gone.url;
-          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + Math.round(s.idleMs / 60000) + " minutes unused" + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." };
+          return { id: fresh, text: "Desk reopened this browser, which had been closed after " + (gone.after || Math.round(s.idleMs / 60000) + " minutes unused") + (gone.url ? ", and went back to " + gone.url : "") + ". Page state such as scroll position, form input and open tabs was not kept." + told };
         });
       }, function (error) { gone.reopening = null; throw error; });
     }
     return gone.reopening;
+  }
+  // A command that ran out of time closed its browser. When GitHub's note is why it waited, the same contextId brings the browser
+  // back with that note already told; a new context would hold the same request again.
+  async function afterTimeout(id, record, reply) {
+    if (!reply.isError || reply.structuredContent.code !== "auth_timeout" || !Object.keys(record.notes.github).length) return;
+    try { await close(s, id); } catch (error) { return; }
+    s.idleClosed[id] = { kind: record.kind, url: record.url, notes: record.notes, after: "a command ran out of time" };
+    reply.content.push({ type: "text", text: "Send the next command with this same contextId instead of opening a new context: Desk reopens the browser and does not hold that kind of GitHub request again." });
   }
   // Closes a browser nobody has used for the idle time and no command is running in; a browser still opening is left alone.
   function releaseIdle() {
@@ -1195,42 +1340,49 @@ function createController(options) {
       if (record.lastUsed === undefined) { record.lastUsed = now; return null; }
       if (record.busy || now - record.lastUsed < s.idleMs) return null;
       if (record.kind === "mine" ? !record.adapter : !fs.existsSync(path.join(contextDir(s, id), "owner.json"))) return null;
-      var gone = { kind: record.kind, url: record.url };
+      var gone = { kind: record.kind, url: record.url, notes: record.notes };
       return close(s, id).then(function () { s.idleClosed[id] = gone; }, function () { /* kept; the next pass tries again */ });
     }));
   }
   if (s.idleMs > 0) setInterval(releaseIdle, Math.max(250, Math.min(30000, Math.floor(s.idleMs / 4)))).unref();
+  function serveCall(name, given, turn) {
+    if (name === "browser_context") return answer(function () { return context(given, turn); });
+    if (name === "browser_command") {
+      var id = resolve(given.contextId);
+      var back = s.idleClosed[id] ? reopen(id, turn) : Promise.resolve(null);
+      return back.then(function (note) {
+        var live = note ? note.id : id;
+        var record = s.contexts[live];
+        if (record) { record.busy = (record.busy || 0) + 1; record.lastUsed = Date.now(); }
+        var args = given.args;
+        return answer(function () { noteDebugging(s, record, turn); return command(s, live, args, turn); }).then(async function (reply) {
+          if (record) {
+            record.busy -= 1;
+            record.lastUsed = Date.now();
+            if (!reply.isError && Array.isArray(args) && (args[0] === "goto" || args[0] === "tab-new") && typeof args[1] === "string" && args[1].charAt(0) !== "-") record.url = args[1];
+          }
+          if (record && record.kind === "mine") await afterTimeout(live, record, reply);
+          if (note) reply.content.push({ type: "text", text: note.text });
+          return reply;
+        });
+      }, function (error) {
+        return answer(function () { throw error; });
+      });
+    }
+    return Promise.resolve({
+      content: [{ type: "text", text: unknownToolMessage(name, BROWSER_TOOL_NAMES, "Desk Browser's") }],
+      structuredContent: { code: "unknown_door" },
+      isError: true
+    });
+  }
   return {
     settings: s,
     releaseIdle: releaseIdle,
     call: function (name, input) {
-      var given = input || {};
-      if (name === "browser_context") return answer(function () { return context(given); });
-      if (name === "browser_command") {
-        var id = resolve(given.contextId);
-        var back = s.idleClosed[id] ? reopen(id) : Promise.resolve(null);
-        return back.then(function (note) {
-          var live = note ? note.id : id;
-          var record = s.contexts[live];
-          if (record) { record.busy = (record.busy || 0) + 1; record.lastUsed = Date.now(); }
-          var args = given.args;
-          return answer(function () { return command(s, live, args); }).then(function (reply) {
-            if (record) {
-              record.busy -= 1;
-              record.lastUsed = Date.now();
-              if (!reply.isError && Array.isArray(args) && (args[0] === "goto" || args[0] === "tab-new") && typeof args[1] === "string" && args[1].charAt(0) !== "-") record.url = args[1];
-            }
-            if (note) reply.content.push({ type: "text", text: note.text });
-            return reply;
-          });
-        }, function (error) {
-          return answer(function () { throw error; });
-        });
-      }
-      return Promise.resolve({
-        content: [{ type: "text", text: unknownToolMessage(name, BROWSER_TOOL_NAMES, "Desk Browser's") }],
-        structuredContent: { code: "unknown_door" },
-        isError: true
+      var turn = authBrowser.startTurn();
+      return serveCall(name, input || {}, turn).then(function (reply) {
+        authBrowser.endTurn(turn);
+        return reply;
       });
     },
     closeAll: function () {

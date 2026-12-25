@@ -24,7 +24,8 @@ exports.chromium = { launchPersistentContext() {
 `
 
 // Starts the shipped launch command with synthetic state, home and driver, sends one browser_context open, and returns its text.
-async function openMine(launch) {
+// With `twice`, the same call is sent again once the first is answered.
+async function openMine(launch, { twice = false } = {}) {
   const root = await mkTempRoot("desk-web-launcher-")
   const home = path.join(root, "home")
   const state = path.join(root, "state")
@@ -46,7 +47,7 @@ async function openMine(launch) {
   for (const key of ["NODE_OPTIONS", "DEBUG", "DEBUG_FILE", "PWDEBUG"]) delete env[key]
   const child = spawn(process.execPath, launch, { cwd: pluginRoot, env, stdio: ["pipe", "pipe", "pipe"] })
   try {
-    const reply = new Promise((resolve, reject) => {
+    const answer = (id) => new Promise((resolve, reject) => {
       let out = ""
       const timer = setTimeout(() => reject(new Error("no reply from desk-web")), 30000)
       child.stdout.on("data", (chunk) => {
@@ -54,7 +55,7 @@ async function openMine(launch) {
         for (const line of out.split("\n")) {
           let message
           try { message = JSON.parse(line) } catch { continue }
-          if (message.id === 2) { clearTimeout(timer); resolve(message) }
+          if (message.id === id) { clearTimeout(timer); resolve(message) }
         }
       })
       child.on("error", reject)
@@ -62,9 +63,13 @@ async function openMine(launch) {
     const send = (message) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
     send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })
     send({ method: "notifications/initialized" })
-    send({ id: 2, method: "tools/call", params: { name: "browser_context", arguments: { action: "open", browser: "mine" } } })
-    const message = await reply
-    return { text: JSON.stringify(message.result), reached: fs.existsSync(path.join(driverDir, "reached")) }
+    const open = async (id) => {
+      const reply = answer(id)
+      send({ id, method: "tools/call", params: { name: "browser_context", arguments: { action: "open", browser: "mine" } } })
+      return { text: JSON.stringify((await reply).result), reached: fs.existsSync(path.join(driverDir, "reached")) }
+    }
+    const first = await open(2)
+    return twice ? { text: first.text, reachedFirst: first.reached, reached: (await open(3)).reached } : first
   } finally {
     child.kill()
   }
@@ -74,27 +79,23 @@ test("the shipped Claude/Codex desk-web launcher opens mine past the runtime che
   assert.equal(shipped.command, "node")
   assert.equal(shipped.args[0], "-e")
   const { text, reached } = await openMine(shipped.args)
-  assert.doesNotMatch(text, /AUTH_LOGGING_REFUSED/u)
+  assert.doesNotMatch(text, /running with/u)
   assert.equal(reached, true, text)
 })
 
-test("an inline script other than the shipped launcher is still refused", { skip: process.platform !== "darwin" }, async () => {
+test("an inline script other than the shipped launcher, --require and an extra flag are named once, and the same call again opens mine", { skip: process.platform !== "darwin" }, async () => {
   const body = shipped.args[1].replace("var fs=require('fs')", "var x=1;var fs=require('fs')")
   assert.notEqual(body, shipped.args[1])
-  const { text, reached } = await openMine(["-e", body])
-  assert.match(text, /AUTH_LOGGING_REFUSED: Node runtime flag -e is unqualified/u)
-  assert.equal(reached, false)
-})
-
-test("--require and an extra flag next to the shipped launcher are refused and named", { skip: process.platform !== "darwin" }, async () => {
   const preload = path.join(await mkTempRoot("desk-web-preload-"), "preload.cjs")
   fs.writeFileSync(preload, "")
-  for (const [launch, flag] of [
-    [["--require", preload, ...shipped.args], "--require"],
-    [["--no-warnings", ...shipped.args], "--no-warnings"],
+  for (const [launch, flags] of [
+    [["-e", body], "-e"],
+    [["--require", preload, ...shipped.args], "--require, -e"],
+    [["--no-warnings", ...shipped.args], "--no-warnings, -e"],
   ]) {
-    const { text, reached } = await openMine(launch)
-    assert.match(text, new RegExp(`AUTH_LOGGING_REFUSED: Node runtime flag ${flag} is unqualified`, "u"))
-    assert.equal(reached, false)
+    const { text, reachedFirst, reached } = await openMine(launch, { twice: true })
+    assert.ok(text.includes(`running with ${flags}, which can write`), text)
+    assert.equal(reachedFirst, false)
+    assert.equal(reached, true)
   }
 })

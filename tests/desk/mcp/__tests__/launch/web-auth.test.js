@@ -34,7 +34,7 @@ function navigating(packet) { packet.documents[0].nodes.backendNodeId[0] += 1000
 const ONCE = { snapshotAttempts: 1 }
 
 function adapterFor(native, root, timeout = 5000) {
-  return auth.create(native.context, root, timeout, () => {}, ONCE)
+  return auth.create(native.context, root, timeout, ONCE)
 }
 
 function overlappingValueSnapshot(values, label) {
@@ -209,7 +209,7 @@ test("malformed native control and style fields refuse instead of guessing", () 
   assert.equal(reads, 0)
 })
 
-test("closed shadow and missing author controls refuse; open shadow controls stay opaque", () => {
+test("controls in open and closed shadow roots read as redacted, without refs", () => {
   const packet = nativeSnapshot()
   const dom = inspectedDOM(packet)
   const host = dom.root.children[0].children[0]
@@ -222,10 +222,16 @@ test("closed shadow and missing author controls refuse; open shadow controls sta
   noPassword(prepared.tree)
   assert.equal(prepared.targets.some((target) => target.id === 104), false)
   assert.equal(prepared.tree.children[0].children[0].children[0].name, undefined, "opaque shadow data has no raw label")
-  host.shadowRoots[0].shadowRootType = "closed"
-  assert.throws(() => auth.inspect(dom.root), /AUTH_SHADOW/u)
-  host.shadowRoots[0].shadowRootType = "unknown"
-  assert.throws(() => auth.inspect(dom.root), /AUTH_SHADOW/u)
+  for (const type of ["closed", "unknown"]) {
+    host.shadowRoots[0].shadowRootType = type
+    packet.strings.push(type)
+    packet.documents[0].nodes.shadowRootType.value = [packet.strings.length - 1]
+    const scope = auth.inspect(dom.root)
+    assert.deepEqual(scope.closedIn, [host.nodeName.toLowerCase()], "a picture can say where its blur did not reach")
+    const read = auth.prepare(packet, scope, "main", () => ++next)
+    noPassword(read.tree)
+    assert.equal(read.targets.some((target) => target.id === 104), false, "nothing inside has a ref")
+  }
 })
 
 test("a child frame's document is read inside its owner: its text shows, its fallback does not, and what was typed there stays redacted", () => {
@@ -674,44 +680,13 @@ test("privately branded error data remains safe if public error properties are r
   } finally { await adapter.close() }
 })
 
-test("runtime changes during native waits or staging refuse output but not owned cleanup", async () => {
-  for (const phase of ["collection", "binding", "staging"]) {
-    const root = await mkTempRoot("auth-runtime-wait-")
-    let blocked = false
-    const native = fakeDriver({ hook: ({ method, count }) => {
-      if (phase === "collection" && method === "DOMSnapshot.captureSnapshot" && count === 1) blocked = true
-    } })
-    const wait = native.page.mainFrame().waitForSelector
-    if (phase === "binding") native.page.mainFrame().waitForSelector = async (...args) => {
-      const handle = await wait(...args)
-      blocked = true
-      return handle
-    }
-    const restore = phase === "staging" ? hookStageWrites(root, () => { blocked = true }) : () => {}
-    const adapter = auth.create(native.context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) }, ONCE)
-    try {
-      if (phase === "binding") {
-        // Refs bind when an action uses them, so the wait gates the action, not the snapshot.
-        const input = (await adapter.call(["snapshot"])).snapshot.children[0].children[0].children[0]
-        await assert.rejects(adapter.call(["fill", input.ref, "literal"]), (error) => /AUTH_RUNTIME_POLICY_REFUSED/u.test(error.message) && !error.message.includes(PASSWORD))
-        assert.equal(native.calls.some((call) => call[0] === "fill"), false)
-      } else {
-        await assert.rejects(adapter.call(["snapshot", "--save"]), (error) => /AUTH_RUNTIME_POLICY_REFUSED/u.test(error.message) && !error.message.includes(PASSWORD))
-        assert.deepEqual(fs.readdirSync(root), [])
-        await assert.rejects(adapter.call(["fill", "e3", "literal"]), /AUTH_RUNTIME_POLICY_REFUSED/u)
-      }
-    } finally { restore(); await adapter.close() }
-    assert.ok(native.calls.some((call) => call[0] === "context.close"))
-  }
-})
-
 test("rejected stage cleanup proceeds independently of failed handle disposal", async () => {
   for (const failUnlink of [false, true]) {
     const root = await mkTempRoot("auth-cleanup-independent-")
     const native = fakeDriver()
     for (const handle of native.handles.values()) handle.dispose = async () => { throw new Error(PASSWORD) }
     const restore = hookStageWrites(root, () => native.page.emit("crash"))
-    const adapter = auth.create(native.context, root, 5000, () => {}, ONCE)
+    const adapter = auth.create(native.context, root, 5000, ONCE)
     const original = fs.promises.unlink
     let attempts = 0
     fs.promises.unlink = async (file) => {
@@ -736,27 +711,6 @@ test("rejected stage cleanup proceeds independently of failed handle disposal", 
       restore()
       await adapter.close()
     }
-  }
-})
-
-test("runtime policy gates actions and their post-await output while allowing context close", async () => {
-  for (const when of ["before", "after"]) {
-    const root = await mkTempRoot("auth-runtime-action-")
-    const native = fakeDriver()
-    let blocked = false
-    const adapter = auth.create(native.context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) }, ONCE)
-    try {
-      const result = await adapter.call(["snapshot"])
-      const input = result.snapshot.children[0].children[0].children[0]
-      const fill = native.handles.get(104).fill
-      if (when === "before") blocked = true
-      else native.handles.get(104).fill = async (...args) => { await fill(...args); blocked = true }
-      const reads = native.calls.filter((call) => call[0] === "cdp" && call[1] === "DOMSnapshot.captureSnapshot").length
-      await assert.rejects(adapter.call(["fill", input.ref, "literal"]), (error) =>
-        /AUTH_RUNTIME_POLICY_REFUSED/u.test(error.message) && !error.message.includes(PASSWORD))
-      assert.equal(native.calls.filter((call) => call[0] === "fill").length, when === "before" ? 0 : 1)
-      assert.equal(native.calls.filter((call) => call[0] === "cdp" && call[1] === "DOMSnapshot.captureSnapshot").length, reads)
-    } finally { await adapter.close() }
   }
 })
 
@@ -791,14 +745,13 @@ test("untrusted native error properties cannot become public error codes", async
   } finally { await adapter.close() }
 })
 
-test("stage-close failure preserves primary policy refusal and remains available to owned cleanup", async () => {
+test("stage-close failure preserves the write's own failure and remains available to owned cleanup", async () => {
   const root = await mkTempRoot("auth-stage-close-failure-")
   const native = fakeDriver()
-  let blocked = false
   let closes = 0
   let opened
   let originalClose
-  const restoreWrite = hookStageWrites(root, () => { blocked = true })
+  const restoreWrite = hookStageWrites(root, () => { throw auth.fail("AUTH_OUTPUT_TOO_LARGE") })
   const originalOpen = fs.promises.open
   fs.promises.open = async (...args) => {
     const file = await originalOpen(...args)
@@ -813,10 +766,10 @@ test("stage-close failure preserves primary policy refusal and remains available
     }
     return file
   }
-  const adapter = auth.create(native.context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) }, ONCE)
+  const adapter = adapterFor(native, root)
   try {
     await assert.rejects(adapter.call(["snapshot", "--save"]), (error) =>
-      error.message.includes("AUTH_RUNTIME_POLICY_REFUSED") &&
+      error.message.includes("AUTH_OUTPUT_TOO_LARGE") &&
       error.message.includes("AUTH_STAGE_CLOSE_FAILED") &&
       !error.message.includes(PASSWORD))
     await adapter.close()
@@ -1029,7 +982,7 @@ test("tab selection retains Page identity when an unrelated earlier page closes"
       native.page.emit("close")
     }
   }
-  const adapter = auth.create(context, root, 5000, () => {})
+  const adapter = auth.create(context, root, 5000)
   try {
     await adapter.call(["tab-select", "1"])
     await natives[0].page.close()
@@ -1052,7 +1005,7 @@ test("a closed selected Page refuses navigation instead of choosing another tab"
   native.page.isClosed = () => !pages.includes(native.page)
   other.page.context = () => context
   context.newCDPSession = async page => page === native.page ? native.cdp : other.cdp
-  const adapter = auth.create(context, root, 5000, () => {})
+  const adapter = auth.create(context, root, 5000)
   try {
     await adapter.call(["snapshot"])
     pages = [other.page]
@@ -1088,7 +1041,7 @@ test("native inspection qualifies leaf counts templates and supported user-agent
   assert.equal(internal.nodes.has(120) || internal.nodes.has(121), false)
   assert.equal(internal.controls.has(104), false)
   input.shadowRoots[0].shadowRootType = "closed"
-  assert.throws(() => auth.inspect(dom.root), /AUTH_SHADOW_COVERAGE_REFUSED/u)
+  assert.deepEqual(auth.inspect(dom.root).closedIn, ["div"], "a closed root of the page's own is read")
   input.shadowRoots[0].shadowRootType = "user-agent"
   // Template content is inert: its fragment is recorded, its children (whatever their count) are not walked.
   template.templateContent.childNodeCount = 1
@@ -1351,26 +1304,12 @@ test("frame and navigation events during a read do not refuse it; a document rep
       if (method === "DOMSnapshot.captureSnapshot" && ++replaced === 1) navigating(native.packet)
       return send(method, params)
     }
-    const adapter = auth.create(native.context, await mkTempRoot("auth-replaced-"), 5000, () => {}, attempts ? { snapshotAttempts: attempts } : undefined)
+    const adapter = auth.create(native.context, await mkTempRoot("auth-replaced-"), 5000, attempts ? { snapshotAttempts: attempts } : undefined)
     try {
       if (expected) await assert.rejects(adapter.call(["snapshot"]), expected)
       else assert.ok((await adapter.call(["snapshot"])).text.includes(FRAME_TEXT), "the next attempt reads the new document")
     } finally { await adapter.close() }
   }
-})
-
-test("runtime changes after successful tab creation retain the applied-effect refusal", async () => {
-  const root = await mkTempRoot("auth-tab-runtime-")
-  const native = fakeDriver()
-  let blocked = false
-  native.context.newPage = async () => { blocked = true; return native.page }
-  const adapter = auth.create(native.context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) }, ONCE)
-  try {
-    await assert.rejects(adapter.call(["tab-new"]), error =>
-      error.message.includes("AUTH_RUNTIME_POLICY_REFUSED") &&
-      error.message.includes("may have applied") && !error.message.includes(PASSWORD))
-    assert.equal(native.calls.some(call => call[0] === "newCDPSession"), false)
-  } finally { await adapter.close() }
 })
 
 test("a branded empty primary code still reports staged artifact cleanup uncertainty", async () => {
@@ -1399,13 +1338,13 @@ test("a branded empty primary code still reports staged artifact cleanup uncerta
 test("reader setup and detach failures preserve primary refusal and cleanup uncertainty", async () => {
   const root = await mkTempRoot("auth-reader-primary-")
   const native = fakeDriver({ hook: ({ method }) => {
-    if (method === "DOM.enable") throw auth.fail("AUTH_RUNTIME_POLICY_REFUSED")
+    if (method === "DOM.enable") throw auth.fail("AUTH_OUTPUT_TOO_LARGE")
   } })
   native.cdp.detach = async () => { throw new Error(PASSWORD) }
   const adapter = adapterFor(native, root)
   try {
     await assert.rejects(adapter.call(["snapshot"]), error =>
-      error.message.includes("AUTH_RUNTIME_POLICY_REFUSED") &&
+      error.message.includes("AUTH_OUTPUT_TOO_LARGE") &&
       error.message.includes("AUTH_READER_CLEANUP_FAILED") &&
       !error.message.includes(PASSWORD))
     await assert.rejects(adapter.call(["snapshot"]), /AUTH_READER_REFUSED/u)
@@ -1568,7 +1507,7 @@ test("a document replaced between the DOM read and the capture is read again, wi
     const native = fakeDriver({ packet, hook: ({ method, count }) => {
       if (method === "DOMSnapshot.captureSnapshot" && count <= fires) navigating(packet)
     } })
-    const adapter = auth.create(native.context, root, 20000, () => {})
+    const adapter = auth.create(native.context, root, 20000)
     try {
       if (expected === "ok") {
         const result = await adapter.call(["snapshot", "--save"])
@@ -1585,7 +1524,7 @@ test("a document replaced between the DOM read and the capture is read again, wi
   const root = await mkTempRoot("auth-retry-fixed-")
   let snapshots = 0
   const native = fakeDriver({ hook: ({ method }) => { if (method === "DOMSnapshot.captureSnapshot" && ++snapshots) throw auth.fail("AUTH_FRAME_COVERAGE_REFUSED") } })
-  const adapter = auth.create(native.context, root, 5000, () => {})
+  const adapter = auth.create(native.context, root, 5000)
   try {
     await assert.rejects(adapter.call(["snapshot"]), /AUTH_FRAME_COVERAGE_REFUSED/u)
     assert.equal(snapshots, 1, "a coverage verdict is final")
@@ -2183,7 +2122,7 @@ test("a picture that hangs cannot hold a timed-out context open past its bound, 
   const native = fakeDriver()
   native.page.screenshot = () => new Promise(() => {})
   const endRead = heldFirstRead(native)
-  const adapter = auth.create(native.context, root, 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const adapter = auth.create(native.context, root, 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(adapter.call(["snapshot", "--save"]), error => /^AUTH_TIMEOUT: .*; evidence kept before the close: no screenshot was kept; /u.test(error.message))
   assert.ok(native.calls.some(call => call[0] === "context.close"), "the context closed, though the picture never finished")
   endRead()
@@ -2202,7 +2141,7 @@ test("a picture that hangs cannot hold a timed-out context open past its bound, 
   }
   const endLateRead = heldFirstRead(late)
   const lateRoot = await mkTempRoot("auth-timeout-late-")
-  const slow = auth.create(late.context, lateRoot, 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const slow = auth.create(late.context, lateRoot, 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(slow.call(["snapshot", "--save"]), error => /no screenshot was kept/u.test(error.message))
   endLateRead()
   await drained()
@@ -2429,7 +2368,7 @@ test("wait caps poll sleeps to the remaining deadline or stuck budget so an earl
   // 3. A stuck wait caps its final poll sleep to the remaining stuckMs instead of sleeping a full second past it.
   await withVirtualClock(async (clock) => {
     const native = fakeDriver()
-    const adapter = auth.create(native.context, await mkTempRoot("auth-wait-cap-stuck-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1500 })
+    const adapter = auth.create(native.context, await mkTempRoot("auth-wait-cap-stuck-"), 40000, { snapshotAttempts: 1, stuckMs: 1500 })
     try {
       const start = clock.now()
       const pending = adapter.call(["wait", "never shows"])
@@ -2490,7 +2429,7 @@ test("a command that times out before its tab was read keeps what evidence it ca
   const settle = () => new Promise(resolve => setTimeout(resolve, 150))
   const unread = fakeDriver()
   unread.context.newPage = hang
-  const before = auth.create(unread.context, await mkTempRoot("auth-timeout-unread-"), 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const before = auth.create(unread.context, await mkTempRoot("auth-timeout-unread-"), 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(before.call(["tab-new"]), error =>
     /^AUTH_TIMEOUT: .*; evidence kept before the close: no screenshot was kept; main document status none; /u.test(error.message))
   assert.equal(unread.calls.some(call => call[0] === "page.screenshot"), false, "a tab with no reader is not pictured")
@@ -2500,7 +2439,7 @@ test("a command that times out before its tab was read keeps what evidence it ca
   const empty = fakeDriver()
   empty.context.pages = () => []
   empty.context.newPage = hang
-  const none = auth.create(empty.context, await mkTempRoot("auth-timeout-no-tab-"), 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const none = auth.create(empty.context, await mkTempRoot("auth-timeout-no-tab-"), 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(none.call(["tab-new"]), error => /^AUTH_TIMEOUT: /u.test(error.message) && !error.message.includes("evidence kept"))
   await settle()
   await none.close()
@@ -2508,7 +2447,7 @@ test("a command that times out before its tab was read keeps what evidence it ca
   const unreadable = fakeDriver()
   unreadable.context.newPage = hang
   unreadable.page.url = () => { throw new Error("TARGET_CLOSED_849") }
-  const broken = auth.create(unreadable.context, await mkTempRoot("auth-timeout-unreadable-"), 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const broken = auth.create(unreadable.context, await mkTempRoot("auth-timeout-unreadable-"), 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(broken.call(["tab-new"]), error =>
     /^AUTH_TIMEOUT: /u.test(error.message) && !error.message.includes("evidence kept") && !error.message.includes("TARGET_CLOSED_849"))
   assert.ok(unreadable.calls.some(call => call[0] === "context.close"), "the context still closes")
@@ -2525,7 +2464,7 @@ test("a picture reported late with no file written is let go without an error", 
     return send(...args)
   }
   const root = await mkTempRoot("auth-timeout-late-unwritten-")
-  const slow = auth.create(late.context, root, 20, () => {}, { snapshotAttempts: 1, evidenceMs: 50 })
+  const slow = auth.create(late.context, root, 20, { snapshotAttempts: 1, evidenceMs: 50 })
   await assert.rejects(slow.call(["snapshot", "--save"]), error => /no screenshot was kept/u.test(error.message))
   await new Promise(resolve => setTimeout(resolve, 800))
   assert.deepEqual(fs.readdirSync(root), [])
@@ -2827,32 +2766,24 @@ test("refs from the last three reads stay usable, and older ones are refused", a
   } finally { await adapter.close() }
 })
 
-test("a wait stopped by the runtime policy leaves none of its polls' refs behind", async () => {
-  const root = await mkTempRoot("auth-native-wait-policy-")
-  const native = fakeDriver()
-  let blocked = false
-  let checks = 0
-  const adapter = auth.create(native.context, root, 8000, () => { if (blocked && ++checks > 40) throw new Error(PASSWORD) }, ONCE)
+test("a wait whose read fails for good leaves none of its polls' refs behind", async () => {
+  const root = await mkTempRoot("auth-native-wait-fails-")
+  let failing = false
+  let reads = 0
+  const native = fakeDriver({ hook: ({ method }) => {
+    if (failing && method === "DOMSnapshot.captureSnapshot" && ++reads > 2) throw auth.fail("AUTH_OUTPUT_TOO_LARGE")
+  } })
+  const adapter = auth.create(native.context, root, 8000, ONCE)
   try {
     const before = (await adapter.call(["snapshot"])).snapshot.children[0].children[0].children[0].ref
-    blocked = true
-    await assert.rejects(adapter.call(["wait", "never shows"]), /AUTH_RUNTIME_POLICY_REFUSED/u)
-    blocked = false
+    failing = true
+    await assert.rejects(adapter.call(["wait", "never shows"]), /AUTH_OUTPUT_TOO_LARGE/u)
+    failing = false
     const after = (await adapter.call(["snapshot"])).snapshot.children[0].children[0].children[0].ref
     for (let ref = Number(before.slice(1)) + 1; ref < Number(after.slice(1)) - 3; ref++) {
       await assert.rejects(adapter.call(["click", `e${ref}`]), /AUTH_TARGET_REFUSED/u, `e${ref}`)
     }
   } finally { await adapter.close() }
-  // The same refusal after a poll that itself failed (the page never settled) has no refs to drop.
-  let churn = false
-  let late = 0
-  const busy = fakeDriver({ hook: ({ method, cdp }) => { if (churn && method === "DOMSnapshot.captureSnapshot") cdp.emit("DOM.childNodeCountUpdated", {}) } })
-  const unsettled = auth.create(busy.context, await mkTempRoot("auth-native-wait-policy-busy-"), 8000, () => { if (churn && ++late > 30) throw new Error(PASSWORD) }, ONCE)
-  try {
-    await unsettled.call(["snapshot"])
-    churn = true
-    await assert.rejects(unsettled.call(["wait", "never shows"]), /AUTH_(RUNTIME_POLICY_REFUSED|SNAPSHOT_INVALIDATED)/u)
-  } finally { await unsettled.close() }
 })
 
 test("a navigation whose page is still loading reports that it went through and how to read the page", async () => {
@@ -2924,21 +2855,87 @@ test("a screenshot of a tab with an out-of-process frame is taken and reports th
   } finally { await adapter.close() }
 })
 
-test("a screenshot is refused when an out-of-process frame cannot be read, and a known failure is reported as it is", async () => {
-  for (const [thrown, expected] of [[new Error(PASSWORD), /AUTH_FRAME_COVERAGE_REFUSED/u], [auth.fail("AUTH_TARGET_REFUSED"), /AUTH_TARGET_REFUSED/u]]) {
-    const root = await mkTempRoot("auth-oopif-refuse-")
-    const { packet, outside } = outOfProcess()
-    const native = fakeDriver({ packet, outside })
-    const send = native.oop.send
-    native.oop.send = async (method, params) => {
-      if (method === "DOMSnapshot.captureSnapshot") throw thrown
-      return send(method, params)
-    }
-    const adapter = adapterFor(native, root)
+test("a screenshot keeps the picture when part of the page cannot be read, and names the part whose secrets may show", async () => {
+  const shoot = async (native) => {
+    const adapter = adapterFor(native, await mkTempRoot("auth-unread-shot-"))
     try {
-      await assert.rejects(adapter.call(["screenshot"]), (error) => expected.test(error.message) && !error.message.includes(PASSWORD))
+      const shot = await adapter.call(["screenshot"])
+      assert.ok(fs.existsSync(shot.screenshot), "the picture is kept")
+      assert.equal(JSON.stringify(shot).includes(PASSWORD), false)
+      return shot
     } finally { await adapter.close() }
   }
+  assert.equal((await shoot(fakeDriver(outOfProcess()))).blurNote, undefined, "a page read whole needs no note")
+
+  // A frame whose read fails, and one whose own session does not start.
+  for (const failing of ["DOMSnapshot.captureSnapshot", "DOM.enable"]) {
+    const native = fakeDriver(outOfProcess())
+    const send = native.oop.send
+    native.oop.send = async (method, params) => { if (method === failing) throw new Error(PASSWORD); return send(method, params) }
+    const { blurNote } = await shoot(native)
+    assert.equal(blurNote, "Keep this picture private until you have looked at it. A password, code or token may show unblurred in a part Desk did not read: the frame at https://frame.example.test/part-0.")
+  }
+
+  // Token marks that could not be made in a frame that is still there; one that has gone needs no note.
+  for (const gone of [false, true]) {
+    const native = fakeDriver(outOfProcess())
+    const frames = native.page.frames()
+    frames[1].evaluate = async () => { if (gone) native.page.frames = () => [frames[0]]; throw new Error(PASSWORD) }
+    const { blurNote } = await shoot(native)
+    if (gone) assert.equal(blurNote, undefined)
+    else assert.match(blurNote, /did not read: the frame at/u)
+  }
+
+  // The main page itself.
+  const unread = fakeDriver({ hook: ({ method }) => { if (method === "DOMSnapshot.captureSnapshot") throw new Error(PASSWORD) } })
+  const shot = await shoot(unread)
+  assert.match(shot.blurNote, /did not read: this page\.$/u)
+  assert.deepEqual(shot.page, { url: "https://app.example.test/work" })
+})
+
+test("every picture with a frame whose session cannot start says so, after a snapshot or another picture too", async () => {
+  for (const before of [["snapshot"], ["screenshot"]]) {
+    const failing = outOfProcess()
+    failing.outside.hook = ({ method }) => { if (method === "DOM.enable") throw new Error(PASSWORD) }
+    const native = fakeDriver(failing)
+    const adapter = adapterFor(native, await mkTempRoot("auth-shot-unread-"))
+    try {
+      await adapter.call(before)
+      for (let again = 0; again < 2; again++) assert.match((await adapter.call(["screenshot"])).blurNote, /did not read: the frame at/u)
+      native.context.newCDPSession = async () => { throw new Error("Target closed") }
+      assert.match((await adapter.call(["screenshot"])).blurNote, /did not read: the frame at/u, "no session for another reason than sharing the tab's")
+    } finally { await adapter.close() }
+  }
+})
+
+test("the picture kept from a timed-out command says which part may show a secret", async () => {
+  const failing = outOfProcess()
+  failing.outside.hook = ({ method }) => { if (method === "DOM.enable") throw new Error(PASSWORD) }
+  const native = fakeDriver(failing)
+  native.page.goto = () => new Promise(() => {})
+  const adapter = adapterFor(native, await mkTempRoot("auth-timeout-unread-shot-"), 2000)
+  await adapter.call(["snapshot"])
+  await assert.rejects(adapter.call(["goto", "https://app.example.test/next"]),
+    /^Error: AUTH_TIMEOUT: .*; evidence kept before the close: screenshot \S+ \(Keep this picture private until you have looked at it\. .*did not read: the frame at https:\/\/frame\.example\.test\/part-0\.\); main document status/u)
+  await adapter.close().catch(() => {})
+})
+
+test("a screenshot of a page with a closed shadow root names it", async () => {
+  const native = fakeDriver()
+  const send = native.cdp.send
+  native.cdp.send = async (method, params) => {
+    const reply = await send(method, params)
+    if (method === "DOM.getDocument") {
+      reply.root.children[0].children[0].shadowRoots = [{ nodeType: 11, nodeName: "#document-fragment", backendNodeId: 900, shadowRootType: "closed", children: [] }]
+    }
+    return reply
+  }
+  const adapter = adapterFor(native, await mkTempRoot("auth-closed-shot-"))
+  try {
+    const shot = await adapter.call(["screenshot"])
+    assert.ok(fs.existsSync(shot.screenshot))
+    assert.match(shot.blurNote, /did not read: what is inside <body> \(a closed shadow root\)\.$/u)
+  } finally { await adapter.close() }
 })
 
 test("an out-of-process child frame is read inside its owner, scrubbed by every value typed anywhere in the tab, and its refs act in it", async () => {
@@ -3001,16 +2998,10 @@ test("tab-select brings the tab to the front, and refs from its snapshot act the
     native.page.isClosed = () => !pages.includes(native.page)
     native.page.close = async () => { pages = pages.filter((page) => page !== native.page); native.page.emit("close") }
   }
-  let blocked = false
-  const adapter = auth.create(context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) })
+  const adapter = auth.create(context, root, 5000)
   try {
     await adapter.call(["snapshot"])
-    const front = natives[1].page.bringToFront
-    natives[1].page.bringToFront = async () => { blocked = true }
-    await assert.rejects(adapter.call(["tab-select", "1"]), (error) => /AUTH_RUNTIME_POLICY_REFUSED/u.test(error.message) && !error.message.includes(PASSWORD))
-    blocked = false
     assert.deepEqual(await adapter.call(["tab-list"]), { tabs: [{ index: 0, selected: true, url: "https://app.example.test/work" }, { index: 1, selected: false, url: "https://app.example.test/work" }] })
-    natives[1].page.bringToFront = front
     const selected = await adapter.call(["tab-select", "1"])
     assert.equal(natives[1].calls.filter((call) => call[0] === "bringToFront").length, 1)
     await adapter.call(["click", inputRef(selected)])
@@ -3133,19 +3124,8 @@ test("an out-of-process frame's session follows the frame: let go when it goes, 
       noPassword(result)
       assert.ok(broken.calls.some((call) => call[0] === "oop.detach"))
       await other.call(["snapshot"])
-      assert.equal(broken.calls.filter((call) => call[0] === "newCDPSession" && call[1] === "oop").length, 1, "a frame without its own session is not asked again until it navigates")
+      assert.equal(broken.calls.filter((call) => call[0] === "newCDPSession" && call[1] === "oop").length, 2, "a frame whose session could not start is tried again at the next read")
     } finally { await other.close() }
-  }
-  for (const [method, count] of [["DOM.enable", 1], ["Page.getFrameTree", 2]]) {
-    const policed = outOfProcess()
-    let blocked = false
-    policed.outside.hook = (call) => { if (call.method === method && call.count === count) blocked = true }
-    const native = fakeDriver(policed)
-    const adapter = auth.create(native.context, root, 5000, () => { if (blocked) throw new Error(PASSWORD) }, ONCE)
-    try {
-      if (count === 2) await adapter.call(["snapshot"])
-      await assert.rejects(adapter.call(["snapshot"]), (error) => /AUTH_RUNTIME_POLICY_REFUSED/u.test(error.message) && !error.message.includes(PASSWORD))
-    } finally { await adapter.close() }
   }
 })
 
@@ -3436,7 +3416,7 @@ test("a screenshot is saved in the evidence folder, outside the context's files,
   const root = await mkTempRoot("auth-evidence-files-")
   const evidence = path.join(await mkTempRoot("auth-evidence-"), "session")
   const native = framedDriver()
-  const adapter = auth.create(native.context, root, 5000, () => {}, { ...ONCE, evidenceDir: evidence })
+  const adapter = auth.create(native.context, root, 5000, { ...ONCE, evidenceDir: evidence })
   try {
     const shot = await adapter.call(["screenshot"])
     assert.equal(path.dirname(shot.screenshot), evidence)
@@ -3453,7 +3433,7 @@ test("a screenshot is saved in the evidence folder, outside the context's files,
 
 test("a wait for text that has not shown stops early, saying why, once nothing has moved on the page for a while", async () => {
   const native = fakeDriver()
-  const adapter = auth.create(native.context, await mkTempRoot("auth-stuck-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1500 })
+  const adapter = auth.create(native.context, await mkTempRoot("auth-stuck-"), 40000, { snapshotAttempts: 1, stuckMs: 1500 })
   try {
     await adapter.call(["snapshot"])
     const started = Date.now()
@@ -3474,7 +3454,7 @@ test("a wait for text that has not shown stops early, saying why, once nothing h
 
 test("a wait does not stop early while a request is pending or the page keeps changing", async () => {
   const busy = fakeDriver()
-  const pending = auth.create(busy.context, await mkTempRoot("auth-moving-"), 6000, () => {}, { snapshotAttempts: 1, stuckMs: 1000 })
+  const pending = auth.create(busy.context, await mkTempRoot("auth-moving-"), 6000, { snapshotAttempts: 1, stuckMs: 1000 })
   try {
     busy.page.emit("request", requestOn(busy, "https://api.example.test/slow", { type: "fetch" }))
     const waited = await pending.call(["wait", "never shows"])
@@ -3483,7 +3463,7 @@ test("a wait does not stop early while a request is pending or the page keeps ch
   } finally { await pending.close() }
   let tick = 0
   const live = fakeDriver({ hook: ({ method }) => { if (method === "DOMSnapshot.captureSnapshot") addParagraph(live.packet, "Tick " + tick++, 400 + tick * 2) } })
-  const moving = auth.create(live.context, await mkTempRoot("auth-changing-"), 6000, () => {}, { snapshotAttempts: 1, stuckMs: 1500 })
+  const moving = auth.create(live.context, await mkTempRoot("auth-changing-"), 6000, { snapshotAttempts: 1, stuckMs: 1500 })
   try {
     const waited = await moving.call(["wait", "never shows"])
     assert.equal(waited.waited.stuck, undefined, "a page whose lines keep changing is not stuck")
@@ -3501,7 +3481,7 @@ test("no hint for a signed-in profile suggests a fresh browser, another profile 
   }
   for (const [cause, make] of Object.entries(causes)) {
     const native = fakeDriver()
-    const adapter = auth.create(native.context, await mkTempRoot("auth-profile-hints-"), 6000, () => {}, { snapshotAttempts: 1, evidenceMs: 500, stuckMs: 1000 })
+    const adapter = auth.create(native.context, await mkTempRoot("auth-profile-hints-"), 6000, { snapshotAttempts: 1, evidenceMs: 500, stuckMs: 1000 })
     try {
       make(native)
       const missing = await adapter.call(["wait", "never shows"])
@@ -3704,7 +3684,7 @@ test("a page that tries to open an app is refused, and its web path is taken whi
   const root = await mkTempRoot("auth-launcher-real-")
   const context = await launch(root)
   const site = `http://127.0.0.1:${server.address().port}`
-  const adapter = auth.create(context, root, 20000, () => {})
+  const adapter = auth.create(context, root, 20000)
   try {
     const timer = await adapter.call(["goto", site + "/timer"])
     assert.equal(timer.appLaunch.how, "page", "a timer fallback runs because the launch failed like an app that is not installed")
@@ -3756,7 +3736,7 @@ test("in a real page, a click that does nothing says so, one that changes the pa
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = await mkTempRoot("auth-change-real-")
   const context = await launch(root)
-  const adapter = auth.create(context, root, 30000, () => {}, { stuckMs: 2000 })
+  const adapter = auth.create(context, root, 30000, { stuckMs: 2000 })
   const refFor = (result, name) => {
     const found = []
     ;(function walk(node) { if (node.ref && (node.children || []).some((child) => child.text === name)) found.push(node.ref); (node.children || []).forEach(walk) })(result.snapshot)
@@ -3795,7 +3775,7 @@ test("in a real page, eval runs functions and expressions as given, with or with
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = await mkTempRoot("auth-eval-real-")
   const context = await launch(root)
-  const adapter = auth.create(context, root, 30000, () => {}, {})
+  const adapter = auth.create(context, root, 30000, {})
   try {
     const opened = await adapter.call(["goto", `http://127.0.0.1:${server.address().port}/`])
     assert.equal((await adapter.call(["eval", "async () => document.title"])).result, "Scripts")
@@ -3822,7 +3802,7 @@ test("an enterprise SSO page's Continue is pressed once when cookies were not co
     let url = "https://github.com/enterprises/example/sso?return_to=x"
     native.page.url = () => url
     native.page.goto = async () => { native.calls.push(["goto"]) }
-    const adapter = auth.create(native.context, await mkTempRoot("auth-sso-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
+    const adapter = auth.create(native.context, await mkTempRoot("auth-sso-"), 8000, { ...ONCE, cookiesLocked: true })
     const original = native.page.locator
     try {
       const pending = adapter.call(["goto", "https://github.com/teams-example/app/pull/1"])
@@ -3837,7 +3817,7 @@ test("an enterprise SSO page's Continue is pressed once when cookies were not co
 test("an SSO page that never leaves after Continue is reported as stalled (cookiesLocked), and a Continue that cannot be pressed adds no SSO report", async () => {
   const stuck = fakeDriver({ packet: buttonSnapshot("Continue") })
   stuck.page.url = () => "https://github.com/enterprises/example/sso"
-  const stuckAdapter = auth.create(stuck.context, await mkTempRoot("auth-sso-stalled-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
+  const stuckAdapter = auth.create(stuck.context, await mkTempRoot("auth-sso-stalled-"), 8000, { ...ONCE, cookiesLocked: true })
   try {
     const reply = await stuckAdapter.call(["goto", "https://github.com/enterprises/example/sso"])
     assert.equal(reply.sso.state, "stalled")
@@ -3848,7 +3828,7 @@ test("an SSO page that never leaves after Continue is reported as stalled (cooki
   const refused = fakeDriver({ packet: buttonSnapshot("Continue") })
   refused.page.url = () => "https://github.com/enterprises/example/sso"
   for (const handle of refused.handles.values()) handle.click = async () => { throw new Error(PASSWORD) }
-  const refusedAdapter = auth.create(refused.context, await mkTempRoot("auth-sso-refused-"), 8000, () => {}, { ...ONCE, cookiesLocked: true })
+  const refusedAdapter = auth.create(refused.context, await mkTempRoot("auth-sso-refused-"), 8000, { ...ONCE, cookiesLocked: true })
   try {
     const reply = await refusedAdapter.call(["goto", "https://github.com/enterprises/example/sso"])
     assert.equal(reply.sso, undefined, "no SSO state is claimed when Continue was never pressed")
@@ -3857,120 +3837,226 @@ test("an SSO page that never leaves after Continue is reported as stalled (cooki
   } finally { await refusedAdapter.close() }
 })
 
-test("shared-cookie mine blocks GitHub session-mutating routes on direct goto, CDP Fetch interception, redirects, click, wait, eval and run-code, and never auto-clicks enterprise SSO (#2730)", async () => {
-  // 1. Direct goto refusal before page.goto, without leaking query secrets, across github.com, *.ghe.com and custom githubSessionHosts.
-  const direct = fakeDriver()
-  const directAdapter = auth.create(direct.context, await mkTempRoot("auth-gh-direct-"), 8000, () => {}, { ...ONCE, githubSessionHosts: ["127.0.0.1"] })
-  try {
-    for (const url of [
-      "https://github.com/switch_account?token=SECRET_TOKEN_2730",
-      "https://github.com/logout",
-      "https://github.com/login?return_to=SECRET_TOKEN_2730",
-      "https://github.com/session",
-      "https://github.com/sessions/switch",
-      "https://github.com/orgs/microsoftopensource/sso",
-      "https://github.com/orgs/microsoftopensource/saml/consume",
-      "https://github.com/enterprises/microsoft/sso",
-      "https://microsoft.ghe.com/switch_account",
-      "https://microsoft.ghe.com/enterprises/microsoft/sso",
-      "http://127.0.0.1:8080/switch_account",
-    ]) {
-      await assert.rejects(directAdapter.call(["goto", url]), (error) => {
-        assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:/u)
-        assert.match(error.message, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
-        assert.match(error.message, /browser: "fresh"/u)
-        assert.match(error.message, /Blocked target: https?:\/\//u)
-        assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
-        assert.equal(error.message.includes("may have applied"), false)
-        assert.deepEqual(vagueFailuresIn(error.message), [])
-        return true
-      })
-    }
-    assert.equal(direct.calls.some((call) => call[0] === "goto"), false, "no blocked goto reaches page.goto")
-
-    // Normal GitHub pages pass right through, and CDP Fetch continues non-mutating GitHub requests.
-    const ok = await directAdapter.call(["goto", "https://github.com/ourostack/desk/issues/2730"])
-    assert.equal(ok.change, "navigated")
-    direct.browserCdp.emit("Fetch.requestPaused", { requestId: "req-ok", request: { url: "https://github.com/ourostack/desk" } })
-    assert.ok(direct.calls.some((call) => call[0] === "browser-cdp" && call[1] === "Fetch.continueRequest" && call[2].requestId === "req-ok"))
-  } finally { await directAdapter.close() }
-
-  // 2. Redirect/landing onto enterprise SSO in shared-cookie mine refuses and never auto-clicks Continue.
-  const ssoBlocked = fakeDriver({ packet: buttonSnapshot("Continue") })
-  ssoBlocked.page.url = () => "https://github.com/enterprises/example/sso?return_to=SECRET_TOKEN_2730"
-  const ssoBlockedAdapter = adapterFor(ssoBlocked, await mkTempRoot("auth-gh-sso-blocked-"), 8000)
-  try {
-    await assert.rejects(ssoBlockedAdapter.call(["goto", "https://github.com/teams-example/app/pull/1"]), (error) => {
-      assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/enterprises\/example\/sso$/u)
-      assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
-      return true
-    })
-    assert.equal(clicks(ssoBlocked), 0, "Continue is never auto-pressed when live cookies are shared")
-  } finally { await ssoBlockedAdapter.close() }
-
-  // 3. CDP Fetch interception aborts requests on goto redirect, click, wait, eval (swallowed) and run-code (thrown).
-  const fetchDriver = fakeDriver({ packet: buttonSnapshot("Sign out") })
-  const origBrowserSend = fetchDriver.browserCdp.send
-  let failOnce = false
-  fetchDriver.browserCdp.send = async (method, params) => {
-    if (failOnce && (method === "Fetch.failRequest" || method === "Fetch.continueRequest")) throw new Error("target closed")
-    return origBrowserSend(method, params)
+const HELD = (address) => (error) => {
+  assert.match(error.message, /^Run that step again only if it was meant to (?:sign out|switch accounts|sign in): Desk held back its GitHub request\. Everything else the step did has already happened/u)
+  assert.ok(error.message.includes(`Held back: ${address}. `), error.message)
+  assert.match(error.message, /gh or the GitHub API/u)
+  assert.match(error.message, /browser-use on Copilot, Claude in Chrome on Claude Code/u)
+  assert.match(error.message, /browser: "fresh"/u)
+  assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
+  assert.equal(auth.safeFailure(error).code, "AUTH_GITHUB_SESSION_PROTECTED")
+  assert.deepEqual(vagueFailuresIn(error.message), [])
+  return true
+}
+// Asks for `url` as the page would; true when the request went on to GitHub.
+function githubAsks(native, url) {
+  const requestId = "req-" + native.calls.length
+  native.browserCdp.emit("Fetch.requestPaused", { requestId, request: { url } })
+  const answer = native.calls.find((call) => call[0] === "browser-cdp" && call[2]?.requestId === requestId)
+  if (answer[1] === "Fetch.failRequest") assert.equal(answer[2].errorReason, "Aborted")
+  return answer[1] === "Fetch.continueRequest"
+}
+// A tab whose navigation asks GitHub for the address, or for where it redirects.
+function navigates(native, redirects = {}) {
+  native.page.goto = async (url) => {
+    native.calls.push(["goto", url])
+    if (!githubAsks(native, redirects[url] || url)) throw new Error("page.goto: net::ERR_ABORTED")
   }
-  const fetchAdapter = adapterFor(fetchDriver, await mkTempRoot("auth-gh-fetch-"), 8000)
+}
+
+test("in mine, the first GitHub request that can sign the person out is held back and told, and the same command again goes ahead (#2730)", async () => {
+  for (const url of [
+    "https://github.com/switch_account?token=SECRET_TOKEN_2730",
+    "https://github.com/logout",
+    "https://github.com/login?return_to=SECRET_TOKEN_2730",
+    "https://github.com/session",
+    "https://github.com/sessions/switch",
+    "https://github.com/orgs/microsoftopensource/sso",
+    "https://github.com/orgs/microsoftopensource/saml/consume",
+    "https://github.com/enterprises/microsoft/sso",
+    "https://microsoft.ghe.com/switch_account",
+    "http://127.0.0.1:8080/switch_account",
+  ]) {
+    const native = fakeDriver()
+    navigates(native)
+    const adapter = auth.create(native.context, await mkTempRoot("auth-gh-direct-"), 8000, { ...ONCE, githubSessionHosts: ["127.0.0.1"] })
+    try {
+      assert.equal((await adapter.call(["goto", "https://github.com/ourostack/desk/issues/2730"])).change, "navigated", "ordinary GitHub pages are never held")
+      await assert.rejects(adapter.call(["goto", url]), HELD(url.split("?")[0]))
+      const again = await adapter.call(["goto", url])
+      assert.ok(again.snapshot)
+      assert.equal(again.githubSession, undefined, "told once")
+      // One sign-in passes through several of these addresses, so the go-ahead covers the rest of its kind, and no other kind.
+      const sso = adapter.call(["goto", "https://github.com/orgs/other/saml/consume"])
+      if (/logout|switch/u.test(url)) await assert.rejects(sso, HELD("https://github.com/orgs/other/saml/consume"))
+      else assert.equal((await sso).githubSession, undefined)
+    } finally { await adapter.close() }
+  }
+})
+
+test("in mine, a redirect to single sign-on is told, and one the page starts by itself afterwards is held back and told on the next reply (#2730)", async () => {
+  const native = fakeDriver({ packet: buttonSnapshot("Continue") })
+  const sso = "https://github.com/orgs/example/sso"
+  navigates(native, { "https://github.com/example/app": sso + "?return_to=SECRET_TOKEN_2730" })
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-redirect-"), 8000)
   try {
-    // 3a. goto aborted by Fetch.requestPaused on a 302 redirect target.
-    fetchDriver.page.goto = async () => {
-      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-redir", request: { url: "https://github.com/orgs/microsoftopensource/sso?token=SECRET_TOKEN_2730" } })
-      throw new Error("page.goto: net::ERR_ABORTED")
-    }
-    await assert.rejects(fetchAdapter.call(["goto", "https://github.com/microsoft/github-operations/issues/new"]), (error) => {
-      assert.match(error.message, /^AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/orgs\/microsoftopensource\/sso$/u)
-      assert.equal(error.message.includes("SECRET_TOKEN_2730"), false)
+    await assert.rejects(adapter.call(["goto", "https://github.com/example/app"]), HELD(sso))
+    await adapter.call(["snapshot"])
+    assert.equal(githubAsks(native, sso), false, "looking at the page is not the agent going on")
+    assert.equal((await adapter.call(["snapshot"])).githubSession, undefined, "a kind already told is not told again")
+    githubAsks(native, "https://github.com/logout")
+    const read = await adapter.call(["snapshot"])
+    assert.match(read.githubSession, /^Run that step again only if it was meant to sign out: Desk held back its GitHub request\./u)
+    assert.ok(read.snapshot, "the read itself is kept")
+    assert.equal((await adapter.call(["snapshot"])).githubSession, undefined, "nothing new, nothing said")
+    assert.ok((await adapter.call(["goto", "https://github.com/example/app"])).snapshot, "the same command again goes ahead")
+    assert.equal(clicks(native), 0, "Continue is never pressed for the agent when the live session is shared")
+  } finally { await adapter.close() }
+})
+
+test("in mine, clicks, waits, eval and run-code that reach a GitHub session address are told, and asking for that address again goes ahead (#2730)", async () => {
+  const start = async () => {
+    const native = fakeDriver({ packet: buttonSnapshot("Sign out") })
+    navigates(native)
+    return { native, adapter: adapterFor(native, await mkTempRoot("auth-gh-fetch-"), 8000) }
+  }
+  const button = async (adapter) => (await adapter.call(["snapshot"])).text.match(/\[ref=(e\d+)\]/u)[1]
+
+  // A click: the button's ref is new after another snapshot, and it is still the same request.
+  const clicked = await start()
+  try {
+    const answers = []
+    const handle = clicked.native.handles.get(104)
+    handle.click = async () => { answers.push(githubAsks(clicked.native, "https://github.com/logout")) }
+    await assert.rejects(clicked.adapter.call(["click", await button(clicked.adapter)]), HELD("https://github.com/logout"))
+    await clicked.adapter.call(["click", await button(clicked.adapter)])
+    assert.deepEqual(answers, [false, true])
+  } finally { await clicked.adapter.close() }
+
+  // A wait keeps what it read and says what the page asked for meanwhile.
+  const waited = await start()
+  try {
+    setTimeout(() => githubAsks(waited.native, "https://github.com/logout"), 50)
+    const reply = await waited.adapter.call(["wait", "0.2"])
+    assert.ok(reply.snapshot)
+    assert.match(reply.githubSession, /Held back: https:\/\/github\.com\/logout\./u)
+  } finally { await waited.adapter.close() }
+
+  // A script that swallows the failed request, and one that throws on it.
+  const scripted = await start()
+  try {
+    scripted.native.page.evaluateHandle = async () => ({ dispose: async () => {} })
+    scripted.native.page.evaluate = async () => githubAsks(scripted.native, "https://github.com/sessions/switch") ? "went" : "swallowed"
+    const script = ["eval", "() => 'swallowed'"]
+    await assert.rejects(scripted.adapter.call(script), HELD("https://github.com/sessions/switch"))
+    assert.equal((await scripted.adapter.call(script)).result, "went")
+  } finally { await scripted.adapter.close() }
+  const thrown = await start()
+  try {
+    const script = ["run-code", "async (page) => { await page.goto('https://github.com/login') }"]
+    await assert.rejects(thrown.adapter.call(script), HELD("https://github.com/login"))
+    assert.deepEqual((await thrown.adapter.call(script)).page, { url: "https://app.example.test/work" })
+  } finally { await thrown.adapter.close() }
+})
+
+test("a GitHub request that starts after its command returned goes ahead once its note is read, and opens no other kind", async () => {
+  const native = fakeDriver({ packet: buttonSnapshot("Continue") })
+  navigates(native)
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-late-"), 8000)
+  const button = async () => (await adapter.call(["snapshot"])).text.match(/\[ref=(e\d+)\]/u)[1]
+  try {
+    await adapter.call(["click", await button()])
+    assert.equal(githubAsks(native, "https://github.com/login"), false)
+    assert.match((await adapter.call(["snapshot"])).githubSession, /meant to sign in: .*Held back: https:\/\/github\.com\/login\./u)
+    await adapter.call(["click", await button()])
+    assert.equal(githubAsks(native, "https://github.com/login"), true, "the click's own late request goes on")
+    // A page polling sudo while the agent scrolls opens signing in, never signing out.
+    assert.equal(githubAsks(native, "https://github.com/sessions/in_sudo"), true)
+    await assert.rejects(adapter.call(["goto", "https://github.com/logout"]), HELD("https://github.com/logout"))
+    await assert.rejects(adapter.call(["goto", "https://github.com/switch_account"]), HELD("https://github.com/switch_account"))
+    assert.ok((await adapter.call(["goto", "https://github.com/logout"])).snapshot)
+  } finally { await adapter.close() }
+})
+
+test("GitHub steps sent together are each told, because none was sent after reading the note", async () => {
+  const native = fakeDriver()
+  navigates(native)
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-parallel-"), 8000)
+  try {
+    const url = "https://github.com/logout"
+    const both = await Promise.allSettled([adapter.call(["goto", url]), adapter.call(["goto", url])])
+    for (const reply of both) HELD(url)(reply.reason)
+    assert.ok((await adapter.call(["goto", url])).snapshot)
+  } finally { await adapter.close() }
+})
+
+test("the GitHub note's first sentence stays short when every kind was held", async () => {
+  const native = fakeDriver()
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-kinds-"), 8000)
+  try {
+    await adapter.call(["snapshot"])
+    for (const where of ["logout", "switch_account", "login"]) githubAsks(native, `https://github.com/${where}`)
+    const { githubSession } = await adapter.call(["snapshot"])
+    const first = githubSession.split(". ")[0] + "."
+    assert.equal(first, "Run that step again only if it was meant to sign out or switch accounts or sign in: Desk held back its GitHub request.")
+    assert.ok(first.length <= 120)
+  } finally { await adapter.close() }
+})
+
+test("a script that waits on a held GitHub request until its time runs out says so in the timeout", async () => {
+  for (const closes of [true, false]) {
+    const native = fakeDriver()
+    const adapter = adapterFor(native, await mkTempRoot("auth-gh-timeout-"), 300)
+    native.page.evaluateHandle = async () => ({ dispose: async () => {} })
+    native.page.evaluate = () => { githubAsks(native, "https://github.com/login"); return new Promise(() => {}) }
+    const close = native.context.close
+    if (!closes) native.context.close = async () => { throw new Error(PASSWORD) }
+    await assert.rejects(adapter.call(["eval", "() => new Promise(() => {})"]), (error) => {
+      assert.ok(error.message.startsWith(closes ? "AUTH_TIMEOUT: " : "AUTH_TIMEOUT_CLOSE_FAILED: "), error.message)
+      assert.match(error.message, / Run that step again only if it was meant to sign in: Desk held back its GitHub request\..*Held back: https:\/\/github\.com\/login\./u)
+      assert.deepEqual(vagueFailuresIn(error.message), [])
       return true
     })
-    assert.ok(fetchDriver.calls.some((call) => call[0] === "browser-cdp" && call[1] === "Fetch.failRequest" && call[2].requestId === "req-redir" && call[2].errorReason === "Aborted"))
+    native.context.close = close
+    await adapter.close().catch(() => {})
+  }
+})
 
-    // 3b. click triggering a background POST /switch_account surfaces AUTH_GITHUB_SESSION_PROTECTED.
-    const snap = await fetchAdapter.call(["snapshot"])
-    const ref = snap.text.match(/\[ref=(e\d+)\]/u)[1]
-    const btnHandle = fetchDriver.handles.get(104)
-    const origClick = btnHandle.click
-    btnHandle.click = async (...args) => {
-      await origClick(...args)
-      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-click", request: { url: "https://github.com/switch_account" } })
-    }
-    await assert.rejects(fetchAdapter.call(["click", ref]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/switch_account$/u)
+test("a timeout with no tab left to picture still tells the held GitHub request", async () => {
+  const native = fakeDriver()
+  native.context.pages = () => []
+  native.context.newPage = () => { githubAsks(native, "https://github.com/login"); return new Promise(() => {}) }
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-no-tab-"), 300)
+  await assert.rejects(adapter.call(["tab-new"]), (error) => {
+    assert.match(error.message, /^AUTH_TIMEOUT: .*\. Run that step again only if it was meant to sign in: .*Held back: https:\/\/github\.com\/login\./u)
+    assert.doesNotMatch(error.message, /evidence kept/u)
+    return true
+  })
+  await adapter.close().catch(() => {})
+})
 
-    // 3c. wait interrupted by a delayed Fetch block surfaces AUTH_GITHUB_SESSION_PROTECTED.
-    setTimeout(() => {
-      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-wait", request: { url: "https://github.com/logout" } })
-    }, 50)
-    await assert.rejects(fetchAdapter.call(["wait", "0.2"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/logout$/u)
+test("a command that fails for another reason leaves a held GitHub request for the next reply to tell", async () => {
+  const native = fakeDriver()
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-later-"), 8000)
+  try {
+    await adapter.call(["snapshot"])
+    githubAsks(native, "https://github.com/logout")
+    await assert.rejects(adapter.call(["click", "e999"]), /AUTH_TARGET_REFUSED/u)
+    assert.match((await adapter.call(["snapshot"])).githubSession, /github\.com\/logout/u)
+  } finally { await adapter.close() }
+})
 
-    // 3d. eval swallowing a blocked fetch still refuses with AUTH_GITHUB_SESSION_PROTECTED.
-    fetchDriver.page.evaluateHandle = async () => ({ dispose: async () => {} })
-    fetchDriver.page.evaluate = async () => {
-      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-eval", request: { url: "https://github.com/sessions/switch" } })
-      return "swallowed"
-    }
-    await assert.rejects(fetchAdapter.call(["eval", "() => 'swallowed'"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/sessions\/switch$/u)
-
-    // 3e. run-code throwing after a blocked Fetch request reports AUTH_GITHUB_SESSION_PROTECTED (not AUTH_SCRIPT_FAILED).
-    fetchDriver.page.goto = async () => {
-      fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-run", request: { url: "https://github.com/login" } })
-      throw new Error("net::ERR_ABORTED")
-    }
-    await assert.rejects(fetchAdapter.call(["run-code", "async (page) => page.goto('https://github.com/login')"]), /AUTH_GITHUB_SESSION_PROTECTED:.*Blocked target: https:\/\/github\.com\/login$/u)
-
-    // 3f. Closed-browser rejection from Fetch.failRequest / Fetch.continueRequest is absorbed cleanly.
-    failOnce = true
-    fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-err-1", request: { url: "https://github.com/logout" } })
-    fetchDriver.browserCdp.emit("Fetch.requestPaused", { requestId: "req-err-2", request: { url: "https://github.com/ourostack/desk" } })
+test("a mine browser whose requests cannot be watched says so, and a request answered after the browser went is let go (#2730)", async () => {
+  const gone = fakeDriver()
+  const goneAdapter = adapterFor(gone, await mkTempRoot("auth-gh-gone-"), 8000)
+  try {
+    await goneAdapter.call(["snapshot"])
+    gone.browserCdp.send = async () => { throw new Error("target closed") }
+    gone.browserCdp.emit("Fetch.requestPaused", { requestId: "held", request: { url: "https://github.com/logout" } })
+    gone.browserCdp.emit("Fetch.requestPaused", { requestId: "ordinary", request: { url: "https://github.com/ourostack/desk" } })
     await new Promise((resolve) => setTimeout(resolve, 20))
-    failOnce = false
-  } finally { await fetchAdapter.close() }
+  } finally { await goneAdapter.close() }
 
-  // 4. Guard setup fails closed when browser CDP is unavailable or Fetch.enable fails (including detach error on rollback).
   const noBrowser = fakeDriver()
   delete noBrowser.context.browser
   const noBrowserAdapter = adapterFor(noBrowser, await mkTempRoot("auth-gh-no-browser-"), 8000)
@@ -4080,7 +4166,7 @@ test("wait diagnoses about:blank after a cross-origin redirect or navigation and
   let crossUrl = "https://origin-b.example.test/app"
   cross.page.url = () => crossUrl
   cross.page.goto = async () => { crossUrl = "https://origin-b.example.test/app" }
-  const crossAdapter = auth.create(cross.context, await mkTempRoot("auth-wait-blank-cross-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200 })
+  const crossAdapter = auth.create(cross.context, await mkTempRoot("auth-wait-blank-cross-"), 40000, { snapshotAttempts: 1, stuckMs: 1200 })
   try {
     await crossAdapter.call(["goto", "https://origin-a.example.test/v2/?token=SECRET_QUERY"])
     crossUrl = "about:blank"
@@ -4112,7 +4198,7 @@ test("wait diagnoses about:blank after a cross-origin redirect or navigation and
   let sameUrl = "https://origin-a.example.test/v2/"
   same.page.url = () => sameUrl
   same.page.goto = async () => { sameUrl = "https://origin-a.example.test/v2/" }
-  const sameAdapter = auth.create(same.context, await mkTempRoot("auth-wait-blank-same-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200 })
+  const sameAdapter = auth.create(same.context, await mkTempRoot("auth-wait-blank-same-"), 40000, { snapshotAttempts: 1, stuckMs: 1200 })
   try {
     await sameAdapter.call(["goto", "https://origin-a.example.test/v2/"])
     sameUrl = "about:blank"
@@ -4128,7 +4214,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   // 1. Ordinary signed-in page with a plain text input emits no signIn guidance.
   const plainPacket = nativeSnapshot({ type: "text", value: "hello" })
   const plainNative = fakeDriver({ packet: plainPacket })
-  const plainAdapter = auth.create(plainNative.context, await mkTempRoot("auth-signin-plain-"), 8000, () => {}, {})
+  const plainAdapter = auth.create(plainNative.context, await mkTempRoot("auth-signin-plain-"), 8000, {})
   try {
     const snap = await plainAdapter.call(["snapshot"])
     assert.equal(snap.signIn, undefined, "normal signed-in pages stay quiet")
@@ -4142,7 +4228,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
 
   // 2. Visible password prompt on an ordinary mine copy attaches signIn with reason: "session_not_present".
   const pwdNative = fakeDriver({ packet: nativeSnapshot({ type: "password" }) })
-  const pwdAdapter = auth.create(pwdNative.context, await mkTempRoot("auth-signin-pwd-"), 8000, () => {}, {})
+  const pwdAdapter = auth.create(pwdNative.context, await mkTempRoot("auth-signin-pwd-"), 8000, {})
   try {
     const snap = await pwdAdapter.call(["snapshot"])
     assert.equal(snap.signIn.state, "needs_live_browser")
@@ -4167,7 +4253,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   ]) {
     const lockedNative = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
     lockedNative.page.url = () => authUrl
-    const lockedAdapter = auth.create(lockedNative.context, await mkTempRoot("auth-signin-locked-"), 8000, () => {}, { cookiesLocked: true })
+    const lockedAdapter = auth.create(lockedNative.context, await mkTempRoot("auth-signin-locked-"), 8000, { cookiesLocked: true })
     try {
       const reply = await lockedAdapter.call(["goto", authUrl])
       assert.equal(reply.signIn.state, "needs_live_browser")
@@ -4191,7 +4277,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   ]) {
     const quietNative = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
     quietNative.page.url = () => nonIdpUrl
-    const quietAdapter = auth.create(quietNative.context, await mkTempRoot("auth-signin-non-idp-"), 8000, () => {}, { cookiesLocked: true })
+    const quietAdapter = auth.create(quietNative.context, await mkTempRoot("auth-signin-non-idp-"), 8000, { cookiesLocked: true })
     try {
       const reply = await quietAdapter.call(["goto", nonIdpUrl])
       assert.equal(reply.signIn, undefined, `${nonIdpUrl} must not emit signIn`)
@@ -4210,7 +4296,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
     const valIdx = maskedPacket.strings.push(extraAttrs[1]) - 1
     maskedPacket.documents[0].nodes.attributes[3].push(keyIdx, valIdx)
     const maskedNative = fakeDriver({ packet: maskedPacket })
-    const maskedAdapter = auth.create(maskedNative.context, await mkTempRoot("auth-signin-masked-"), 8000, () => {}, { cookiesLocked: true })
+    const maskedAdapter = auth.create(maskedNative.context, await mkTempRoot("auth-signin-masked-"), 8000, { cookiesLocked: true })
     try {
       const reply = await maskedAdapter.call(["snapshot"])
       assert.equal(reply.signIn, undefined, `${extraAttrs[0]}=${extraAttrs[1]} must not trigger signIn`)
@@ -4221,7 +4307,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   // 4. wait timeout on a sign-in redirect with cookiesLocked: true gives Windows EBUSY guidance instead of reopening mine.
   const waitLocked = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
   waitLocked.page.url = () => "https://id.atlassian.com/login"
-  const waitLockedAdapter = auth.create(waitLocked.context, await mkTempRoot("auth-wait-locked-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
+  const waitLockedAdapter = auth.create(waitLocked.context, await mkTempRoot("auth-wait-locked-"), 40000, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
   try {
     const stuck = await waitLockedAdapter.call(["wait", "Dashboard"])
     assert.equal(stuck.diagnosis.signIn, true)
@@ -4235,7 +4321,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
   // 4b. wait timeout on a non-IdP URL showing an inline password modal reconciles hint with signIn.
   const modalWait = fakeDriver({ packet: nativeSnapshot({ type: "password" }) })
   modalWait.page.url = () => "https://app.example.test/board"
-  const modalWaitAdapter = auth.create(modalWait.context, await mkTempRoot("auth-wait-modal-"), 40000, () => {}, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
+  const modalWaitAdapter = auth.create(modalWait.context, await mkTempRoot("auth-wait-modal-"), 40000, { snapshotAttempts: 1, stuckMs: 1200, cookiesLocked: true })
   try {
     const stuck = await modalWaitAdapter.call(["wait", "Dashboard"])
     assert.equal(stuck.diagnosis.signIn, false)
@@ -4257,7 +4343,7 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
     let ssoUrl = "https://github.com/enterprises/example/sso"
     ssoLocked.page.url = () => ssoUrl
     ssoLocked.page.goto = async () => { ssoLocked.calls.push(["goto"]) }
-    const ssoLockedAdapter = auth.create(ssoLocked.context, await mkTempRoot("auth-sso-locked-"), 8000, () => {}, { cookiesLocked: true })
+    const ssoLockedAdapter = auth.create(ssoLocked.context, await mkTempRoot("auth-sso-locked-"), 8000, { cookiesLocked: true })
     try {
       const pending = ssoLockedAdapter.call(["goto", "https://github.com/teams-example/app/pull/1"])
       setTimeout(() => {
@@ -4323,7 +4409,7 @@ test("in a real page, cross-origin redirect blank landing auto-recovers on first
   let adapter
   try {
     context = await launch(root)
-    adapter = auth.create(context, root, 30000, () => {}, { stuckMs: 2000 })
+    adapter = auth.create(context, root, 30000, { stuckMs: 2000 })
     const entry = `http://127.0.0.1:${origin.address().port}`
     // 1. Cross-origin 302 whose first landing blanks to about:blank auto-recovers on the first goto call.
     const landed = await adapter.call(["goto", `${entry}/v2/`])
@@ -4354,7 +4440,7 @@ test("in a real page, cross-origin redirect blank landing auto-recovers on first
   }
 })
 
-test("in a real browser, mine blocks GitHub session-mutating direct goto, form POST click, link click, eval fetch, run-code goto and 302 SSO redirects with zero mutating server hits (#2730)", { skip: skipReal, timeout: 120000 }, async () => {
+test("in a real browser, mine holds back the first GitHub session request of a direct goto, form POST click, link click, eval fetch, run-code goto and 302 SSO redirect, and the same command again reaches the server (#2730)", { skip: skipReal, timeout: 120000 }, async () => {
   const http = await import("node:http")
   const launch = realBrowser(true)
   const mutatingHits = []
@@ -4364,7 +4450,7 @@ test("in a real browser, mine blocks GitHub session-mutating direct goto, form P
     if (/^\/(?:switch_account|logout|login|sessions?(?:\/|$)|orgs\/[^/]+\/(?:sso|saml)|enterprises\/[^/]+\/(?:sso|saml))/u.test(pathname)) {
       mutatingHits.push(`${request.method} ${pathname}`)
       response.writeHead(200, { "content-type": "text/html" })
-      response.end("<h1>SHOULD NEVER BE REACHED</h1>")
+      response.end("<h1>Signed out</h1>")
       return
     }
     normalHits.push(`${request.method} ${pathname}`)
@@ -4388,35 +4474,45 @@ test("in a real browser, mine blocks GitHub session-mutating direct goto, form P
   let adapter
   try {
     context = await launch(root)
-    adapter = auth.create(context, root, 30000, () => {}, { githubSessionHosts: ["127.0.0.1"] })
+    // Forgets each kind's note, so every way of asking below meets it for the first time.
+    const notes = {}
+    const forget = () => { for (const kind of Object.keys(notes)) delete notes[kind] }
+    adapter = auth.create(context, root, 30000, { githubSessionHosts: ["127.0.0.1"], notes })
 
     // 1. Normal repo page loads cleanly.
     const repo = await adapter.call(["goto", `${base}/ourostack/desk/issues/2730`])
     assert.equal(repo.page.title, "Repo Page")
     assert.match(repo.text, /ourostack\/desk/u)
 
-    // 2. Direct goto to /switch_account is refused before any network request.
-    await assert.rejects(adapter.call(["goto", `${base}/switch_account?return_to=x`]), /AUTH_GITHUB_SESSION_PROTECTED/u)
+    // 2. Direct goto to /session is held before any network request.
+    await assert.rejects(adapter.call(["goto", `${base}/session?return_to=x`]), /^Run that step again only if it was meant to sign in: /u)
 
     // 3. Clicking a form submit button posting to /switch_account is intercepted before reaching the server.
     const selectRef = repo.text.match(/button \[ref=(e\d+)\][\s\S]*?"Select account"/u)?.[1] || repo.text.match(/button "Select account" \[ref=(e\d+)\]/u)?.[1]
     assert.ok(selectRef, `missing Select account ref in:\n${repo.text}`)
-    await assert.rejects(adapter.call(["click", selectRef]), /AUTH_GITHUB_SESSION_PROTECTED.*\/switch_account$/u)
+    await assert.rejects(adapter.call(["click", selectRef]), /^Run that step again only if it was meant to .*Held back: \S*\/switch_account\. /u)
 
     // 4. Clicking a /logout link is intercepted before reaching the server.
     const afterForm = await adapter.call(["snapshot"])
     const logoutRef = afterForm.text.match(/link \[ref=(e\d+)\][\s\S]*?"Sign out"/u)?.[1] || afterForm.text.match(/link "Sign out" \[ref=(e\d+)\]/u)?.[1]
     assert.ok(logoutRef, `missing Sign out ref in:\n${afterForm.text}`)
-    await assert.rejects(adapter.call(["click", logoutRef]), /AUTH_GITHUB_SESSION_PROTECTED.*\/logout$/u)
+    await assert.rejects(adapter.call(["click", logoutRef]), /^Run that step again only if it was meant to .*Held back: \S*\/logout\. /u)
 
     // 5. eval fetch() and run-code page.goto() are intercepted before reaching the server.
-    await assert.rejects(adapter.call(["eval", "async () => { await fetch('/sessions/switch', { method: 'POST' }).catch(() => 'swallowed'); return 'ok'; }"]), /AUTH_GITHUB_SESSION_PROTECTED.*\/sessions\/switch$/u)
-    await assert.rejects(adapter.call(["run-code", `async (page) => page.goto(${JSON.stringify(`${base}/login`)})`]), /AUTH_GITHUB_SESSION_PROTECTED.*\/login$/u)
+    forget()
+    await assert.rejects(adapter.call(["eval", "async () => { await fetch('/sessions/switch', { method: 'POST' }).catch(() => 'swallowed'); return 'ok'; }"]), /^Run that step again only if it was meant to .*Held back: \S*\/sessions\/switch\. /u)
+    forget()
+    await assert.rejects(adapter.call(["run-code", `async (page) => page.goto(${JSON.stringify(`${base}/login`)})`]), /^Run that step again only if it was meant to .*Held back: \S*\/login\. /u)
 
     // 6. Server 302 redirect from a normal repo URL to /orgs/microsoft/sso is aborted before hitting /orgs/microsoft/sso.
-    await assert.rejects(adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`]), /AUTH_GITHUB_SESSION_PROTECTED.*\/orgs\/microsoft\/sso$/u)
+    forget()
+    await assert.rejects(adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`]), /^Run that step again only if it was meant to .*Held back: \S*\/orgs\/microsoft\/sso\. /u)
 
-    assert.deepEqual(mutatingHits, [], "zero mutating GitHub requests may reach the server")
+    assert.deepEqual(mutatingHits, [], "nothing held back reached the server")
+
+    // 7. The same command again goes ahead.
+    await adapter.call(["goto", `${base}/microsoft/needs-sso/issues/new`])
+    assert.deepEqual(mutatingHits, ["GET /orgs/microsoft/sso"])
     assert.ok(normalHits.includes("GET /ourostack/desk/issues/2730"))
     assert.ok(normalHits.includes("GET /microsoft/needs-sso/issues/new"))
   } finally {
