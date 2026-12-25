@@ -32,7 +32,7 @@ For one owner, keep using `schedules.json` beside the drains' `config.json` in `
 ] }
 ```
 
-`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique across all files. Editing a prompt takes effect at the next poll; changing `everyMinutes` counts the next run from that poll.
+`session`, `prompt` and `everyMinutes` (a whole number, 1 or more) are required; `when`, `whenEveryMinutes` and `whenTimeoutSeconds` are optional and described under [Gating a schedule with `when`](#gating-a-schedule-with-when), and `alertOnly` (true or false) under [Alert-only schedules](#alert-only-schedules). `name` defaults to the session id and must be unique across all files. Editing a prompt takes effect at the next poll. Changing `everyMinutes` counts the next run from that poll, except when an alert is waiting for delivery. That alert keeps its wake and receipt, and the new interval counts from delivery.
 
 ### Let each repository own its schedules
 
@@ -134,3 +134,5 @@ Alert from schedule "<name>" (occurrence <occurrence>, due <nextAt>). <reason> T
 A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule. `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, the wake uses the regular prompt.
 
 The check time is when the gate finished, in UTC. If the clock moves backward during the check, the alert says `Gate check time unknown` instead of giving a timestamp. A retry keeps the original report, even if its deadline has passed. While delivery is unconfirmed, `schedule status` marks the report stale after one check interval (`whenEveryMinutes`, otherwise `everyMinutes`) or says the check time is unknown. This measures the report's age; Desk does not interpret deadlines in gate text.
+
+If a new gate skips a retry, changing the check interval moves the next check by counting the new interval from the poll that skipped it. Removing a gate leaves a waiting report intact. If its check record is missing, `schedule status` still shows `check time unknown`.

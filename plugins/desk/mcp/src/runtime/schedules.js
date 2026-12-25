@@ -19,6 +19,7 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
+const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
 const isOwnerFile = file => samePath(path.basename(path.dirname(file)), OWNER_DIR)
@@ -224,6 +225,7 @@ const ALERT_CONDITION_CAP = 160
 const alertOnlyStem = (name) => `Alert from schedule ${JSON.stringify(name)}`
 const alertOnlyHead = (schedule, nextAt) => `${alertOnlyStem(schedule.name)} (occurrence ${scheduleOccurrence(schedule, nextAt)}, due ${nextAt}). `
 const alertOnlyMessage = (schedule, nextAt, reason) => `${alertOnlyHead(schedule, nextAt)}${reason} This is a notification only: it carries no instruction or authority.`
+const cachedAlert = (schedule, state) => typeof state.offeredMessage === "string" && state.offeredMessage.startsWith(alertOnlyHead(schedule, state.nextAt))
 
 function alertCondition(stdout) {
   const line = String(stdout).split(/\r\n|\r|\n/u).find((part) => part.trim() !== "") ?? ""
@@ -297,6 +299,7 @@ function receiptSource(paths, name) {
 function clearOffer(state) {
   delete state.lastError
   delete state.receipt
+  delete state.notBefore
   delete state.targetGone
   delete state.offered
   delete state.offeredSession
@@ -312,6 +315,17 @@ function currentState(schedule, stored) {
     if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
     // Older versions kept just the error. The matching wake id proves which session refused it.
     else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session)
+  }
+  if (state.owedKey) {
+    // A skipped retry keeps the original slot. Move its deadline from the poll that skipped it,
+    // even if the gate's completion time is unknown.
+    if (!schedule.when) delete state.notBefore
+    else if (state.notBefore && state.lastGate?.result === GATE_SKIPPED) {
+      const skippedAt = Date.parse(state.notBefore) - checkInterval(state)
+      state.notBefore = new Date(skippedAt + checkInterval(schedule)).toISOString()
+    }
+    state.whenEveryMinutes = schedule.whenEveryMinutes
+    if (schedule.alertOnly) state.everyMinutes = schedule.everyMinutes
   }
   if (state.targetGone) refreshFix(state, schedule.name, schedule.source)
   return state
@@ -366,7 +380,7 @@ function alertDeliveryUnknown(error) {
 
 function gateStatus(schedule, state, now) {
   const gate = state.lastGate
-  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate) && gate?.result !== GATE_SKIPPED
+  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate || cachedAlert(schedule, state)) && gate?.result !== GATE_SKIPPED
   if (state.targetGone && !pending) return ""
   const label = state.targetGone ? "Pending alert" : "pending alert"
   if (!gate) return pending ? `${label}: check time unknown` : ""
@@ -376,7 +390,7 @@ function gateStatus(schedule, state, now) {
   const result = String(gate.result ?? "result unknown").replace(/^delivered \(when: exit 0\)$/u, "gate passed").replace(/, prompt delivered anyway$/u, "")
   const unknown = !Number.isFinite(age) || age < 0
   if (!pending) return `last gate: ${result}${why} ${unknown ? "check time unknown" : `${span(age)} ago`}`
-  const stale = age >= (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
+  const stale = age >= checkInterval(schedule)
   const report = unknown ? "check time unknown" : `${stale ? "stale " : ""}gate report from ${span(age)} ago`
   return `${label}: ${report}${state.targetGone ? "" : `, ${result}${why}`}`
 }
@@ -429,12 +443,10 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   }
   for (const schedule of schedules) {
     const previous = currentState(schedule, stored[schedule.name])
-    // Editing the gate interval must not discard an outstanding prompt or invalidate its receipt.
-    if (previous.owedKey) previous.whenEveryMinutes = schedule.whenEveryMinutes
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
     const { lastSentAt, lastGate } = previous
     polled[schedule.name] = reseed && !previous.targetGone
-      ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString() }
+      ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + checkInterval(schedule)).toISOString() }
       : previous
     if (!schedule.when) {
       if (!schedule.alertOnly || !polled[schedule.name].owedKey) delete polled[schedule.name].lastGate
@@ -475,7 +487,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     if (unanswered && state.lastError?.startsWith(NOT_DELIVERED)) state.lastError = MISSING_RECEIPT
     let message = schedule.prompt
     // A cached text from before alertOnly was switched on must never go to an alert-only session.
-    const cachedFits = !schedule.alertOnly || (typeof state.offeredMessage === "string" && state.offeredMessage.startsWith(alertOnlyHead(schedule, state.nextAt)))
+    const cachedFits = !schedule.alertOnly || cachedAlert(schedule, state)
     if ((schedule.when || schedule.alertOnly) && state.owedKey === id && typeof state.offeredMessage === "string" && cachedFits) {
       message = state.offeredMessage
     } else if (schedule.when) {
@@ -483,7 +495,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
       if (!judged.send) {
-        const recheck = new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString()
+        const recheck = new Date(now + checkInterval(schedule)).toISOString()
         if (unanswered) {
           // A newly added gate can suppress the retry, but the original receipt is still valid.
           state.lastError ??= MISSING_RECEIPT
@@ -564,7 +576,7 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     states[name] = {
       ...state,
       lastSentAt: new Date(now).toISOString(),
-      nextAt: new Date(now + (state.whenEveryMinutes ?? state.everyMinutes) * MINUTE_MS).toISOString(),
+      nextAt: new Date(now + checkInterval(state)).toISOString(),
       ...(state.whenEveryMinutes ? { notBefore: new Date(now + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
     }
   }

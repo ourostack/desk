@@ -1078,6 +1078,49 @@ test("a new gate that skips cannot settle a previous offer without a receipt", a
   }
 })
 
+test("an edited check interval moves a skipped retry's deadline without losing the original receipt", async () => {
+  const entry = { ...ALERT, everyMinutes: 18 }
+  const w = await world([entry])
+  await w.poll(NOW)
+  const [wake] = (await w.poll(NOW + 18 * MIN)).wakes
+  const setGate = (whenEveryMinutes, exit) => writeFileSync(w.paths.config, JSON.stringify({
+    schedules: [{ ...entry, when: gateOf(exit, { out: "new report" }), whenEveryMinutes }],
+  }))
+  setGate(12, 1)
+  assert.match((await w.poll(NOW + 19 * MIN)).status[0], /next run in 12m .*skipped.*unconfirmed/u)
+  setGate(1, 1)
+  const status = await cli(["schedule", "status", "--config", w.paths.config, "--state", w.paths.state], { env: { XDG_STATE_HOME: w.dir }, now: () => NOW + 20 * MIN })
+  assert.match(JSON.parse(status.out).status.at(-1), /checked every 1m.*due now/u)
+  assert.match((await w.poll(NOW + 20 * MIN)).status[0], /next run in 1m .*skipped.*unconfirmed/u)
+  setGate(4, 0)
+  assert.deepEqual((await w.poll(NOW + 24 * MIN - 1)).wakes, [])
+  const [retry] = (await w.poll(NOW + 24 * MIN)).wakes
+  assert.equal(retry.id, wake.id)
+  assert.match(retry.message, /checked at 2026-11-14T12:24:00\.000Z.*new report/u)
+  assert.equal(w.ack(wake.name, wake.id, NOW + 25 * MIN).changed, true)
+  assert.match((await w.poll(NOW + 26 * MIN)).status[0], /last sent 1m ago, next run in 17m/u)
+})
+
+test("changing the prompt interval preserves an outstanding alert and applies the new cadence after receipt", async () => {
+  const { w, wake } = await alertWake({ ...ALERT, when: ["gate"] }, { exit: 0, stdout: "original report", stderr: "" })
+  w.ack(wake.name, wake.id, NOW + 60 * MIN, "delivery may have started")
+  const edited = { ...ALERT, everyMinutes: 5, when: gateOf(0, { out: "next report" }) }
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [edited] }))
+  const retry = await pollSchedules({ paths: w.paths, now: NOW + 65 * MIN, clock: () => NOW, ackCommand: [], gate: () => assert.fail("rechecked before receipt") })
+  assert.deepEqual(retry.wakes, [wake])
+  assert.match(retry.status[0], /stale gate report from 5m ago.*delivery unconfirmed/u)
+  assert.equal(w.ack(wake.name, wake.id, NOW + 66 * MIN).changed, true)
+  assert.deepEqual((await w.poll(NOW + 71 * MIN - 1)).wakes, [])
+  const [next] = (await w.poll(NOW + 71 * MIN)).wakes
+  assert.match(next.message, /next report/u)
+  assert.notEqual(next.occurrence, wake.occurrence)
+  writeFileSync(w.paths.config, JSON.stringify({ schedules: [{ ...edited, session: "successor" }] }))
+  const [moved] = (await w.poll(NOW + 72 * MIN)).wakes
+  assert.equal(moved.session, "successor")
+  assert.notEqual(moved.id, next.id)
+  assert.equal(w.ack(next.name, next.id, NOW + 73 * MIN).changed, false)
+})
+
 test("a lost receipt between two refusals keeps the original wake uncertain until confirmation", async () => {
   const w = await world()
   await w.poll(NOW)
@@ -1240,10 +1283,17 @@ test("removing a gate cannot replace the report of a waiting alert with a due no
   const retry = await w.poll(NOW + 120 * MIN)
   assert.deepEqual(retry.wakes, [wake])
   assert.match(retry.status[0], /stale gate report from 60m ago/u)
+  const saved = readScheduleStates(w.paths.state)
+  delete saved.watchdog.lastGate
+  writeFileSync(w.paths.state, JSON.stringify(saved))
+  const missing = await w.poll(NOW + 120 * MIN)
+  assert.deepEqual(missing.wakes, [wake])
+  assert.match(missing.status[0], /pending alert: check time unknown/u)
   assert.equal(w.ack(wake.name, wake.id, NOW + 120 * MIN).changed, true)
-  const [next] = (await w.poll(NOW + 180 * MIN)).wakes
+  const { wakes: [next], status } = await w.poll(NOW + 180 * MIN)
   assert.match(next.message, /It is due/u)
   assert.doesNotMatch(next.message, /check due/u)
+  assert.doesNotMatch(status[0], /pending alert|check time/u)
 })
 
 // One due alert-only wake, with the gate's run faked so a test controls exactly what the gate printed.
