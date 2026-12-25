@@ -1,0 +1,1 @@
+If Git times out while replaying your saves, Desk retries once in a clean private checkout when it can use the same commits. Desk also checks that Git listed every changed path before moving files a tool may still need. If recovery fails, the whole batch stays local and Desk reports what stopped the push.
