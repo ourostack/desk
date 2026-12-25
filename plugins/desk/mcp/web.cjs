@@ -880,13 +880,16 @@ function launchSettings(s) {
 
 // Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
 function noteBeforeOpen(s, kind, notes, turn, told) {
+  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
   function untold(key) {
     if (authBrowser.hasRead(turn, notes && notes[key])) return false;
     var note = noteFor(turn, told, key);
     if (note) note.since = note.since || Date.now();
     return Boolean(note);
   }
-  var home = homeLacksKeychain(s) && untold("home");
+  var missingHome = homeLacksKeychain(s);
+  if (!missingHome) delete told.home;
+  var home = missingHome && untold("home");
   var on = kind === "mine" ? debuggingOn(s) : [];
   if (on.length && !untold("debugging")) on = [];
   if (!home && !on.length) return;
@@ -900,7 +903,6 @@ async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
   s = launchSettings(s);
   var told = s.openNoted[kind] = s.openNoted[kind] || {};
-  Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
   noteBeforeOpen(s, kind, notes, turn, told);
   // The browser keeps what its agent has read; the next open says it again.
   notes = Object.assign({}, notes, told);
@@ -1201,9 +1203,13 @@ function command(s, id, args, turn) {
   }
   var name = commandName(args, cliSwitches(s));
   noteReach(record.notes, name, args, turn);
+  var restart;
   if (name === "open") {
     s = launchSettings(s);
-    noteBeforeOpen(s, "fresh", null, turn, record.notes);
+    // Idle reopen inherits only choices the agent went ahead with, not pending warnings.
+    restart = record.restartNoted = record.restartNoted || {};
+    noteBeforeOpen(s, "fresh", record.notes, turn, restart);
+    delete record.restartNoted;
   }
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
@@ -1216,6 +1222,7 @@ function command(s, id, args, turn) {
     if (name === "screenshot") return result.text + keepPictures(s, folders, known);
     // A browser started here is recorded like the context's first one, so closing the context ends it.
     return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
+      if (restart) Object.assign(record.notes, restart);
       return result.text + webOptionHint(result.text) + afterCommand(name, args);
     });
   });

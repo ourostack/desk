@@ -63,7 +63,7 @@
       "errors": [
         {
           "code": "browser-home-unsafe",
-          "means": "Opening a fresh browser again on macOS can show a Keychain reset dialog because Desk can't verify the Keychain folder under HOME.",
+          "means": "Desk can't verify the Mac Keychain folder under HOME. A fresh restart or an idle reopen of either fresh or mine can trigger a Keychain reset dialog.",
           "fix": "Restart desk-web with the Mac account's normal HOME and use a fresh temporary browser profile."
         },
         {

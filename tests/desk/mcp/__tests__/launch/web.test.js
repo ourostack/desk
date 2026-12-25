@@ -2746,6 +2746,68 @@ test("a fresh browser started again with browser_command checks its current Mac 
     assert.match(text(first), /normal HOME/u)
     assert.equal((await reopen()).isError, false, "the same call after the warning keeps the existing choice")
     assert.equal(calls().length, before + 1)
+    await idleOut(controller)
+    assert.equal((await command("snapshot")).isError, false, "a successful restart keeps the choice after idle close")
+  } finally { await controller.closeAll() }
+})
+
+test("an unanswered Mac restart warning expires before another open", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  const controller = web.createController({ ...options, idleMs: 0 })
+  const now = Date.now
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+    const command = (name) => controller.call("browser_command", { contextId, args: [name] })
+    options.env.HOME = path.join(root, "app-home")
+    const starts = openCount(calls)
+    assert.equal((await command("open")).structuredContent?.code, "browser_home_unsafe")
+    Date.now = () => now() + 601000
+    const stale = await command("open")
+    assert.equal(openCount(calls), starts, "a stale warning must not start the CLI")
+    assert.equal(stale.structuredContent?.code, "browser_home_unsafe")
+  } finally { Date.now = now; await controller.closeAll() }
+})
+
+for (const outcome of ["abandoned", "failed", "safe"]) {
+  test(`Mac restart (${outcome}) doesn't acknowledge a later unsafe idle launch`, async () => {
+    const { options, root, calls } = await setup({ platform: "darwin" })
+    const controller = web.createController({ ...options, idleMs: 0 })
+    try {
+      const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+      const command = (name) => controller.call("browser_command", { contextId, args: [name] })
+      options.env.HOME = path.join(root, "app-home")
+      assert.equal((await command("open")).structuredContent?.code, "browser_home_unsafe")
+      if (outcome === "failed") {
+        options.env.FAKE_CLI_MODE = "open-fail"
+        assert.match(text(await command("open")), /Browser failed/u)
+        options.env.FAKE_CLI_MODE = ""
+      } else if (outcome === "safe") {
+        options.env.HOME = root
+        assert.equal((await command("open")).isError, false)
+        options.env.HOME = path.join(root, "app-home")
+      }
+      await idleOut(controller)
+      const before = calls().length
+      const snapshot = await command("snapshot")
+      assert.equal(calls().length, before, "an unrelated snapshot must not start the CLI")
+      assert.equal(snapshot.structuredContent?.code, "browser_home_unsafe")
+    } finally { await controller.closeAll() }
+  })
+}
+
+test("a command reopening mine after an idle close warns before starting the driver under a changed Mac HOME", async () => {
+  const { options, root, profiles } = await setup({ platform: "darwin" })
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver, idleMs: 0 })
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    await idleOut(controller)
+    const before = native.calls.length
+    options.env.HOME = path.join(root, "app-home")
+    const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
+    assert.equal(reply.structuredContent?.code, "browser_home_unsafe")
+    assert.equal(native.calls.length, before)
   } finally { await controller.closeAll() }
 })
 
