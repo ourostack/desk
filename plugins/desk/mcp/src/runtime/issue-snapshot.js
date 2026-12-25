@@ -74,7 +74,7 @@ async function read(api, repo, listed, prior, affordable) {
   return { snapshot, comments, events, references, added }
 }
 
-export async function pickupSnapshot(api, repo, issue, before, affordable) {
+export async function pickupSnapshot(api, repo, issue, before, affordable, botReport) {
   const prior = before?.snapshot
   check(id(issue.id) && typeof issue.node_id === "string" && issue.node_id && typeof issue.title === "string" &&
     time(issue.updated_at) && ["open", "closed"].includes(issue.state) && (!before || prior?.issueId === issue.id))
@@ -91,9 +91,17 @@ export async function pickupSnapshot(api, repo, issue, before, affordable) {
     const second = await read(api, repo, issue, prior, affordable)
     check(second.snapshot.proof === snapshot.proof)
   }
+  // Verify the raw reads above. Compare the meaning of the same bot's adjacent reports only after they agree.
+  const changes = result.comments.filter(comment => {
+    const previous = prior?.comments[comment.id]
+    const raw = snapshot.comments[comment.id]
+    const report = botReport(comment)
+    if (report !== undefined) snapshot.comments[comment.id] = fingerprint([comment.id, comment.user.login.toLowerCase(), report])
+    return previous !== raw && previous !== snapshot.comments[comment.id]
+  })
   return {
     ...result,
-    changes: result.comments.filter(comment => prior?.comments[comment.id] !== snapshot.comments[comment.id]),
+    changes,
     newEvents: result.events.filter(event => !previousEvents.has(event.id)),
     newReferences: result.references.filter(event => !previousRefs.has(referenceKey(event))),
   }

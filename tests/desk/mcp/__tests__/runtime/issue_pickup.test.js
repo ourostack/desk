@@ -64,6 +64,7 @@ async function observers() {
   const initialCommit = head()
   const w = { issues: [], comments: [], events: [], journal, head, initialCommit, remote }
   const api = snapshotApi(w)
+  w.api = api
   w.hosts = clones.map(clone => {
     const config = `${clone}.config.json`
     const state = `${clone}.state.json`
@@ -114,6 +115,147 @@ async function localQueue() {
 
 const bodyEdit = (id, minute, bot = false) => ({ id, editedAt: at(minute), deletedAt: null,
   editor: bot ? { type: "Bot", login: "updates[bot]" } : { type: "User", login: "reader" } })
+
+function meterWindow(w, limit, reset, unchanged = false) {
+  const api = snapshotApi(w)
+  if (unchanged) api.changedIssues = async () => ({ notModified: true })
+  let calls = 0
+  const checked = new Set()
+  for (const [name, read] of Object.entries(api)) {
+    if (typeof read !== "function") continue
+    w.api[name] = async (...args) => {
+      calls++
+      if (name === "editPage") checked.add(args[1])
+      return read(...args)
+    }
+  }
+  w.api.quota = () => ({ limit, remaining: limit - calls, reset: Date.parse(at(reset)) / 1000, at: at(reset - 60) })
+  w.api.calls = () => ({ total: calls, notModified: unchanged ? 1 : 0 })
+  return checked
+}
+
+test("shared seeding resumes 625 issues across two quota windows without absorbing new work", async t => {
+  const w = await localQueue()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding, causeOfferSeconds: 60 }] }))
+  w.issues = Array.from({ length: 625 }, (_, index) => ({ number: index + 1, title: `Existing ${index}`, updated_at: at(0) }))
+  const firstReads = meterWindow(w, 5000, 60)
+  const first = await w.poll(0)
+  const verified = Object.keys(w.current.seen).length
+  const saved = JSON.parse(readFileSync(w.paths.state))[repo]
+  const held = await w.poll(1)
+  w.issues[0] = { ...w.issues[0], title: "Changed while waiting", updated_at: at(20) }
+  w.issues.unshift({ number: 626, title: "New during seeding", updated_at: at(30) })
+  const secondReads = meterWindow(w, 5000, 121)
+  const second = await w.poll(61, { peer: true })
+  assert.deepEqual(first.pickups, [])
+  assert.equal(first.errors[0].code, "drains_rate_limited")
+  assert.ok(first.calls <= 4975)
+  assert.equal(saved.seeded, false)
+  assert.ok(verified > 0 && verified < 625, `verified ${verified} before pause and ${Object.keys(w.current.seen).length} after restart; ${first.calls} and ${second.calls} calls`)
+  assert.ok(firstReads.has(1))
+  assert.equal(saved.syncedAt, undefined)
+  assert.equal(saved.lastOkAt, undefined)
+  assert.equal(first.causeState[repo].lastCompleteAt, null)
+  assert.deepEqual(first.causeState[repo].causes, [])
+  assert.equal(held.calls, 0)
+  assert.equal(w.current.seeded, true)
+  assert.ok(second.calls <= 4975)
+  assert.equal(second.causeState[repo].freshness, "fresh")
+  assert.equal([...secondReads][0], verified + 1, "resume with an unread member, independent of listing order")
+  assert.deepEqual(second.errors, [])
+  assert.deepEqual(second.pickups.map(event => [event.number, event.why]).sort((a, b) => a[0] - b[0]), [[1, "title or body edited"], [626, "new issue"]])
+  assert.doesNotMatch(JSON.stringify(w.current), /Existing |Changed while waiting|New during seeding/u)
+  const idle = meterWindow(w, 5000, 121, true)
+  const unchanged = await w.poll(62, { peer: true })
+  assert.deepEqual(unchanged.pickups, [])
+  assert.equal(unchanged.calls, 1)
+  assert.equal(idle.size, 0)
+  t.diagnostic(`Initial window: ${verified} verified in ${first.calls} calls. Next: ${second.calls} calls. Idle 304: ${unchanged.calls} call.`)
+})
+
+test("a poll that loses to a partial checkpoint cannot report its own complete inventory", async () => {
+  const w = await localQueue()
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  w.beforePush = async () => {
+    delete w.beforePush
+    meterWindow(w, 37, 60)
+    await w.poll(0, { peer: true })
+  }
+  const lost = await w.poll(0)
+  const saved = JSON.parse(readFileSync(w.paths.state))[repo]
+  assert.equal(lost.errors[0]?.code, "drains_issues_deferred")
+  assert.deepEqual(lost.pickups, [])
+  assert.equal(saved.seeded, false)
+  assert.equal(saved.lastOkAt, undefined)
+  assert.equal(saved.syncedAt, undefined)
+  meterWindow(w, 5000, 121)
+  assert.deepEqual((await w.poll(61)).pickups, [])
+  assert.equal(w.current.seeded, true)
+})
+
+test("a cold observer resumes only the original seed members and refuses a changed issue ID", async () => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  meterWindow(w, 37, 60)
+  const partial = await a.poll(0)
+  assert.equal(partial.errors[0].code, "drains_rate_limited")
+  assert.equal((await w.journal.read()).seeded, false)
+  w.issues[1].id = 999
+  w.issues.push({ number: 3, title: "New arrival", updated_at: at(2) })
+  meterWindow(w, 5000, 121)
+  const changed = await b.poll(61)
+  assert.equal(changed.errors[0].code, "drains_pickup_stale")
+  assert.deepEqual(changed.pickups, [])
+  assert.equal((await w.journal.read()).seeded, false)
+  delete w.issues[1].id
+  const completed = await b.poll(62)
+  assert.deepEqual(completed.errors, [])
+  assert.deepEqual(completed.pickups.map(event => event.number), [3])
+  assert.equal((await w.journal.read()).seeded, true)
+})
+
+test("a malformed partial journal cannot mark an unverified issue as eligible", async () => {
+  const w = await observers()
+  w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  meterWindow(w, 37, 60)
+  await w.hosts[0].poll(0)
+  const checkpoint = await w.journal.read()
+  assert.equal(await w.journal.swap(checkpoint, { ...checkpoint, seedRemaining: { 1: 701 } }), true)
+  const refused = await w.hosts[1].poll(61)
+  assert.equal(refused.errors[0].code, "drains_pickup_journal_invalid")
+  assert.deepEqual(refused.pickups, [])
+})
+
+test("shared pickup compares adjacent bot reports by meaning but preserves human edits", async () => {
+  const w = await localQueue()
+  w.set(0)
+  const report = (id, minute, text, login = "updates[bot]") => ({
+    id, user: { login }, body: text, created_at: at(id - 1), updated_at: at(minute),
+  })
+  w.comments = [report(1, 0, "Passed run #123, took 2s")]
+  await w.poll(0)
+  w.set(1)
+  w.comments[0] = report(1, 1, "Passed run #124, took 3s")
+  const refresh = await w.poll(1, { peer: true })
+  assert.equal(refresh.pickups.length, 0, "editing the same bot report is quiet")
+  assert.deepEqual(refresh.errors, [])
+  w.set(2)
+  w.comments.push(report(2, 2, "Passed run #125, took 7s"))
+  assert.deepEqual((await w.poll(2)).pickups, [], "a separate repeat stays quiet")
+  w.set(3)
+  w.comments[1] = report(2, 3, "Failed run #126, took 3s")
+  assert.equal((await w.poll(3)).pickups[0]?.why, "comment 2 by updates[bot]")
+  w.set(4)
+  w.comments[1] = report(2, 4, "Passed run #127, took 1s")
+  assert.equal((await w.poll(4)).pickups[0]?.why, "comment 2 by updates[bot]", "recovery is news even when a different older report said passed")
+  w.set(5)
+  w.comments.push(report(3, 5, "Passed run #128, took 2s", "reader"))
+  assert.equal((await w.poll(5)).pickups.length, 1)
+  w.set(6)
+  w.comments[2] = report(3, 6, "Passed run #129, took 3s", "reader")
+  assert.equal((await w.poll(6)).pickups[0]?.why, "comment 3 by reader")
+})
 
 test("a shared snapshot rejects a bot listing paired with a different human body in the same second", async () => {
   const w = await localQueue()

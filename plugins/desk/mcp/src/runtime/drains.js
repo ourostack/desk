@@ -800,7 +800,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups }) 
         if (specific) left.code = specific
       }
     } else if (drain.causeOfferSeconds || pickups) observation = { cycle: "unchanged" }
-    state.lastOkAt = new Date(now).toISOString()
+    if (!pickups || state.seeded) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
     if (left) {
@@ -838,7 +838,8 @@ async function pickupChanges(api, repo, issue, before, marker, rules, evidence) 
   const tail = { exhausted: true, list: evidence.comments }
   for (const comment of evidence.changes) {
     if (ownStatus(comment, api.login) || ignoredComment(comment, rules.comments) ||
-        (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) || await repeatsPrevious(api, repo, issue, comment, tail)))) continue
+        (isBot(comment) && (comment.body.includes(DRAIN_STATUS_MARKER) ||
+          (!before?.snapshot.comments[comment.id] && await repeatsPrevious(api, repo, issue, comment, tail))))) continue
     changes.push([`comment ${comment.id} by ${comment.user.login}`, marker.snapshot.comments[comment.id]])
   }
   for (const event of evidence.newEvents) {
@@ -859,11 +860,11 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   const { key, before, missing } = item
   const { repo } = drain
   const issue = missing ? (await api.get(`/repos/${repo}/issues/${key}`)).body : item.issue
-  if (issue?.number !== item.issue.number || (missing && issue.state !== "closed") || (before && beforeTime(issue.updated_at, before.updatedAt))) {
+  if (issue?.number !== item.issue.number || (item.seedId && item.seedId !== issue.id) || (missing && issue.state !== "closed") || (before && beforeTime(issue.updated_at, before.updatedAt))) {
     throw Object.assign(new Error(`Wait for GitHub to return the current revision of #${key}, then run drains poll again.`), { code: "drains_pickup_stale" })
   }
   const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
-  const evidence = await pickupSnapshot(api, repo, issue, before, affordable)
+  const evidence = await pickupSnapshot(api, repo, issue, before, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
   const marker = {
     updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
     snapshot: evidence.snapshot, ...(before?.change && { change: before.change }),
@@ -876,12 +877,51 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   return why
 }
 
+/** Freeze membership at the first listing. Only unread members can still be part of the baseline. */
+async function seedPickups(api, drain, state, issues, rules, now) {
+  const listed = new Map(issues.filter(issue => !issue.pull_request).map(issue => [String(issue.number), issue]))
+  const remaining = state.seedRemaining ?? Object.fromEntries([...listed].map(([key, issue]) => [key, issue.id]))
+  const seen = { ...state.seen }
+  const completed = new Set()
+  const deferred = []
+  let held
+  for (const [key, seedId] of Object.entries(remaining)) {
+    const number = Number(key)
+    const issue = listed.get(key)
+    if (!held) {
+      try {
+        await inspectPickup(api, drain, state, { key, seedId, issue: issue ?? { number }, missing: !issue }, rules, seen, now)
+        completed.add(key)
+        delete remaining[key]
+        continue
+      } catch (error) {
+        if (error.code !== "drains_rate_limited" && !error.rateLimited) {
+          deferred.push({ number, message: error.message, code: error.code })
+          continue
+        }
+        held = error
+      }
+    }
+    deferred.push({ number, message: held.message, code: held.code })
+  }
+  state.seen = seen
+  state.openCount = listed.size
+  if (deferred.length) state.seedRemaining = remaining
+  else {
+    delete state.seedRemaining
+    state.seeded = true
+  }
+  return { completed, deferred }
+}
+
 async function recordChanges(api, drain, state, { full, issues }, { now, desk, pickups }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
   const rules = { pickups, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
+  const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now) : null
+  if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }
   const recorded = []
   const closed = new Set()
@@ -896,7 +936,9 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     const before = seenIssue(state.seen[key])
     if (pickups) {
       if (full && issue.updated_at > cursor) cursor = issue.updated_at
-      if (before || issue.state !== "closed") todo.push({ issue, key, before })
+      // Recheck the earlier windows against their original snapshots, and treat arrivals as new.
+      if (seed?.completed.has(key)) seen[key] = before
+      else if (before || issue.state !== "closed") todo.push({ issue, key, before })
       continue
     }
     if (issue.state === "closed") {
@@ -915,7 +957,7 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
     todo.push({ issue, key, before, digest, edited, scan: bodyChanged && !edited })
   }
   if (pickups && full) {
-    const present = new Set(todo.map(item => item.key))
+    const present = new Set(issues.filter(issue => !issue.pull_request).map(issue => String(issue.number)))
     for (const [key, before] of Object.entries(state.seen)) {
       if (!present.has(key) && (before.goneAt === undefined || pickups[key]?.status === "unconfirmed")) {
         todo.push({ issue: { number: Number(key), updated_at: before.updatedAt }, key, before, missing: true })
@@ -1006,7 +1048,10 @@ export function drainStatusLines(drains, states, now, causeState = {}) {
     if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
     const good = ok ? `last ok poll ${ok} (lag ${span(now - Date.parse(ok))})` : "no ok poll recorded"
-    if (drain.pickupJournal) return `${head}: ${good}, ${state.openCount ?? "?"} open${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${causes}`
+    if (drain.pickupJournal) {
+      const progress = state.seedRemaining ? `, initial inventory: ${Object.keys(state.seen).length} verified, ${Object.keys(state.seedRemaining).length} left` : ""
+      return `${head}: ${good}, ${state.openCount ?? "?"} open${progress}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${causes}`
+    }
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
