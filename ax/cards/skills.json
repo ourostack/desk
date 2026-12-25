@@ -538,7 +538,7 @@
     {
       "id": "skill:desk:pr-feedback-on-own-pr",
       "group": "desk-skills-pr-review",
-      "when": "Waiting for CI on your own pull request without missing feedback, or addressing review threads and replying once the code lands",
+      "when": "Waiting for CI without missing feedback on any of your pull requests, or addressing review threads and replying once the code lands",
       "effect": "read",
       "errors": [
         { "code": "which-pr-unclear", "means": "The target pull request for a feedback iteration is not known.", "fix": "List the active tasks' pull requests and ask which one." },

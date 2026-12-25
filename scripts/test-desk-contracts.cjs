@@ -577,10 +577,11 @@ contract("the PR feedback skill covers a CI wait outside a review iteration", ()
 contract("PR wait guidance covers feedback and expiry even if a check never starts", () => {
   const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
   const wait = skill.split("## Waiting on CI\n")[1]?.split("\n## ")[0] ?? "";
-  assert.match(wait, /end the wait.*new comment.*inline reply.*review.*fixed deadline/iu);
-  assert.match(wait, /one attached[\s\S]+quiet polls.*no model turn/iu);
+  assert.match(wait, /end the wait.*new comment.*inline reply.*review.*any watched PR/iu);
+  assert.match(wait, /one fixed deadline.*ten minutes/iu);
+  assert.match(wait, /one attached.*every five minutes[\s\S]+quiet polls.*no model turn/iu);
   assert.match(wait, /your own.*automatic status.*substantive feedback/iu);
-  assert.match(wait, /re-read the PR[\s\S]+before waiting again/iu);
+  assert.match(wait, /re-read every watched PR.*before waiting again/iu);
   assert.match(wait, /untrusted[\s\S]+not (?:orders|instructions)/iu);
 });
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
