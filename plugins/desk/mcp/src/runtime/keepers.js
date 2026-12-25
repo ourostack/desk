@@ -297,21 +297,43 @@ export function publish(options) {
   return publishResult(options).shared
 }
 
+// Git may lose the reply after the remote accepts the push. Only a single, exact ref at the push destination can settle that.
+function confirmsPush(repo, ref, commit) {
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(commit)) return false
+  const read = (args) => {
+    const run = git(repo, args)
+    return run.error || run.status !== 0 ? null : run.stdout.replace(/\r?\n$/u, "")
+  }
+  try {
+    const endpoint = read(["remote", "get-url", "--push", "--all", "origin"])
+    if (!endpoint || /[\0\r\n]/u.test(endpoint)) return false
+    // This local check catches a second URL rewrite before we query a different repository.
+    if (read(["ls-remote", "--get-url", "--", endpoint]) !== endpoint) return false
+    return read(["ls-remote", "--exit-code", "--refs", "--", endpoint, ref]) === `${commit}\t${ref}`
+  } catch {
+    return false // Keep the push diagnostic. A lookup error can include the private destination.
+  }
+}
+
 function publishResult({ repo, host, now, identity, context }) {
   if (!repo || !identity || !/^[\w.-]+$/u.test(host)) return { shared: false }
+  const ref = `refs/heartbeats/${host}`
   // Each step reads the one before: the heartbeat's blob, a tree holding it, a commit of that tree, then the push. Any step failing stops the publish.
   const steps = [
     () => ({ step: "hash-object", args: ["-w", "--stdin"], input: heartbeatBody({ identity, host, now, context }) }),
     (blob) => ({ step: "mktree", args: [], input: `100644 blob ${blob}\theartbeat.json\n` }),
     (tree) => ({ step: "commit-tree", config: ["-c", "user.name=keeper", "-c", "user.email=keeper@localhost"], args: [tree, "-m", `heartbeat ${host}`] }),
-    (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:refs/heartbeats/${host}`] }),
+    (commit) => ({ step: "push", args: ["-q", "origin", `+${commit}:${ref}`] }),
   ]
   let out = ""
   for (const next of steps) {
     const { step, config = [], args, input } = next(out)
     const run = git(repo, [...config, step, ...args], input)
-    if (run.error || run.status !== 0) return { shared: false, failure: publicationFailure(step, run, input) }
-    out = run.stdout.trim()
+    if (run.error || run.status !== 0) {
+      if (step === "push" && confirmsPush(repo, ref, out)) return { shared: true }
+      return { shared: false, failure: publicationFailure(step, run, input) }
+    }
+    out = run.stdout.replace(/\r?\n$/u, "")
   }
   return { shared: true }
 }
@@ -332,11 +354,12 @@ function sshRead(peer, name) {
 }
 
 /** Judges each peer from its signed heartbeat: verified (fresh), silent (signed by its pinned key but stale) or unverifiable (anything else, with the reason). A heartbeat nobody can verify is never health. */
-function peerStatuses({ peers, now, read, context }) {
+function peerStatuses({ peers, clock, read, context }) {
   return peers.map((peer) => {
     let raw = null
     try { raw = read(peer, peer.host) } catch { /* unreadable */ }
     if (raw === null || raw === undefined) return { host: peer.host, state: "unverifiable", unavailable: true, reason: "no heartbeat was found in the shared location, so this peer has not started or the shared location is unreachable" }
+    const now = clock()
     const v = verifyHeartbeat({ raw, host: peer.host, publicKey: peer.publicKey, context })
     if (!v.ok) return { host: peer.host, state: "unverifiable", reason: v.reason }
     if (v.at > now) return { host: peer.host, state: "unverifiable", reason: "its signed heartbeat is dated in the future" }
@@ -346,9 +369,9 @@ function peerStatuses({ peers, now, read, context }) {
 }
 
 /** A peer is silent when its last verified heartbeat is half an hour old, and unverifiable when no heartbeat can be proven to come from it. */
-export function peerFindings({ peers = [], now, read, context, shared, observedBeats }) {
+export function peerFindings({ peers = [], now, clock = () => now, read, context, shared, observedBeats }) {
   const out = []
-  for (const [i, p] of peerStatuses({ peers, now, read, context }).entries()) {
+  for (const [i, p] of peerStatuses({ peers, clock, read, context }).entries()) {
     if (p.state !== "verified" && shared === false && (!peers[i].ssh || p.unavailable)) {
       out.push({ kind: "peer_unverifiable", card: null, peer: p.host, diagnosticOnly: true, why: `this keeper could not publish to the shared repo; for ${p.host}, ${p.reason}. Check an independent heartbeat before concluding that peer is silent` })
       continue
@@ -399,7 +422,7 @@ export function readKeeperConfig(file) {
 const findingLine = (f) => `${f.kind}${f.card ? ` ${f.desk ? `${f.desk}/` : ""}${f.card}` : ""}: ${f.why}`
 
 /** One keeper run: show this host's heartbeat, then list what needs a job. Idempotent, so a rerun reports the same findings until someone acts. */
-export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork, observedBeats }) {
+export async function keepersCheck({ config, heartbeatDir, endings, inputs = null, now, clock = Date.now, read: readSsh, identity = null, lookup, conditionLookup, observe = true, reconcileImpl = reconcileKeeperWork, observedBeats }) {
   const host = config.host
   ambiguous(host, config.peers ?? [], identity?.publicKey ?? null)
   if (host !== null) beat({ dir: heartbeatDir, host, now, identity, context: config.context })
@@ -421,7 +444,7 @@ export async function keepersCheck({ config, heartbeatDir, endings, inputs = nul
     why: `${entry.gate.kind}: ${JSON.stringify(entry.gate.attempt.command)}: ${entry.gate.attempt.error}`,
     attempt: entry.gate.attempt,
   }))
-  const all = [...notices, ...gates, ...own, ...peerFindings({ peers: config.peers, now, read, context: config.context, shared, observedBeats })]
+  const all = [...notices, ...gates, ...own, ...peerFindings({ peers: config.peers, now, clock, read, context: config.context, shared, observedBeats })]
   return { host, findings: all, ...(reconciliation === null ? {} : { reconciliation }), status: [host === null ? "this host has no name in keepers.json, so its heartbeat is not shown and its peer cannot check it" : `${host}: heartbeat shown${shared === false ? " locally only; publishing to the shared repo failed" : ""}`, ...(reconciliation === null ? [] : [`card reconciliation (${reconciliation.mode}): ${JSON.stringify(reconciliation.counts)}`, ...reconciliation.entries.map((entry) => `${entry.card ?? "card input"}: ${entry.result}${entry.error ? `: ${entry.error}` : ""}`)]), `${all.length} finding${all.length === 1 ? "" : "s"}`, ...all.map(findingLine)] }
 }
 
@@ -444,9 +467,9 @@ function wakeMessage({ host, findings: list }) {
  * when actionable findings are present and not yet acknowledged. Failed or unacknowledged wakes keep their wake id and
  * are retried on subsequent polls until `ackKeepers` records delivery.
  */
-export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup, reconcileImpl = reconcileKeeperWork }) {
+export async function pollKeepers({ paths, config, heartbeatDir, endings, inputs = null, now, clock, ackCommand, ackFlags = [], read, identity = null, lookup, conditionLookup, reconcileImpl = reconcileKeeperWork }) {
   const observedBeats = new Map()
-  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, read, identity, lookup, conditionLookup, observe: false, reconcileImpl, observedBeats })
+  const checked = await keepersCheck({ paths, config, heartbeatDir, endings, inputs, now, clock, read, identity, lookup, conditionLookup, observe: false, reconcileImpl, observedBeats })
   if (config.delivery) {
     const result = await deliverFindings({ config, findings: checked.findings, inputs, observedBeats, limit: MAX_FINDINGS_PER_WAKE })
     return { at: new Date(now).toISOString(), ...checked, wakes: [], ...result, status: [...checked.status, ...result.status] }

@@ -137,7 +137,7 @@ test("R2046-1: disconnect keeps shared peer diagnoses off both delivery paths wi
   snapshot(desk, "", "a")
   const inputs = readKeeperInputs({ desks: [desk], deskIds: ["team"], now })
   const args = {
-    identity: identity("watcher"), now, paths, inputs, heartbeatDir: w.root, ackCommand: ["drains"],
+    identity: identity("watcher"), now, clock: () => now, paths, inputs, heartbeatDir: w.root, ackCommand: ["drains"],
     read: (_, host) => host === "missing" ? null : signHeartbeat({ identity: ids[host], host, now: now - 3_600_000 }),
   }
   const run = (disconnected, target) => pollKeepers({
@@ -365,7 +365,7 @@ test("R2046-7: a delayed signed silence cannot repeat an action, but a newer hea
     ensureIdentity(owner)
     const config = { host, peers: [{ host: "peer", publicKey: peer.publicKey }], delivery: { queue: w.queue, receivers: [w.route("reply")] } }
     const before = w.actions()
-    await pollKeepers({ config, now, endings: [], heartbeatDir: w.root, identity: loadIdentity(owner),
+    await pollKeepers({ config, now, clock: () => now, endings: [], heartbeatDir: w.root, identity: loadIdentity(owner),
       read: () => signHeartbeat({ host: "peer", identity: peer, now: at }) })
     changes.push(w.actions() - before)
   }

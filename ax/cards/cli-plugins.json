@@ -146,9 +146,10 @@
     {
       "id": "cli:drains poll",
       "group": "drains-issues",
-      "when": "A runner's periodic cycle reading GitHub for each watched repository and collecting the wakes it should deliver now",
+      "when": "Watching GitHub issues, delivering session wakes or taking shared pickups. Use --resume on the winning observer after a lost pickup reply.",
       "effect": "write",
       "errors": [
+        { "code": "poll-resume", "means": "The recovery request does not identify one issue", "fix": "Run drains poll --resume owner/name#123 on the original observer" },
         { "code": "desk-drains-config-invalid", "means": "The drains config is not valid JSON or an entry is malformed, so nothing was polled", "fix": "Correct the entry named in the message against docs/issue-drains.md and poll again" },
         { "code": "desk-drains-config-unreadable", "means": "The drains config exists but cannot be read, usually a permissions or owner change", "fix": "Restore read permission on the config file and poll again" }
       ]
@@ -202,6 +203,17 @@
       "effect": "write",
       "errors": [
         { "code": "missing-flag", "means": "--name or --wake was left out, so the receipt was not recorded", "fix": "Run the wake's done command exactly as schedule poll printed it, including any --config and --state flags" }
+      ]
+    },
+    {
+      "id": "cli:drains schedule retire",
+      "group": "drains-schedule",
+      "when": "Abandoning a stuck gated alert whose original release is gone so the next interval can check the gate afresh",
+      "effect": "write",
+      "errors": [
+        { "code": "desk-schedule-retire-ids", "means": "The occurrence or original offer ID is incomplete", "fix": "Copy the full occurrence and the landed offerId from shepherd wakes status --json" },
+        { "code": "schedule-retire-unavailable", "means": "The local Shepherd cannot protect the original landing", "fix": "Use Shepherd 0.22.53 or later on the runner's home and repeat the command" },
+        { "code": "desk-schedule-retire-held", "means": "Desk and Shepherd have not confirmed retirement of this run", "fix": "Check both status reports. If Shepherd shows prepared, repeat the same command with the original paths and IDs" }
       ]
     },
     {
@@ -751,10 +763,11 @@
     {
       "id": "cli:sync-push.js",
       "group": "desk-cli-desk-delivery",
-      "when": "After a desk commit, to push waiting commits. When Crew sync offers --recover-crew, to keep the old local tip and follow the fetched files without pushing.",
+      "when": "Push waiting commits, send a linked change with --publish-saved, check an uncertain push with --recover-publication or follow fetched Crew files with --recover-crew.",
       "effect": "consequential",
-      "confirm": "This pushes local commits unless you chose recovery. Crew recovery saves the old tip under a local ref and switches to the fetched files. Go ahead?",
+      "confirm": "This pushes waiting commits, or just the saved commit with --publish-saved. Recovery never pushes: it reconciles a verified PR or saves the old Crew tip and switches to fetched files. Go ahead?",
       "errors": [
+        { "code": "sync-push-recovery-held", "means": "Desk could not verify the saved publication or checkout.", "fix": "Keep the staged files and follow the reported check. After an uncertain send use --recover-publication without repeating the write." },
         { "code": "sync-push-publication-blocked", "means": "Some saves could not be published and remain on this machine.", "fix": "Call desk_status, resolve the cause and retry the push. Choose --recover-crew only to keep unpublished or unverified saves separately and switch to the fetched files." },
         { "code": "sync-push-checkout-behind", "means": "The checkout could not follow the remote. The worker says when it verified publication.", "fix": "Retry sync. Desk keeps local edits in place and skips saves it verifies are already published." },
         { "code": "sync-push-crew-recovery-held", "means": "Desk could not safely switch this Crew checkout to the fetched files.", "fix": "Preserve local edits, resolve the reported cause and run session-sync.js again before choosing recovery." },

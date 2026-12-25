@@ -1,1 +1,0 @@
-[Schedules](docs/schedules.md) now identify the exact offer that landed, even when a later Desk release retries it. Changing the prompt, destination, alert mode or gate withdraws the old offer. If Desk cannot verify a waiting offer from an older release, `schedule status` explains why it is held.

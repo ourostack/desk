@@ -29,11 +29,11 @@ export async function chosen(env, code) {
   return found.flat().sort((a, b) => a.size - b.size || b.one.id - a.one.id).map(({ one }) => one);
 }
 
-/** The repository's address and a key to it alone. It is asked for again after ten minutes, so that a repository made public gets no notes for longer than that. Fails when Desk was taken off it, or when it is public or too big to be a desk. */
+/** The repository's address and a key to it alone. It is asked for again after ten minutes, so that a repository made public gets no notes for longer than that. Fails when Desk was taken off it, or when it is public. `part` says it is too big to hold whole. */
 export async function githubRemote(env, { installation, id }) {
   const app = appJwt({ appId: env.GITHUB_CLIENT, privateKeyPem: env.GITHUB_KEY });
   const { token, repositories } = await api(env, `/app/installations/${installation}/access_tokens`, app, { repository_ids: [id], permissions: { contents: "write" } });
   const [repo] = repositories;
-  if (!repo.private || repo.size * 1000 > FULL) throw new Error("That repository is public or too big");
-  return { url: `${env.GITHUB_URL}/${repo.full_name}.git`, authorization: `Basic ${btoa(`x-access-token:${token}`)}`, until: Date.now() + 600_000 };
+  if (!repo.private) throw new Error("That repository is public");
+  return { url: `${env.GITHUB_URL}/${repo.full_name}.git`, authorization: `Basic ${btoa(`x-access-token:${token}`)}`, until: Date.now() + 600_000, part: repo.size * 1000 > FULL };
 }

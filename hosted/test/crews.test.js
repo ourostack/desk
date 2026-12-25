@@ -18,8 +18,8 @@ const env = {
 };
 
 test("a link leads to its own member and any other address to nobody", () => {
-  assert.deepEqual(memberAt(`/mcp/${key("b")}`, env), { object: "crew:birch", alias: "sam" });
-  assert.deepEqual(memberAt(`/mcp/${key("c")}`, env), { object: "crew:cedar", alias: "kim" });
+  assert.deepEqual(memberAt(`/mcp/${key("b")}`, env), { object: "crew:birch", alias: "sam", moved: false });
+  assert.deepEqual(memberAt(`/mcp/${key("c")}`, env), { object: "crew:cedar", alias: "kim", moved: false });
   for (const path of ["/", "/mcp", "/mcp/", "/mcp/sam", `/mcp/${key("d")}`, `/mcp/${key("a")}/more`, "/healthz"]) assert.equal(memberAt(path, env), null, path);
   assert.equal(memberAt(`/mcp/${key("a")}`, {}), null);
   assert.equal(memberAt("/mcp/short", { CREWS: JSON.stringify({ birch: { repo: "made/birch", members: { sam: "short" } } }) }), null, "a key too short to be safe never works");

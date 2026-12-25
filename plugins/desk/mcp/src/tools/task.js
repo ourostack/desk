@@ -1146,7 +1146,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
-      if (failure) return { status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure }
+      if (failure) return withNext({ status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure })
     }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
     return logged
@@ -1468,6 +1468,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (stage && !commit && !published) schedulePush({ root: deskRoot })
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
+  if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit })
   if (TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })
   // A return asks the factory to re-derive the job's sessions, as a terminal move does; a return to a terminal status was asked for just above.
   else if (returnReason !== undefined) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
@@ -1776,8 +1777,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       } catch {
         // Missing or unreadable legacy cards retain the existing idempotent archive result.
       }
-      search?.noteChange(relPath(deskRoot, srcDir))
-      search?.noteChange(relPath(deskRoot, archiveDir))
+      search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+      search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
       return withArchiveFocus(statusContext, { track, slug }, {
         status: "already_archived",
@@ -1909,8 +1910,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       },
     })
     await prepared.afterMove()
-    search?.noteChange(relPath(deskRoot, srcDir))
-    search?.noteChange(relPath(deskRoot, archiveDir))
+    search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
+    search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
     if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])
