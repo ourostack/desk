@@ -519,13 +519,43 @@ test("copyProfile binds Local State to its opened identity before reading bytes"
   }
 })
 
+test("a file replaced by another while Desk reads it is never copied", async () => {
+  const { root } = await setup()
+  const source = path.join(root, "src")
+  makeProfile(source)
+  const originalStat = fs.fstatSync
+  let stats = 0
+  // Each read checks the open file before and after; only the check after finds another file.
+  fs.fstatSync = (...args) => {
+    const stat = originalStat(...args)
+    return ++stats % 2 ? stat : Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: different(stat.ino) })
+  }
+  try {
+    assert.throws(() => web.copyProfile(source, path.join(root, "dest")),
+      /COPY_SOURCE_POLICY: .* kept changing while Desk copied it: diagnostic local_state \/ fstat \/ identity_mismatch \/ IDENTITY_CHANGED\. No authenticated copy was opened\.$/u)
+    assert.equal(stats, 6, "it tried three times")
+  } finally { fs.fstatSync = originalStat }
+})
+
+test("a link to a file with other names says both", { skip: isWindows }, async () => {
+  const { root } = await setup()
+  const source = path.join(root, "src")
+  makeProfile(source)
+  const target = path.join(fs.realpathSync(root), "state")
+  fs.renameSync(path.join(source, "Local State"), target)
+  fs.linkSync(target, path.join(root, "alias"))
+  fs.symlinkSync(target, path.join(source, "Local State"))
+  assert.deepEqual(web.copyProfile(source, path.join(root, "dest")).links,
+    [`Local State is a link to ${target}; that file is a hard link, one file with 2 names, and the file system does not say where the others are`])
+})
+
 test("mine opens with linked Local State, cookie file and Network folder, and says where each leads", { skip: isWindows }, async () => {
   const { options, profiles, root } = await setup()
   const real = path.join(fs.realpathSync(root), "elsewhere")
   fs.mkdirSync(real)
   for (const relative of ["Local State", "Profile 1/Network/Cookies", "Profile 1/Network", "Profile 1"]) {
     const edge = path.join(profiles, "edge")
-    fs.rmSync(edge, { recursive: true, force: true })
+    removeTreeSync(edge)
     makeProfile(edge)
     const target = path.join(real, relative.replace("/", "-").replace("/", "-"))
     fs.renameSync(path.join(edge, relative), target)
@@ -585,10 +615,19 @@ test("a link that leads to a saved-password file is never copied, whatever the l
     assert.equal(copied.missingCookies, name === "Cookies" ? true : undefined)
     assert.equal(fs.existsSync(path.join(dest, "Profile 1", "Network", name)), false)
   }
+  const linkedFolder = path.join(root, "src-network")
+  makeProfile(linkedFolder)
+  const folder = path.join(fs.realpathSync(root), "Login Data Folder")
+  fs.renameSync(path.join(linkedFolder, "Profile 1", "Network"), folder)
+  fs.symlinkSync(folder, path.join(linkedFolder, "Profile 1", "Network"))
+  const without = web.copyProfile(linkedFolder, path.join(root, "dest-network"))
+  assert.deepEqual(without.links, [`Network is a link to ${folder}, a saved-password file, so Desk left it out`])
+  assert.equal(without.missingCookies, true)
+  assert.equal(fs.existsSync(path.join(root, "dest-network", "Profile 1", "Network")), false)
   for (const [relative, role] of [["Local State", "local_state"], ["Profile 1", "profile_dir"]]) {
     const source = path.join(root, `src-${role}`)
     makeProfile(source)
-    fs.rmSync(path.join(source, relative), { recursive: true })
+    removeTreeSync(path.join(source, relative))
     fs.symlinkSync(store, path.join(source, relative))
     assert.throws(() => web.copyProfile(source, path.join(root, `dest-${role}`)),
       new RegExp(`COPY_SOURCE_POLICY: .* is a link to a saved-password file, which Desk leaves out: diagnostic ${role} / lstat / policy_violation / PASSWORD_STORE\\. No authenticated copy was opened\\.$`, "u"))
@@ -604,7 +643,7 @@ test("a cookie link that leads nowhere fails, and a Network link back to its own
   fs.symlinkSync(path.join(root, "gone"), cookie)
   assert.throws(() => web.copyProfile(source, path.join(root, "dest")), /needs gave a read error: diagnostic cookie_main \/ lstat \/ filesystem_error \/ ENOENT\. No authenticated copy was opened\.$/u)
   const network = path.join(source, "Profile 1", "Network")
-  fs.rmSync(network, { recursive: true })
+  removeTreeSync(network)
   fs.symlinkSync("../Profile 1", network)
   assert.ok(web.copyProfile(source, path.join(root, "dest-loop")).skipped.includes("Network/Network"))
 })
@@ -1706,6 +1745,9 @@ test("browser_command runs whatever the CLI has, and reports failures plainly", 
   assert.equal(await run(["fill", "e1", "kill-all"]), "", "text that names a command is only text")
   assert.equal(await run(["eval", "fail-quiet"]), "The command failed.")
   assert.equal(await run(["eval", "fail-loud"]), "boom")
+  const optionsOnly = await controller.call("browser_command", { contextId, args: ["--json"] })
+  assert.equal(optionsOnly.isError, false, "options with no command go to the CLI, which answers for itself")
+  assert.equal(calls().at(-1).args.at(-1), "--json")
   const unknown = await controller.call("browser_command", { contextId, args: ["clik", "e1"] })
   assert.equal(unknown.structuredContent.code, "unknown_command")
   assert.match(text(unknown), /^Use a command from the list below: "clik" is not one\. browser_context opens and closes browsers\.\nplaywright-cli help/u)
@@ -2578,7 +2620,7 @@ test("a page that asks for a GitHub session address on idle reopen says so in th
   await controller.closeAll()
 })
 
-test("going back to a page on idle reopen passes on a GitHub note its successful goto carries", async () => {
+test("going back to a page on idle reopen passes on a GitHub note its successful goto carries", async (t) => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
   const native = fakeDriver()
@@ -2586,16 +2628,15 @@ test("going back to a page on idle reopen passes on a GitHub note its successful
   const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
   await controller.call("browser_command", { contextId, args: ["goto", "https://github.com/example/app"] })
   await idleOut(controller)
-  // The page asks while Desk reads it, after the goto itself has succeeded.
-  const send = native.cdp.send
-  let asked = false
-  native.cdp.send = async (...args) => {
-    if (args[0] === "DOMSnapshot.captureSnapshot" && !asked) {
-      asked = true
-      native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } })
-    }
-    return send(...args)
+  // The page asks once the goto and its read have succeeded, while Desk looks for an app launch: no command is refused for it.
+  const launch = require(path.join(repoRoot, "plugins", "desk", "mcp", "web-launch.cjs"))
+  const { webOptionIn } = launch
+  launch.webOptionIn = (tree) => {
+    launch.webOptionIn = webOptionIn
+    native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } })
+    return webOptionIn(tree)
   }
+  t.after(() => { launch.webOptionIn = webOptionIn })
   const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
   assert.match(reply.content.at(-1).text, /reopened this browser.*Going back to that page: .*Held back: https:\/\/github\.com\/login\./u)
   await controller.closeAll()
@@ -2627,6 +2668,42 @@ test("a timeout that a held GitHub request caused does not loop: the same contex
   assert.equal(again.isError, false, text(again))
   assert.match(again.content.at(-1).text, /which had been closed after a command ran out of time/u)
   assert.deepEqual(answers, ["Fetch.failRequest", "Fetch.continueRequest"])
+  await controller.closeAll()
+})
+
+test("a page that does not load on idle reopen adds nothing to the note, and the command still answers", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, idleMs: 0, authDriver: native.driver })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  await controller.call("browser_command", { contextId, args: ["goto", "https://app.example.test/work"] })
+  await idleOut(controller)
+  native.page.goto = async () => { throw new Error("net::ERR_NAME_NOT_RESOLVED") }
+  const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
+  assert.equal(reply.isError, false, text(reply))
+  assert.match(reply.content.at(-1).text, /reopened this browser.*was not kept\.$/u)
+  await controller.closeAll()
+})
+
+test("a timeout that a held GitHub request caused offers no reopening while its browser could not be closed", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  let end
+  native.page.evaluateHandle = async () => ({ dispose: async () => {} })
+  // The script goes on after its context closes, so the cleanup cannot be confirmed.
+  native.page.evaluate = () => {
+    native.browserCdp.emit("Fetch.requestPaused", { requestId: "r", request: { url: "https://github.com/login" } })
+    return new Promise((resolve) => { end = resolve })
+  }
+  const controller = web.createController({ ...options, idleMs: 0, commandMs: 400, authDriver: native.driver })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  const timedOut = await controller.call("browser_command", { contextId, args: ["eval", "() => 1"] })
+  assert.equal(timedOut.structuredContent.code, "auth_timeout")
+  assert.match(text(timedOut), /Held back: https:\/\/github\.com\/login\./u)
+  assert.equal(timedOut.content.some((part) => /same contextId/u.test(part.text)), false)
+  end("done")
   await controller.closeAll()
 })
 

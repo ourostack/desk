@@ -2908,6 +2908,18 @@ test("every picture with a frame whose session cannot start says so, after a sna
   }
 })
 
+test("the picture kept from a timed-out command says which part may show a secret", async () => {
+  const failing = outOfProcess()
+  failing.outside.hook = ({ method }) => { if (method === "DOM.enable") throw new Error(PASSWORD) }
+  const native = fakeDriver(failing)
+  native.page.goto = () => new Promise(() => {})
+  const adapter = adapterFor(native, await mkTempRoot("auth-timeout-unread-shot-"), 2000)
+  await adapter.call(["snapshot"])
+  await assert.rejects(adapter.call(["goto", "https://app.example.test/next"]),
+    /^Error: AUTH_TIMEOUT: .*; evidence kept before the close: screenshot \S+ \(Keep this picture private until you have looked at it\. .*did not read: the frame at https:\/\/frame\.example\.test\/part-0\.\); main document status/u)
+  await adapter.close().catch(() => {})
+})
+
 test("a screenshot of a page with a closed shadow root names it", async () => {
   const native = fakeDriver()
   const send = native.cdp.send
@@ -4008,6 +4020,19 @@ test("a script that waits on a held GitHub request until its time runs out says 
     native.context.close = close
     await adapter.close().catch(() => {})
   }
+})
+
+test("a timeout with no tab left to picture still tells the held GitHub request", async () => {
+  const native = fakeDriver()
+  native.context.pages = () => []
+  native.context.newPage = () => { githubAsks(native, "https://github.com/login"); return new Promise(() => {}) }
+  const adapter = adapterFor(native, await mkTempRoot("auth-gh-no-tab-"), 300)
+  await assert.rejects(adapter.call(["tab-new"]), (error) => {
+    assert.match(error.message, /^AUTH_TIMEOUT: .*\. Run that step again only if it was meant to sign in: .*Held back: https:\/\/github\.com\/login\./u)
+    assert.doesNotMatch(error.message, /evidence kept/u)
+    return true
+  })
+  await adapter.close().catch(() => {})
 })
 
 test("a command that fails for another reason leaves a held GitHub request for the next reply to tell", async () => {

@@ -1188,7 +1188,7 @@ function create(context, outputDir, timeoutMs, options) {
     guard.held = [];
     held.forEach(function (request) {
       var note = github[request.kind] = github[request.kind] || {};
-      if (turn.notes.indexOf(note) === -1) turn.notes.push(note);
+      turn.notes.push(note);
     });
     return githubNote(held);
   }
@@ -1938,7 +1938,7 @@ function create(context, outputDir, timeoutMs, options) {
       if (looking) guard.held = guard.held.filter(function (request) { return !hasRead(turn, github[request.kind]); });
       if (guard.held.length) result.githubSession = tellGitHub(turn);
       return result;
-    } finally { if (guard.turn === turn) guard.turn = null; }
+    } finally { guard.turn = null; }
   }
   async function execute(args, inner) {
     var commandStarted = Date.now();
@@ -1952,13 +1952,11 @@ function create(context, outputDir, timeoutMs, options) {
       requireTrue(Number(args[1]) < pages.length, "AUTH_TAB_REFUSED");
       page = pages[Number(args[1])];
       // A tab in the background has no focus and paints lazily, so clicks and keys land on the one in front.
-      try { await page.bringToFront(); }
-      catch (error) { throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_TAB_ACTION_FAILED"); }
+      try { await page.bringToFront(); } catch (error) { throw fail("AUTH_TAB_ACTION_FAILED"); }
       selected = page;
     }
     if (command === "tab-new") {
-      try { page = await context.newPage(); selected = page; }
-      catch (error) { throw fail(knownFailure(error) ? safeFailure(error).code : "AUTH_TAB_ACTION_FAILED", true); }
+      try { page = await context.newPage(); selected = page; } catch (error) { throw fail("AUTH_TAB_ACTION_FAILED", true); }
     }
     if (command === "tab-list") return { tabs: context.pages().map(function (tab, index) { return { index: index, selected: tab === selected, url: pageAddress(tab.url()) }; }) };
     if (command === "tab-close") {
