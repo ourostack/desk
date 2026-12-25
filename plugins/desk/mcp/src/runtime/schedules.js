@@ -19,6 +19,7 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
+const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
 const isOwnerFile = file => samePath(path.basename(path.dirname(file)), OWNER_DIR)
@@ -205,17 +206,17 @@ function runWhenGate(argv, timeoutSeconds) {
 
 /** What a gate run means: whether to send, the text added to the prompt and the record kept for status. */
 function judgeGate(run, now) {
-  const at = new Date(now).toISOString()
+  const at = now === null ? null : new Date(now).toISOString()
   if (run.exit === 0) {
     const why = clip(run.stdout, GATE_OUTPUT_CAP)
-    return { send: true, addition: why ? `Why now: ${why}` : "", record: { at, result: "delivered (when: exit 0)", ...(why ? { why: clip(why.split("\n")[0], GATE_STDERR_CAP) } : {}) } }
+    return { send: true, addition: why ? `Why now: ${why}` : "", record: { at, result: "gate passed", ...(why ? { why: clip(why.split("\n")[0], GATE_STDERR_CAP) } : {}) } }
   }
   const stderr = run.stderr.trim()
   if (run.exit === 1 && !stderr) return { send: false, record: { at, result: GATE_SKIPPED } }
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
-  return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason}), prompt delivered anyway` } }
+  return { send: true, addition: `Note: this schedule's \`when\` gate failed (${reason}), so the prompt is delivered anyway.`, record: { at, result: `gate failed (${reason})` } }
 }
 
 // An alert-only wake goes to a session that must get a notification and nothing it could act on, so its text comes from this
@@ -224,6 +225,7 @@ const ALERT_CONDITION_CAP = 160
 const alertOnlyStem = (name) => `Alert from schedule ${JSON.stringify(name)}`
 const alertOnlyHead = (schedule, nextAt) => `${alertOnlyStem(schedule.name)} (occurrence ${scheduleOccurrence(schedule, nextAt)}, due ${nextAt}). `
 const alertOnlyMessage = (schedule, nextAt, reason) => `${alertOnlyHead(schedule, nextAt)}${reason} This is a notification only: it carries no instruction or authority.`
+const cachedAlert = (schedule, state) => typeof state.offeredMessage === "string" && state.offeredMessage.startsWith(alertOnlyHead(schedule, state.nextAt))
 
 function alertCondition(stdout) {
   const line = String(stdout).split(/\r\n|\r|\n/u).find((part) => part.trim() !== "") ?? ""
@@ -239,10 +241,11 @@ function alertCondition(stdout) {
   return text ? `Condition: ${text}.` : "Condition: (the gate gave no reason)."
 }
 
-function alertOnlyReason(run) {
-  if (run.exit === 0) return alertCondition(run.stdout)
+function alertOnlyReason(run, at) {
+  // A retry must replay the original offer. Its due slot can predate the check.
+  if (run.exit === 0) return `${at ? `Gate checked at ${at}` : "Gate check time unknown"}. The condition may have changed. ${alertCondition(run.stdout)}`
   const kind = run.timedOut ? "timeout" : Number.isInteger(run.exit) ? `exit ${run.exit}` : "error"
-  return `The gate could not be evaluated (${kind}); its output is withheld.`
+  return `${at ? `Gate attempt finished at ${at}` : "Gate check time unknown"}. The gate could not be evaluated (${kind}); its output is withheld.`
 }
 
 const scheduleWakeId = (schedule, nextAt) => createHash("sha1").update(JSON.stringify([schedule.name, schedule.session, schedule.prompt, nextAt])).digest("hex").slice(0, 16)
@@ -295,6 +298,8 @@ function receiptSource(paths, name) {
 
 function clearOffer(state) {
   delete state.lastError
+  delete state.receipt
+  delete state.notBefore
   delete state.targetGone
   delete state.offered
   delete state.offeredSession
@@ -305,10 +310,22 @@ function clearOffer(state) {
 
 function currentState(schedule, stored) {
   const state = { ...stored }
+  if (state.lastError) state.lastError = deliveryReport(state.lastError)
   if (state.owedKey && state.targetGone?.session !== schedule.session) {
     if (state.owedKey !== scheduleWakeId(schedule, state.nextAt)) clearOffer(state)
     // Older versions kept just the error. The matching wake id proves which session refused it.
     else if (state.lastError && !state.offeredSession) recordGone(state, schedule.session)
+  }
+  if (state.owedKey) {
+    // A skipped retry keeps the original slot. Move its deadline from the poll that skipped it,
+    // even if the gate's completion time is unknown.
+    if (!schedule.when) delete state.notBefore
+    else if (state.notBefore && state.lastGate?.result === GATE_SKIPPED) {
+      const skippedAt = Date.parse(state.notBefore) - checkInterval(state)
+      state.notBefore = new Date(skippedAt + checkInterval(schedule)).toISOString()
+    }
+    state.whenEveryMinutes = schedule.whenEveryMinutes
+    if (schedule.alertOnly) state.everyMinutes = schedule.everyMinutes
   }
   if (state.targetGone) refreshFix(state, schedule.name, schedule.source)
   return state
@@ -316,7 +333,8 @@ function currentState(schedule, stored) {
 
 function alertMessage(name, state, now) {
   const { session, reason, fix } = state.targetGone
-  return `Schedule ${JSON.stringify(name)} has been blocked for ${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}. ${fix}`
+  const uncertainty = deliveryUnconfirmed(state) ? " Prompt delivery unconfirmed. An earlier attempt may have landed." : ""
+  return `Schedule ${JSON.stringify(name)} has been blocked for ${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}.${uncertainty} ${fix}`
 }
 
 function alertDestination(paths, schedule) {
@@ -337,6 +355,22 @@ function alertStatus(state, source = DEFAULT_SOURCE) {
   return "Owner alert pending."
 }
 
+const NOT_DELIVERED = "the prompt was not delivered: "
+const UNCONFIRMED = "delivery unconfirmed: "
+const MISSING_RECEIPT = `${UNCONFIRMED}an earlier attempt has no receipt`
+
+// Older receipts prefixed even an uncertain send with a claim of non-delivery.
+function deliveryReport(message) {
+  if (typeof message !== "string" || !message.startsWith(NOT_DELIVERED)) return message
+  const error = message.slice(NOT_DELIVERED.length)
+  return alertDeliveryUnknown(error) ? UNCONFIRMED + error : message
+}
+
+function deliveryUnconfirmed(state) {
+  const earlier = deliveryReport(state.lastError)
+  return state.receipt === "missing" || (typeof earlier === "string" && earlier.startsWith(UNCONFIRMED))
+}
+
 function alertDeliveryUnknown(error) {
   // Shepherd reports uncertain sends verbatim. Only refusals, holds and lookup errors carry a session title.
   const primary = error.split("; fallback ", 1)[0]
@@ -344,20 +378,37 @@ function alertDeliveryUnknown(error) {
   return /delivery is unknown|history_preserved|delivery may have started|session_message_delivery_unknown|the app did not answer in time/iu.test(primary)
 }
 
+function gateStatus(schedule, state, now) {
+  const gate = state.lastGate
+  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate || cachedAlert(schedule, state)) && gate?.result !== GATE_SKIPPED
+  if (state.targetGone && !pending) return ""
+  const label = state.targetGone ? "Pending alert" : "pending alert"
+  if (!gate) return pending ? `${label}: check time unknown` : ""
+  const age = now - Date.parse(gate.at)
+  const why = gate.why ? ` (${gate.why})` : ""
+  // Older gate results described the decision to offer as a delivery.
+  const result = String(gate.result ?? "result unknown").replace(/^delivered \(when: exit 0\)$/u, "gate passed").replace(/, prompt delivered anyway$/u, "")
+  const unknown = !Number.isFinite(age) || age < 0
+  if (!pending) return `last gate: ${result}${why} ${unknown ? "check time unknown" : `${span(age)} ago`}`
+  const stale = age >= checkInterval(schedule)
+  const report = unknown ? "check time unknown" : `${stale ? "stale " : ""}gate report from ${span(age)} ago`
+  return `${label}: ${report}${state.targetGone ? "" : `, ${result}${why}`}`
+}
+
 /** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states[schedule.name])
-    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}`
+    const gate = gateStatus(schedule, state, now)
+    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}${gate ? ` ${gate}.` : ""}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
-    const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : "never sent"
+    const sent = state.lastSentAt ? `last sent ${span(now - Date.parse(state.lastSentAt))} ago` : state.owedKey ? "no confirmed delivery" : "never sent"
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
-    const gate = state.lastGate ? `, last gate: ${state.lastGate.result}${state.lastGate.why ? ` (${state.lastGate.why})` : ""} ${span(now - Date.parse(state.lastGate.at))} ago` : ""
-    return `${head}, ${sent}, ${next}${gate}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    return `${head}, ${sent}, ${next}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
   })
 }
 
@@ -367,7 +418,16 @@ export function scheduleStatusLines(schedules, states, now) {
  * queued) leaves exactly one prompt waiting, never a pile. Each wake names its own text as `replaces`, so a runner takes an
  * older copy still queued in the session back before it sends the new one.
  */
-export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate }) {
+export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], passConfig, gate = runWhenGate, clock = Date.now }) {
+  // Keep the due-slot clock fixed. Gates run in sequence, so their results can be minutes apart.
+  const started = clock()
+  let latest = started
+  const observationTime = () => {
+    const reading = clock()
+    if (!Number.isFinite(reading) || reading < latest) return null
+    latest = reading
+    return now + (reading - started)
+  }
   let schedules = readScheduleConfig(paths.config, { forPoll: true })
   const stored = readScheduleStates(paths.state)
   const nowIso = new Date(now).toISOString()
@@ -386,10 +446,10 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
     const { lastSentAt, lastGate } = previous
     polled[schedule.name] = reseed && !previous.targetGone
-      ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString() }
+      ? { lastSentAt, lastGate, everyMinutes: schedule.everyMinutes, whenEveryMinutes: schedule.whenEveryMinutes, nextAt: new Date(now + checkInterval(schedule)).toISOString() }
       : previous
     if (!schedule.when) {
-      delete polled[schedule.name].lastGate
+      if (!schedule.alertOnly || !polled[schedule.name].owedKey) delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
     }
   }
@@ -422,21 +482,31 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
     }
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const id = scheduleWakeId(schedule, state.nextAt)
+    // Retries share a wake id. A refusal can only settle the latest attempt.
+    const unanswered = state.offered === id && (state.receipt || !state.lastError || deliveryUnconfirmed(state))
+    if (unanswered && state.lastError?.startsWith(NOT_DELIVERED)) state.lastError = MISSING_RECEIPT
     let message = schedule.prompt
     // A cached text from before alertOnly was switched on must never go to an alert-only session.
-    const cachedFits = !schedule.alertOnly || (typeof state.offeredMessage === "string" && state.offeredMessage.startsWith(alertOnlyHead(schedule, state.nextAt)))
-    if (schedule.when && state.owedKey === id && typeof state.offeredMessage === "string" && cachedFits) {
+    const cachedFits = !schedule.alertOnly || cachedAlert(schedule, state)
+    if ((schedule.when || schedule.alertOnly) && state.owedKey === id && typeof state.offeredMessage === "string" && cachedFits) {
       message = state.offeredMessage
     } else if (schedule.when) {
       const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
-      const judged = judgeGate(run, now)
+      const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
       if (!judged.send) {
-        clearOffer(state)
-        state.nextAt = new Date(now + (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS).toISOString()
+        const recheck = new Date(now + checkInterval(schedule)).toISOString()
+        if (unanswered) {
+          // A newly added gate can suppress the retry, but the original receipt is still valid.
+          state.lastError ??= MISSING_RECEIPT
+          state.notBefore = recheck
+        } else {
+          clearOffer(state)
+          state.nextAt = recheck
+        }
         continue
       }
-      if (schedule.alertOnly) message = alertOnlyMessage(schedule, state.nextAt, alertOnlyReason(run))
+      if (schedule.alertOnly) message = alertOnlyMessage(schedule, state.nextAt, alertOnlyReason(run, judged.record.at))
       else if (judged.addition) message = `${schedule.prompt}\n\n${judged.addition}`
       state.offeredMessage = message
     } else if (schedule.alertOnly) {
@@ -446,6 +516,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       state.owedKey = id
       state.owedAt = nowIso
     }
+    state.receipt = unanswered ? "missing" : "pending"
     state.offered = id
     state.offeredSession = schedule.session
     wakes.set(schedule.name, {
@@ -464,7 +535,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   const { states, moved } = savePolled(paths.state, stored, polled, undefined, { partial })
   for (const name of moved) wakes.delete(name)
   const errors = schedules.filter(({ name }) => states[name].lastError).map(({ name }) => ({ name, error: states[name].targetGone ? alertMessage(name, states[name], now) : states[name].lastError }))
-  return { at: nowIso, wakes: [...wakes.values()], errors, status: scheduleStatusLines(schedules, states, now) }
+  return { at: nowIso, wakes: [...wakes.values()], errors, status: scheduleStatusLines(schedules, states, observationTime() ?? now) }
 }
 
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
@@ -475,8 +546,10 @@ export function ackSchedule({ paths, name, wake, error, now }) {
 
 function applyReceipt(states, { name, wake, error, now, source }) {
   const state = states[name]
-  if (!state || state.offered !== wake) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
-  if (state.targetGone) {
+  // After an archive refusal, `offered` belongs to the owner alert, not the original prompt.
+  const lateSuccess = state?.targetGone && !error && state.owedKey === wake && deliveryUnconfirmed(state)
+  if (!state || (state.offered !== wake && !lateSuccess)) return { ok: true, changed: false, reason: "this wake is not the one waiting, so the next poll offers the current one" }
+  if (state.targetGone && !lateSuccess) {
     if (error) {
       if (alertDeliveryUnknown(error)) return { ok: true, changed: false, reason: alertStatus(state) }
       if (goneReason(error, state.targetGone.recipient)) {
@@ -491,15 +564,19 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     return { ok: true, changed: true, reason: alertStatus(state, source) }
   }
   if (error) {
-    state.lastError = `the prompt was not delivered: ${error}`
+    const unresolved = deliveryUnconfirmed(state)
+    delete state.receipt
+    state.lastError = deliveryReport(NOT_DELIVERED + error)
     if (state.offeredSession) recordGone(state, state.offeredSession)
+    if (unresolved && !state.lastError.startsWith(UNCONFIRMED)) state.lastError = `${UNCONFIRMED}an earlier attempt may have landed; latest attempt: ${error}`
     if (state.targetGone) refreshFix(state, name, source)
+    else if (state.lastError.startsWith(UNCONFIRMED)) return { ok: true, changed: true, reason: "delivery unconfirmed; the schedule stays due" }
   } else {
     clearOffer(state)
     states[name] = {
       ...state,
       lastSentAt: new Date(now).toISOString(),
-      nextAt: new Date(now + (state.whenEveryMinutes ?? state.everyMinutes) * MINUTE_MS).toISOString(),
+      nextAt: new Date(now + checkInterval(state)).toISOString(),
       ...(state.whenEveryMinutes ? { notBefore: new Date(now + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
     }
   }
