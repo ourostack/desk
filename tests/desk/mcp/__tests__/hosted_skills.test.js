@@ -22,14 +22,14 @@ test("desk_skill with no name lists every skill with its description", () => {
   assert.equal(listed.status, "listed")
   const lifecycle = listed.skills.find((skill) => skill.name === "task-lifecycle")
   assert.ok(lifecycle.description.length > 0)
-  assert.equal(listed.skills.some((skill) => "hosted_unavailable" in skill), false)
+  assert.equal(listed.skills.some((skill) => "hosted_note" in skill), false)
 })
 
 test("a hosted desk_skill list marks the skills that need a shell", () => {
   const listed = parse(deskSkill({}, { env: HOSTED }))
   const start = listed.skills.find((skill) => skill.name === "session-start")
-  assert.equal(start.hosted_unavailable, HOSTED_SHELL_SKILLS["session-start"])
-  assert.equal(listed.skills.find((skill) => skill.name === "task-lifecycle").hosted_unavailable, undefined)
+  assert.equal(start.hosted_note, HOSTED_SHELL_SKILLS["session-start"])
+  assert.equal(listed.skills.find((skill) => skill.name === "task-lifecycle").hosted_note, undefined)
 })
 
 test("desk_skill with a name returns that skill's text without its frontmatter", () => {
@@ -40,11 +40,12 @@ test("desk_skill with a name returns that skill's text without its frontmatter",
   assert.doesNotMatch(text, /^---$/mu)
 })
 
-test("a hosted Desk refuses a skill that needs a shell, with the reason; a local Desk reads it", () => {
-  const refused = deskSkill({ name: "git-hygiene" }, { env: HOSTED })
-  assert.equal(refused.isError, true)
-  assert.deepEqual(parse(refused), { status: "refused", code: "hosted_unavailable", skill: "git-hygiene", reason: HOSTED_SHELL_SKILLS["git-hygiene"] })
-  assert.equal(deskSkill({ name: "git-hygiene" }, { env: {} }).isError, undefined)
+test("a hosted Desk returns a skill that needs a shell, and opens with what can't run there", () => {
+  const local = deskSkill({ name: "git-hygiene" }, { env: {} }).content[0].text
+  for (const name of Object.keys(HOSTED_SHELL_SKILLS)) assert.equal(deskSkill({ name }, { env: HOSTED }).isError, undefined, name)
+  const hosted = deskSkill({ name: "git-hygiene" }, { env: HOSTED }).content[0].text
+  const note = `Leave out the steps that need a shell. ${HOSTED_SHELL_SKILLS["git-hygiene"]}\n\n`
+  assert.equal(hosted, local.replace("\n\n", `\n\n${note}`))
 })
 
 test("desk_skill refuses a malformed or unknown name without reading outside the skills folder", () => {

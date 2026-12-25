@@ -111,6 +111,6 @@ test("a session answers desk_skill itself, before admission and without the runt
   const { session, calls } = await sessionWith(t, hosted)
   const result = await session.callTool({ name: "desk_skill", input: { name: "task-lifecycle" } })
   assert.match(result.content[0].text, /^# Desk skill: task-lifecycle/u)
-  assert.equal(JSON.parse((await session.callTool({ name: "desk_skill", input: { name: "git-hygiene" } })).content[0].text).code, "hosted_unavailable")
+  assert.match((await session.callTool({ name: "desk_skill", input: { name: "git-hygiene" } })).content[0].text, /^# Desk skill: git-hygiene\n\nLeave out the steps that need a shell\./u)
   assert.deepEqual(calls, [])
 })

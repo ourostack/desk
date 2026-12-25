@@ -158,7 +158,7 @@ When a recovery step runs `finish-commit.js --commit`, an unrelated commit can l
 - `desk_doctor` — healthy-runtime confirmation or precise failure diagnosis and remediation; `{"reindex":true}` re-reads the desk into the session's search engine and waits until exact-word search is current; `{"repair":"switch_state_branch"}` runs the repair described under [Handshake first, then admission](#handshake-first-then-admission); it also counts the private partitions the retired manual measurement ledger left under `<state home>/ouroboros-skills/desk/work-ledger/`, without opening, moving or deleting them
 
 **Skills:**
-- `desk_skill` — reads Desk's skills through the server, for a client that cannot load them as plugin skills (claude.ai, ChatGPT); no name lists them, a name returns that skill's text. A hosted Desk refuses the skills that need a shell.
+- `desk_skill` — reads Desk's skills through the server, for a client that cannot load them as plugin skills (claude.ai, ChatGPT); no name lists them, a name returns that skill's text. On a hosted Desk, a skill that needs a shell opens with what can't run there.
 
 **Search:**
 - `desk_search` — exact-word search; with no query, or `newest: true`, it lists documents by update time, newest first, inside the since/until window

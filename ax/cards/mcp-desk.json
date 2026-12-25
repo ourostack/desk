@@ -434,11 +434,6 @@
           "code": "invalid-name",
           "means": "The name is not lowercase letters, digits and hyphens.",
           "fix": "Pass a skill name from desk_skill's list."
-        },
-        {
-          "code": "hosted-unavailable",
-          "means": "The skill needs a shell, which hosted Desk does not have.",
-          "fix": "Do that step on a machine running Desk locally, or skip that skill."
         }
       ]
     },
