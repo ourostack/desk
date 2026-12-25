@@ -462,7 +462,7 @@ test("a core.hooksPath that holds tracked files is left alone with a remedy; uni
     const result = installCardGuard(root)
     assert.equal(result.state, "tracked")
     assert.doesNotMatch(result.remedy, /DESK_TOOL_COMMIT/)
-    assert.match(result.remedy, /unless Desk itself is committing/)
+    assert.match(result.remedy, /hookScript\(\)/)
     assert.equal(readFileSync(path.join(root, ".githooks", "pre-commit"), "utf8"), "#!/bin/sh\nexit 0\n")
     assert.equal(sh(root, ["status", "--porcelain"]).stdout, "")
   } finally {
@@ -691,7 +691,7 @@ test("pre-commit shows a note for moving a task card to status: done without evi
     // Out-of-band edit to status: done without evidence -> note with and without DESK_TOOL_COMMIT=1.
     writeFileSync(cardPath(root), CARD_DONE_NO_EVIDENCE)
     const raw = noted(commitAll(root, "heartbeat done"))
-    assert.match(raw, /status: done without an evidence field/)
+    assert.match(raw, /status: done without evidence/)
     assert.match(raw, /frontmatter: \{ evidence:/)
     assert.match(raw, /greenhouse\/watering-api\/task\.md/)
     assert.doesNotMatch(raw, /changes a task card by hand/, "one note, not two saying the same thing")
@@ -699,7 +699,7 @@ test("pre-commit shows a note for moving a task card to status: done without evi
     undo(root)
 
     writeFileSync(cardPath(root), CARD_DONE_NO_EVIDENCE)
-    assert.match(noted(commitAll(root, "swept done", { [TOOL_COMMIT_ENV]: "1" })), /status: done without an evidence field/)
+    assert.match(noted(commitAll(root, "swept done", { [TOOL_COMMIT_ENV]: "1" })), /status: done without evidence/)
     undo(root)
 
     // Empty evidence mapping gets it too.
@@ -731,7 +731,21 @@ test("pre-commit shows a note for moving a task card to status: done without evi
     // Directly adding a new archived card as status: done without evidence gets it too.
     mkdirSync(path.join(root, "greenhouse", "_archive", "fake-archived"), { recursive: true })
     writeFileSync(path.join(root, "greenhouse", "_archive", "fake-archived", "task.md"), CARD_DONE_NO_EVIDENCE)
-    noted(commitAll(root, "fake archive", { [TOOL_COMMIT_ENV]: "1" }))
+    const archived = commitAll(root, "fake archive", { [TOOL_COMMIT_ENV]: "1" })
+    assert.equal(archived.status, 0)
+    assert.match(archived.stderr, /archived card by hand/)
+    assert.doesNotMatch(archived.stderr, /task_update/, "task_update can't add evidence to an archived card")
+
+    // A commit that also edits another card by hand names both, each once.
+    mkdirSync(path.join(root, "greenhouse", "other"), { recursive: true })
+    writeFileSync(path.join(root, "greenhouse", "other", "task.md"), CARD)
+    writeFileSync(cardPath(root), CARD)
+    quiet(commitAll(root, "reopen", { [TOOL_COMMIT_ENV]: "1" }))
+    writeFileSync(cardPath(root), CARD_DONE_NO_EVIDENCE)
+    writeFileSync(path.join(root, "greenhouse", "other", "task.md"), `${CARD}more\n`)
+    const both = noted(commitAll(root, "two cards"))
+    assert.match(both, /without evidence:\n  greenhouse\/watering-api\/task\.md\n/)
+    assert.match(both, /changes a task card by hand[^\n]*\n  greenhouse\/other\/task\.md\n/)
   } finally {
     removeWithRetry(root, { recursive: true, force: true })
   }
@@ -762,17 +776,23 @@ test("pre-push shows a note for --no-verify commits that move a card to status: 
       assert.equal(sh(root, ["fetch", "-q", "--prune", "origin"]).status, 0)
     }
     const pushed = noted(sh(root, ["push", "origin", "main"]))
-    assert.match(pushed, /status: done without an evidence field/)
+    assert.match(pushed, /status: done without evidence/)
     assert.match(pushed, /greenhouse\/watering-api\/task\.md/)
     putBack()
 
     // 2. Pushing a new branch carrying the bad commit (remote_sha = 0000...) gets it too.
     assert.equal(sh(root, ["checkout", "-q", "-b", "bad-branch"]).status, 0)
-    assert.match(noted(sh(root, ["push", "origin", "bad-branch"])), /status: done without an evidence field/)
+    assert.match(noted(sh(root, ["push", "origin", "bad-branch"])), /status: done without evidence/)
     putBack()
 
     // Pushing by raw path URL (unconfigured remote name) gets it too.
-    assert.match(noted(sh(root, ["push", remote, "bad-branch"])), /status: done without an evidence field/)
+    assert.match(noted(sh(root, ["push", remote, "bad-branch"])), /status: done without evidence/)
+    putBack()
+
+    // Evidence added by a later commit in the same push leaves nothing to say.
+    writeFileSync(cardPath(root), CARD_DONE_WITH_EVIDENCE)
+    quiet(commitAll(root, "add the evidence", { [TOOL_COMMIT_ENV]: "1" }))
+    quiet(sh(root, ["push", "origin", "bad-branch"]))
     putBack()
 
     // 3. Reset back, commit with valid evidence, and push -> allowed!

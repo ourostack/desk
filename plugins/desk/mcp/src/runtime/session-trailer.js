@@ -77,24 +77,26 @@ const STRIP_SCRIPT = [
  */
 function commitMsgScript() {
   return `${header("commit-msg")}chained="\${0%/*}/commit-msg${CHAINED_SUFFIX}"
+unread() { echo "Desk commit-msg: could not read $chained, so that hook did not run on this commit. Make it a readable, executable file, then run git commit --amend --no-edit to run it." >&2; }
 if [ -x "$chained" ] || { [ -e "$chained" ] && [ ! -r "$chained" ]; }; then
+  # Desk's own hook, chained by an older install, would run itself without end, so a hook Desk can't read isn't run.
   if [ ! -f "$chained" ] || [ ! -r "$chained" ]; then
-    echo "Desk commit-msg: could not read $chained to see whether it is Desk's own hook, so the commit is refused." >&2
-    exit 1
-  fi
-  is_desk=0
-  first=1
-  if ! while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in *'${SESSION_MARKER}'*) is_desk=1; break ;; esac
-    if [ "$first" -eq 1 ]; then
-      first=0
-      case "$line" in '#'*) ;; *) break ;; esac
+    unread
+  else
+    is_desk=0
+    first=1
+    if ! while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *'${SESSION_MARKER}'*) is_desk=1; break ;; esac
+      if [ "$first" -eq 1 ]; then
+        first=0
+        case "$line" in '#'*) ;; *) break ;; esac
+      fi
+    done < "$chained"; then
+      unread
+      is_desk=1
     fi
-  done < "$chained"; then
-    echo "Desk commit-msg: could not read $chained to see whether it is Desk's own hook, so the commit is refused." >&2
-    exit 1
+    if [ "$is_desk" -eq 0 ]; then "$chained" "$@" || exit $?; fi
   fi
-  if [ "$is_desk" -eq 0 ]; then "$chained" "$@" || exit $?; fi
 fi
 [ -f .github/scripts/attribution.mjs ] || exit 0
 if ! node --input-type=module -e '${STRIP_SCRIPT}' "$1"; then
@@ -193,6 +195,10 @@ note_force_push() {
     case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
     if git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then continue; fi
     remote_branch=\${remote_ref#refs/heads/}
+    if ! command -v node >/dev/null 2>&1; then
+      echo "Make sure this force push dropped nobody's commits. It rewrites $remote_branch, which was at $remote_sha, and Desk couldn't look for an open PR because node isn't on PATH." >&2
+      continue
+    fi
     node -e '${FORCE_PUSH_NOTE_SCRIPT}' "$remote_url" "$remote_branch" "$remote_sha"
   done
   return 0

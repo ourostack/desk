@@ -120,8 +120,8 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
 /**
  * The route for a commit Desk could not finish: exactly `paths` (relative to `root`) with `message`. `readback` is the commit's
  * read-back (`absent` or `unknown`); `capture` is the change Desk captured before dispatch (`{ before, branch, expected }`), when it
- * could; `card` names a live task card (`<track>/<slug>`) that is `paths[0]`, which the card guard lets in only through
- * task_update. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
+ * could; `card` names a live task card (`<track>/<slug>`) that is `paths[0]`, which
+ * task_update changes and checks. Its route is finished from Desk's record of the change when `captureId` names one (see capture-record.js), and
  * held otherwise. So is any change with too many entries for a command line, which this records itself. `deskRoot` is the root a successful call hands `schedulePush`; the publish step uses exactly
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.

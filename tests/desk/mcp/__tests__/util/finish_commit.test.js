@@ -971,8 +971,8 @@ test("a commit that landed but HEAD no longer holds is worded as landed and not 
   assert.equal(words, `Desk's commit ${"1".repeat(12)} landed (timeout), but HEAD ${"2".repeat(12)} no longer holds it, so Desk cannot tell whether it is in effect; route_around reads it back and changes nothing on its own`)
 })
 
-// Desk's record of a card change it could not finish (capture-record.js). The card guard lets through only a commit made with its
-// marker, and a finish by record id is the only route that sets it: a hand-supplied capture still gets the guard's refusal.
+// Desk's record of a card change it could not finish (capture-record.js). The card guard notes any commit made without its
+// marker, and a finish by record id is the only route that sets it.
 function recordedCard(root) {
   for (const dir of ["_meta", "_archive", "greenhouse/watering-api"]) mkdirSync(path.join(root, dir), { recursive: true })
   writeFileSync(path.join(root, "_meta", "keep.md"), "x\n")

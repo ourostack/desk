@@ -58,8 +58,9 @@ export const PRE_PUSH_CHAINED_NAME = "pre-push.desk-chained"
 /** Set by the hooks while they run; a second entry (e.g. pre-commit.legacy chaining back) exits 0 instead of looping. */
 const RUNNING_ENV = "DESK_CARD_GUARD_RUNNING"
 const PUSH_RUNNING_ENV = "DESK_CARD_PUSH_GUARD_RUNNING"
-/** The first line of both done notes: `evidence` can be added to a card that is already committed as done. */
-const ADD_EVIDENCE = 'Add the evidence with task_update: frontmatter: { evidence: { kind: "pr", ref: "<pull request URL>" } }.'
+/** How both done notes say to add evidence. `task_update` can add it to a live card already committed as done; on an archived card it takes only resource rows, so that one is edited by hand. */
+const ADD_EVIDENCE = 'Add the evidence with task_update: frontmatter: { evidence: { kind: "pr", ref: "<pull request URL>" } }. The kind can also be commit, ci_run or non_code.'
+const ADD_ARCHIVED_EVIDENCE = 'Add the evidence to an archived card by hand, under its status line, and commit it: evidence: { kind: pr, ref: "<pull request URL>" }.'
 /** Beside the hook: one line naming this install's `scripts/local-recovery.js`, so the note can give a command that works when the session's Desk tools are down. */
 export const RECOVERY_POINTER_NAME = "pre-commit.desk-recovery"
 const RECOVERY_SCRIPT = fileURLToPath(new URL("../../scripts/local-recovery.js", import.meta.url))
@@ -316,6 +317,10 @@ desk_ref_was_done() {
   git show "$1:$2" 2>/dev/null | desk_card_done_state
   rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]
+}
+desk_add_evidence() {
+  if echo "$1" | grep -qv '_archive/'; then echo '${ADD_EVIDENCE}'; fi
+  if echo "$1" | grep -q '_archive/'; then echo '${ADD_ARCHIVED_EVIDENCE}'; fi
 }`
 
 /** The `pre-commit` hook's text: a POSIX shell script with LF line endings, so it runs wherever git runs hooks (Git for Windows ships `sh`). */
@@ -357,13 +362,14 @@ desk_done_evidence_note() {
   done)
   [ -n "$missing" ] || return 0
   {
-    echo '${ADD_EVIDENCE}'
-    echo "This commit moves a task card to status: done without an evidence field in frontmatter, so nobody reading it can check what was delivered:"
+    desk_add_evidence "$missing"
+    echo "This commit moves a task card to status: done without evidence:"
     echo "$missing" | sed 's/^/  /'
-    echo "If the work isn't finished, call task_update with the status it is really in and a return_reason."
-    echo '${hint}'
+    if echo "$missing" | grep -qv '_archive/'; then
+      echo "If the work isn't finished, call task_update with the status it is really in and a return_reason."
+      echo '${hint}'
+    fi
   } >&2
-  return 1
 }
 desk_card_note() {
   [ -n "$${TOOL_COMMIT_ENV}" ] && return 0
@@ -377,6 +383,8 @@ desk_card_note() {
   cards=$(git diff --cached -z --name-only --diff-filter=AMT -M100% | tr '\\0' '\\n' | awk '${AWK_PROGRAM}')
   [ -n "$cards" ] || return 0
   edited=$(echo "$cards" | while IFS= read -r card; do
+    # The done note has already named these.
+    echo "$missing" | grep -Fxq -- "$card" && continue
     if git show ":$card" 2>/dev/null | desk_card_readable; then echo "$card"; fi
   done)
   [ -n "$edited" ] || return 0
@@ -398,8 +406,9 @@ desk_card_note() {
     echo '${hint}'
   } >&2
 }
-# The first note already sends the agent to task_update, so the second would only repeat it.
-desk_done_evidence_note && desk_card_note
+missing=""
+desk_done_evidence_note
+desk_card_note
 chained="$(dirname "$0")/${CHAINED_NAME}"
 if [ -x "$chained" ] && ! grep -q '${HOOK_MARKER}' "$chained" 2>/dev/null; then
   "$chained" "$@"
@@ -426,6 +435,7 @@ while IFS= read -r line || [ -n "$line" ]; do input="$input$line$nl"; done
 ${SHARED_SHELL_HELPERS}
 desk_check_commit_done_evidence() {
   commit="$1"
+  tip="$2"
   parent_line=$(git rev-list --parents -n 1 "$commit" 2>/dev/null) || return 0
   set -- $parent_line
   shift
@@ -457,6 +467,9 @@ desk_check_commit_done_evidence() {
       fi
     done
     [ "$was_done" -eq 1 ] && continue
+    # A later commit in the same push may have added the evidence, reopened the card or moved it.
+    git show "$tip:$card" 2>/dev/null | desk_card_done_state
+    [ $? -eq 2 ] || continue
     echo "$short $card"
   done
 }
@@ -490,13 +503,13 @@ desk_done_evidence_push_note() {
     [ -n "$commits" ] || continue
     echo "$commits" | while IFS= read -r commit; do
       [ -n "$commit" ] || continue
-      desk_check_commit_done_evidence "$commit"
+      desk_check_commit_done_evidence "$commit" "$local_sha"
     done
   done | awk '!seen[$0]++')
   [ -n "$bad" ] || return 0
   {
-    echo '${ADD_EVIDENCE}'
-    echo "This push carries a commit that moves a task card to status: done without an evidence field in frontmatter, so nobody reading it can check what was delivered:"
+    desk_add_evidence "$bad"
+    echo "This push carries a commit that moves a task card to status: done without evidence:"
     echo "$bad" | sed 's/^/  /'
   } >&2
 }
@@ -755,7 +768,7 @@ function writeRecoveryPointer(dir) {
   try {
     if (!present(file) || readFileSync(file, "utf8") !== `${RECOVERY_SCRIPT}\n`) writeFileSync(file, `${RECOVERY_SCRIPT}\n`)
   } catch {
-    // The refusal then names the script by its place in the plugin folder.
+    // The note then names the script by its place in the plugin folder.
   }
 }
 
@@ -824,7 +837,7 @@ export function installCardGuard(root, { spawnGit = spawnSync } = {}) {
         state: "tracked",
         path: file,
         reason: `core.hooksPath (${hooksPath.stdout.trim()}) holds tracked files, so Desk left it alone`,
-        remedy: "to guard card commits here, add this to the tracked pre-commit and pre-push hooks: refuse a commit or push that moves <track>/<slug>/task.md into status: done without evidence or changes a live card unless Desk itself is committing (hookScript() and prePushHookScript() in plugins/desk/mcp/src/desk/card-commit-guard.js)",
+        remedy: "to get Desk's notes about hand card commits here, call the scripts from hookScript() and prePushHookScript() (plugins/desk/mcp/src/desk/card-commit-guard.js) in the tracked pre-commit and pre-push hooks",
       }
     }
     let state = "installed"

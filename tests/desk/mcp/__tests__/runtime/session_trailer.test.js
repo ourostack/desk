@@ -251,22 +251,22 @@ test("a chained commit-msg hook runs first, keeps its failure, and its additions
   assert.match(refused.stderr, /nope/u)
 })
 
-test("a commit is refused, with a reason, when the chained hook cannot be read", async () => {
+test("a commit goes ahead, with a note, when the chained hook cannot be read", async () => {
   const dir = await repo()
   const chained = path.join(dir, ".git", "hooks", "commit-msg.desk-chained")
   mkdirSync(chained)
-  const dirRefused = commit(dir, "Subject")
-  assert.notEqual(dirRefused.status, 0)
-  assert.match(dirRefused.stderr, /could not read .*Desk's own hook/u)
+  const besideFolder = commit(dir, "Subject")
+  assert.equal(besideFolder.status, 0, besideFolder.stderr)
+  assert.match(besideFolder.stderr, /could not read .*did not run on this commit/u)
   if (process.platform !== "win32") {
     const modeDir = await repo()
     const unreadable = path.join(modeDir, ".git", "hooks", "commit-msg.desk-chained")
     writeFileSync(unreadable, "#!/bin/sh\nexit 0\n")
     chmodSync(unreadable, 0o111)
     try {
-      const modeRefused = commit(modeDir, "Again")
-      assert.notEqual(modeRefused.status, 0)
-      assert.match(modeRefused.stderr, /could not read .*Desk's own hook/u)
+      const besideUnreadable = commit(modeDir, "Again")
+      assert.equal(besideUnreadable.status, 0, besideUnreadable.stderr)
+      assert.match(besideUnreadable.stderr, /could not read .*did not run on this commit/u)
     } finally {
       chmodSync(unreadable, 0o755)
     }
