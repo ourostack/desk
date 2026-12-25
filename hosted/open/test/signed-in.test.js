@@ -112,6 +112,9 @@ test("nobody else gets in, and an app can sign in afresh at the same address", a
   const approved = await fetch(`${address}/oauth/consent`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: new URLSearchParams({ consent }) });
   assert.equal(approved.status, 303);
   assert.match(approved.headers.get("location"), /^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  // A made-up address doesn't get a caller a fresh limit.
+  const left = async (from) => Number((await fetch(`${address}/token`, { method: "POST", headers: { "x-forwarded-for": from }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "x", client_id: "x" }) })).headers.get("ratelimit-remaining"));
+  assert.equal(await left("192.0.2.1") - await left("192.0.2.2"), 1);
 });
 
 test("the tools offered are the ones that work here, and a new job is a card in one of the desk's tracks", async () => {
