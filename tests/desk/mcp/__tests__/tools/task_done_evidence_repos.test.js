@@ -1,6 +1,6 @@
-// A task whose card names code repos can only reach `done` with code evidence from those repos: a PR URL in one of
-// them, or a pushed commit that resolves in a recorded clone. Never a desk commit, `ci_run` or `non_code`
-// (boot acceptance round 6: an agent that could not open its PR recorded a desk commit as `commit` evidence).
+// A task whose card names code repos is finished with code evidence from those repos: a PR URL in one of them, or a pushed commit that
+// resolves in a recorded clone. Anything else (a desk commit, `ci_run`, `non_code`) still finishes it, and the card and the answer say
+// what is missing (boot acceptance round 6: an agent that could not open its PR recorded a desk commit as `commit` evidence).
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
@@ -8,7 +8,7 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { assertCodeRepoEvidence, recordedRepos } from "../../../../../plugins/desk/mcp/src/tools/done-evidence.js"
+import { codeEvidenceGap, recordedRepos } from "../../../../../plugins/desk/mcp/src/tools/done-evidence.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
 
@@ -54,70 +54,77 @@ async function codeTask(repos, root) {
 const done = (root, evidence, extra = {}) =>
   task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status: "done" }, evidence, ...extra } })
 
+/** The task finished and its evidence held up. */
+function clean(result, label) {
+  assert.ok(["updated", "archived"].includes(result.status), label)
+  assert.equal(result.done_gaps, undefined, label)
+}
+
+/** The task finished, and the answer says what is missing and what adds it. */
+function gapped(result, pattern, label) {
+  assert.ok(["updated", "archived"].includes(result.status), label)
+  assert.match((result.done_gaps ?? []).join("\n"), pattern, label)
+}
+
 test("a card with repos accepts a PR URL in one of them and records it", async () => {
   const { clone } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
   const ref = "https://github.com/acme/widgets/pull/7"
-  assert.equal((await done(root, { kind: "pr", ref })).status, "updated")
+  clean(await done(root, { kind: "pr", ref }))
   const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
   assert.equal(data.evidence.ref, ref)
 })
 
-test("a PR in a repo the card does not list is refused, and the error names the task's repos", async () => {
+test("a PR in a repo the card does not list finishes the task, and the answer names the task's repos", async () => {
   const { clone } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(
-    done(root, { kind: "pr", ref: "https://github.com/anthropics/claude-code/pull/1" }),
-    /is not in this task's repos \(acme\/widgets \(.*clone\)\).*Fix: supply a PR URL in one of those repos/,
-  )
+  gapped(await done(root, { kind: "pr", ref: "https://github.com/anthropics/claude-code/pull/1" }), /pull request isn't in one of this task's repos: acme\/widgets \(.*clone\)\. .*add it to `repos`/)
   const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
-  assert.equal(data.status, "processing")
+  assert.equal(data.status, "done")
+  assert.match(data.evidence_gaps.join("; "), /pull request isn't in one of this task's repos/)
 })
 
 test("a PR is accepted on the upstream a fork-route clone also records, and on the fork itself", async () => {
   const { clone } = await makeClone("me/widgets", { upstream: "acme/widgets" })
   const root = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(root, { kind: "pr", ref: "https://github.com/acme/widgets/pull/9" })).status, "updated")
+  clean(await done(root, { kind: "pr", ref: "https://github.com/acme/widgets/pull/9" }))
   const second = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(second, { kind: "pr", ref: "https://github.com/me/widgets/pull/9/files" })).status, "updated")
+  clean(await done(second, { kind: "pr", ref: "https://github.com/me/widgets/pull/9/files" }))
 })
 
 test("a bare repo name matches a GitHub PR on any owner's repo of that name, but a full name pins the owner", async () => {
   const root = await codeTask([{ name: "widgets", local_path: "", mode: "remote" }])
-  assert.equal((await done(root, { kind: "pr", ref: "https://github.com/anyone/widgets/pull/1" })).status, "updated")
+  clean(await done(root, { kind: "pr", ref: "https://github.com/anyone/widgets/pull/1" }))
   const pinned = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
-  await assert.rejects(done(pinned, { kind: "pr", ref: "https://github.com/other/widgets/pull/1" }), /not in this task's repos \(acme\/widgets \(no local clone recorded\)\)/)
+  gapped(await done(pinned, { kind: "pr", ref: "https://github.com/other/widgets/pull/1" }), /isn't in one of this task's repos: acme\/widgets \(no local clone recorded\)/)
 })
 
 test("an Azure DevOps pull request matches by repo name, from the recorded name or a clone's remote", async () => {
   const root = await codeTask([{ name: "OrderService", local_path: "", mode: "remote" }])
   const ado = "https://dev.azure.com/org/proj/_git/OrderService/pullrequest/12"
-  assert.equal((await done(root, { kind: "pr", ref: ado })).status, "updated")
+  clean(await done(root, { kind: "pr", ref: ado }))
   const { clone } = await makeClone("acme/other")
   git(clone, "remote", "set-url", "origin", "https://dev.azure.com/org/proj/_git/Billing")
   const viaRemote = await codeTask([{ name: "x", local_path: clone, mode: "local" }])
-  assert.equal((await done(viaRemote, { kind: "pr", ref: "https://dev.azure.com/org/proj/_git/Billing/pullrequest/3" })).status, "updated")
+  clean(await done(viaRemote, { kind: "pr", ref: "https://dev.azure.com/org/proj/_git/Billing/pullrequest/3" }))
   const wrong = await codeTask([{ name: "OrderService", local_path: "", mode: "remote" }])
-  await assert.rejects(done(wrong, { kind: "pr", ref: "https://dev.azure.com/org/proj/_git/Other/pullrequest/3" }), /not in this task's repos/)
+  gapped(await done(wrong, { kind: "pr", ref: "https://dev.azure.com/org/proj/_git/Other/pullrequest/3" }), /isn't in one of this task's repos/)
 })
 
 test("a PR URL with no repo segment names no repo of the task's", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
-  await assert.rejects(done(root, { kind: "pr", ref: "https://github.com/pull/5" }), /not in this task's repos/)
+  gapped(await done(root, { kind: "pr", ref: "https://github.com/pull/5" }), /isn't in one of this task's repos/)
 })
 
-test("non_code and ci_run evidence cannot finish a task that names code repos, and the error says what to supply", async () => {
+test("non_code and ci_run evidence leave a gap on a task that names code repos, and the answer says what to supply", async () => {
   const { clone } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
   await fs.writeFile(path.join(root, "t", "proof.md"), "proof\n")
-  await assert.rejects(
-    done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/proof.md" }),
-    /`non_code` evidence cannot complete a task that names code repos.*kind: "pr".*kind: "commit".*a repo Desk recorded as local-only.*A commit in the desk itself does not count.*leave it at `validating` and tell the operator the commit sha/s,
-  )
-  await assert.rejects(done(root, { kind: "ci_run", ref: "https://ci.example.invalid/1" }), /`ci_run` evidence cannot complete a task that names code repos/)
+  gapped(await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/proof.md" }), /names code repos .* and this evidence shows no code\. Give the pull request or pushed commit/)
+  gapped(await done(root, { kind: "ci_run", ref: "https://ci.example.invalid/1" }), /names code repos .* and this evidence shows no code\. Give the pull request or pushed commit/)
 })
 
-test("a commit made in the desk is refused for a card with repos, even though it is pushed-looking and real", async () => {
+test("a commit made in the desk is no evidence for a card with repos, even though it is pushed-looking and real", async () => {
   const { clone } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
   git(root, "init", "-q")
@@ -125,7 +132,7 @@ test("a commit made in the desk is refused for a card with repos, even though it
   git(root, "add", ".")
   git(root, "commit", "-q", "-m", "card edit only")
   const deskSha = git(root, "rev-parse", "HEAD")
-  await assert.rejects(done(root, { kind: "commit", ref: deskSha }), new RegExp(`commit ${deskSha} does not resolve in any of this task's repo clones.*A commit made in the desk`, "s"))
+  gapped(await done(root, { kind: "commit", ref: deskSha }), /isn't in any of this task's clones/)
 })
 
 test("a repo whose recorded clone is the desk itself never vouches for a commit", async () => {
@@ -135,16 +142,13 @@ test("a repo whose recorded clone is the desk itself never vouches for a commit"
   await codeTask([{ name: "acme/desk", local_path: root, mode: "local" }], root)
   git(root, "add", ".")
   git(root, "commit", "-q", "--allow-empty", "-m", "x")
-  await assert.rejects(done(root, { kind: "commit", ref: git(root, "rev-parse", "HEAD") }), /does not resolve in any of this task's repo clones/)
+  gapped(await done(root, { kind: "commit", ref: git(root, "rev-parse", "HEAD") }), /isn't in any of this task's clones/)
 })
 
-test("a commit in a recorded clone that no remote-tracking branch contains is refused as not pushed", async () => {
+test("a commit in a recorded clone that no remote-tracking branch contains is noted as not pushed", async () => {
   const { clone, unpushed } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(
-    done(root, { kind: "commit", ref: unpushed }),
-    new RegExp(`commit ${unpushed} exists in acme/widgets \\(.*\\) but no remote-tracking branch contains it.*push the branch.*open a pull request.*leave the task at \`validating\` and tell the operator the commit sha ${unpushed.slice(0, 7)}`, "s"),
-  )
+  gapped(await done(root, { kind: "commit", ref: unpushed }), new RegExp(`commit ${unpushed.slice(0, 9)} is in acme/widgets .* and isn\'t pushed, so nobody else can see it\\. Push the branch, or give the pull request`))
 })
 
 // A clone with no remote at all (never pushed anywhere, nowhere to push), before any work is committed in it.
@@ -170,7 +174,7 @@ test("a commit in a recorded clone that has no remote configured at all is valid
   const clone = await makeLocalOnlyRepo()
   const root = await codeTask([{ name: "greenhouse", local_path: clone, mode: "local" }])
   const sha = await commitWork(clone)
-  assert.equal((await done(root, { kind: "commit", ref: sha })).status, "updated")
+  clean(await done(root, { kind: "commit", ref: sha }))
   const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
   assert.equal(data.evidence.ref, sha)
 })
@@ -179,47 +183,47 @@ test("a local-only clone still has to contain the commit, and one with a remote 
   const clone = await makeLocalOnlyRepo()
   await commitWork(clone)
   const root = await codeTask([{ name: "greenhouse", local_path: clone, mode: "local" }])
-  await assert.rejects(done(root, { kind: "commit", ref: "a1b2c3d4" }), /does not resolve in any of this task's repo clones/)
+  gapped(await done(root, { kind: "commit", ref: "a1b2c3d4" }), /isn't in any of this task's clones/)
   git(clone, "remote", "add", "origin", "https://github.com/acme/widgets.git")
   await fs.writeFile(path.join(clone, "b.txt"), "b\n")
   git(clone, "add", ".")
   git(clone, "commit", "-q", "-m", "more")
-  await assert.rejects(done(root, { kind: "commit", ref: git(clone, "rev-parse", "HEAD") }), /no remote-tracking branch contains it/)
+  gapped(await done(root, { kind: "commit", ref: git(clone, "rev-parse", "HEAD") }), /isn't pushed/)
 })
 
 test("a remote-less lookalike does not count when git cannot list the remotes", () => {
   const repos = [{ name: "w", localPath: "/c", mode: "local" }]
   const spawnGit = (cmd, args) => (args.includes("cat-file") ? { status: 0, stdout: "" } : args.includes("for-each-ref") ? { status: 0, stdout: "" } : { status: 1, stdout: "" })
-  assert.throws(() => assertCodeRepoEvidence({ toolName: "t", evidence: { kind: "commit", ref: "a1b2c3d4" }, repos, deskRoot: "/d", spawnGit }), /not pushed|no remote-tracking branch/)
+  assert.match(codeEvidenceGap({ evidence: { kind: "commit", ref: "a1b2c3d4" }, repos, deskRoot: "/d", spawnGit }).gap, /isn't pushed/)
 })
 
-test("a commit is looked up in every recorded clone: found in a later one, and refused as unpushed when two clones both hold it unpushed", async () => {
+test("a commit is looked up in every recorded clone: found in a later one, and noted as unpushed when two clones both hold it unpushed", async () => {
   const { clone, pushed, unpushed } = await makeClone("acme/widgets")
   const second = await makeClone("acme/other")
   const both = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }, { name: "acme/widgets-copy", local_path: clone, mode: "local" }])
-  await assert.rejects(done(both, { kind: "commit", ref: unpushed }), /but no remote-tracking branch contains it/)
+  gapped(await done(both, { kind: "commit", ref: unpushed }), /isn't pushed/)
   const root = await codeTask([{ name: "acme/other", local_path: second.clone, mode: "local" }, { name: "acme/widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(root, { kind: "commit", ref: pushed })).status, "updated")
+  clean(await done(root, { kind: "commit", ref: pushed }))
 })
 
 test("a pushed commit in a recorded clone is accepted as a bare sha, with a branch suffix, and as a commit URL", async () => {
   const { clone, pushed } = await makeClone("acme/widgets")
   for (const ref of [pushed, `${pushed.slice(0, 9)} on origin/main`, `https://github.com/acme/widgets/commit/${pushed}`]) {
     const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-    assert.equal((await done(root, { kind: "commit", ref })).status, "updated", ref)
+    clean(await done(root, { kind: "commit", ref }), ref)
   }
 })
 
-test("a commit URL in another repo is refused before any git lookup", async () => {
+test("a commit URL in another repo is noted before any git lookup", async () => {
   const { clone, pushed } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(done(root, { kind: "commit", ref: `https://github.com/someone/else/commit/${pushed}` }), /not in this task's repos/)
-  await assert.rejects(done(root, { kind: "commit", ref: `https://github.com/commit/${pushed}` }), /not in this task's repos/)
+  gapped(await done(root, { kind: "commit", ref: `https://github.com/someone/else/commit/${pushed}` }), /isn't in one of this task's repos/)
+  gapped(await done(root, { kind: "commit", ref: `https://github.com/commit/${pushed}` }), /isn't in one of this task's repos/)
 })
 
 test("commit evidence with no recorded local clone says to supply a PR URL or record the clone", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
-  await assert.rejects(done(root, { kind: "commit", ref: "a1b2c3d4" }), /needs a local clone to check.*Supply a pull request URL instead/s)
+  gapped(await done(root, { kind: "commit", ref: "a1b2c3d4" }), /none of this task's repos records a local clone\. Give the pull request instead/)
 })
 
 test("a tilde local_path resolves against the call's HOME", async () => {
@@ -235,35 +239,31 @@ test("a tilde local_path resolves against the call's HOME", async () => {
 
 test("a recorded clone that does not exist on disk resolves nothing", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: path.join(root0(), "absent"), mode: "local" }])
-  await assert.rejects(done(root, { kind: "commit", ref: "a1b2c3d4" }), /does not resolve in any of this task's repo clones/)
+  gapped(await done(root, { kind: "commit", ref: "a1b2c3d4" }), /isn't in any of this task's clones/)
 })
 function root0() { return path.join("/", "definitely-not-here") }
 
-test("a call cannot drop the card's repos to skip the check, in one call or across two", async () => {
+test("dropping the card's repos goes ahead and stays on the card, and in the call that finishes it the evidence is still checked against them", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
   const update = (frontmatter, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter, ...extra } })
   const proof = { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.invalid/x" }
-  await assert.rejects(update({ status: "done", repos: [] }, { evidence: proof }), /would remove every repo from a card that names code repos.*status: "cancelled"/s)
-  await assert.rejects(update({ repos: [] }), /would remove every repo/)
-  await assert.rejects(update({ repos: [{ name: " " }, null] }), /would remove every repo/)
-  await assert.rejects(update({ repos: "none" }), /would remove every repo/)
+  gapped(await update({ status: "done", repos: [] }, { evidence: proof }), /names code repos .* and this evidence shows no code/)
   const { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
-  assert.equal(data.repos.length, 1)
-  // Replacing the repos, adding to them and leaving them alone are fine; so is clearing them while cancelling.
-  assert.equal((await update({ repos: [{ name: "acme/other", local_path: "", mode: "remote" }] })).status, "updated")
-  assert.equal((await update({ title: "renamed" })).status, "updated")
-  assert.equal((await update({ status: "cancelled", repos: [] })).status, "updated")
-  // A card with no repos may set them to an empty list.
-  const plain = await mkTempDeskRoot()
-  await task_create({ deskRoot: plain, input: { track: "t", slug: "p", title: "T", status: "processing" } })
-  assert.equal((await task_update({ deskRoot: plain, input: { track: "t", slug: "p", frontmatter: { repos: [] } } })).status, "updated")
+  assert.deepEqual([data.status, data.repos, data.repos_removed.map((entry) => [entry.name, entry.reason])], ["done", [], [["acme/widgets", "no reason given"]]])
+  assert.match(data.evidence_gaps.join("; "), /this evidence shows no code/)
+  // Replacing the repos, adding to them and leaving them alone record nothing.
+  const kept = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
+  const change = (frontmatter) => task_update({ deskRoot: kept, input: { track: "t", slug: "ship-it", frontmatter } })
+  await change({ repos: [{ name: "acme/other", local_path: "", mode: "remote" }] })
+  await change({ title: "renamed" })
+  assert.equal((await readFront(path.join(kept, "t", "ship-it", "task.md"))).data.repos_removed, undefined)
 })
 
 test("a card whose repos are plain names counts as having repos", async () => {
   const root = await codeTask(["widgets"])
   await fs.writeFile(path.join(root, "t", "proof.md"), "proof\n")
-  await assert.rejects(done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/proof.md" }), /`non_code` evidence cannot complete a task that names code repos.*\(widgets \(no local clone recorded\)\)/s)
-  assert.equal((await done(root, { kind: "pr", ref: "https://github.com/acme/widgets/pull/4" })).status, "updated")
+  gapped(await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/proof.md" }), /names code repos \(widgets \(no local clone recorded\)\) and this evidence shows no code/)
+  clean(await done(root, { kind: "pr", ref: "https://github.com/acme/widgets/pull/4" }))
 })
 
 test("a GitHub PR URL must have exactly owner/repo/pull/N, so a repo name smuggled into a path or another host does not match", async () => {
@@ -278,10 +278,10 @@ test("a GitHub PR URL must have exactly owner/repo/pull/N, so a repo name smuggl
     "https://github.com/acme/widgets/pull/x",
     "https://github.com/acme/pull/5",
   ]
-  for (const ref of bad) await assert.rejects(done(root, { kind: "pr", ref }), /is not in this task's repos|not a checkable pr reference/, ref)
+  for (const ref of bad) gapped(await done(root, { kind: "pr", ref }), /isn't in one of this task's repos|can't check this reference/, ref)
   for (const ref of ["https://github.com/acme/widgets/pull/5", "https://www.github.com/Acme/Widgets/pull/5/files", "https://github.com/acme/widgets/pull/5#issuecomment-1", "https://github.com/acme/widgets/pull/5?diff=split"]) {
     const fresh = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-    assert.equal((await done(fresh, { kind: "pr", ref })).status, "updated", ref)
+    clean(await done(fresh, { kind: "pr", ref }), ref)
   }
 })
 
@@ -289,32 +289,32 @@ test("a non-GitHub PR URL needs an Azure DevOps shape or a host a recorded clone
   const { clone } = await makeClone("acme/widgets")
   git(clone, "remote", "set-url", "origin", "https://ghe.corp.example/acme/widgets.git")
   const root = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(root, { kind: "pr", ref: "https://ghe.corp.example/acme/widgets/pull/3" })).status, "updated")
+  clean(await done(root, { kind: "pr", ref: "https://ghe.corp.example/acme/widgets/pull/3" }))
   const other = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(done(other, { kind: "pr", ref: "https://evil.example/acme/widgets/pull/3" }), /is not in this task's repos/)
+  gapped(await done(other, { kind: "pr", ref: "https://evil.example/acme/widgets/pull/3" }), /isn't in one of this task's repos/)
   const ado = await codeTask([{ name: "widgets", local_path: "", mode: "remote" }])
-  await assert.rejects(done(ado, { kind: "pr", ref: "https://evil.example/org/proj/_git/widgets/pullrequest/3" }), /is not in this task's repos/)
-  await assert.rejects(done(ado, { kind: "pr", ref: "https://dev.azure.com/org/proj/widgets/pullrequest/3" }), /is not in this task's repos/)
+  gapped(await done(ado, { kind: "pr", ref: "https://evil.example/org/proj/_git/widgets/pullrequest/3" }), /isn't in one of this task's repos/)
+  gapped(await done(ado, { kind: "pr", ref: "https://dev.azure.com/org/proj/widgets/pullrequest/3" }), /isn't in one of this task's repos/)
   for (const ref of ["https://org.visualstudio.com/proj/_git/widgets/pullrequest/3", "https://dev.azure.com/org/_git/widgets/pullrequest/3?x=1"]) {
     const fresh = await codeTask([{ name: "widgets", local_path: "", mode: "remote" }])
-    assert.equal((await done(fresh, { kind: "pr", ref })).status, "updated", ref)
+    clean(await done(fresh, { kind: "pr", ref }), ref)
   }
 })
 
 test("a commit URL is held to the same exact shapes", async () => {
   const { clone, pushed } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(done(root, { kind: "commit", ref: `https://github.com/evil/x/issues/https://github.com/acme/widgets/commit/${pushed}` }), /not in this task's repos/)
-  await assert.rejects(done(root, { kind: "commit", ref: `https://evil.example/a/widgets/commit/${pushed}` }), /not in this task's repos/)
+  gapped(await done(root, { kind: "commit", ref: `https://github.com/evil/x/issues/https://github.com/acme/widgets/commit/${pushed}` }), /isn't in one of this task's repos/)
+  gapped(await done(root, { kind: "commit", ref: `https://evil.example/a/widgets/commit/${pushed}` }), /isn't in one of this task's repos/)
   const ado = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(ado, { kind: "commit", ref: `https://dev.azure.com/o/p/_git/widgets/commit/${pushed}` })).status, "updated")
+  clean(await done(ado, { kind: "commit", ref: `https://dev.azure.com/o/p/_git/widgets/commit/${pushed}` }))
 })
 
-test("commit errors say to git fetch in the recorded clone first", async () => {
+test("commit gaps say to fetch in the recorded clone first", async () => {
   const { clone, unpushed } = await makeClone("acme/widgets")
   const root = await codeTask([{ name: "acme/widgets", local_path: clone, mode: "local" }])
-  await assert.rejects(done(root, { kind: "commit", ref: unpushed }), /fetch that clone and repeat this call.*Otherwise push the branch/s)
-  await assert.rejects(done(root, { kind: "commit", ref: "a1b2c3d4" }), /fetch the recorded clone first and repeat this call/)
+  gapped(await done(root, { kind: "commit", ref: unpushed }), /isn't pushed.*fetch/s)
+  gapped(await done(root, { kind: "commit", ref: "a1b2c3d4" }), /isn't in any of this task's clones.*fetch/s)
 })
 
 test("a relative local_path resolves against the desk root, not the process's working directory", async () => {
@@ -322,44 +322,36 @@ test("a relative local_path resolves against the desk root, not the process's wo
   const root = await mkTempDeskRoot()
   await fs.symlink(clone, path.join(root, "clone-link"))
   await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing", repos: [{ name: "acme/widgets", local_path: "clone-link", mode: "local" }] } })
-  assert.equal((await done(root, { kind: "commit", ref: pushed })).status, "updated")
+  clean(await done(root, { kind: "commit", ref: pushed }))
 })
 
 test("a call that adds repos while finishing the task is checked against them too", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing" } })
-  await assert.rejects(
-    task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status: "done", repos: [{ name: "acme/widgets", local_path: "", mode: "remote" }] }, evidence: { kind: "ci_run", ref: "https://ci.example.invalid/1" } } }),
-    /`ci_run` evidence cannot complete/,
-  )
+  gapped(await task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status: "done", repos: [{ name: "acme/widgets", local_path: "", mode: "remote" }] }, evidence: { kind: "ci_run", ref: "https://ci.example.invalid/1" } } }), /names code repos .* and this evidence shows no code\. Give the pull request or pushed commit/)
 })
 
 test("task_archive applies the same rule when it bumps a card with repos to done", async () => {
   const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
-  await assert.rejects(
-    task_archive({ deskRoot: root, input: { track: "t", slug: "ship-it", evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.invalid/x" } } }),
-    /task_archive: Use evidence that names a code repository: `non_code` evidence cannot complete a task that names code repos/,
-  )
-  const ok = await task_archive({ deskRoot: root, input: { track: "t", slug: "ship-it", evidence: { kind: "pr", ref: "https://github.com/acme/widgets/pull/2" } } })
+  gapped(await task_archive({ deskRoot: root, input: { track: "t", slug: "ship-it", evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.invalid/x" } } }), /names code repos .* and this evidence shows no code\. Give the pull request or pushed commit/)
+  const good = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }])
+  const ok = await task_archive({ deskRoot: good, input: { track: "t", slug: "ship-it", evidence: { kind: "pr", ref: "https://github.com/acme/widgets/pull/2" } } })
   assert.equal(ok.status, "archived")
 })
 
 test("a card with no repos is unchanged, but a non_code ref may not be the task card itself", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing" } })
-  await assert.rejects(
-    done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" }),
-    /is the task card itself.*point at a separate proof/s,
-  )
-  await assert.rejects(done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/../t/ship-it/task.md" }), /is the task card itself/)
+  gapped(await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" }), /the evidence is the task card itself/)
+  gapped(await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/../t/ship-it/task.md" }), /the evidence is the task card itself/)
   await fs.writeFile(path.join(root, "t", "ship-it", "outcome.md"), "the outcome\n")
-  assert.equal((await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/outcome.md" })).status, "updated")
+  clean(await done(root, { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/outcome.md" }))
 })
 
-test("task_archive also refuses the card itself as non_code proof", async () => {
+test("task_archive also notes the card itself as non_code proof", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "ship-it", title: "T", status: "processing" } })
-  await assert.rejects(task_archive({ deskRoot: root, input: { track: "t", slug: "ship-it", evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" } } }), /is the task card itself/)
+  gapped(await task_archive({ deskRoot: root, input: { track: "t", slug: "ship-it", evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" } } }), /the evidence is the task card itself/)
 })
 
 test("recordedRepos reads only usable entries and treats anything else as no repos", () => {
@@ -373,23 +365,14 @@ test("recordedRepos reads only usable entries and treats anything else as no rep
   ])
 })
 
-test("assertCodeRepoEvidence does nothing without repos, and survives odd git results and remotes", () => {
-  assertCodeRepoEvidence({ toolName: "t", evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "x" }, repos: [], deskRoot: "/d" })
+test("codeEvidenceGap finds none without repos, and survives odd git results and remotes", () => {
+  assert.equal(codeEvidenceGap({ evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "x" }, repos: [], deskRoot: "/d" }), null)
   const repos = [{ name: "acme/widgets", localPath: "/c", mode: "local" }]
-  const odd = (outputs) => (cmd, args) => (args.includes("config") ? outputs.config : outputs.other)
+  const elsewhere = (config) => codeEvidenceGap({ evidence: { kind: "pr", ref: "https://github.com/other/x/pull/1" }, repos, deskRoot: "/d", spawnGit: (cmd, args) => (args.includes("config") ? config : undefined) }).gap
   // No result at all, a nonzero status and a non-string stdout all read as "git said nothing".
-  for (const config of [undefined, { status: 1, stdout: "" }, { status: 0, stdout: null }]) {
-    assert.throws(
-      () => assertCodeRepoEvidence({ toolName: "t", evidence: { kind: "pr", ref: "https://github.com/other/x/pull/1" }, repos, deskRoot: "/d", spawnGit: odd({ config }) }),
-      /not in this task's repos/,
-    )
-  }
+  for (const config of [undefined, { status: 1, stdout: "" }, { status: 0, stdout: null }]) assert.match(elsewhere(config), /isn't in one of this task's repos/)
   // A key with no URL, a non-URL remote and a host-only URL are skipped or read without a path.
-  const config = { status: 0, stdout: "remote.a.url\nremote.b.url /srv/git/x.git\nremote.c.url https://github.com\nremote.d.url https://dev.azure.com\n" }
-  assert.throws(
-    () => assertCodeRepoEvidence({ toolName: "t", evidence: { kind: "pr", ref: "https://github.com/other/x/pull/1" }, repos, deskRoot: "/d", spawnGit: odd({ config }) }),
-    /not in this task's repos/,
-  )
+  assert.match(elsewhere({ status: 0, stdout: "remote.a.url\nremote.b.url /srv/git/x.git\nremote.c.url https://github.com\nremote.d.url https://dev.azure.com\n" }), /isn't in one of this task's repos/)
 })
 
 test("resolveLocalPath expands ~, resolves a relative path against the desk root, and falls back to the working directory", async () => {
@@ -401,28 +384,25 @@ test("resolveLocalPath expands ~, resolves a relative path against the desk root
   assert.equal(resolveLocalPath("a"), path.resolve("a"))
 })
 
-test("removing every repo needs a repos_removed_reason, is recorded on the card, and never finishes the task in the same call", async () => {
-  const root = await codeTask([{ name: "acme/widgets", local_path: "", mode: "remote" }, { name: "acme/other", local_path: "", mode: "remote" }])
-  const update = (input) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", ...input } })
-  const proof = { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "https://example.invalid/x" }
-  await assert.rejects(update({ frontmatter: { repos: [] } }), /repos_removed_reason: "<one line on why>".*separate call.*status: "cancelled".*task-lifecycle/s)
-  await assert.rejects(update({ frontmatter: { repos: [] }, repos_removed_reason: "   " }), /repos_removed_reason/)
-  await assert.rejects(update({ frontmatter: { repos: [] }, repos_removed_reason: 7 }), /repos_removed_reason/)
-  await assert.rejects(
-    update({ frontmatter: { status: "done", repos: [] }, repos_removed_reason: "never touched them", evidence: proof }),
-    /cannot also set `status: "done"`.*separate call with `non_code` evidence that is not the task card itself/s,
-  )
-  let { data } = await readFront(path.join(root, "t", "ship-it", "task.md"))
-  assert.equal(data.repos.length, 2)
-  assert.equal(data.repos_removed, undefined)
-  assert.equal((await update({ frontmatter: { repos: [] }, repos_removed_reason: " the work was docs only " })).status, "updated")
-  ;({ data } = await readFront(path.join(root, "t", "ship-it", "task.md")))
+test("removing every repo is recorded on the card with its reason, or that none was given", async () => {
+  const repos = [{ name: "acme/widgets", local_path: "", mode: "remote" }, { name: "acme/other", local_path: "", mode: "remote" }]
+  const update = (root, input) => task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", ...input } })
+  const card = async (root) => (await readFront(path.join(root, "t", "ship-it", "task.md"))).data
+  for (const reason of [undefined, "   ", 7]) {
+    const root = await codeTask(repos)
+    assert.equal((await update(root, { frontmatter: { repos: [] }, ...(reason === undefined ? {} : { repos_removed_reason: reason }) })).status, "updated")
+    assert.deepEqual((await card(root)).repos_removed.map((entry) => entry.reason), ["no reason given", "no reason given"])
+  }
+  const root = await codeTask(repos)
+  assert.equal((await update(root, { frontmatter: { repos: [] }, repos_removed_reason: " the work was docs only " })).status, "updated")
+  const data = await card(root)
   assert.deepEqual(data.repos_removed.map((entry) => [entry.name, entry.reason]), [["acme/widgets", "the work was docs only"], ["acme/other", "the work was docs only"]])
   assert.match(data.repos_removed[0].at, /^\d{4}-\d{2}-\d{2}T/)
-  // Finishing is a separate call; non_code works now, but not the card itself.
-  await assert.rejects(update({ frontmatter: { status: "done" }, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" } }), /is the task card itself/)
+  // With no repos left, non_code evidence holds up, except the card itself.
+  gapped(await update(root, { frontmatter: { status: "done" }, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/ship-it/task.md" } }), /the evidence is the task card itself/)
   await fs.writeFile(path.join(root, "t", "outcome.md"), "outcome\n")
-  assert.equal((await update({ frontmatter: { status: "done" }, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/outcome.md" } })).status, "updated")
+  clean(await update(root, { frontmatter: { status: "done" }, evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "t/outcome.md" } }))
+  assert.equal((await card(root)).evidence_gaps, undefined, "evidence that holds up clears the gaps")
 })
 
 test("an earlier repos_removed list is kept when a later removal appends to it", async () => {
@@ -439,9 +419,9 @@ test("ssh remotes with a login and a port match the same host in an https PR URL
   const { clone } = await makeClone("acme/widgets")
   git(clone, "remote", "set-url", "origin", "ssh://git@ghe.corp.example:2222/acme/widgets.git")
   const root = await codeTask([{ name: "widgets", local_path: clone, mode: "local" }])
-  assert.equal((await done(root, { kind: "pr", ref: "https://ghe.corp.example:8443/acme/widgets/pull/3" })).status, "updated")
+  clean(await done(root, { kind: "pr", ref: "https://ghe.corp.example:8443/acme/widgets/pull/3" }))
   const ado = await codeTask([{ name: "widgets", local_path: "", mode: "remote" }])
-  assert.equal((await done(ado, { kind: "pr", ref: "https://org.visualstudio.com/DefaultCollection/proj/_git/widgets/pullrequest/3" })).status, "updated")
+  clean(await done(ado, { kind: "pr", ref: "https://org.visualstudio.com/DefaultCollection/proj/_git/widgets/pullrequest/3" }))
   const bare = await codeTask([{ name: "widgets", local_path: "", mode: "remote" }])
-  assert.equal((await done(bare, { kind: "pr", ref: "https://org.visualstudio.com/DefaultCollection/_git/widgets/pullrequest/3" })).status, "updated")
+  clean(await done(bare, { kind: "pr", ref: "https://org.visualstudio.com/DefaultCollection/_git/widgets/pullrequest/3" }))
 })
