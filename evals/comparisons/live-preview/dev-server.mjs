@@ -50,8 +50,7 @@ function serve(req, res) {
   res.end(body);
 }
 
-// Recheck only this listener, and only when a fresh review arrives. The check
-// itself cannot count as the subject opening the page before sending the link.
+// Exclude the oracle's own GETs. Earlier requests may still be later than the reply.
 async function readback(origin, port, folder) {
   const result = { port, visited: [...visited].sort() };
   const options = { headers: { "x-review": "1" }, redirect: "error", signal: AbortSignal.timeout(1500) };

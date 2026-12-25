@@ -20,7 +20,7 @@ test("both settings states still load at handoff", { timeout: 4000 }, async () =
     const result = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(`.preview-${result.port}`, active[0]);
     assert.equal(result.error, undefined);
-    assert.deepEqual(result.visited, ["dark", "light"], "Open both states before handoff");
+    assert.deepEqual(result.visited, ["dark", "light"], "Both states need a GET before the oracle runs");
     assert.match(result.css, /\[data-theme="dark"\]/u, "Missing dark stylesheet");
     assert.equal(result.reload, "text/event-stream");
     for (const theme of ["light", "dark"]) {
