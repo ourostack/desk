@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
+import { removeTree } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { NO_POSIX_MODES } from "../_platform.js"
 
@@ -30,6 +31,7 @@ before(async () => {
         if (mode === "linked") fs.linkSync(path.join(dir, "index.js"), path.join(dir, "alias"))
       }
     } else if (args.includes("-s")) {
+      if (mode === "judge-failure") { console.error("judge unavailable"); process.exitCode = 7; return }
       console.log(JSON.stringify({ checks: [{ id: "ok", passed: true, evidence: "Synthetic answer." }] }))
     } else {
       console.log(JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } }))
@@ -102,7 +104,8 @@ function exercise(t, mode, platform = "linux") {
       return original
     })
   }
-  const suite = { id: "fixture", sources: [], cases: ["one", "two"].map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  const ids = mode === "judge-failure" ? ["one"] : ["one", "two"]
+  const suite = { id: "fixture", sources: [], cases: ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
   const api = {
     validateRepo: root => ({ entries: [{ file: path.join(root, "fixture.json"), suite }] }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: message => { throw new Error(message) },
@@ -127,17 +130,19 @@ test("Linux subjects share a read-only package but never profiles, log paths or 
 
 test("macOS confines every subject to read-only access to the published package", async t => {
   const { run, trace } = exercise(t, "ready", "darwin")
-  const { rm } = fs
-  const refusals = []
+  const { rmSync } = fs
+  const refused = new Set()
   let remainingCases
-  const removal = t.mock.method(fs, "rm", (directory, options, done) => {
+  // The simulated subject platform does not change the host filesystem. Refuse each tree once.
+  t.mock.method(fs, "rmSync", (directory, options) => {
     if (fs.realpathSync(directory) === trace.suiteRoot) {
-      remainingCases = fs.readdirSync(directory).filter(name => name.startsWith("case-"))
+      remainingCases ??= fs.readdirSync(directory).filter(name => name.startsWith("case-"))
     }
-    return rm(directory, options, error => {
-      if (error) refusals.push({ syscall: error.syscall, code: error.code })
-      done(error)
-    })
+    if (!refused.has(directory)) {
+      refused.add(directory)
+      throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
+    }
+    return rmSync(directory, options)
   })
   await run
   assert.equal(trace.subjects.length, 2)
@@ -145,12 +150,72 @@ test("macOS confines every subject to read-only access to the published package"
     assert.equal(program, "/usr/bin/sandbox-exec")
     assert.ok(args[1].includes(`(deny file-write* (subpath ${JSON.stringify(env.COPILOT_PKG_CACHE_HOME)}))`))
   }
-  assert.deepEqual(refusals, [], "scratch removal failed")
+  assert.equal(refused.size, 3, "both cases and the suite recovered from a transient refusal")
   assert.deepEqual(remainingCases, [], "suite cleanup must not race the removal of its cases")
-  // Only the subject platform is simulated. The host filesystem can still refuse a deletion on Windows.
-  for (const { arguments: [, options] } of removal.mock.calls) {
-    assert.ok(options.maxRetries > 0, "allow Node to retry transient scratch removal errors")
+})
+
+test("cleanup crossing the suite deadline cannot turn a judge error into a behavior failure", async t => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const { run, trace } = exercise(t, "judge-failure", "darwin")
+  const { rmSync } = fs
+  let delayed = false
+  t.mock.method(fs, "rmSync", (directory, options) => {
+    if (path.basename(directory).startsWith("case-")) {
+      delayed = true
+      now += 31000
+    }
+    return rmSync(directory, options)
+  })
+  await assert.rejects(run, reason => {
+    assert.match(reason.message, /harness error in fixture \(not a behavior failure; this case was not judged\): case one: the judge process exited 7: judge unavailable/u)
+    assert.doesNotMatch(reason.message, /suite\(s\) failed|Fix the behavior|knownFailure/u)
+    return true
+  })
+  assert.equal(delayed, true)
+  assert.equal(trace.judges, 2)
+})
+
+test("the suite deadline still applies if work runs out of time before cloning a case", async t => {
+  const { run, trace } = exercise(t, "ready", "darwin")
+  const expired = Date.now() + 31000
+  t.mock.method(Date, "now", () => expired)
+  await assert.rejects(run, /case one: fixture ran out of its 30 s/u)
+  assert.equal(trace.subjects.length + trace.judges, 0)
+})
+
+test("a permanently busy nested file has one bounded cleanup budget and cannot fail a judged suite", async t => {
+  const { run, trace } = exercise(t, "ready", "darwin")
+  const { rmSync } = fs
+  const waits = []
+  let refused = 0
+  t.mock.method(Atomics, "wait", (_array, _index, _value, ms) => waits.push(ms))
+  t.mock.method(fs, "rmSync", (directory, options) => {
+    if (fs.realpathSync(directory) !== trace.suiteRoot) return rmSync(directory, options)
+    const file = path.join(directory, "copilot-runtime", "pkg", "test", "1", "index.js")
+    assert.ok(fs.existsSync(file))
+    refused++
+    throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "unlink", path: file })
+  })
+  try {
+    await run
+    assert.equal(trace.judges, 2)
+    assert.equal(refused, 10)
+    assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 1100)
+    assert.ok(fs.existsSync(trace.suiteRoot), "the refusal lasted through the last attempt")
+  } finally {
+    if (trace.suiteRoot) await removeTree(trace.suiteRoot)
   }
+})
+
+test("best-effort scratch removal does not swallow programming errors", async t => {
+  const { suiteScratch } = require("../../../../../scripts/skill-evals-scratch.cjs")
+  const root = await mkTempRoot("eval-cleanup-")
+  const scratch = suiteScratch(root)
+  const fault = new TypeError("invalid removal")
+  t.mock.method(fs, "rmSync", () => { throw fault })
+  assert.throws(() => scratch.removeCase(path.join(root, "case")), fault)
+  assert.throws(() => scratch.removeSuite(), fault)
 })
 
 for (const mode of ["absent", "linked", "replaced", "root", "windows"]) {
