@@ -261,6 +261,23 @@ test("validateManifest treats an absent loose-skill catalog as optional", async 
   })
 })
 
+test("Desk from the release branch still validates the candidate's hooks and dependencies", async () => {
+  await withFixtureRepo((root) => {
+    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", source }] })
+    const validate = () => validator.validatePluginMetadata({ repoRoot: root })
+    validate()
+    for (const [extras, error] of [
+      [{ version: undefined }, /release version/u],
+      [{ hooks: "./hooks/hooks.json" }, /duplicate/u],
+      [{ dependencies: ["missing"] }, /depends on missing/u],
+    ]) {
+      writeJson(root, "plugins/desk/.claude-plugin/plugin.json", { name: "desk", version: "1.7.3", ...extras })
+      assert.throws(validate, error)
+    }
+  })
+})
+
 test("validatePluginMetadata catches host manifest and marketplace drift", async () => {
   await withFixtureRepo((fixtureRoot) => {
     writeJson(fixtureRoot, ".claude-plugin/marketplace.json", {})

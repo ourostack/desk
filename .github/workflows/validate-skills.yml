@@ -108,5 +108,5 @@ jobs:
       - name: Install Claude Code
         run: npm install --global @anthropic-ai/claude-code
 
-      - name: Install and load every marketplace plugin
-        run: node scripts/check-claude-plugin-load.cjs
+      - name: Upgrade Desk, compare installed files and load every marketplace plugin
+        run: node .github/scripts/test-claude-marketplace.mjs

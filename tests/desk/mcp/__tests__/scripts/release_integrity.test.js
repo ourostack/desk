@@ -213,6 +213,27 @@ test("manifests that disagree are rejected even without a base", () => {
   })
 })
 
+test("Desk's release-channel listing still checks the local manifests and requires a fragment", () => {
+  withRepo((root) => {
+    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    for (const entry of [{ source: "./plugins/desk" }, { source: { ...source, ref: "main" } }, { source: { ...source, sha: "a".repeat(40) } }, { source, version: "1.0.0" }]) {
+      writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", ...entry }] })
+      assert.match(checker.checkReleaseIntegrity({ repoRoot: root })[0], /release branch/u)
+    }
+    writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", source }] })
+    setVersion(root, "desk", "1.0.0", { marketplace: false })
+    mkdirSync(path.join(root, "plugins/desk/changelog.d"))
+    writeFileSync(path.join(root, "plugins/desk/changelog.d/README.md"), "Write a fragment.")
+    commit(root)
+    git(root, "branch", "stable")
+    writeFileSync(path.join(root, "plugins/desk/skill.md"), "Pending.")
+    commit(root)
+    assert.match(checker.checkReleaseIntegrity({ repoRoot: root, base: "stable" })[0], /add a changelog fragment/u)
+    writeJson(root, "plugins/desk/agency.json", { version: "2.0.0" })
+    assert.match(checker.checkReleaseIntegrity({ repoRoot: root })[0], /manifests disagree/u)
+  })
+})
+
 test("a plugin that is new since the base needs no bump", () => {
   withRepo((root) => {
     const file = path.join(root, ".claude-plugin", "marketplace.json")

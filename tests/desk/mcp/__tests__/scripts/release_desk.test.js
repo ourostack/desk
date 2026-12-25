@@ -31,7 +31,7 @@ const fragmentDir = "plugins/desk/changelog.d"
 function fixture(t, version = currentDesk) {
   const root = mkdtempSync(path.join(tmpdir(), "desk-release-"))
   t.after(() => removeTreeSync(root))
-  for (const file of [...release.DESK_VERSION_FILES, release.CHANGELOG, "plugins/desk/mcp/package.json"]) {
+  for (const file of [...release.DESK_VERSION_FILES, release.CHANGELOG, "plugins/desk/mcp/package.json", ".claude-plugin/marketplace.json"]) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
     copyFileSync(path.join(repoRoot, file), path.join(root, file))
   }
@@ -135,8 +135,7 @@ test("empty alpha promotion couples every Desk surface, leaves other plugins and
     assert.doesNotMatch(text, release.versionToken("3.2.0-alpha.333"), file)
     assert.match(text, release.versionToken("3.2.0-rc.1"), file)
   }
-  const marketplace = (text) => JSON.parse(text).plugins.filter((plugin) => plugin.name !== "desk")
-  assert.deepEqual(marketplace(readFileSync(path.join(root, ".claude-plugin/marketplace.json"), "utf8")), marketplace(before[".claude-plugin/marketplace.json"]))
+  assert.equal(readFileSync(path.join(root, ".claude-plugin/marketplace.json"), "utf8"), before[".claude-plugin/marketplace.json"])
   assert.equal(readFileSync(path.join(root, "plugins/desk/mcp/package.json"), "utf8"), before["plugins/desk/mcp/package.json"])
   assert.match(readFileSync(path.join(root, release.CHANGELOG), "utf8"), /^# desk plugin — changelog\n\n## 3\.2\.0-rc\.1 — 2026-10-20\n\n\S/u)
   const promoted = snapshot(root)
@@ -277,7 +276,7 @@ test("a release merges cleanly with a pull request that edits any description on
     if (ours !== base[file]) assert.match(merged.stdout, /"description": "Edited\. /u, file)
     assert.equal(JSON.parse(merged.stdout).version ?? null, JSON.parse(sides.theirs).version ?? null, file)
   }
-  assert.ok(edited >= 3, "the plugin manifests and the marketplace have descriptions to edit")
+  assert.ok(edited >= 3, "the plugin manifests have descriptions to edit")
 })
 
 test("a bad fragment, date or changelog stops the release before any file changes, and a stale surface list stops it loudly", (t) => {

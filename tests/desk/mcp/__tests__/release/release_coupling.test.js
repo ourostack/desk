@@ -39,7 +39,6 @@ test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", asy
   const claudePlugin = readJson("plugins", "desk", ".claude-plugin", "plugin.json")
   const openclawPlugin = readJson("plugins", "desk", "openclaw.plugin.json")
   const portablePlugin = readJson("plugins", "desk", "com.github.copilot", "plugin.portable.json")
-  const marketplace = readJson(".claude-plugin", "marketplace.json")
   const activation = readJson("plugins", "desk", "activation", "desk.activation.json")
   const bundle = readJson(
     "plugins",
@@ -49,7 +48,6 @@ test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", asy
   )
   const packageJson = readJson("plugins", "desk", "mcp", "package.json")
   const packageLock = readJson("plugins", "desk", "mcp", "package-lock.json")
-  const marketplaceDesk = marketplace.plugins.find((plugin) => plugin.name === "desk")
   const activationDesk = activation.dependencies.find((dependency) => dependency.id === "desk")
   const bundleDesk = bundle.dependency_closure.find((dependency) => dependency.id === "desk")
 
@@ -58,7 +56,6 @@ test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", asy
     ["plugins/desk/.claude-plugin/plugin.json", claudePlugin.version],
     ["plugins/desk/openclaw.plugin.json", openclawPlugin.version],
     ["plugins/desk/com.github.copilot/plugin.portable.json", portablePlugin.version],
-    [".claude-plugin/marketplace.json desk entry", marketplaceDesk?.version],
     ["plugins/desk/activation/desk.activation.json", activation.version],
     ["plugins/desk/activation/desk.activation.json desk dependency", activationDesk?.version],
     ["plugins/desk/activation/desk.activation.json desk lock", activationDesk?.lock?.version],

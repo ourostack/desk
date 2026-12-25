@@ -181,11 +181,15 @@ function satisfiesVersion(version, requirement) {
 function validatePluginMetadata(options = {}) {
   const marketplacePath = path.join(".claude-plugin", "marketplace.json");
   const marketplace = readJson(marketplacePath, options);
+  const marketplaceVersions = new Map((marketplace.plugins ?? []).map((plugin) => [plugin.name, plugin.version]));
+  const manifests = [];
   for (const plugin of marketplace.plugins ?? []) {
-    if (typeof plugin.source !== "string") {
+    const release = plugin.name === "desk" && plugin.source?.source === "git-subdir";
+    const source = release ? "plugins/desk" : plugin.source;
+    if (typeof source !== "string") {
       continue;
     }
-    const pluginPath = path.posix.join(plugin.source, ".claude-plugin", "plugin.json");
+    const pluginPath = path.posix.join(source, ".claude-plugin", "plugin.json");
     if (!exists(pluginPath, options)) {
       throw new Error(`${plugin.name}: marketplace source is missing ${pluginPath}`);
     }
@@ -193,21 +197,21 @@ function validatePluginMetadata(options = {}) {
     if (plugin.name !== manifest.name) {
       throw new Error(`${plugin.name}: marketplace name does not match ${pluginPath} name ${manifest.name}`);
     }
-    if (plugin.version !== manifest.version) {
+    if (release && !hasText(manifest.version)) {
+      throw new Error(`${plugin.name}: ${pluginPath} must declare the release version`);
+    }
+    if (!release && plugin.version !== manifest.version) {
       throw new Error(`${plugin.name}: marketplace version ${plugin.version} does not match ${pluginPath} version ${manifest.version}`);
     }
     if (typeof manifest.hooks === "string" && path.posix.normalize(manifest.hooks) === "hooks/hooks.json") {
       throw new Error(`${plugin.name}: ${pluginPath} must not declare hooks/hooks.json; Claude Code loads it automatically and rejects the duplicate`);
     }
+    marketplaceVersions.set(plugin.name, manifest.version);
+    manifests.push({ plugin, pluginPath, manifest });
   }
 
-  const marketplaceVersions = new Map((marketplace.plugins ?? []).map((plugin) => [plugin.name, plugin.version]));
-  for (const plugin of marketplace.plugins ?? []) {
-    if (typeof plugin.source !== "string") {
-      continue;
-    }
-    const pluginPath = path.posix.join(plugin.source, ".claude-plugin", "plugin.json");
-    for (const dependency of readJson(pluginPath, options).dependencies ?? []) {
+  for (const { plugin, pluginPath, manifest } of manifests) {
+    for (const dependency of manifest.dependencies ?? []) {
       const name = typeof dependency === "string" ? dependency : dependency.name;
       const version = typeof dependency === "string" ? undefined : dependency.version;
       if (!marketplaceVersions.has(name)) {
