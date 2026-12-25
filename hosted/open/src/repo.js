@@ -195,9 +195,13 @@ export function openRepo(sql) {
      * that one, at once. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time. */
     async restore(remote, from = null) {
       const objects = new Set();
-      let fetched = await download(remote, objects, from).finally(clear);
-      const whole = !from || !(await reaches(fetched, from));
-      if (from && whole) fetched = await download(remote, objects).finally(clear);
+      // A repository that can't send only a part is asked for all of it.
+      let fetched = from && (await download(remote, objects, from).catch((error) => { if (error.name === "TimeoutError") throw error; }).finally(clear));
+      const whole = !(fetched && (await reaches(fetched, from)));
+      if (whole) {
+        objects.clear();
+        fetched = await download(remote, objects).finally(clear);
+      }
       return {
         head: fetched,
         take() {

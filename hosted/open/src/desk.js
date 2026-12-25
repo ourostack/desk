@@ -398,12 +398,16 @@ export class Desk extends DurableObject {
 
   // Takes everything from the repository, then puts `carried` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
   async #restore(carried = [], ours = null, from = null) {
+    // One that was stopped can have left what is no longer there, so the next one takes everything and clears it away.
+    if (this.#fact("taking")) from = null;
+    this.#fact("taking", "1");
     const { head, take } = await this.repo.restore(await this.#remote(), from);
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
     this.#fact("ours", ours);
     this.ctx.storage.transactionSync(() => {
       take();
+      this.#fact("taking", null);
       if (head) this.#fact("sent", head);
       for (const { path, was, content } of carried) this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
       this.#fact("open", "carry");
@@ -420,6 +424,8 @@ export class Desk extends DurableObject {
       const [was, is] = [before.get(path), now.get(path)];
       if (was !== is) carried.push({ path, was: was ?? null, content: is ? await this.repo.read(is) : null });
     }
+    // Ours can be made again on top of theirs, and then who saved what is read from the last commit both have.
+    if (this.#fact("credited") === ours) this.#fact("credited", this.#fact("sent"));
     await this.#restore(carried, ours, this.#fact("sent"));
     await this.#ready();
   }

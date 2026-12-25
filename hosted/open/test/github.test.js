@@ -208,7 +208,15 @@ test("a change made elsewhere is all that is downloaded, and a save gets through
   assert.ok(!(await desk.save({ note, add: "- [ ] jam" })).isError);
   assert.equal(state.taken.length, 1);
   assert.ok(state.taken[0] < 5000, `${state.taken}`);
-  assert.match((await desk.search({ words: "merged" })).text, /# Merged/);
+  const merged = (await desk.search({ words: "merged" })).text;
+  assert.match(merged, /# Merged/);
+  assert.match(merged, /^last changed: .* by Sam$/m);
+  // A repository that can't send only a part sends all of it.
+  state.wholeOnly = true;
+  t.after(() => (state.wholeOnly = false));
+  edit(t, repository, add("whole.md", "# Whole\n"));
+  assert.ok(!(await desk.save({ note, add: "- [ ] rice" })).isError);
+  assert.match((await desk.search({ words: "whole" })).text, /# Whole/);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
 });
 

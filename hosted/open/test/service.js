@@ -26,7 +26,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, asked: [], meanwhile: [], taken: [] };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, wholeOnly: false, asked: [], meanwhile: [], taken: [] };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     const child = spawn("git", ["http-backend"], { env: { ...process.env, GIT_PROJECT_ROOT: folder, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "desk", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "", CONTENT_LENGTH: String(body.length), HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "" } });
@@ -87,6 +87,8 @@ function github(folder) {
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
+      // One that can't send only what is new.
+      if (state.wholeOnly && rest === "/git-upload-pack" && body.includes("have ")) return json({}, 500);
       // What someone else does just before a save arrives, once each.
       if (rest === "/git-receive-pack") state.meanwhile.shift()?.();
       git(request, `/${name}.git${rest}`, url.search.slice(1), body, response);
