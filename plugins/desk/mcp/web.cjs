@@ -203,9 +203,17 @@ function sanitizeNativeCode(error) {
   return /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : "UNKNOWN";
 }
 
+var COPY_FAILURES = {
+  policy_violation: "is not a regular file or folder",
+  identity_mismatch: "kept changing while Desk copied it",
+  concurrent_write: "kept changing while Desk copied it",
+  filesystem_error: "could not be read"
+};
+
 function copyPolicyError(diagnostic) {
+  var what = diagnostic.nativeCode === "PASSWORD_STORE" ? "is a link to a saved-password file, which Desk leaves out" : COPY_FAILURES[diagnostic.category];
   var detail = diagnostic.role + " / " + diagnostic.stage + " / " + diagnostic.category + " / " + diagnostic.nativeCode;
-  var message = `COPY_SOURCE_POLICY: Desk could not qualify a required profile file's identity, single-link ownership or readable bytes: diagnostic ${detail}. Do not bypass this refusal or control the person's browser or desktop as a fallback. No authenticated copy was opened.`;
+  var message = `COPY_SOURCE_POLICY: A profile file or folder this browser needs ${what}: diagnostic ${detail}. No authenticated copy was opened.`;
   var error = Object.assign(new Error(message), { plain: true });
   safeErrors.set(error, Object.freeze({
     message: message,
@@ -237,49 +245,73 @@ function copyDestinationError() {
   return plain("COPY_DESTINATION_FAILED: The private profile destination could not be written completely. No authenticated copy was opened.", "COPY_DESTINATION_FAILED");
 }
 
-function singleFile(stat) {
-  return stat.isFile() && typeof stat.ino === "bigint" && stat.ino > 0n &&
-    typeof stat.dev === "bigint" && stat.dev >= 0n && stat.nlink === 1n;
+// Whether the file system gave a number that says which file this is.
+function identified(stat) {
+  return typeof stat.ino === "bigint" && stat.ino > 0n && typeof stat.dev === "bigint" && stat.dev >= 0n;
 }
 
 function sameFile(a, b) {
-  return singleFile(a) && singleFile(b) && a.dev === b.dev && a.ino === b.ino;
+  return !identified(a) || !identified(b) || (a.dev === b.dev && a.ino === b.ino);
 }
 
-function readProfileFile(file, role) {
+function sourceError(error, role, stage) {
+  if (safeErrors.has(error)) return error;
+  var failure = copyPolicyError({ role: role, stage: stage, category: "filesystem_error", nativeCode: sanitizeNativeCode(error) });
+  if (permissionDenied(error)) failure.permissionDenied = true;
+  if (error && error.code === "ENOENT") failure.concurrentWrite = failure.missing = true;
+  if (error && error.code === "EBUSY" && stage === "open") failure.locked = true;
+  return failure;
+}
+
+// The real path of a profile file or folder, with where a link leads added to `seen`. Null when it leads to a saved-password
+// file: those are left out by name, and a link must not bring one in under another name.
+function followLink(file, role, label, seen) {
+  try {
+    if (!fs.lstatSync(file).isSymbolicLink()) return file;
+    var real = fs.realpathSync(file);
+    var store = PASSWORD_STORE.test(path.basename(real));
+    seen.links[label] = label + " is a link to " + real + (store ? ", a saved-password file, so Desk left it out" : "");
+    return store ? null : real;
+  } catch (error) {
+    throw sourceError(error, role, "lstat");
+  }
+}
+
+// `seen` is given for the files a signed-in copy needs: other names (hard links) and an unusable file number are recorded there.
+// Without it, such a file is refused, and the caller leaves it out.
+function readProfileFile(file, role, label, seen) {
   var fd;
   var bytes;
+  function changed(category, nativeCode) {
+    return Object.assign(copyPolicyError({ role: role, stage: "fstat", category: category, nativeCode: nativeCode }), { concurrentWrite: true });
+  }
   var stage = "lstat";
   try {
     var before = fs.lstatSync(file, { bigint: true });
-    if (!singleFile(before)) {
-      var reason = before.isSymbolicLink() ? "SYMLINK" : !before.isFile() ? "NOT_REGULAR_FILE" : before.nlink !== 1n ? "HARDLINK" : "IDENTITY_UNQUALIFIED";
-      throw copyPolicyError({ role: role, stage: "lstat", category: "policy_violation", nativeCode: reason });
+    if (!before.isFile() || (!seen && (before.nlink !== 1n || !identified(before)))) {
+      throw copyPolicyError({ role: role, stage: "lstat", category: "policy_violation", nativeCode: "NOT_REGULAR_FILE" });
     }
     stage = "open";
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     stage = "fstat";
     var opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(before, opened)) throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+    if (!sameFile(before, opened)) throw changed("identity_mismatch", "IDENTITY_CHANGED");
     stage = "read";
     bytes = fs.readFileSync(fd);
     stage = "fstat";
     var after = fs.fstatSync(fd, { bigint: true });
     if (!sameFile(opened, after) || !sameFile(after, fs.lstatSync(file, { bigint: true }))) {
-      throw copyPolicyError({ role: role, stage: "fstat", category: "identity_mismatch", nativeCode: "IDENTITY_CHANGED" });
+      throw changed("identity_mismatch", "IDENTITY_CHANGED");
     }
     if (opened.size !== after.size || opened.mtimeNs !== after.mtimeNs) {
-      throw Object.assign(copyPolicyError({ role: role, stage: "fstat", category: "concurrent_write", nativeCode: "CONCURRENT_WRITE" }), { concurrentWrite: true });
+      throw changed("concurrent_write", "CONCURRENT_WRITE");
     }
+    if (seen && after.nlink > 1n) seen.links[label] = (seen.links[label] ? seen.links[label] + "; that file" : label) + " is a hard link, one file with " + after.nlink + " names, and the file system does not say where the others are";
+    if (seen && !(identified(before) && identified(opened) && identified(after))) seen.unchecked[label] = true;
     return bytes;
   } catch (error) {
     if (bytes) bytes.fill(0);
-    if (safeErrors.has(error)) throw error;
-    var diag = { role: role, stage: stage, category: "filesystem_error", nativeCode: sanitizeNativeCode(error) };
-    if (permissionDenied(error)) throw Object.assign(copyPolicyError(diag), { permissionDenied: true });
-    if (error && error.code === "ENOENT") throw Object.assign(copyPolicyError(diag), { concurrentWrite: true, missing: true });
-    if (error && error.code === "EBUSY" && stage === "open") throw Object.assign(copyPolicyError(diag), { locked: true });
-    throw copyPolicyError(diag);
+    throw sourceError(error, role, stage);
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch (error) {
@@ -328,7 +360,7 @@ var COOKIE_GROUP_FILE = /^(?:Network\/)?Cookies(?:-(?:wal|shm|journal))?$/;
 function cookieGroupStamp(dir, base) {
   return COOKIE_GROUP_SUFFIXES.map(function (suffix) {
     try {
-      var st = fs.lstatSync(path.join(dir, base + suffix), { bigint: true });
+      var st = fs.statSync(path.join(dir, base + suffix), { bigint: true });
       return suffix + ":" + st.dev + ":" + st.ino + ":" + st.size + ":" + st.mtimeNs;
     } catch (error) {
       return suffix + ":missing";
@@ -336,10 +368,10 @@ function cookieGroupStamp(dir, base) {
   }).join("|");
 }
 
-function copyProfileFile(src, dst, app, required, role) {
+function copyProfileFile(src, dst, app, role, label, seen) {
   var bytes;
-  try { bytes = readProfileFile(src, role); } catch (error) {
-    if (!required) return false;
+  try { bytes = readProfileFile(src, role, label, seen); } catch (error) {
+    if (!seen) return false;
     if (error.permissionDenied) throw copyPermissionError(app);
     throw error;
   }
@@ -351,22 +383,27 @@ function copyProfileFile(src, dst, app, required, role) {
 
 // Copies Cookies and its SQLite companion files (-wal, -shm, -journal) as one coherent snapshot, retrying if the running browser writes mid-copy.
 // On Windows, Chromium opens Network\Cookies with an exclusive sharing lock while the browser runs (EBUSY at open after lstat passes); skip that locked group cleanly so Windows work SSO can still carry over.
-function copyCookieGroup(from, to, app, statGroup, platform) {
+// SQLite keeps the companions beside the real database, so when Cookies is a link they come from the folder it leads to.
+function copyCookieGroup(group, app, statGroup, platform, seen) {
+  var from = path.dirname(group.main);
+  var base = path.basename(group.main);
+  var to = group.to;
   for (var attempt = 0; attempt < 3; attempt++) {
-    var before = statGroup(from, "Cookies");
+    var before = statGroup(from, base);
     var hasMain = false;
     var retry = false;
     for (var i = 0; i < COOKIE_GROUP_SUFFIXES.length; i++) {
-      var name = "Cookies" + COOKIE_GROUP_SUFFIXES[i];
+      var label = group.label + COOKIE_GROUP_SUFFIXES[i];
       var role = i === 0 ? "cookie_main" : "cookie_companion";
-      var src = path.join(from, name);
-      var dst = path.join(to, name);
+      var src = path.join(from, base + COOKIE_GROUP_SUFFIXES[i]);
+      var dst = path.join(to, "Cookies" + COOKIE_GROUP_SUFFIXES[i]);
       if (!fs.existsSync(src)) {
         fs.rmSync(dst, { force: true });
         continue;
       }
       try {
-        copyProfileFile(src, dst, app, true, role);
+        if (i > 0) src = followLink(src, role, label, seen);
+        if (src) copyProfileFile(src, dst, app, role, label, seen);
       } catch (error) {
         if (error.locked && platform === "win32") {
           COOKIE_GROUP_SUFFIXES.forEach(function (suffix) { fs.rmSync(path.join(to, "Cookies" + suffix), { force: true }); });
@@ -380,21 +417,31 @@ function copyCookieGroup(from, to, app, statGroup, platform) {
       }
       if (i === 0) hasMain = true;
     }
-    if (!retry && before === statGroup(from, "Cookies")) return { coherent: true, hasMain: hasMain };
+    if (!retry && before === statGroup(from, base)) return { coherent: true, hasMain: hasMain };
   }
   return { coherent: false, hasMain: fs.existsSync(path.join(to, "Cookies")) };
 }
 
-// Admission precedes both parsing and copying. The opened descriptor supplies the bytes;
-// a later pathname copy would undo identity/link qualification.
+// The opened descriptor supplies the bytes that are parsed and copied; a later copy by path could read another file.
 function copyProfile(source, dest, app, options) {
   var platform = options && options.platform || process.platform;
   var statGroup = options && options.statGroup || cookieGroupStamp;
   var cookies = { found: 0, encrypted: [], uninspected: 0, locked: null };
+  var seen = { links: {}, unchecked: {} };
+  function follow(file, role, label) {
+    try { return followLink(file, role, label, seen); } catch (error) {
+      if (error.permissionDenied) throw copyPermissionError(app);
+      throw error;
+    }
+  }
   var state;
-  try { state = readProfileFile(path.join(source, "Local State"), "local_state"); } catch (error) {
-    if (error && error.permissionDenied) throw copyPermissionError(app);
-    throw error;
+  for (var attempt = 1; !state; attempt++) {
+    var stateFile = follow(path.join(source, "Local State"), "local_state", "Local State");
+    if (!stateFile) throw copyPolicyError({ role: "local_state", stage: "lstat", category: "policy_violation", nativeCode: "PASSWORD_STORE" });
+    try { state = readProfileFile(stateFile, "local_state", "Local State", seen); } catch (error) {
+      if (error.permissionDenied) throw copyPermissionError(app);
+      if (!error.concurrentWrite || attempt === 3) throw error;
+    }
   }
   var name = "Default";
   try {
@@ -411,7 +458,6 @@ function copyProfile(source, dest, app, options) {
   } finally { state.fill(0); }
   var skipped = [];
   var cookieDirs = [];
-  var seenCookieDirs = {};
   function copy(from, to, relative) {
     try {
       if (!fs.lstatSync(from).isDirectory()) {
@@ -431,35 +477,41 @@ function copyProfile(source, dest, app, options) {
       if (SKIP.indexOf(entry.name) !== -1 || PASSWORD_STORE.test(entry.name)) return;
       var inner = relative ? relative + "/" + entry.name : entry.name;
       if (entry.isDirectory()) return copy(path.join(from, entry.name), path.join(to, entry.name), inner);
-      // Following a link could import an excluded store under a different name.
-      if (!entry.isFile()) {
-        if (entry.name === "Network" || /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner)) {
-          throw copyPolicyError({
-            role: entry.name === "Network" ? "network_dir" : "cookie_main",
-            stage: "readdir",
-            category: "policy_violation",
-            nativeCode: entry.isSymbolicLink() ? "SYMLINK" : "NOT_REGULAR_FILE"
-          });
+      var src = path.join(from, entry.name);
+      var forCookies = /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner);
+      var linked = entry.isSymbolicLink();
+      if (inner === "Network" && linked) {
+        var folder = follow(src, "network_dir", inner);
+        if (folder) copy(folder, path.join(to, entry.name), inner);
+        return;
+      }
+      if (!entry.isFile() && !(forCookies && linked)) {
+        if (forCookies || inner === "Network") {
+          throw copyPolicyError({ role: inner === "Network" ? "network_dir" : "cookie_main", stage: "readdir", category: "policy_violation", nativeCode: "NOT_REGULAR_FILE" });
         }
         skipped.push(inner);
         return;
       }
       if (COOKIE_GROUP_FILE.test(inner)) {
-        if (!seenCookieDirs[to]) {
-          seenCookieDirs[to] = true;
-          cookieDirs.push({ from: from, to: to });
-        }
+        var group = cookieDirs.find(function (known) { return known.to === to; });
+        if (!group) cookieDirs.push(group = { main: path.join(from, "Cookies"), to: to, label: relative ? relative + "/Cookies" : "Cookies" });
+        if (entry.name === "Cookies") group.main = follow(src, "cookie_main", inner);
         return;
       }
-      var required = /^(?:Network\/)?Cookies(?:$|[-.])/.test(inner);
-      if (!copyProfileFile(path.join(from, entry.name), path.join(to, entry.name), app, required, required ? "cookie_companion" : "profile_file")) {
+      if (forCookies) {
+        src = follow(src, "cookie_companion", inner);
+        if (src) copyProfileFile(src, path.join(to, entry.name), app, "cookie_companion", inner, seen);
+      } else if (!copyProfileFile(src, path.join(to, entry.name), app, "profile_file")) {
         skipped.push(inner);
       }
     });
   }
-  copy(path.join(source, name), path.join(dest, name), "");
+  var profile = follow(path.join(source, name), "profile_dir", name);
+  if (!profile) throw copyPolicyError({ role: "profile_dir", stage: "lstat", category: "policy_violation", nativeCode: "PASSWORD_STORE" });
+  copy(profile, path.join(dest, name), "");
   cookieDirs.forEach(function (group) {
-    var copiedGroup = copyCookieGroup(group.from, group.to, app, statGroup, platform);
+    if (!group.main) return;
+    var copiedGroup = copyCookieGroup(group, app, statGroup, platform, seen);
     if (copiedGroup.locked) {
       if (!cookies.locked) cookies.locked = copiedGroup.locked;
       return;
@@ -477,6 +529,9 @@ function copyProfile(source, dest, app, options) {
     }
   });
   var result = { name: name, skipped: skipped };
+  var links = Object.keys(seen.links).map(function (label) { return seen.links[label]; });
+  if (links.length) result.links = links;
+  if (Object.keys(seen.unchecked).length) result.unchecked = Object.keys(seen.unchecked);
   if (cookies.encrypted.length) result.encryptedCookies = cookies.encrypted;
   if (cookies.uninspected) result.uninspectedCookies = cookies.uninspected;
   if (cookies.locked) result.lockedCookies = cookies.locked;
@@ -719,7 +774,9 @@ async function openAuth(s, notes) {
     if (unreadable || copied.uninspectedCookies || copied.missingCookies || copied.lockedCookies) {
       opened.sessionWarning = sessionWarning(unreadable, copied.uninspectedCookies, copied.missingCookies, copied.lockedCookies);
     }
-    if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were omitted because their regular-file identity, single-link ownership or readable bytes could not be qualified.";
+    if (copied.skipped.length) opened.copyLimitations = "Some nonessential profile files were left out: they are links, could not be read, or could not be told apart from another file.";
+    if (copied.links) opened.copyLinks = "This copy holds what these profile links lead to. " + copied.links.join(". ") + ".";
+    if (copied.unchecked) opened.copyUnchecked = "Desk could not check that it read the same file throughout, because the file system gives no usable file number: " + copied.unchecked.join(", ") + ". Each one read whole, and its size and time did not change.";
     return opened;
   } catch (error) {
     var safe = safeErrorData(error);

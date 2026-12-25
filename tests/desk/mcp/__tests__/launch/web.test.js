@@ -459,7 +459,7 @@ test("copyProfile excludes multiply-linked aliases regardless of name order or i
   assert.equal(fs.readFileSync(path.join(dest, "Profile 1", "Network", "Cookies"), "utf8"), "cookies")
 })
 
-test("copyProfile refuses linked essential metadata or cookies without reading Local State first", async () => {
+test("copyProfile copies hard-linked essential files and says they have other names", async () => {
   const { root } = await setup()
   for (const [index, relative] of ["Local State", "Profile 1/Network/Cookies", "Profile 1/Network/Cookies-wal"].entries()) {
     const source = path.join(root, `src${index}`)
@@ -467,7 +467,10 @@ test("copyProfile refuses linked essential metadata or cookies without reading L
     const file = path.join(source, relative)
     if (!fs.existsSync(file)) fs.writeFileSync(file, "synthetic-cookie-companion")
     fs.linkSync(file, path.join(root, `alias${index}`))
-    assert.throws(() => web.copyProfile(source, path.join(root, `dest${index}`)), /COPY_SOURCE_POLICY/u)
+    const dest = path.join(root, `dest${index}`)
+    const copied = web.copyProfile(source, dest)
+    assert.deepEqual(copied.links, [`${relative.replace("Profile 1/", "")} is a hard link, one file with 2 names, and the file system does not say where the others are`])
+    assert.deepEqual(fs.readFileSync(path.join(dest, relative)), fs.readFileSync(file))
   }
 })
 
@@ -492,15 +495,112 @@ test("copyProfile binds Local State to its opened identity before reading bytes"
   }
 })
 
-test("copyProfile refuses an essential cookie symlink rather than silently omitting session state", { skip: isWindows }, async () => {
+test("mine opens with linked Local State, cookie file and Network folder, and says where each leads", { skip: isWindows }, async () => {
+  const { options, profiles, root } = await setup()
+  const real = path.join(fs.realpathSync(root), "elsewhere")
+  fs.mkdirSync(real)
+  for (const relative of ["Local State", "Profile 1/Network/Cookies", "Profile 1/Network", "Profile 1"]) {
+    const edge = path.join(profiles, "edge")
+    fs.rmSync(edge, { recursive: true, force: true })
+    makeProfile(edge)
+    const target = path.join(real, relative.replace("/", "-").replace("/", "-"))
+    fs.renameSync(path.join(edge, relative), target)
+    fs.symlinkSync(target, path.join(edge, relative))
+    const controller = web.createController({ ...options, authDriver: fakeDriver().driver })
+    try {
+      const opened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+      const label = relative === "Profile 1" ? relative : relative.replace("Profile 1/", "")
+      assert.equal(opened.copyLinks, `This copy holds what these profile links lead to. ${label} is a link to ${target}.`)
+      const profile = path.join(options.tmpRoot || path.join(root, "tmp"), `desk-browser-${opened.contextId}`, "profile")
+      assert.equal(fs.readFileSync(path.join(profile, "Profile 1", "Network", "Cookies"), "utf8"), "cookies")
+      assert.equal(fs.lstatSync(path.join(profile, relative)).isSymbolicLink(), false, "the copy is a real file, not a link to the person's")
+    } finally { await controller.closeAll() }
+  }
+})
+
+test("a linked cookie database brings the sign-ins still in the -wal beside the real file", { skip: isWindows }, async () => {
+  const { DatabaseSync } = await import("node:sqlite")
+  const { root } = await setup()
+  const source = path.join(root, "src")
+  makeProfile(source)
+  const linked = path.join(source, "Profile 1", "Network", "Cookies")
+  fs.rmSync(linked)
+  const folder = path.join(fs.realpathSync(root), "elsewhere")
+  fs.mkdirSync(folder)
+  const real = path.join(folder, "session.db")
+  new DatabaseSync(real).close()
+  fs.writeFileSync(real, "")
+  fs.symlinkSync(real, linked)
+  // Opened through the link, as the browser does: SQLite puts -wal and -shm beside the real file.
+  const db = new DatabaseSync(linked)
+  try {
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB);")
+    db.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)").run(".example.test", "recent", "", Buffer.from("v10synthetic"))
+    assert.ok(fs.existsSync(`${real}-wal`))
+    assert.equal(fs.existsSync(`${linked}-wal`), false)
+    const copied = await onMac(() => web.copyProfile(source, path.join(root, "dest"), "Microsoft Edge"))
+    assert.deepEqual(copied.links, [`Network/Cookies is a link to ${real}`])
+    assert.deepEqual(copied.encryptedCookies.map((row) => ({ ...row })), [{ domain: ".example.test", name: "recent" }])
+    assert.equal(copied.uninspectedCookies, undefined)
+  } finally { db.close() }
+})
+
+test("a link that leads to a saved-password file is never copied, whatever the link is called", { skip: isWindows }, async () => {
+  const { root } = await setup()
+  const store = path.join(fs.realpathSync(root), "Login Data For Account")
+  fs.writeFileSync(store, "synthetic-saved-login")
+  for (const [index, name] of ["Cookies", "Cookies-wal", "Cookies.bak"].entries()) {
+    const source = path.join(root, `src${index}`)
+    makeProfile(source)
+    const file = path.join(source, "Profile 1", "Network", name)
+    fs.rmSync(file, { force: true })
+    fs.symlinkSync(store, file)
+    const dest = path.join(root, `dest${index}`)
+    const copied = web.copyProfile(source, dest)
+    assert.deepEqual(copied.links, [`Network/${name} is a link to ${store}, a saved-password file, so Desk left it out`])
+    assert.equal(copied.missingCookies, name === "Cookies" ? true : undefined)
+    assert.equal(fs.existsSync(path.join(dest, "Profile 1", "Network", name)), false)
+  }
+  for (const [relative, role] of [["Local State", "local_state"], ["Profile 1", "profile_dir"]]) {
+    const source = path.join(root, `src-${role}`)
+    makeProfile(source)
+    fs.rmSync(path.join(source, relative), { recursive: true })
+    fs.symlinkSync(store, path.join(source, relative))
+    assert.throws(() => web.copyProfile(source, path.join(root, `dest-${role}`)),
+      new RegExp(`COPY_SOURCE_POLICY: .* is a link to a saved-password file, which Desk leaves out: diagnostic ${role} / lstat / policy_violation / PASSWORD_STORE\\. No authenticated copy was opened\\.$`, "u"))
+  }
+})
+
+test("a cookie link that leads nowhere fails, and a Network link back to its own profile does not loop", { skip: isWindows }, async () => {
   const { root } = await setup()
   const source = path.join(root, "src")
   makeProfile(source)
   const cookie = path.join(source, "Profile 1", "Network", "Cookies")
-  const target = path.join(root, "cookie-target")
-  fs.renameSync(cookie, target)
-  fs.symlinkSync(target, cookie)
-  assert.throws(() => web.copyProfile(source, path.join(root, "dest")), /COPY_SOURCE_POLICY/u)
+  fs.rmSync(cookie)
+  fs.symlinkSync(path.join(root, "gone"), cookie)
+  assert.throws(() => web.copyProfile(source, path.join(root, "dest")), /needs could not be read: diagnostic cookie_main \/ lstat \/ filesystem_error \/ ENOENT\. No authenticated copy was opened\.$/u)
+  const network = path.join(source, "Profile 1", "Network")
+  fs.rmSync(network, { recursive: true })
+  fs.symlinkSync("../Profile 1", network)
+  assert.ok(web.copyProfile(source, path.join(root, "dest-loop")).skipped.includes("Network/Network"))
+})
+
+test("Local State that settles is read again, and one that keeps being replaced fails", async () => {
+  const { root } = await setup()
+  const source = path.join(root, "src")
+  makeProfile(source)
+  const original = fs.fstatSync
+  for (const [times, name] of [[1, "once"], [Infinity, "always"]]) {
+    let changes = 0
+    fs.fstatSync = (...args) => {
+      const stat = original(...args)
+      return ++changes <= times ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: different(stat.ino) }) : stat
+    }
+    try {
+      if (times === 1) assert.equal(web.copyProfile(source, path.join(root, name)).name, "Profile 1")
+      else assert.throws(() => web.copyProfile(source, path.join(root, name)), /needs kept changing while Desk copied it: diagnostic local_state/u)
+    } finally { fs.fstatSync = original }
+  }
 })
 
 test("copyProfile names an operating-system read block instead of a profile policy failure", async () => {
@@ -589,24 +689,22 @@ test("copyProfile still omits a nonessential file the operating system blocks", 
   } finally { fs.openSync = original }
 })
 
-test("copyProfile rejects unknown identity and link changes after a read without writing metadata", async () => {
-  const { root } = await setup()
-  for (const mode of ["unknown", "changed-after-read"]) {
-    const source = path.join(root, mode)
-    makeProfile(source)
-    const original = fs.fstatSync
-    let count = 0
-    fs.fstatSync = (...args) => {
-      const stat = original(...args)
-      count++
-      const changes = mode === "unknown" ? { ino: 0n } : (count === 2 ? { nlink: 2n } : {})
-      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, changes)
-    }
-    try {
-      const dest = path.join(root, `${mode}-copy`)
-      assert.throws(() => web.copyProfile(source, dest), /COPY_SOURCE_POLICY/u)
-      assert.equal(fs.existsSync(path.join(dest, "Local State")), false)
-    } finally { fs.fstatSync = original }
+test("mine opens when the file system gives no usable file number, and says which files it could not check", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const original = fs.fstatSync
+  fs.fstatSync = (...args) => {
+    const stat = original(...args)
+    return typeof stat.ino === "bigint" ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: 0n }) : stat
+  }
+  const controller = web.createController({ ...options, authDriver: fakeDriver().driver })
+  try {
+    const opened = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    assert.match(opened.copyUnchecked, /^Desk could not check that it read the same file throughout, .*: Local State, Network\/Cookies\. Each one read whole/u)
+    assert.equal(opened.copyLinks, undefined)
+  } finally {
+    fs.fstatSync = original
+    await controller.closeAll()
   }
 })
 
@@ -1468,7 +1566,7 @@ test("source descriptor access refusals close the descriptor and erase bytes rea
     const read = fs.readFileSync
     fs[method] = (...args) => {
       checks++
-      if (checks === (method === "readFileSync" ? 1 : 2)) {
+      if (checks === { readFileSync: 1, fstatSync: 2, lstatSync: 3 }[method]) {
         throw Object.assign(new Error(`${source} ${PASSWORD}`), { code: "EACCES" })
       }
       return method === "readFileSync" ? read(...args) : original(...args)
@@ -1524,8 +1622,10 @@ test("mine gives a plain message when there is no profile, or it cannot be copie
   makeProfile(path.join(profiles, "edge"), { withProfile: false })
   const busy = await controller.call("browser_context", { action: "open", browser: "mine" })
   assert.equal(busy.isError, true)
-  assert.deepEqual(busy.structuredContent, { code: "auth_open_failed" })
-  assert.match(text(busy), /AUTH_OPEN_FAILED/u)
+  assert.deepEqual(busy.structuredContent, {
+    code: "copy_source_policy",
+    diagnostic: { role: "profile_dir", stage: "lstat", category: "filesystem_error", nativeCode: "ENOENT" },
+  })
   assert.deepEqual(fs.readdirSync(tmp), [], "the failed copy left no folder")
 })
 
@@ -2910,13 +3010,10 @@ test("COPY_SOURCE_POLICY carries sanitized role, stage, category and nativeCode 
       fs.rmSync(bakPath, { force: true })
     }
 
-    // 3. lstat policy_violation variants: SYMLINK, NOT_REGULAR_FILE, HARDLINK, IDENTITY_UNQUALIFIED, and readdir NOT_REGULAR_FILE.
+    // 3. A Local State that is not a regular file.
     const localState = path.join(edge, "Local State")
     const cases = [
-      ["SYMLINK", { isSymbolicLink: () => true, isFile: () => false, ino: 1n, dev: 1n, nlink: 1n }],
       ["NOT_REGULAR_FILE", { isSymbolicLink: () => false, isFile: () => false, ino: 1n, dev: 1n, nlink: 1n }],
-      ["HARDLINK", { isSymbolicLink: () => false, isFile: () => true, ino: 1n, dev: 1n, nlink: 2n }],
-      ["IDENTITY_UNQUALIFIED", { isSymbolicLink: () => false, isFile: () => true, ino: 0n, dev: 1n, nlink: 1n }],
     ]
     for (const [expectedCode, fakeStat] of cases) {
       const origLstat = fs.lstatSync
@@ -3041,7 +3138,7 @@ test("Windows EBUSY on Cookies skips locked cookies with COOKIES_LOCKED, reports
       assert.equal(fs.existsSync(path.join(walDest, "Profile 1", "Network", "Cookies")), false, "partial main Cookies is removed when companion is EBUSY")
     } finally { fs.openSync = origOpen2 }
 
-    // 3. Windows still enforces hard refusals for EPERM and hardlinks on Cookies (safeguards unchanged).
+    // 3. Windows still reports EPERM on Cookies as COPY_SOURCE_PERMISSION.
     const origOpen3 = fs.openSync
     fs.openSync = (file, ...args) => {
       if (String(file) === networkCookies) throw Object.assign(new Error("EPERM"), { code: "EPERM" })
