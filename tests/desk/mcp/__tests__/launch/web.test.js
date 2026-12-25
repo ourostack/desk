@@ -1383,6 +1383,32 @@ test("startup retains stale authenticated copies without native CLI attachment o
   assert.equal(calls().length, 0)
 })
 
+test("Linux keeps the launch guard in one PATH entry, even with no inherited PATH", { skip: process.platform !== "linux" }, async (t) => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  delete options.env.PATH
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver })
+  t.after(() => controller.closeAll())
+  const open = () => controller.call("browser_context", { action: "open", browser: "mine" })
+  const bin = path.join(path.dirname(webFile), "web-linux")
+  const { contextId } = json(await open())
+  const launch = native.calls.find(([name]) => name === "launchPersistentContext")
+  assert.deepEqual(launch[2].env.PATH.split(path.delimiter), [bin], "no empty entry to search the working directory")
+  assert.equal(options.env.PATH, undefined, "Desk's own environment stays untouched")
+  await controller.call("browser_context", { action: "close", contextId })
+
+  const join = path.join
+  t.mock.method(require("node:path"), "join", (...args) => {
+    const result = join(...args)
+    return result === bin ? bin + ":other" : result
+  })
+  const refused = await open()
+  assert.equal(refused.isError, true)
+  assert.match(text(refused), /folder without a colon/u)
+  assert.equal(native.calls.filter(([name]) => name === "launchPersistentContext").length, 1)
+})
+
 test("Linux refuses to start without its app launch guard rather than silently losing input", { skip: process.platform !== "linux" }, async (t) => {
   const { options, tmp, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))

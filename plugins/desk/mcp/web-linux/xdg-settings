@@ -1,5 +1,7 @@
 #!/bin/sh
-# Chromium drops an external navigation without prompting or launching if it
-# would hand the link back to itself. No desktop settings are read or changed.
-[ "$1" = check ] && [ "$2" = default-url-scheme-handler ] || exit 1
+# ax: read-only. Chromium declines the launch if it would hand the link back to itself.
+if [ "$1" != check ] || [ "$2" != default-url-scheme-handler ]; then
+  echo "unsupported-call: this helper only answers Chromium's default-url-scheme-handler check." >&2
+  exit 1
+fi
 echo yes
