@@ -1,0 +1,1 @@
+When a publication receipt is missing after a squash merge, Crew sync now offers local recovery if it cannot verify your saves, even when a teammate wrote the same final text. If you choose recovery, Desk backs up the old tip, switches to the fetched files without pushing and lists the local commits and files to review, including edits you later undid.

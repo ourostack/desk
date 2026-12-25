@@ -748,7 +748,8 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   if (!OBJECT_ID.test(head) || !OBJECT_ID.test(target)) return isCrewWorkspace(root)
     ? { state: "diverged", reason: "publication_unverified", detail: `The ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip check returned no usable commit ID` }
     : { state: "diverged" }
-  if (recovery && (recovery.token !== `${head}:${target}` || !isCrewWorkspace(root))) return { state: "behind", reason: "moved" }
+  const pair = `${head}:${target}`
+  if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   if (head === target) return { state: "current" }
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
