@@ -14,7 +14,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "assets": { "directory": "../public" },
-  // Reading a big repository for the first time takes 25 s of processor time, and Cloudflare stops a desk at 30 s unless it may take more. This is the most it allows.
+  // The first reading of a repository of 61,000 files took about 25 s of processor time, and Cloudflare stops a desk at 30 s unless it may take more. This is the most it allows.
   "limits": { "cpu_ms": 300000 },
   // Cloudflare's own request logs hold addresses that can carry private names, so only this Worker's counts are kept.
   "observability": { "enabled": false },

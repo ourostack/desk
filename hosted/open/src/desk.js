@@ -502,6 +502,8 @@ export class Desk extends DurableObject {
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
       if (head) this.#fact("sent", head);
+      // The last commit both had, for telling which of ours it has.
+      if (this.#fact("open") !== "carry") this.#fact("both", from);
       // Left from a time that was stopped before anything was taken.
       if (!again && this.#fact("open") !== "carry") this.sql.exec("DELETE FROM again WHERE oid IS NOT NULL");
       this.#fact("open", "carry");
@@ -533,7 +535,7 @@ export class Desk extends DurableObject {
   async #carry() {
     const rows = this.sql.exec("SELECT id FROM again ORDER BY id").toArray();
     // A push whose answer was lost, or one that was stopped halfway: it has these, whatever was changed there since.
-    const landed = rows.length ? await this.repo.all() : null;
+    const landed = rows.length ? await this.repo.all(this.#fact("both")) : null;
     for (const { id } of rows) {
       const { oid, path: from, was, content, change, name, at, message } = this.sql.exec("SELECT * FROM again WHERE id = ?", id).one();
       if (!landed.has(oid)) {

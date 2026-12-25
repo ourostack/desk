@@ -175,9 +175,9 @@ export function openRepo(sql) {
     },
     /** Whether `commit` is in this desk's history. */
     has: async (commit) => reaches(await head(), commit),
-    /** Every commit in this desk's history, as far as it is here. */
-    async all() {
-      const seen = new Set();
+    /** Every commit in this desk's history after `until`, as far as it is here. */
+    async all(until) {
+      const seen = new Set([until]);
       for await (const _ of history(await head(), seen));
       return seen;
     },
