@@ -593,7 +593,7 @@ async function legacyCopies() {
   const replaces = `Alert from schedule "example"`
   const message = `${replaces} (occurrence ${occurrence}, due ${nextAt}). Condition: old. This is a notification only: it carries no instruction or authority.`
   const manifest = { id, name, session, nextAt, occurrence, seenAt, message, replaces, alertOnly: true }
-  const done = sha => [process.execPath, script(sha), "schedule", "ack", "--name", name, "--wake", id]
+  const done = sha => ["node", script(sha), "schedule", "ack", "--name", name, "--wake", id]
   const pin = offerRecord(manifest, done("1".repeat(40)), {
     phase: "landed", firstAt: seenAt, lastTriedAt: seenAt, landedAt: seenAt, lastError: "no current offer authorizes this receipt",
   })
@@ -629,7 +629,8 @@ test("only a complete terminal no-credit record can free the exact legacy callba
     const retirement = { ...terminal, ...edit }
     const { phase, reason, offerId, proof, at, nextAt, retired } = retirement
     retirement.evidence = digest(JSON.stringify([phase, offerId, reason, proof, at, nextAt, pin, retired]))
-    writeFileSync(file, JSON.stringify({ ...slot, observation: undefined, held: [], scheduleRetirement: retirement, ...extra }))
+    const scheduleGuard = { ...slot, observation: undefined, held: [], scheduleRetirement: retirement, ...extra }
+    writeFileSync(file, JSON.stringify({ version: 2, occurrence: slot.occurrence, scheduleGuard }))
     return refresh()
   }
   for (const edit of [{ phase: "prepared" }, { reason: "delivered" }, { offerId: randomUUID() }, { retired: [held[0], { ...held[1], attempts: 1 }] }]) {
@@ -656,14 +657,22 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   const cli = (...args) => spawnSync(process.execPath, [script, "schedule", ...args], { env, encoding: "utf8" })
   const args = ["retire", "--occurrence", occurrence, "--offer", pin.offerId]
   assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
-  assert.equal(cli(...args.slice(0, -1), held[1].offerId).status, 1)
+  const refuse = (...request) => {
+    const before = [file, state].map(path => readFileSync(path, "utf8"))
+    assert.equal(cli(...request).status, 1)
+    assert.deepEqual([file, state].map(path => readFileSync(path, "utf8")), before)
+  }
+  refuse(...args.slice(0, -1), held[1].offerId)
   writeFileSync(file, JSON.stringify({ ...slot, pin: { ...pin, ...acknowledged } }))
-  assert.equal(cli(...args).status, 1)
+  refuse(...args)
   writeFileSync(file, JSON.stringify(slot))
   writeFileSync(state, JSON.stringify({ example: { ...debt, lastSentAt: debt.owedAt } }))
-  assert.equal(cli(...args).status, 1)
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), slot)
+  refuse(...args)
   writeFileSync(state, JSON.stringify({ example: debt }))
+  mkdirSync(path.dirname(pin.done[1]), { recursive: true })
+  writeFileSync(pin.done[1], "throw Error('the callback must not run')")
+  refuse(...args)
+  fs.rmSync(path.resolve(path.dirname(pin.done[1]), "../../../.."), { recursive: true })
   // Kill only this fixture process, immediately after the producer's atomic swap, with the occurrence lock held.
   const interrupt = path.join(root, "interrupt.mjs")
   writeFileSync(interrupt, `
@@ -678,7 +687,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   `)
   const first = spawnSync(process.execPath, ["--import", interrupt, script, "schedule", ...args], { env, encoding: "utf8" })
   assert.equal(first.status, 42, first.stderr)
-  assert.equal(JSON.parse(readFileSync(file, "utf8")).scheduleRetirement.phase, "prepared")
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).scheduleGuard.scheduleRetirement.phase, "prepared")
   const advanced = readFileSync(state, "utf8")
   assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
   assert.match(refresh().err.join(""), /prune-held/u)
@@ -689,13 +698,13 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   assert.equal(result.reason, "missing-legacy-proof")
   assert.equal(result.changed, false)
   assert.equal(readFileSync(state, "utf8"), advanced)
-  const closed = JSON.parse(readFileSync(file, "utf8"))
+  const closed = JSON.parse(readFileSync(file, "utf8")).scheduleGuard
   assert.deepEqual(closed.pin, pin)
   assert.deepEqual(closed.scheduleRetirement.retired, held)
   assert.equal(JSON.parse(readFileSync(state, "utf8")).example.lastSentAt, undefined)
   assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
   assert.equal(JSON.parse(cli(...args).stdout).changed, false)
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), closed)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).scheduleGuard, closed)
   refresh()
   assert.deepEqual(held.map(copy => existsSync(copy.done[1])), [false, false])
   const { pollSchedules } = await import("../../../../../plugins/desk/mcp/src/runtime/schedules.js")

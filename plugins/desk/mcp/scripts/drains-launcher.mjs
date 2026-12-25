@@ -359,11 +359,12 @@ function callbackEvidence(dir, home) {
   for (const entry of readdirSync(records, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".json")) throw new Error("unfinished record")
     const record = JSON.parse(readFileSync(path.join(records, entry.name), "utf8"))
-    const slot = record.version === 2 ? record : { owner: record.runner, pin: record, held: [] }
+    const slot = record.version === 2 ? record.scheduleGuard ?? record : { owner: record.runner, pin: record, held: [] }
     if (typeof record.occurrence !== "string" || !record.occurrence || typeof slot.owner !== "string" || !slot.owner ||
         entry.name !== `${digest(record.occurrence).slice(0, 32)}.json` || !Array.isArray(slot.held) || slot.reporting ||
         (slot.highest !== undefined && !Number.isSafeInteger(slot.highest)) || (record.version !== undefined && record.version !== 2)) throw new Error("unknown offer")
-    if (slot.scheduleRetirement !== undefined) {
+    if (record.scheduleGuard !== undefined || slot.scheduleRetirement !== undefined) {
+      if (slot !== record.scheduleGuard || slot.occurrence !== record.occurrence || Object.keys(record).length !== 3) throw new Error("invalid legacy guard")
       readLegacyRetirement(dir, slot, abandoned)
       continue
     }

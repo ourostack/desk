@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { legacyCallback } from "../../scripts/drains-launcher.mjs"
+import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
 import { readKeeperConfig } from "./keepers.js"
@@ -430,12 +431,33 @@ function legacyDebt(schedule, states, manifest, now) {
   return replaces === prompt && (message === prompt || message.startsWith(`${prompt}\n\nWhy now: `) || message.startsWith(`${prompt}\n\nNote: this schedule's \`when\` gate failed (`))
 }
 
+// legacyCallback already checked the exact release path. A partial release or a broken link still counts as present.
+function missingRelease(script) {
+  const release = path.resolve(path.dirname(script), "../../../..")
+  const releases = lstatSync(path.dirname(release), { throwIfNoEntry: false })
+  if (releases && !releases.isDirectory()) return false
+  return [release, script].every(file => {
+    try {
+      lstatSync(file)
+      return false
+    } catch (error) {
+      return error.code === "ENOENT"
+    }
+  })
+}
+
 /** Fence this landing in Shepherd, then advance exactly the debt we inspected. Neither side runs a wake or reports delivery. */
 export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
   const mismatch = "the due slot, offer or schedule evidence does not match"
-  const held = () => { throw new Error(mismatch) }
+  const omitted = "the legacy record omits receipt; only an explicit missing receipt can be retired"
+  const available = "the original Desk release is present or its absence cannot be verified"
+  const held = (detail = mismatch) => { throw new Error(detail) }
+  const command = `node ${shellQuote(path.join(dir, "run.mjs"))} schedule`
+  const scopeFlags = (paths.config === path.join(dir, DEFAULT_SOURCE) ? "" : ` --config ${shellQuote(paths.config)}`) +
+    (paths.state === path.join(dir, "schedules-state.json") ? "" : ` --state ${shellQuote(paths.state)}`)
+  const look = `run ${command} status${scopeFlags} and shepherd wakes status --json`
   if (!/^[0-9a-f]{16}$/u.test(occurrence) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(offer)) {
-    throw problem("desk_schedule_retire_ids", "schedule retire", "both full IDs are required", "run shepherd wakes status --json", "use the occurrence and original landed offerId")
+    throw problem("desk_schedule_retire_ids", "schedule retire", "both full IDs are required", look, "use the occurrence and original landed offerId")
   }
   let advanced = false
   const reason = "missing-legacy-proof"
@@ -456,11 +478,13 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
         return { result: { changed: false, at: previous.at, nextAt: previous.nextAt } }
       }
       if (finished) held()
+      if (state?.owedKey === manifest.id && !Object.hasOwn(state, "receipt")) held(omitted)
       const schedule = readScheduleConfig(paths.config, { forPoll: true }).find(item => item.name === name)
       const time = now()
       if (!schedule || !legacyDebt(schedule, states, manifest, time)) held()
       const snapshot = digest([source, schedule, state])
       const nextAt = new Date(time + checkInterval(schedule)).toISOString()
+      if (!missingRelease(pin.done[1])) held(available)
       if (proof === undefined) return { result: snapshot }
       if (proof !== snapshot) held()
       const at = new Date(time).toISOString()
@@ -483,12 +507,12 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
     const status = result.changed ? `Retired without delivery credit. Next check set for ${result.nextAt}.` : "Already retired without delivery credit. The next check did not move."
     return { ok: true, ...result, occurrence, offerId: offer, reason, status: `${status} Shepherd recorded a landing but the legacy offer has no verified receipt.` }
   } catch (error) {
-    const detail = error.message === mismatch ? mismatch : error.code ?? "the two records could not be verified"
+    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "the two records could not be verified"
     throw new Error(deskFailure({
       code: "desk_schedule_retire_held", thing: "schedule retire",
-      probably: `could not finish retirement (${detail})`, look: "check drains schedule status and shepherd wakes status --json",
+      probably: `could not finish retirement (${detail})`, look,
       keepWorking: advanced ? "Desk recorded the retirement; Shepherd may still need to finish" : "retirement is unconfirmed; no delivery credit was requested",
-      fix: `retry drains schedule retire --occurrence ${occurrence} --offer ${offer} with the same config and state`,
+      fix: [omitted, available, mismatch].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
     }))
   }
 }
@@ -582,7 +606,10 @@ function gateStatus(schedule, state, now) {
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states)
-    if (state.lastError === HELD) return `schedule ${schedule.name}: ${HELD}`
+    if (state.lastError === HELD) {
+      const omitted = /^[0-9a-f]{16}$/u.test(state.owedKey) && !Object.hasOwn(state, "receipt")
+      return `schedule ${schedule.name}: ${HELD}${omitted ? " The legacy record omits receipt and cannot be retired." : ""}`
+    }
     const gate = gateStatus(schedule, state, now)
     if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}${gate ? ` ${gate}.` : ""}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""

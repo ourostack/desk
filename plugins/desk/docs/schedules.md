@@ -72,11 +72,11 @@ Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` 
 
 ### Give up one legacy run without delivery credit
 
-Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** Polls and upgrades leave this decision to you.
+Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent and Desk must explicitly record `receipt: "missing"`. Earlier records that omit `receipt` stay held. Polls and upgrades leave this decision to you.
 
-1. Use the updated Desk and local Shepherd on the runner's home. Run `drains schedule status` and `shepherd wakes status --json`. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
-2. Run `drains schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with the same `--config` and `--state` overrides as the original poll. Use the original UUID, never the wake key or a blocked copy's ID.
-3. Check `schedule status` for the next gate check. Desk leaves `lastSentAt` alone and schedules a fresh check one interval from retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
+1. Use the updated Desk and local Shepherd on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
+2. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. Use the original UUID, never the wake key or a blocked copy's ID.
+3. Check `schedule status` again for the next gate check. Desk leaves `lastSentAt` alone and schedules a fresh check one interval from retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
 
 Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
 

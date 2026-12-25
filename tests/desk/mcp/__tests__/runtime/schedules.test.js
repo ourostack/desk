@@ -9,6 +9,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
@@ -221,6 +222,53 @@ test("retirement checks both IDs, exact scope, debt, gate and any newer receipt 
   assert.equal(readScheduleStates(paths.state).watchdog.offer.evidence, "new")
 })
 
+test("the old producer that omitted receipt cannot establish an outstanding missing receipt", async () => {
+  const { run, save, paths, poll } = await legacyDebt()
+  save({ receipt: undefined })
+  const before = readFileSync(paths.state, "utf8")
+  assert.throws(run, /omits receipt.*leave this run held/u)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+  const result = await poll(NOW)
+  assert.deepEqual(result.wakes, [])
+  assert.match(result.status[0], /omits receipt and cannot be retired/u)
+})
+
+test("only a missing original release permits both preparation and advancement", async t => {
+  const { run, pin, paths } = await legacyDebt()
+  const release = path.resolve(path.dirname(pin.done[1]), "../../../..")
+  const before = readFileSync(paths.state, "utf8")
+  const stat = fs.lstatSync
+  const mock = t.mock.method(fs, "lstatSync", (file, ...args) => {
+    if (file === release) throw Object.assign(new Error("cannot inspect"), { code: "EACCES" })
+    return stat(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try { assert.throws(run, /absence cannot be verified/u) } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    const proof = inspect(pin)
+    mkdirSync(path.dirname(pin.done[1]), { recursive: true })
+    writeFileSync(pin.done[1], "throw Error('never execute a callback')")
+    return advance(pin, proof, false)
+  } }), /original Desk release is present/u)
+  assert.throws(run, /original Desk release is present/u)
+  fs.unlinkSync(pin.done[1])
+  assert.throws(run, /original Desk release is present/u)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+})
+
+test("recovery instructions keep the packaged launcher and selected paths without printing the payload or callback", async () => {
+  const { run, pin, dir } = await legacyDebt()
+  const paths = { config: path.join(dir, "owner config.json"), state: path.join(dir, "owner state.json") }
+  assert.throws(() => run({ paths, retire: () => { throw Object.assign(new Error(pin.message), { code: "EEXIST" }) } }), error => {
+    const flags = ` --config ${shellQuote(paths.config)} --state ${shellQuote(paths.state)}`
+    const launcher = `node ${shellQuote(path.join(dir, "run.mjs"))} schedule`
+    assert.ok(error.message.includes(`${launcher} status${flags}`))
+    assert.ok(error.message.includes(`${launcher} retire --occurrence ${pin.occurrence} --offer ${pin.offerId}${flags}`))
+    assert.doesNotMatch(error.message, /old report|schedule ack|releases\/|Watchdog:/u)
+    return true
+  })
+})
+
 test("a lost final response never advances a future run twice or reuses the old report", async () => {
   const { run, row, paths, pin, save } = await legacyDebt()
   let proof
@@ -232,7 +280,7 @@ test("a lost final response never advances a future run twice or reuses the old 
     proof = inspect(pin)
     advance(pin, proof, false)
     throw new Error("lost final write")
-  } }), /Desk recorded.*retry drains schedule retire/u)
+  } }), /Desk recorded.*retry node .*run\.mjs'? schedule retire/u)
   const { watchdog, other } = readScheduleStates(paths.state)
   assert.deepEqual(other, { custom: true })
   assert.equal(watchdog.lastSentAt, row.lastSentAt)
@@ -246,6 +294,8 @@ test("a lost final response never advances a future run twice or reuses the old 
   assert.notEqual(fresh.occurrence, pin.occurrence)
   assert.equal(fresh.receipt, "desk-schedule-v1")
   const before = readFileSync(paths.state, "utf8")
+  mkdirSync(path.dirname(pin.done[1]), { recursive: true })
+  writeFileSync(pin.done[1], "throw Error('do not run a restored callback')")
   const retry = run({ retire: ({ advance }) => advance(pin, proof, false) })
   assert.equal(retry.changed, false)
   assert.equal(readFileSync(paths.state, "utf8"), before)
