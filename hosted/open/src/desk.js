@@ -95,8 +95,18 @@ export class Desk extends DurableObject {
         // Those it had made again already are only waiting to be sent.
         this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0 AND path IN (SELECT path FROM again) AND NOT EXISTS (SELECT 1 FROM again WHERE again.path = changes.path AND again.oid = changes.made)");
         const last = this.sql.exec("SELECT oid FROM again ORDER BY id DESC LIMIT 1").toArray()[0];
-        for (const { path, was } of this.sql.exec("SELECT path, was FROM again GROUP BY path HAVING id = min(id)").toArray()) {
-          const { content } = this.sql.exec("SELECT content FROM again WHERE path = ? ORDER BY id DESC LIMIT 1", path).one();
+        for (const { path } of this.sql.exec("SELECT DISTINCT path FROM again").toArray()) {
+          const [first, ...later] = this.sql.exec("SELECT oid, was, content, change FROM again WHERE path = ? ORDER BY id", path).toArray();
+          let { was, content } = first;
+          // The oldest can already have been made to the repository's text, so the ones after it are made to that too, and it isn't made twice.
+          const made = !first.change && this.sql.exec("SELECT 1 FROM changes WHERE made = ? AND path = ? AND change IS NOT NULL", first.oid, path).toArray().length;
+          if (made && later.length) this.sql.exec("UPDATE changes SET sent = 1 WHERE made = ? AND path = ?", first.oid, path);
+          for (const one of later) {
+            const next = one.change && content !== null ? changed(content, JSON.parse(one.change)) : null;
+            // A whole note wasn't written to that text, so it is kept beside it.
+            if (next === null && made) was = "";
+            content = next ?? one.content;
+          }
           this.sql.exec("INSERT OR REPLACE INTO carried VALUES (?, ?, ?)", path, was, content);
         }
         if (last) this.#fact("ours", last.oid);
