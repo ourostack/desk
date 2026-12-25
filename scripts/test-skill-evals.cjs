@@ -1029,6 +1029,7 @@ try {
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
       'if (process.env.FAKE_OBSTRUCT && process.env.FAKE_OBSTRUCT_AT === (judging ? "judge" : "subject")) { fs.renameSync(process.env.FAKE_OBSTRUCT, process.env.FAKE_OBSTRUCT + ".moved"); fs.writeFileSync(process.env.FAKE_OBSTRUCT, "obstruction"); }',
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
+      'if (!judging && process.env.FAKE_SESSION_ERROR) { console.error("Warning: worker.agent.md: unknown field ignored: target"); console.log(process.env.FAKE_SESSION_ERROR); process.exit(1); }',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
@@ -1423,6 +1424,36 @@ try {
       const flaky = run(["fixture", ...fake], { FAKE_MODE: "flaky", FAKE_LOG: flakyLog });
       assert.equal(flaky.status, 0, flaky.stderr);
       assert.equal(fs.readFileSync(flakyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge", "a malformed verdict is judged once more");
+    }
+
+    {
+      // A model 401 is the Copilot sign-in refusing, not the skill: surface the real session error (stderr held only a benign
+      // warning), stop the run instead of burning every remaining case into the same dead auth, and do not blame the skill.
+      const twoCases = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
+      const { dir, run, calls, receiptFile } = runFixture(twoCases);
+      const keep = path.join(dir, "kept-401");
+      const sessionError = (data) => JSON.stringify({ type: "session.error", data });
+      const refused = run(["fixture", ...fake, "--keep", keep, "--concurrency", "1"], { FAKE_SESSION_ERROR: sessionError({ errorType: "authentication", statusCode: 401, message: "Authentication failed with provider.\n  Check your COPILOT_PROVIDER_API_KEY." }) });
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /the model refused the sign-in: authentication error \(HTTP 401\): Authentication failed with provider\.\n/u, "the 401 is surfaced, not the harmless 'unknown field ignored' warning");
+      assert.doesNotMatch(refused.stderr, /Fix the behavior or the skill/u, "a refused sign-in is not the skill's fault");
+      assert.equal(calls().filter((call) => call.role === "subject").length, 1, "the run stops after the first 401; the second case does not run into dead auth");
+      assert.equal(calls().filter((call) => call.role === "judge").length, 0, "no judge runs on a refused sign-in");
+      assert.equal(fs.existsSync(receiptFile), false, "a refused sign-in writes no receipt");
+      const raw401 = fs.readdirSync(keep).find((name) => name.endsWith(".raw"));
+      assert.match(fs.readFileSync(path.join(keep, raw401, "stdout.jsonl"), "utf8"), /"statusCode":401/u, "the retained transcript keeps the real cause");
+
+      // Copilot sends no status when it holds no account, because it sent no request.
+      const noAccount = run(["fixture", ...fake], { FAKE_SESSION_ERROR: sessionError({ errorType: "authentication", errorCode: "no_account", message: "No account." }) });
+      assert.match(noAccount.stderr, /the model refused the sign-in: authentication error: No account\.\n/u, "no HTTP status is made up");
+
+      // Any other session error is named too, but is one case's failure, so the other case still runs.
+      const before = calls().length;
+      const lines = [sessionError({ errorType: "query", message: "An earlier error." }), sessionError({ errorType: "quota", statusCode: 402, message: "Out of quota." }), JSON.stringify({ type: "assistant.message", data: { content: 'It said "session.error".', about: "session.error" } }), '{"type":"session.error","da'];
+      const quota = run(["fixture", ...fake, "--concurrency", "1"], { FAKE_SESSION_ERROR: lines.join("\n") });
+      assert.match(quota.stderr, /case case-1: the subject process exited 1: quota error \(HTTP 402\): Out of quota\.\n/u, "the last complete session error is the one reported");
+      assert.doesNotMatch(quota.stderr, /refused the sign-in/u);
+      assert.equal(calls().length - before, 2);
     }
 
     {

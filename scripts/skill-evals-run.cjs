@@ -762,14 +762,37 @@ function parseVerdict(text, testCase) {
   });
 }
 
+// The last error the Copilot session reported in its transcript (stdout). A refused sign-in shows only here: stderr may hold just a
+// harmless warning. Copilot always sends errorType and message; statusCode is there only if a request was answered.
+function sessionError(run) {
+  const errors = run.stdout.split("\n").filter((line) => line.includes('"session.error"')).flatMap((line) => {
+    try {
+      const event = JSON.parse(line);
+      return event.type === "session.error" ? [event.data] : [];
+    } catch {
+      return []; // A process cut off mid-write leaves a partial line.
+    }
+  });
+  return errors.at(-1) ?? null;
+}
+
+function describeSessionError({ errorType, statusCode, message }) {
+  return `${errorType} error${statusCode === undefined ? "" : ` (HTTP ${statusCode})`}: ${message.split("\n")[0].trim()}`;
+}
+
 function describeFailure(run) {
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${run.stderr.trim().slice(-400)}`;
+  const error = sessionError(run);
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
 }
 
 class SuiteTimeout extends Error {}
 
+// A refused Copilot sign-in fails every case alike, so the first case to meet it records it here and no later process starts.
+let signInRefused = null;
+
 // Seconds a process may run: its own limit, cut to what is left of the suite's, so a suite that runs out of time stops everywhere.
 function budget(context, testCase, seconds) {
+  if (signInRefused !== null) throw new Error(`case ${testCase.id}: not run, because the model refused the sign-in`);
   const left = (context.deadline - Date.now()) / 1000;
   if (left < 1) throw new SuiteTimeout(`case ${testCase.id}: ${context.suiteId} ran out of its ${context.options.suiteTimeoutSeconds} s`);
   return Math.min(seconds, left);
@@ -896,7 +919,11 @@ async function runCaseIn(testCase, context, workspace) {
   const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
-  if (subjectRun.timedOut || subjectRun.code !== 0) throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
+  if (subjectRun.timedOut || subjectRun.code !== 0) {
+    const error = sessionError(subjectRun);
+    if (error?.errorType === "authentication") signInRefused = error;
+    throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
+  }
   const subject = parseTranscript(subjectRun.stdout, testCase);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
@@ -1142,10 +1169,12 @@ async function runCommand(args, api) {
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   model?.stop();
+  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
   // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
   const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
