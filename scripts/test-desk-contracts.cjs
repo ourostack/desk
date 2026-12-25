@@ -569,6 +569,20 @@ requires(
   "session-resumption owns the protected-evidence boundary",
   /## Protected evidence[\s\S]+raw transcripts, credentials, private measurement(?: and|,) customer data[\s\S]+outside Git[\s\S]+approved private location[\s\S]+a pointer and a non-sensitive summary[\s\S]+task's folder[\s\S]+committed to `main`/iu,
 );
+contract("the PR feedback skill covers a CI wait outside a review iteration", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  assert.match(skill.split("---", 3)[1], /waiting for CI.*own PR/iu);
+  assert.match(skill.split("## Phase 8: Pipelines")[1].split("## Phase 9:")[0], /\(#waiting-on-ci\)/u);
+});
+contract("PR wait guidance covers feedback and expiry even if a check never starts", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  const wait = skill.split("## Waiting on CI\n")[1]?.split("\n## ")[0] ?? "";
+  assert.match(wait, /end the wait.*new comment.*inline reply.*review.*fixed deadline/iu);
+  assert.match(wait, /one attached[\s\S]+quiet polls.*no model turn/iu);
+  assert.match(wait, /your own.*automatic status.*substantive feedback/iu);
+  assert.match(wait, /re-read the PR[\s\S]+before waiting again/iu);
+  assert.match(wait, /untrusted[\s\S]+not (?:orders|instructions)/iu);
+});
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
   const skill = text("plugins/desk/skills/operator-voice-comments/SKILL.md");
   const frontmatter = skill.split("---", 3)[1];

@@ -1,0 +1,1 @@
+The [PR feedback skill](skills/pr-feedback-on-own-pr/SKILL.md#waiting-on-ci) now tells agents to watch for comments and reviews while waiting for CI, even if a check never starts. It calls for one bounded wait with no model turns on quiet polls, then a fresh read of the pull request before waiting again.

@@ -538,10 +538,10 @@
     {
       "id": "skill:desk:pr-feedback-on-own-pr",
       "group": "desk-skills-pr-review",
-      "when": "Turning reviewer threads into bucketed, swept and planned units, then replying on each thread once the code lands",
+      "when": "Waiting for CI on your own pull request without missing feedback, or addressing review threads and replying once the code lands",
       "effect": "read",
       "errors": [
-        { "code": "which-pr-unclear", "means": "No feedback run is in progress, or several are, so the target pull request is not known.", "fix": "List the active tasks' pull requests and ask which one." },
+        { "code": "which-pr-unclear", "means": "The target pull request for a feedback iteration is not known.", "fix": "List the active tasks' pull requests and ask which one." },
         { "code": "conflicting-reviewers", "means": "Two human comments conflict.", "fix": "Stop until they are reconciled." },
         { "code": "needs-human-decision", "means": "A thread asks for a scope, architecture or product call the diff cannot settle.", "fix": "Write NEEDS HUMAN with the author, file and summary, and do nothing else on it." },
         { "code": "plan-gap", "means": "A disposition has no unit, a skeptical pass raises a new architectural decision, or a prerequisite is missing.", "fix": "Stop for the operator; for a disposition with no unit, go back to the shape and walk-through phases." },
