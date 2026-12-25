@@ -749,10 +749,10 @@
       "when": "Before writing fields, steps, resources or done evidence into a desk job's frontmatter, or interpreting fields the tools wrote",
       "effect": "read",
       "errors": [
-        { "code": "evidence-missing", "means": "task_update or task_archive refuses a move to done because the call passes no evidence: { kind, ref }.", "fix": "Pass evidence with kind pr, commit, ci_run, non_code or steps and a ref in that kind's shape." },
-        { "code": "code-evidence-required", "means": "The card lists repos:, so non_code and ci_run evidence are refused.", "fix": "Pass a PR URL or a pushed commit from one of the card's repos." },
-        { "code": "commit-unpushed", "means": "The commit sha is in a clone that has a remote but is on no remote-tracking branch.", "fix": "Push it, or open a PR and pass its URL, or leave the task at validating and tell the operator the sha." },
-        { "code": "steps-not-delivered", "means": "A card with a readable Steps table closes only when every step is delivered or dropped; the refusal names each other step.", "fix": "Deliver or drop each named step, then close with evidence: { kind: steps }." },
+        { "code": "evidence-missing", "means": "The task moved to done with no evidence: { kind, ref }, so the card lists that under evidence_gaps.", "fix": "Call task_update again with status done and evidence of kind pr, commit, ci_run, non_code or steps, with a ref in that kind's shape." },
+        { "code": "code-evidence-required", "means": "The card lists repos:, and the evidence given is non_code or ci_run, so the card says it shows no code.", "fix": "Pass a PR URL or a pushed commit from one of the card's repos." },
+        { "code": "commit-unpushed", "means": "The commit sha is in a clone that has a remote but is on no remote-tracking branch, so the card says Desk could not find it there.", "fix": "Push it, or open a PR, then pass its URL or the sha as evidence, and tell the operator until then." },
+        { "code": "steps-not-delivered", "means": "The task moved to done while the Steps table has steps that are neither delivered nor dropped; evidence_gaps names them.", "fix": "Deliver or drop each named step, or move the task back if the work is still open." },
         { "code": "steps-table-unreadable", "means": "Desk cannot read the Steps table (missing column, bad or repeated step name, unknown dependency, cycle), so step writes are refused.", "fix": "Correct the table problem the refusal names, then write the step again through task_update." },
         { "code": "step-state-moved", "means": "The step's current state differs from the expect value passed, so the write is refused and the row is shown.", "fix": "Read the shown row, then repeat the write with its current state as expect." },
         { "code": "tool-owned-field", "means": "task_update and task_create refuse signoff, flow, returns, factory_report or factory_report_unavailable in frontmatter.", "fix": "Record an operator answer with task_signoff and leave the other fields to the task tools." }
@@ -765,7 +765,7 @@
       "when": "Moving a job between drafting, processing, validating, done or another status, recording a return, or deciding whether a follow-up reopens an old job",
       "effect": "read",
       "errors": [
-        { "code": "return-reason-missing", "means": "task_update refuses a move out of done, or below the furthest status reached, without return_reason.", "fix": "Pass return_reason as agent_error, changed_ask, new_information or external, read honestly." },
+        { "code": "return-reason-missing", "means": "A move out of done, or below the furthest status reached, had no return_reason, so the card records the return as unknown.", "fix": "Call task_update with only return_reason: agent_error, changed_ask, new_information or external, read honestly." },
         { "code": "not-deliverable", "means": "task_signoff refuses a task that is not delivered, and acceptance is not asked before every completion check passes.", "fix": "Tell the operator what is left instead of asking for acceptance." },
         { "code": "archive-unresolved", "means": "task_archive refused the archive or returned archive_pending, so archival is not done.", "fix": "Follow the repair or next action it names and keep reporting the card's actual path." },
         { "code": "next-step-unclear", "means": "The card's recorded next step is unclear, blocked or contradicted by what was found.", "fix": "Say so and move the task to blocked or collaborating rather than guessing." },
