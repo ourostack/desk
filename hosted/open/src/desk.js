@@ -344,11 +344,9 @@ export class Desk extends DurableObject {
     if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
 
     // Something to do that goes in one of the Desk plugin's tracks is a card there, in a folder of its own.
-    const end = !old && marks.status && folder && this.#there(`${root}${folder}/track.md`) ? "/task.md" : ".md";
-    if (tracked && !old && marks.status && end === ".md") {
-      const tracks = this.sql.exec("SELECT name FROM notes WHERE name GLOB '[^_]*/track.md' UNION SELECT path FROM due WHERE path GLOB '[^_]*/track.md' ORDER BY 1").toArray().map(({ name }) => name.slice(0, -"/track.md".length)).filter((one) => !one.includes("/"));
-      if (tracks.length) return { state: "trackless", tracks };
-    }
+    const tracks = !old && marks.status ? this.#tracks(root) : [];
+    const end = tracks.includes(folder) ? "/task.md" : ".md";
+    if (tracked && tracks.length && end === ".md") return { state: "trackless", tracks };
     const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#there(one + end))}${end}`;
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
@@ -379,6 +377,8 @@ export class Desk extends DurableObject {
     };
   }
 
+  // The folders that hold task cards. The plugin makes a card in a folder that has no track.md too.
+  #tracks = (root) => [...new Set(this.sql.exec("SELECT name FROM (SELECT name FROM notes UNION SELECT path FROM due) WHERE substr(name, 1, length(?1)) = ?1 AND (name GLOB '*/track.md' OR name GLOB '*/task.md')", root).toArray().map(({ name }) => /^([^_/][^/]*)\/(track|[^_/][^/]*\/task)\.md$/.exec(name.slice(root.length))?.[1]).filter(Boolean))].sort();
   #there = (path) => this.#note(path) || this.#due(path);
   #credit = (path, name, at) => this.sql.exec("INSERT OR REPLACE INTO saved VALUES (?, ?, ?)", path, name, at);
 

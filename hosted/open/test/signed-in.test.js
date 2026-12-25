@@ -21,7 +21,8 @@ const FILES = {
   "LESSONS.md": "# Shelved lessons\n\n- **Post in the morning.**\n",
   "garden/track.md": "---\nschema_version: 1\nstatus: active\n---\n\n# Garden\n",
   "garden/fence/task.md": card("Mend the fence", "processing", "2026-12-02T09:00:00Z"),
-  "trips/track.md": "---\nschema_version: 1\nstatus: active\n---\n\n# Trips\n",
+  "trips/lisbon/task.md": card("Book Lisbon", "done", "2026-12-01T09:00:00Z").replace("garden", "trips"),
+  "old/_archive/shed/task.md": card("Mend the shed", "done", "2026-12-01T09:00:00Z").replace("garden", "old"),
   "_meta/people.md": "# People\n\nSam knows metamarker.\n",
 };
 const git = (at, ...command) => execFileSync("git", ["-C", at, "-c", "user.name=Sam", "-c", "user.email=sam@example.com", ...command], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
