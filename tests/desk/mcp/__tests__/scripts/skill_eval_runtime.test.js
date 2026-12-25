@@ -50,6 +50,7 @@ before(async () => {
     }
     if (program === "ps") return { status: 1 }
     assert.equal(program, "git")
+    if (args[0] === "merge-base") return { status: 0, stdout: "synthetic-base\n" }
     return spawnSync(program, args, options)
   })
   mock.method(childProcess, "spawn", (program, args, options) => {
@@ -64,7 +65,7 @@ before(async () => {
       assert.equal(env.COPILOT_GITHUB_TOKEN, undefined)
       trace.suiteRoot = path.dirname(options.cwd)
       assert.ok(fs.existsSync(trace.suiteRoot))
-      trace.extractions.push(env.COPILOT_PKG_CACHE_HOME)
+      trace.extractions.push(trace.suiteRoot)
     } else if (args.includes("-s")) {
       assert.equal(env.COPILOT_PKG_CACHE_HOME, host)
       trace.judges++
@@ -106,11 +107,13 @@ function exercise(t, mode, platform = "linux") {
   }
   const ids = mode === "judge-failure" ? ["one"] : ["one", "two"]
   const suite = { id: "fixture", sources: [], cases: ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] })) }
+  const suites = mode === "concurrent" ? [suite, { ...suite, id: "peer" }] : [suite]
   const api = {
-    validateRepo: root => ({ entries: [{ file: path.join(root, "fixture.json"), suite }] }),
+    validateRepo: root => ({ entries: suites.map(suite => ({ file: path.join(root, `${suite.id}.json`), fingerprint: "changed", suite })) }),
     validateReasoningEffort() {}, contractFingerprint: () => "test", fail: message => { throw new Error(message) },
   }
-  const run = runCommand(["fixture", "--harness", "copilot", "--no-receipt", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
+  const target = mode === "concurrent" ? ["--changed", "--base", "HEAD", "--case", "one", "--concurrency", "1"] : ["fixture"]
+  const run = runCommand([...target, "--harness", "copilot", "--no-receipt", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
 }
 
@@ -205,6 +208,38 @@ test("a permanently busy nested file has one bounded cleanup budget and cannot f
     assert.ok(fs.existsSync(trace.suiteRoot), "the refusal lasted through the last attempt")
   } finally {
     if (trace.suiteRoot) await removeTree(trace.suiteRoot)
+  }
+})
+
+test("a busy suite root cannot spend another suite's remaining judge budget", async t => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  // One slot orders the two suites: the peer starts its subject as the first case releases the slot.
+  const { run, trace } = exercise(t, "concurrent", "darwin")
+  const { rmSync } = fs
+  const { wait } = Atomics
+  let refused = 0
+  let backoff = 0
+  t.mock.method(Atomics, "wait", (array, index, value, ms) => {
+    if (!refused || refused === 10) return wait(array, index, value, ms)
+    backoff += ms
+    now += ms
+  })
+  t.mock.method(fs, "rmSync", (directory, options) => {
+    if (fs.realpathSync(directory) !== trace.extractions[0]) return rmSync(directory, options)
+    if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
+    throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
+  })
+  try {
+    await run
+    assert.equal(trace.extractions.length, 2)
+    assert.equal(trace.subjects.length, 2)
+    assert.equal(trace.judges, 2)
+    assert.equal(refused, 10)
+    assert.equal(backoff, 1100)
+    assert.equal(fs.existsSync(trace.suiteRoot), false, "the peer cleaned up before the command returned")
+  } finally {
+    if (trace.extractions.length) await removeTree(trace.extractions[0])
   }
 })
 
