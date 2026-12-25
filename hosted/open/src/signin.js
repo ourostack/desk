@@ -16,8 +16,11 @@ const sha256 = async (value) => new Uint8Array(await crypto.subtle.digest("SHA-2
 export const redirects = createRedirectPolicy(settings.CALLBACKS);
 export const NOT_YET = "Desk works with Claude, ChatGPT, VS Code and apps on your own computer for now";
 const APPS = { "claude.ai": "Claude", "claude.com": "Claude", "chatgpt.com": "ChatGPT", "vscode.dev": "VS Code", "insiders.vscode.dev": "VS Code" };
-/** What to call the app that asked, from where its answer goes, because an app can give itself any name. */
-const appOf = ({ redirectUri }) => APPS[new URL(redirectUri).hostname];
+/** What to call the app that asked, from where its answer goes, because an app can give itself any name. Nothing for one on the person's own computer. */
+const appOf = ({ redirectUri }) => {
+  const { protocol, hostname } = new URL(redirectUri);
+  return protocol === "http:" ? undefined : APPS[hostname] ?? hostname;
+};
 
 export const front = (env) =>
   show(
