@@ -391,7 +391,7 @@ test("deleting a desk leaves the repository on GitHub, and says so", async () =>
 });
 
 test("someone further away gets their change in while Claude saves one note after another", async (t) => {
-  const { desk, repository } = await moved("sam/busy");
+  const { desk, repository } = await moved("sam/nonstop");
   let saving = true;
   const saves = (async () => { for (let n = 0; saving; n += 1) assert.ok(!(await desk.save({ title: `Quick ${n}`, text: `${n}` })).isError); })();
   const copy = mkdtempSync(join(tmpdir(), "desk-hub-"));
