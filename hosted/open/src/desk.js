@@ -90,6 +90,8 @@ export class Desk extends DurableObject {
 
   // What the version after this one (#3374) left halfway, in the shape this one finishes: notes it hadn't put in search yet, and in #handedBack the saves it hadn't made again yet.
   #back() {
+    // A newer version holds only part of this desk. It is left as it is until that version is back.
+    if (this.#fact("part")) return;
     this.ctx.storage.transactionSync(() => {
       // When it wasn't putting them on top yet, its own commits still have them all.
       if (this.#fact("open") !== "carry") this.sql.exec("DROP TABLE IF EXISTS again");
@@ -277,6 +279,7 @@ export class Desk extends DurableObject {
       if (this.#fact("erased")) return;
       // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
       await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
+      if (this.#fact("part")) return;
       await this.#ready();
       if (this.#fact("left")) {
         await this.#remote();
@@ -385,6 +388,7 @@ export class Desk extends DurableObject {
 
   async #ready(known) {
     if (this.#fact("erased")) throw new Error("This desk was erased");
+    if (this.#fact("part")) throw new Error("This version can't open a desk that is held in part");
     // A store with nothing in it is a new desk, or one that was lost: its repository says which. Failing to ask is an error, never "new".
     if (this.#fact("open") === null || (this.#fact("sent") !== null && !(await this.repo.head()))) await this.#restore();
     if (known && !this.#fact("github") && !(await this.repo.has(known))) await (this.#fact("sent") === (await this.repo.head()) ? this.#restore() : this.#rejoin());

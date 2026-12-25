@@ -1,5 +1,5 @@
 // my.ouro.bot: a private desk for anyone, inside the Claude they already have.
-import { env as settings } from "cloudflare:workers";
+import { env as settings, WorkerEntrypoint } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
 import { byLink, keyIn } from "./links.js";
@@ -36,6 +36,13 @@ const signIn = {
   },
 };
 const provider = new OAuthProvider(signIn);
+
+/** The entrance that desk.ouro.bot's Worker is bound to. It is here so that the binding stays valid; this version can't open a whole desk, so desk.ouro.bot goes back to its container first. */
+export class SignedIn extends WorkerEntrypoint {
+  fetch() {
+    return new Response("This desk can't be opened right now. Try again in a while.", { status: 503, headers: { "retry-after": "300" } });
+  }
+}
 
 export default {
   fetch(request, env, ctx) {
