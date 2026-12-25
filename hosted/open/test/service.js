@@ -16,7 +16,7 @@ import { localRows, sqliteFiles } from "./sqlite.js";
 
 const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
-const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
+export const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 /** Where an app on the person's own computer waits for its answer. */
 export const HERE = "http://127.0.0.1:51999/answer";
@@ -163,7 +163,7 @@ export async function startService({ signUps = "open" } = {}) {
     client.pipe(worker).pipe(client);
   });
   const store = mkdtempSync(join(tmpdir(), "desk-open-"));
-  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" } }];
+  const run = (...args) => [process.execPath, [WRANGLER, ...args, "--persist-to", store], { cwd: FOLDER, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", WRANGLER_REGISTRY_PATH: join(store, "registry") } }];
   let ouro;
   let url;
   let child;

@@ -56,6 +56,8 @@ In `_meta/desks.md`, a member's `identity` is their GitHub login, or `<alias>-by
 
 Naming a Crew in the `MOVED` secret (several with spaces between) hands its links to the Worker without containers ([`open`](open/README.md)), at the same address. Taking it out brings them back. Setting a secret makes a new version of the Worker live, which can cut off a call in progress, so check first that nobody is connected. Don't leave the `check` Crew in it: the hourly save check waits for a header only the containers send. To end someone's access after a move, remove their key in both places.
 
+Naming `desk` there moves the desk at desk.ouro.bot itself. The Worker then runs the sign-in without a container ([`cloudflare/sign-in.js`](cloudflare/sign-in.js)), with the same keys, so apps stay connected both ways, and sends each person's calls to `open` through an entrance only this Worker is bound to. `open` finds the desk by a row of `links` with an empty name, whose code is the SHA-256 of `github:<their GitHub id>`. Deploy `open` first: a Worker can't be bound to an entrance that isn't live.
+
 Each Crew runs in a container of its own that knows only its own repository. To end someone's access, remove their key; to replace a lost link, give them a new one. Either counts at once.
 
 ## Branding
