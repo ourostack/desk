@@ -441,7 +441,7 @@ test("on a real repository one open commits exactly the card file", async () => 
 })
 
 test("a note about another claim names the session when it is known, else the machine", async () => {
-  for (const session of ["lane-7", undefined]) {
+  for (const session of ["0b3a8c34-6d3a-4c1e-9a4e-6d2f6d0a1e11", undefined]) {
     const w = await where()
     await open(w, { ...ANDON })
     const { card } = await next(w, session === undefined ? {} : { session })
