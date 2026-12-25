@@ -1,7 +1,7 @@
 // What is in a note's file: top lines between two ---, which it may not have, then its text.
 const TOP = /^---\r?\n(?=[\w-]+:)[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
-// The states of a task card, and of a note left for someone, as the Desk plugin writes them. Any it has that isn't here is still open.
-const STATE = { waiting: "waiting", paused: "waiting", blocked: "waiting", done: "done", cancelled: "done", acknowledged: "done" };
+// The states of a task card, and of a note left for someone, as the Desk plugin writes them. Any it has that isn't here is still open, but a track, which holds tasks, is nothing to do itself.
+const STATE = { __proto__: null, active: null, closed: null, waiting: "waiting", paused: "waiting", blocked: "waiting", done: "done", cancelled: "done", acknowledged: "done" };
 const CARD = { open: "processing", waiting: "paused", done: "done" };
 
 const split = (content) => { const top = TOP.exec(content)?.[0] ?? ""; return [top, content.slice(top.length)]; };
@@ -11,14 +11,15 @@ const lineOf = (key) => new RegExp(`^${key}:[ \\t]*(.*?)[ \\t]*\\r?$`, "m");
 function valueIn(top, key) {
   const word = lineOf(key).exec(top)?.[1];
   if (!word) return undefined;
-  try { return /^"/.test(word) ? String(JSON.parse(word)) : word.replace(/^'(.*)'$/, "$1"); } catch { return word; }
+  try { return /^"/.test(word) ? String(JSON.parse(word)) : word.replace(/^'(.*)'$/, (_, inside) => inside.replaceAll("''", "'")); } catch { return word; }
 }
 const written = (value) => (/^[\p{L}\p{N}]([^:#]*[^:#\s])?$/u.test(value) ? value : JSON.stringify(value));
 const headingOf = (body) => tidy(/^#\s+(.+)/.exec(body.trim())?.[1]);
 
 export function titleOf(content) {
   const [top, body] = split(content);
-  return tidy(valueIn(top, "subject") ?? /^#\s+(.+)$/m.exec(body)?.[1] ?? body.trim().split("\n")[0].slice(0, 80));
+  // The Desk plugin keeps a task's title in its top lines, and a # further down can be in a piece of code.
+  return tidy(valueIn(top, "subject") ?? headingOf(body) ?? valueIn(top, "title") ?? /^#\s+(.+)$/m.exec(body)?.[1] ?? body.trim().split("\n")[0].slice(0, 80));
 }
 
 /** Who a note is by and for, who or what it is about, and the last day it holds, as far as its top lines say. The Desk plugin calls the first two `from` and `to`. */
@@ -31,7 +32,7 @@ export function marksOf(content) {
 /** open, waiting or done, or null for a note that isn't something to do. */
 export function statusOf(content) {
   const word = /^[\w-]+/.exec(valueIn(split(content)[0], "status") ?? "")?.[0].toLowerCase();
-  return word ? STATE[word] ?? "open" : null;
+  return !word ? null : word in STATE ? STATE[word] : "open";
 }
 
 const MARKS = ["by", "for", "about", "until"];
