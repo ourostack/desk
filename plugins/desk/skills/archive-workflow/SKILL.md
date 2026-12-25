@@ -17,7 +17,11 @@ when a task is done — merged or set aside — i slide it toward the back of th
 
 ## Archive a task
 
-Before putting away an untouched card, call `desk_context` on its desk with its `track` and `slug`. Compare `log_tail.decision_review` with the plan. If the excerpts or steps are missing, unclear or cut short, read the original log and any linked plan. Show privately what would be put away: the owner's exact words, date, source and which parts remain. Don't write a second approval record. Age alone doesn't mean the owner cancelled. This is a heads-up, not a confirmation or a new reason to block archiving.
+Before putting away an untouched card, check the actual target. Here, use `desk_context` with `track` and `slug`. Compare `task.unfinished_steps` and `log_tail.decision_review` with the plan. Check the full log for later changes with `desk_search` using `log_tail.read_full`. Excerpts can miss a decision.
+
+When passing `desk` to `task_archive`, **don't use this session's `desk_context`**. Resolve the target's registered name with `desk_status`. Read that member's `task.md`, `log.md` and any linked plan with `desk_search`, passing `desks: [registered name]` on every read. Verify the returned desk and paths. Never substitute another desk's same-named task. An unavailable source leaves the decision unknown.
+
+Show privately what would be put away: the owner's exact words, date, source and which parts remain. Don't write a second approval record. Age alone doesn't mean the owner cancelled. This is a heads-up, not a confirmation or a new reason to block archiving.
 
 If a tool reads files at a fixed path in the folder, name every reader with `task_update`, for example `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":["nightly importer"]}}`. Check that the declaration reaches the branch the tools use. Desk cannot discover undeclared readers. Keep the task, its files and its track in place even if the work is done. Only after redirecting or retiring every reader and verifying that none uses the old path, set `frontmatter.live_readers` to `[]` with `task_update`.
 

@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process"
 import { mkTempDeskRoot, writeFile } from "./_search_helpers.js"
 import { desk_recall, desk_search } from "../../../../../plugins/desk/mcp/src/tools/search.js"
 import * as runtime from "../../../../../plugins/desk/mcp/src/server.js"
+import { TOOL_DESCRIPTIONS } from "../../../../../plugins/desk/mcp/src/tool-names.js"
 import { readDesks } from "../../../../../plugins/desk/mcp/src/desk/read-desks.js"
 import { readFiles, searchFiles } from "../../../../../plugins/desk/mcp/src/search/read-files.js"
 import { startInProcess } from "../runtime/_in_process_desk.js"
@@ -40,6 +41,28 @@ async function machine(rows = registry) {
 }
 
 const sources = result => result.results.map(hit => `${hit.desk}:${hit.path}`).sort()
+
+test("tidying another registered desk never substitutes this desk's same-named card or go", async () => {
+  const fixture = await machine()
+  const input = { track: "road", slug: "plan", desk: "field" }
+  await writeFile(fixture.deskRoot, "road/plan/log.md", 'GO from Pat: "wrong desk"')
+  await writeFile(fixture.env.HOME, "there/road/plan/task.md", "---\nstatus: processing\n---\n- [ ] Irrigation\n")
+  await writeFile(fixture.env.HOME, "there/road/plan/log.md", '## 2026-03-03\n\nSam: "hold irrigation"')
+  const call = async (name, input) => JSON.parse((await runtime.callTool({ ...fixture, name, input })).content[0].text)
+  assert.match(TOOL_DESCRIPTIONS.task_archive, /for `desk`.*desk_search.*desks:/u)
+  const wrong = await call("desk_context", input)
+  assert.equal(wrong.code, "desk_context_current_only")
+  assert.doesNotMatch(JSON.stringify(wrong), /Pat|wrong desk/u)
+  const card = await call("desk_search", { desks: [input.desk], path: "road/plan/task.md" })
+  const log = await call("desk_search", { desks: [input.desk], path: "road/plan/log.md" })
+  assert.equal(card.desk, input.desk)
+  assert.match(card.content, /Irrigation/u)
+  assert.equal(log.desk, input.desk)
+  assert.match(log.content, /2026-03-03[\s\S]+Sam: "hold irrigation"/u)
+  assert.equal((await call("task_archive", { ...input, outcome: "cancelled" })).status, "archived")
+  assert.equal((await call("desk_search", { desks: [input.desk], path: "road/_archive/plan/log.md" })).content, log.content)
+  assert.equal(await fs.readFile(path.join(fixture.deskRoot, "road/plan/log.md"), "utf8"), 'GO from Pat: "wrong desk"')
+})
 
 test("a part named only in a nested archived plan points to that member's log, without quoting it across desks", async () => {
   const fixture = await machine(registry + crew)

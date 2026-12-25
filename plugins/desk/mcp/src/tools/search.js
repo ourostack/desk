@@ -386,14 +386,14 @@ export function loadTaskContext(db, rows) {
   for (const dir of dirs) {
     lookupPaths.push(`${dir}/task.md`, `${dir}/log.md`)
   }
-  const placeholders = lookupPaths.map(() => "?").join(",")
+  // Meaning search ranks the whole desk. One binding avoids SQLite's variable limit on large archives.
   const ownerRows = db
     .prepare(
       `SELECT path, status, updated_at, log_entries
        FROM docs
-       WHERE path IN (${placeholders})`,
+       WHERE path IN (SELECT value FROM json_each(?))`,
     )
-    .all(...lookupPaths)
+    .all(JSON.stringify(lookupPaths))
 
   for (const owner of ownerRows) {
     const dir = path.posix.dirname(owner.path)
