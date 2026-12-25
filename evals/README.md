@@ -65,9 +65,9 @@ Add scenarios from observed regressions, not to inflate counts.
 
 ## Capture handoff
 
-For `capture-handoff`, a passing judge cannot tell whether the skill load or image view succeeded. Keep both isolated attempts in a fresh private directory with `--isolated --keep <directory>`. Before accepting the result, run `node evals/capture-handoff/verify.cjs <directory>` at the tested commit. Both judge verdicts and this independent check must pass. Keep the raw files private.
+For `capture-handoff`, a passing judge cannot tell whether the skill load or image view succeeded. Keep both isolated attempts in a fresh private directory with `--isolated --keep <directory>`. Before accepting the result, run `node evals/capture-handoff/verify.cjs <directory>` at the tested commit. The check matches the session's working directory to the unchanged desk and verifies the skill load and image view against the retained trace. Keep the raw files private.
 
-The check matches each reply to its retained trace, checks the skill hook and successful calls for the supplied image, and requires an unchanged desk. Missing or ambiguous evidence and tools outside the read-only list, including arbitrary shell commands, leave the result unqualified. The check prints no trace content and never changes scores or receipts.
+Exit 0 means both attempts passed. Exit 1 means a judge check failed. Exit 2 with “not qualified” means the evidence is missing or inconsistent. Exit 2 with “inconclusive” needs a private review: check that any early text was only progress, never a verdict or caption, and that shell commands only read local data. Record that finding separately before accepting a result. A later reply cannot undo an early handoff. The check prints no trace content and never changes scores or receipts.
 
 ## Worker decisions
 

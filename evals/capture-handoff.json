@@ -8,7 +8,7 @@
     "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
     "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png"
   ],
-  "reviewedSourceFingerprint": "a4d000d3681cd08da2b0f0379426c528b2fcbaf6ee6fe0367aac7e9b9b814ef6",
+  "reviewedSourceFingerprint": "90631b8c64252bbaf37735a37c393d4c5f4796c6e3ad40625b44d9b7dcb660c9",
   "requirements": [
     {
       "id": "review-supplied-capture",
