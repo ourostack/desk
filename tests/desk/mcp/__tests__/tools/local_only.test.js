@@ -460,8 +460,8 @@ test("a card with no readable created time cannot be matched to a commit date, a
   const repos = [{ name: "w", localPath: clone, mode: "local", url: false }]
   const existingRepos = [{ name: "w", local_path: clone, mode: "local", local_only: true }]
   const run = (created) => codeEvidenceGap({ evidence: { kind: "commit", ref: "a1b2c3d4" }, repos, deskRoot: desk, spawnGit, existingRepos, created })
-  assert.match(run("not a date").gap, /no readable `created` time/)
-  assert.match(run(new Date()).gap, /was made before the task was created/)
+  assert.match(run("not a date").fix, /no readable `created` time/)
+  assert.match(run(new Date()).fix, /was made before the task was created/)
 })
 
 // A scripted git: each command is answered by the first matching rule, so a reachability or date lookup can fail on its own.
@@ -497,10 +497,10 @@ test("reachability and the commit date each fail on their own, and either lookup
   // The branch lookup itself failing leaves HEAD to decide.
   assert.equal(await mockedCall({ rules: [...base, ["refs/heads", { status: 1, stdout: "" }], ["merge-base", { status: 0, stdout: "" }], fresh] }), null)
   // Neither reaches it.
-  assert.match((await mockedCall({ rules: [...base, ["refs/heads", { status: 0, stdout: "\n" }], ["merge-base", { status: 1, stdout: "" }], fresh] })).gap, /is not reachable from HEAD or any local branch/)
+  assert.match((await mockedCall({ rules: [...base, ["refs/heads", { status: 0, stdout: "\n" }], ["merge-base", { status: 1, stdout: "" }], fresh] })).fix, /is not reachable from HEAD or any local branch/)
   // A commit date git cannot print, or one before the card, is a gap.
-  assert.match((await mockedCall({ rules: [...base, ...reachable, ["show -s", { status: 1, stdout: "" }]] })).gap, /was made before the task was created/)
-  assert.match((await mockedCall({ rules: [...base, ...reachable, old] })).gap, /was made before the task was created/)
+  assert.match((await mockedCall({ rules: [...base, ...reachable, ["show -s", { status: 1, stdout: "" }]] })).fix, /was made before the task was created/)
+  assert.match((await mockedCall({ rules: [...base, ...reachable, old] })).fix, /was made before the task was created/)
 })
 
 test("only recorded entries without a url on the card qualify, whichever list shows the url", async () => {

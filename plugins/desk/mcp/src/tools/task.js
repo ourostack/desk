@@ -603,11 +603,11 @@ function withCommittedRepos(committedRepos, currentRepos) {
   return [...missing, ...current]
 }
 
-function committedStatusLabel(committed) {
+function lastCommitSays(committed) {
   if (committed.state === "present") {
-    return typeof committed.status === "string" && committed.status !== "" ? `\`${committed.status}\`` : "missing"
+    return typeof committed.status === "string" && committed.status !== "" ? `the last commit has it at \`${committed.status}\`` : "the last commit gives it no status"
   }
-  return committed.state === "absent" ? "absent (not committed yet)" : "unreadable"
+  return committed.state === "absent" ? "it was never committed before" : "Desk couldn't read its last commit"
 }
 
 function relPath(deskRoot, absPath) {
@@ -1389,7 +1389,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     })
     deliveryCheck = checked.delivery
     doneGaps = checked.gaps
-    if (uncommittedDoneOnDisk && frontmatter?.status !== "done") doneGaps.unshift({ gap: `the card was marked done by hand; the last commit has it at ${committedStatusLabel(committed)}`, fix: "This update committed it as done. If it isn't, set the status it is really at." })
+    if (uncommittedDoneOnDisk && frontmatter?.status !== "done") doneGaps.unshift({ gap: `the card was marked done by hand; ${lastCommitSays(committed)}`, fix: "This update committed it as done. If it isn't, set the status it is really at." })
     setDone(merged, { ...checked, gaps: doneGaps }, merged.updated)
     const packet = deliveryAnswer({ data: merged, slug, evidence: checked.evidence, gaps: doneGaps })
     if (movingToDone) delivered = packet
