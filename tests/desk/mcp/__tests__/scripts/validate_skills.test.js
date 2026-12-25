@@ -261,6 +261,44 @@ test("validateManifest treats an absent loose-skill catalog as optional", async 
   })
 })
 
+test("Desk from the release branch still validates the candidate's hooks and dependencies", async () => {
+  await withFixtureRepo((root) => {
+    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", source }] })
+    const validate = () => validator.validatePluginMetadata({ repoRoot: root })
+    validate()
+    for (const [extras, error] of [
+      [{ version: undefined }, /release version/u],
+      [{ hooks: "./hooks/hooks.json" }, /duplicate/u],
+      [{ dependencies: ["missing"] }, /depends on missing/u],
+    ]) {
+      writeJson(root, "plugins/desk/.claude-plugin/plugin.json", { name: "desk", version: "1.7.3", ...extras })
+      assert.throws(validate, error)
+    }
+  })
+})
+
+test("a refresh must satisfy both the candidate and the Desk users install before it ships", async () => {
+  await withFixtureRepo((root) => {
+    const desk = (version, range) => ({ name: "desk", version, dependencies: [{ name: "superpowers", version: range }] })
+    const stableDesk = desk("3.2.100", "^7.0.1")
+    const candidate = desk("3.2.101", "^8.0.1")
+    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    writeJson(root, ".claude-plugin/marketplace.json", { plugins: [
+      { name: "desk", source },
+      { name: "superpowers", source: "./plugins/superpowers", version: "8.0.1" },
+    ] })
+    writeJson(root, "plugins/superpowers/.claude-plugin/plugin.json", { name: "superpowers", version: "8.0.1" })
+    writeJson(root, "plugins/desk/.claude-plugin/plugin.json", candidate)
+    const validate = (stableDesk) => validator.validatePluginMetadata({ repoRoot: root, stableDesk })
+    validate()
+    assert.throws(() => validate(stableDesk), /stable Desk 3\.2\.100 requires superpowers \^7\.0\.1, but the marketplace ships 8\.0\.1/u)
+    validate(candidate)
+    writeJson(root, "plugins/desk/.claude-plugin/plugin.json", stableDesk)
+    assert.throws(() => validate(candidate), /plugin\.json requires superpowers \^7\.0\.1/u)
+  })
+})
+
 test("validatePluginMetadata catches host manifest and marketplace drift", async () => {
   await withFixtureRepo((fixtureRoot) => {
     writeJson(fixtureRoot, ".claude-plugin/marketplace.json", {})

@@ -1,0 +1,1 @@
+Claude Code now installs and updates Desk from the checked stable release, even when newer changes on `main` are still waiting for checks. Existing `desk@ourostack` installs switch on their next marketplace and plugin update. Desk then checks for newer versions on the same release branch at startup.
