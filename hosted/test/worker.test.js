@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 
 registerHooks({
-  resolve: (name, context, next) => (name === "cloudflare:workers" ? { url: "data:text/javascript,export class DurableObject {}", shortCircuit: true } : next(name, context)),
+  resolve: (name, context, next) => (/^cloudflare:(workers|node)$/.test(name) ? { url: "data:text/javascript,export class DurableObject {}; export const httpServerHandler = null", shortCircuit: true } : next(name, context)),
 });
 const { default: worker } = await import("../cloudflare/worker.js");
 

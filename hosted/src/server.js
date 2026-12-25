@@ -16,7 +16,8 @@ import { page, sendPage } from "./auth/pages.js";
 export const DEEP_HEALTH_TTL_MS = 10_000;
 // The account id the deep check reads when no account is mapped, only to show that the store answers.
 const PROBE_ACCOUNT = "healthz-probe";
-const PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
+// Absent in a Worker, which serves these files itself before it runs any code.
+const PUBLIC_DIR = import.meta.url && fileURLToPath(new URL("../public/", import.meta.url));
 
 // The deep health check (GET /healthz/deep): whether the Ouro tenant's discovery document has loaded and still names
 // the expected issuer (`discovery`), whether the accounts store answers a read (`store`), and whether every account
@@ -102,16 +103,18 @@ export function createApp({ provider, relay, githubCallback, issuer, resource, u
     });
     next();
   });
-  app.use("/assets", express.static(`${PUBLIC_DIR}assets`, {
-    index: false,
-    dotfiles: "deny",
-    maxAge: "1h",
-    setHeaders: (res) => res.setHeader("x-content-type-options", "nosniff"),
-  }));
-  app.get("/favicon.svg", (_req, res) => {
-    res.setHeader("x-content-type-options", "nosniff");
-    res.sendFile("favicon.svg", { root: PUBLIC_DIR, maxAge: "1h" });
-  });
+  if (PUBLIC_DIR) {
+    app.use("/assets", express.static(`${PUBLIC_DIR}assets`, {
+      index: false,
+      dotfiles: "deny",
+      maxAge: "1h",
+      setHeaders: (res) => res.setHeader("x-content-type-options", "nosniff"),
+    }));
+    app.get("/favicon.svg", (_req, res) => {
+      res.setHeader("x-content-type-options", "nosniff");
+      res.sendFile("favicon.svg", { root: PUBLIC_DIR, maxAge: "1h" });
+    });
+  }
 
   app.get("/healthz", (_req, res) => res.type("text").send("ok"));
   app.get("/healthz/deep", async (_req, res) => {

@@ -9,6 +9,7 @@
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
   "main": "worker.js",
   "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "routes": [{ "pattern": "desk.ouro.bot", "custom_domain": true }, { "pattern": "crew.ouro.bot", "custom_domain": true }],
   "assets": { "directory": "../public", "binding": "ASSETS" },
@@ -22,8 +23,8 @@
     "DESK_D1_DATABASE_ID": "eda54708-ec25-4735-974f-ffd9f4c76658",
     "CLOUDFLARE_ACCOUNT_ID": "4b157323bc7b08c0f6b0dc9c23b1e2b1"
   },
-  // Answers the Crews that have moved (crews.js).
-  "services": [{ "binding": "OPEN", "service": "ouro-desk-open" }],
+  // Answers what has moved (crews.js): private links as they came, and people signed in here through an entrance only this Worker can reach.
+  "services": [{ "binding": "OPEN", "service": "ouro-desk-open" }, { "binding": "SIGNED_IN", "service": "ouro-desk-open", "entrypoint": "SignedIn" }],
   "durable_objects": {
     "bindings": [
       {

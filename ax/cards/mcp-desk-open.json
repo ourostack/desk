@@ -35,6 +35,11 @@
           "fix": "Call desk_search for the note, then desk_save again with its note and what changes."
         },
         {
+          "code": "needs-track",
+          "means": "On a desk the Desk plugin also keeps, something to do came without the track it belongs to, so nothing was saved.",
+          "fix": "Call desk_save again with the track it fits best, from the ones named, as folder."
+        },
+        {
           "code": "mixed-change",
           "means": "The whole text or a new title came together with a small change, so nothing changed.",
           "fix": "Send either the whole new note with its version, or only add, find with text, or status."

@@ -3,8 +3,9 @@
 // serves the read-only public front door (`GET /`) and the pages' assets (wrangler.jsonc) at the edge without waking the container.
 import { DurableObject } from "cloudflare:workers";
 import { landingPage, PAGE_HEADERS } from "../src/auth/pages.js";
-import { crewNames, memberAt, settingsFor } from "./crews.js";
+import { crewNames, hasMoved, memberAt, settingsFor } from "./crews.js";
 import { answerPerson, createGateway, isPerson, notReady, signInFirst } from "./gateway.js";
+import { signedIn } from "./sign-in.js";
 
 // The desks only Hosted Desk's own check uses (infra/save-check.mjs): its own, and the Crew called "check" in CREWS.
 const MADE_UP = ["check", "crew:check"];
@@ -77,7 +78,7 @@ export function frontDoorResponse(env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { hostname, pathname } = new URL(request.url);
     // The object throws when a deploy replaces it in the middle of a request.
     const gateway = (name) => (sent) => env.DESK_GATEWAY.get(env.DESK_GATEWAY.idFromName(name)).fetch(sent).catch((error) => {
@@ -100,6 +101,7 @@ export default {
     const checking = request.headers.has("x-desk-check");
     const unsigned = !checking && pathname === "/mcp" && signInFirst(request, `${issuerOf(env)}/mcp`);
     if (unsigned) return unsigned;
+    if (!checking && hasMoved(env, "desk")) return signedIn(request, env, ctx, issuerOf(env));
     // Hosted Desk's own check takes the same path as a person's agent, sign-in included, to a made-up desk in a container of its own.
     const forward = gateway(checking ? "check" : "primary");
     return isPerson(request) ? answerPerson(request, forward) : forward(request);

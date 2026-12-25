@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { createClientDocuments, isPublicAddress, MAX_CONCURRENT_LOADS } from "../src/auth/client-document.js";
+import { createClientDocuments, isPublicAddress, MAX_CONCURRENT_LOADS, readWithFetch } from "../src/auth/client-document.js";
 import { createRedirectPolicy } from "../src/auth/redirects.js";
 
 // A self-signed certificate for client.example, valid until 2126, made for
@@ -730,4 +730,37 @@ test("a known document is served stale when every load slot is busy", async (t) 
   assert.deepEqual(await documents.get(url), accepted);
   assert.ok(logs.includes(`client document stale: busy client ${url}`));
   await Promise.all(held);
+});
+
+test("a Worker reads the same documents with fetch, and refuses the same ones", async (t) => {
+  const id = "https://client.example/oauth/client.json";
+  let answer;
+  t.mock.method(globalThis, "fetch", async (_url, { redirect }) => (assert.equal(redirect, "manual"), answer()));
+  const get = async (reply) => {
+    answer = reply;
+    const { documents, logs } = makeDocuments({ read: readWithFetch });
+    return [await documents.get(id), logs[0]];
+  };
+  const [client] = await get(() => Response.json(documentFor(id)));
+  assert.equal(client.client_id, id);
+  for (const [reply, reason] of [
+    [() => new Response(null, { status: 302, headers: { location: "https://other.example/" } }), "redirect"],
+    [() => new Response("", { status: 500 }), "http_status"],
+    [() => new Response("x".repeat(20_000)), "too_large"],
+    [() => { throw new TypeError("no network"); }, "fetch_failed"],
+  ]) {
+    assert.deepEqual(await get(reply), [undefined, `client refused: ${reason} client ${id}`]);
+  }
+});
+
+test("a load that never ends doesn't hold up whoever asks later", async (t) => {
+  const id = "https://client.example/oauth/client.json";
+  // The wait's own timer doesn't keep Node running.
+  const awake = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(awake));
+  let stuck = true;
+  const { documents } = makeDocuments({ timeoutMs: 20, read: () => (stuck ? new Promise(() => {}) : { body: JSON.stringify(documentFor(id)) }) });
+  assert.equal(await documents.get(id), undefined);
+  stuck = false;
+  assert.equal((await documents.get(id)).client_id, id);
 });

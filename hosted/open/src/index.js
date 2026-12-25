@@ -1,5 +1,5 @@
 // my.ouro.bot: a private desk for anyone, inside the Claude they already have.
-import { env as settings } from "cloudflare:workers";
+import { env as settings, WorkerEntrypoint } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";
 import { byLink, keyIn } from "./links.js";
@@ -36,6 +36,13 @@ const signIn = {
   },
 };
 const provider = new OAuthProvider(signIn);
+
+/** The entrance for desk.ouro.bot, which signs its own people in (../cloudflare/sign-in.js) and says who is asking. Only a Worker of ours can be bound to it, so it takes its word. */
+export class SignedIn extends WorkerEntrypoint {
+  fetch(request) {
+    return byLink(request, this.env, this.ctx, request.headers.get("x-desk-person"));
+  }
+}
 
 export default {
   fetch(request, env, ctx) {
