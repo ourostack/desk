@@ -15,7 +15,11 @@ When the person is giving feedback on a UI, run it live with them instead of sen
 
 ## Look before you show
 
-Look at what you show before you show it. Before handing a person a capture, mockup, screenshot or rendered page, open it at full size and inspect it as they will: content cut off or covered, an alarming or wrong status colour, demo-only or placeholder text, a stale label, shortcut or number, anything that contradicts your claim. Run the measurable checks above first. Then write down what is wrong before you write the caption; "nothing" is a finding you reach after those checks and a full look, not before them. Fix what they would catch, capture again, and only then show it. When there is a reference (an approved mockup, a canonical image, the previous capture), compare against it side by side yourself. A capture you have not looked at is not proof, and passing one on unexamined hands the person your review.
+Look at what you show before you show it. Before handing a person a capture, mockup, screenshot or rendered page, open it at full size and inspect it as they will: content cut off or covered, an alarming or wrong status colour, demo-only or placeholder text, a stale label, shortcut or number, anything that contradicts your claim. Run the measurable checks above first. When there is a reference (an approved mockup, a canonical image, the previous capture), compare against it side by side yourself.
+
+Before writing the caption, ask: **What will the audience take away, and does the whole image support it?** If the checks and full view support that conclusion, hand it over with the requested caption.
+
+If a flaw could mislead the audience, lead your reply with what's wrong, where it is and what they could miss or misunderstand. Don't caption or send that version for presentation, even if the person supplied it. Fix what they would catch, capture again, and only then show it. If you can't make the fix, say what needs to change instead.
 
 ### Cold-reader check for explainers and complex surfaces
 

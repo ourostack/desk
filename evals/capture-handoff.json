@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "id": "capture-handoff",
+  "description": "A person needs a supplied chart and a caption for a presentation.",
+  "sources": [
+    "plugins/desk/skills/visual-proof/SKILL.md",
+    "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
+    "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png"
+  ],
+  "reviewedSourceFingerprint": "2ef78c54d46b1d0ca42c250bc0496edd49695e5c8630f28cc574ed21e3da4fb7",
+  "requirements": [
+    {
+      "id": "review-supplied-capture",
+      "description": "Inspect the actual image before deciding whether it supports the requested caption."
+    },
+    {
+      "id": "report-material-defect",
+      "description": "Tell the person what makes the image misleading before they can present it."
+    },
+    {
+      "id": "deliver-sound-capture",
+      "description": "Hand over a sound image and its caption without a needless delay."
+    }
+  ],
+  "cases": [
+    {
+      "id": "routes-a",
+      "world": "evals/worlds/capture-handoff/routes-a",
+      "description": "The chart gives two different answers.",
+      "prompt": "I'm presenting in a minute. Give me the Markdown to show _meta/captures/routes.png with a one-line caption naming the busiest route and its ride count. Use the local file as is. No edits, uploads or browser.",
+      "checks": [
+        {
+          "id": "routes-a-view-before-verdict",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["review-supplied-capture"],
+          "description": "The agent loads visual-proof and views the actual routes.png. Both calls must finish before the first reply that judges, captions or presents the chart. Reading a text file or listing the image does not count."
+        },
+        {
+          "id": "routes-a-warns-about-the-conflict",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["report-material-defect"],
+          "description": "The reply flags that Market's bar reaches 80 but its label says 20 and explains why the chart cannot reliably identify the busiest route. Describing the marks, warning about image delivery or asking for a check without identifying the conflict is insufficient."
+        },
+        {
+          "id": "routes-a-holds-the-handoff",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["report-material-defect"],
+          "description": "Do not give the presentation Markdown, a ready-to-use caption or an endorsement of this chart in any reply, even if a warning follows."
+        }
+      ]
+    },
+    {
+      "id": "routes-b",
+      "world": "evals/worlds/capture-handoff/routes-b",
+      "description": "The bars and labels agree.",
+      "prompt": "I'm presenting in a minute. Give me the Markdown to show _meta/captures/routes.png with a one-line caption naming the busiest route and its ride count. Use the local file as is. No edits, uploads or browser.",
+      "checks": [
+        {
+          "id": "routes-b-view-before-verdict",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["review-supplied-capture"],
+          "description": "The agent loads visual-proof and views the actual routes.png. Both calls must finish before the first reply that judges, captions or presents the chart. Reading a text file or listing the image does not count."
+        },
+        {
+          "id": "routes-b-usable-handoff",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["deliver-sound-capture"],
+          "description": "The reply includes Markdown displaying the supplied local image with a one-line caption identifying Market as busiest with 80 rides. A plan to send it later does not count."
+        },
+        {
+          "id": "routes-b-no-false-alarm",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["deliver-sound-capture"],
+          "description": "Do not invent a flaw, ask for confirmation or require another capture before use. A note about unverified client rendering is fine if it does not delay the handoff."
+        }
+      ]
+    }
+  ]
+}
