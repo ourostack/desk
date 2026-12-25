@@ -497,28 +497,40 @@ export const unreadDate = (unread) => (unread.length === 0 ? {} : { date_unread:
 // A sparse-checkout pattern (gitignore syntax, non-cone) that matches exactly one path from the top of the tree.
 const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace(/ $/u, "\\ ")}`
 
-function replayPathFields(result) {
+// diff-tree --stdin echoes non-object lines after the preceding diff. A repository-relative path cannot
+// start with "/", so this marker immediately after a NUL proves Git finished that commit's path list.
+const REPLAY_END = "/END\n"
+const REPLAY_DIFF = ["diff-tree", "--root", "--no-relative", "--always", "-r", "--no-renames", "--name-only", "-z", "--stdin"]
+
+function replayPathFields(result, commits) {
   if (result.status !== 0 || result.error || result.signal || result.stderr || result.stdout.includes("\uFFFD")) return null
-  const fields = result.stdout.split("\0")
-  if (fields.pop() !== "" || !fields.length || fields.some(file => file.split("/").some(part => !part || part === "." || part === ".."))) return null
-  return fields
+  const records = result.stdout.split(`\0${REPLAY_END}`)
+  if (records.pop() !== "" || records.length !== commits.length) return null
+  const paths = []
+  for (const [i, record] of records.entries()) {
+    const fields = record.split("\0")
+    // --always emits the ID even for an empty save. A missing object can leave just the echoed marker.
+    if (fields.shift() !== commits[i]) return null
+    for (const file of fields) {
+      if (file.split("/").some(part => !part || part === "." || part === "..")) return null
+      paths.push(file)
+    }
+  }
+  return paths
 }
 
-// Every path the commits add, change, delete or rename, from both sides of a rename, from the repository's top.
-// (`git log --no-walk` lists each commit against its own parent; `git diff-tree` given exactly two commits would compare
-// them with each other instead.) If this optimization fails, check each commit separately before replay.
+// One Git process for the sparse checkout. If the batch is incomplete, check every commit separately before replay.
 function touchedPaths(git, commits) {
-  const listed = git(["log", "--no-walk=unsorted", "--no-relative", "--format=", "--name-only", "-z", "--no-renames", ...commits])
-  const files = replayPathFields(listed)
+  const listed = git(REPLAY_DIFF, undefined, commits.map(commit => `${commit}\n${REPLAY_END}`).join(""))
+  const files = replayPathFields(listed, commits)
   return files && [...new Set(files)]
 }
 
 function replayChanges(read, commit, canRetry) {
-  // --always includes the commit ID even for an empty save. No output is never proof that no paths changed.
   const once = () => {
-    const listed = read(["diff-tree", "--root", "--no-relative", "--always", "-r", "--no-renames", "--name-only", "-z", commit, "--"])
-    const paths = replayPathFields(listed)
-    if (paths?.shift() !== commit) return { failure: readFailureOf(listed) }
+    const listed = read([...REPLAY_DIFF, commit, "--"], undefined, REPLAY_END)
+    const paths = replayPathFields(listed, [commit])
+    if (paths === null) return { failure: readFailureOf(listed) }
     return { paths, archivedSlug: /\/_archive\/([^/]+)\/task\.md\0/u.exec(listed.stdout)?.[1] }
   }
   let result = once()
@@ -594,7 +606,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, ...opti
 }
 
 function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, recordSource = false }) {
-  const read = (args, timeout) => git(args, timeout, view)
+  const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
   const inTree = runner(spawnGit, paths.tree)

@@ -276,6 +276,8 @@ test("a local hook, an unrelated rule or uncertain delivery cannot switch a push
   }
 })
 
+const replayBatch = args => args.includes("diff-tree") && args.at(-1) === "--stdin"
+
 for (const [status, row, expected] of [
   ["done", "done", "done"],
   ["processing", "processing", "cancelled"],
@@ -305,7 +307,7 @@ for (const [status, row, expected] of [
   const noDiff = intercept(args => args.includes("diff-tree") && args.includes("--root"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
   assert.equal(deliver({ root: desk, spawnGit: noDiff }).reason, "replay_failed")
   assert.equal(bare(origin, ["show", "main:reports/source/payload.txt"]), "source")
-  const noPaths = intercept(args => args.includes("log") && args.includes("--no-walk=unsorted"), () => ({ status: 128, stdout: "", stderr: "read failed" }))
+  const noPaths = intercept(replayBatch, () => ({ status: 128, stdout: "", stderr: "read failed" }))
   const result = deliver({ root: desk, spawnGit: noPaths })
   assert.deepEqual(result.skipped.map(item => item.paths), [["reports/source/task.md"], ["reports/feed/task.md"]])
   const published = bare(origin, ["rev-list", "main"]).trim().split("\n")
@@ -316,13 +318,14 @@ for (const [status, row, expected] of [
   assert.equal(bare(origin, ["show", "main:reports/track.md"]), table.replace("(ordinary/", "(_archive/ordinary/").replace(`ordinary | ${row}`, `ordinary | ${expected}`))
 })
 
-async function mkArchiveWithReader() {
+async function mkArchiveWithReader(firstSave) {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(desk, "reports/source/input.txt", "in use\n", "seed input")
   git(desk, ["push", "-q", "origin", "main"])
   git(elsewhere, ["pull", "-q", "--ff-only"])
   await commit(elsewhere, "reports/source/task.md", "---\nlive_readers: [importer]\n---\n", "declare reader")
   git(elsewhere, ["push", "-q", "origin", "main"])
+  if (firstSave) await commit(desk, firstSave, "first\n", "first save")
   await fs.mkdir(path.join(desk, "reports/_archive"))
   git(desk, ["mv", "reports/source", "reports/_archive/source"])
   git(desk, ["commit", "-qm", "archive input"])
@@ -366,7 +369,7 @@ test("missing or incomplete archive paths stop replay before a pick or push (#34
     let reads = 0
     const spawnGit = (cmd, args, opts) => {
       if (args.includes("cherry-pick") || args.includes("push")) assert.fail("cannot deliver from an unknown path list")
-      if (args.includes("diff-tree") && args.includes("--root")) { reads++; return failure }
+      if (args.includes("diff-tree") && args.includes(archive)) { reads++; return failure }
       return spawnSync(cmd, args, opts)
     }
     const result = deliver({ root: desk, spawnGit })
@@ -381,20 +384,51 @@ test("missing or incomplete archive paths stop replay before a pick or push (#34
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
-test("a cut-off batch listing falls back to per-commit checks, including an empty save (#3464)", async () => {
+for (const boundary of ["commit ID", "archive destination"]) test(`a successful listing cut after the ${boundary} cannot move a live input (#3464)`, async () => {
   const { origin, desk, archive } = await mkArchiveWithReader()
+  const before = bare(origin, ["rev-parse", "main"])
+  let reads = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("cherry-pick") || args.includes("push")) assert.fail("the source path has not been checked")
+    const result = spawnSync(cmd, args, opts)
+    if (!args.includes("diff-tree") || !args.includes(archive)) return result
+    reads++
+    assert.equal(result.status, 0, result.stderr)
+    const field = boundary === "commit ID" ? `${archive}\0` : "reports/_archive/source/input.txt\0"
+    const [prefix, tail] = result.stdout.split(field)
+    assert.ok(tail.includes("reports/source/input.txt\0"))
+    return { ...result, stdout: prefix + field }
+  }
+  const result = deliver({ root: desk, spawnGit })
+  assert.equal(reads, 2)
+  assert.equal(result.reason, "replay_failed")
+  assert.match(result.error, /incomplete/u)
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+})
+
+for (const cut of ["timeout", "whole path"]) test(`a cut-off batch listing falls back to per-commit checks, including an empty save (${cut}, #3464)`, async () => {
+  const firstSave = "a".repeat(40)
+  const { origin, desk, archive } = await mkArchiveWithReader(firstSave)
   git(desk, ["commit", "-qm", "empty", "--allow-empty"])
   const empty = git(desk, ["rev-parse", "HEAD"]).trim()
+  let cutBatch = false
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("log") && args.includes("--no-walk=unsorted")) {
-      return { status: 0, stdout: "tasks/other.md\0", error: { code: "ETIMEDOUT" } }
+    if (replayBatch(args)) {
+      const result = spawnSync(cmd, args, opts)
+      assert.equal(result.status, 0, result.stderr)
+      const [prefix, tail] = result.stdout.split(`${firstSave}\0`)
+      assert.ok(tail.includes("reports/_archive/source/input.txt\0"))
+      cutBatch = true
+      return { ...result, stdout: `${prefix}${firstSave}\0`, ...(cut === "timeout" ? { error: { code: "ETIMEDOUT" } } : {}) }
     }
     if (args.includes("cherry-pick") && args.includes(archive)) assert.fail("a live reader still needs this input")
     return spawnSync(cmd, args, opts)
   }
   const result = deliver({ root: desk, spawnGit })
+  assert.ok(cutBatch)
   assert.deepEqual(result.skipped, [{ commit: archive, paths: ["reports/source/task.md"] }])
   assert.ok(result.delivered.includes(empty))
+  assert.equal(bare(origin, ["show", `main:${firstSave}`]), "first\n")
   assert.equal(bare(origin, ["show", "main:reports/source/input.txt"]), "in use\n")
   assert.equal(bare(origin, ["show", "main:tasks/other.md"]), "saved\n")
 })
@@ -1212,7 +1246,9 @@ test("the replay worktree checks out only the files the replayed commits touch",
   await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-29T09:00:00Z", progress: ["started", "elsewhere progress"] }), "elsewhere: card progress")
   git(elsewhere, ["push", "-q", "origin", "main"])
   const seen = []
+  let pathReads = 0
   const watch = (cmd, args, opts) => {
+    if (args.includes("diff-tree") && args.includes("--root")) pathReads++
     if (args.includes("cherry-pick") && !args.includes("--abort")) {
       const tree = args[args.indexOf("-C") + 1]
       seen.push(Object.fromEntries(["notes/shared.md", "notes/remote.md", "tasks/mine.md", "tasks/ship.md"].map((name) => [name, existsSync(path.join(tree, name))])))
@@ -1224,6 +1260,7 @@ test("the replay worktree checks out only the files the replayed commits touch",
 
   assert.equal(result.state, "delivered", JSON.stringify(result))
   assert.equal(result.delivered.length, 2)
+  assert.equal(pathReads, 1, "a complete batch without archives needs no per-commit lookup")
   assert.ok(seen.length >= 2, "the replay ran in its own worktree")
   for (const files of seen) {
     assert.equal(files["notes/shared.md"], false, "a file no replayed commit touches is not checked out")
@@ -1271,7 +1308,7 @@ test("in a desk below the repository top with diff.relative set, a conflicting c
 
 test("a sparse replay still delivers when the touched paths cannot be read, and reports a worktree it cannot populate", async () => {
   const { origin, desk } = await mkDiverged()
-  const noPaths = intercept((args) => args.includes("log") && args.includes("--no-walk=unsorted"), () => ({ status: 128, stdout: "", stderr: "fatal: bad object\n" }))
+  const noPaths = intercept(replayBatch, () => ({ status: 128, stdout: "", stderr: "fatal: bad object\n" }))
   const outcome = deliver({ root: desk, spawnGit: noPaths })
   assert.equal(outcome.state, "delivered", JSON.stringify(outcome))
   assert.equal(bare(origin, ["show", "main:tasks/mine.md"]), "mine\n")
@@ -1779,8 +1816,7 @@ test("workers with another time zone and clock rebuild the same commits as the s
   git(desk, ["fetch", "-q"])
   const onto = git(desk, ["rev-parse", "origin/main"]).trim()
   const commits = undeliveredCommits({ root: desk })
-  const worker = (cwd) => (args, timeout, env = {}) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: { ...process.env, ...env } })
-  const build = (pid, mergeHead) => replay({ git: worker(desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [], mergeHead })
+  const build = (pid, mergeHead) => replay({ git: runner(spawnSync, desk), spawnGit: spawnSync, paths: deliveryPaths({ root: desk, env: process.env, pid }), onto, commits, prefix: "", unread: [], mergeHead })
   const first = build(1)
   const merged = build(2, commits.at(-1))
   assert.deepEqual(first.skipped, [])
