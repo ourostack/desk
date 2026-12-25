@@ -660,6 +660,7 @@ test("a return recorded with no reason counts as unreadable until its reason is 
   assert.deepEqual(record, before)
   assert.equal(named.returns[0], `${R1} validating processing external at_review`)
   assert.equal(named.flow.rev, record.flow.rev + 1)
+  assert.equal(explainReturn({ returns: record.returns }, "external").flow.rev, 1, "a card with a return and no flow record")
   const closed = outcomeSnapshot(named, { status: "processing", now: T3 })
   assert.deepEqual([closed.returns.map((item) => item.reason), closed.returns_unreadable], [["external"], 0])
   assert.equal(returnUnexplained(named), false)
