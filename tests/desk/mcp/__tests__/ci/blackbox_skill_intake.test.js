@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { hookEntries, measureSkillIntake, runHook } from "../../../../blackbox/lib/hooks.mjs"
-import { deskStateDir, personEnv, stageIndexNote } from "../../../../blackbox/lib/world.mjs"
+import { workerProbe } from "../../../../blackbox/lib/proc.mjs"
+import { deskStateDir, makeDesk, makeHome, personEnv, stageIndexNote } from "../../../../blackbox/lib/world.mjs"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
@@ -26,24 +28,26 @@ async function skillWorld() {
   assert.equal(recordCopilotSession({ sessionId, folder: cwd, stateDir: deskStateDir(cwd) }), true)
   const entries = hookEntries({ host: "copilot", pluginRoot, event: "postToolUse",
     manifestPath: path.join(pluginRoot, "hooks", "copilot-hooks.json") })
+  const windows = new Map()
   const launch = async (hook, skill, timingDir = cwd) => {
     const payload = { sessionId, timestamp: Date.now(), cwd, toolName: "skill", toolArgs: JSON.stringify({ skill }),
       toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' } }
-    const run = await runHook(hook, { env, cwd, payload, timingDir, rss: { started: 4, finished: 3 } })
+    const run = await runHook(hook, { env, cwd, payload, timingDir, windows, rss: { started: 4, finished: 3 } })
     if (hook === entries[1]) assert.deepEqual(JSON.parse(run.stdout), {})
     return run
   }
-  return { cwd, entries, launch }
+  return { cwd, entries, launch, windows }
 }
 
 test("both real skill commands keep the handoff and report shell and Node time separately", async () => {
-  const { entries, launch } = await skillWorld()
+  const { entries, launch, windows } = await skillWorld()
   const samples = []
   await measureSkillIntake({ repeat: 1, samples, entries, status: async () => search(100), launch })
   assert.deepEqual(samples.filter(s => s.hook === 0).map(s => s.intake), [true, false])
   assert.equal(samples.filter(s => s.hook === 1).length, 2)
   for (const { ms, stages } of samples) {
     assert.ok(stages?.node, "missing Node timing in the saved sample")
+    assert.ok(windows.has(stages), "a later worker exit must be attributable to the measured command")
     assert.equal(stages.rssPolls, 1, "count a memory poll already in progress when the shell started")
     assert.ok(stages.nodeStartMs === null || (stages.nodeStartMs >= 0 && stages.nodeStartMs + stages.node.exitMs <= ms))
     for (const value of [stages.spawnMs, stages.stdinMs, stages.stdoutMs, stages.exitMs])
@@ -54,6 +58,56 @@ test("both real skill commands keep the handoff and report shell and Node time s
     assert.ok(cpuMs >= 0)
   }
   assert.doesNotMatch(JSON.stringify(samples), /PRIVATE|11111111-|brainstorming|additionalContext/u)
+})
+
+test("a real push worker reports Git overlap only while it is running, with unchanged delivery", async () => {
+  const root = await mkTempRoot("PRIVATE-")
+  const env = personEnv(makeHome(root))
+  const { desk } = makeDesk({ root, env })
+  const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/sync-push.js", import.meta.url))
+  const git = args => {
+    const result = spawnSync("git", ["-C", desk, ...args], { env, encoding: "utf8", windowsHide: true, timeout: 10000 })
+    assert.equal(result.status, 0)
+    return result.stdout.trim()
+  }
+  for (const lower of [false, true]) {
+    git(["commit", "--allow-empty", "-m", "PRIVATE"])
+    const probe = workerProbe(root, lower)
+    const during = {}, after = {}
+    const start = Date.now()
+    const worker = spawnSync(process.execPath, [script, "--root", desk, "--debounce-ms", "0"], {
+      env: probe.env(env), encoding: "utf8", windowsHide: true, timeout: 30000,
+    })
+    assert.equal(worker.status, 0)
+    assert.equal(git(["rev-parse", "HEAD"]), git(["rev-parse", "@{u}"]))
+    probe.windows.set(during, [start, Date.now()])
+    probe.windows.set(after, [Date.now() + 1, Date.now() + 100])
+    probe.collect()
+    assert.equal(during.load.workers, 1)
+    assert.ok(during.load.gitCalls > 0 && during.load.gitMs > 0)
+    assert.equal(during.load.totalGitCalls, during.load.gitCalls)
+    assert.equal(during.load.lowered, Number(lower))
+    assert.equal(after.load.workers, 0)
+    assert.equal(after.load.gitCalls, 0)
+    assert.equal(after.load.totalGitCalls, during.load.gitCalls)
+    assert.doesNotMatch(JSON.stringify(during), /PRIVATE|sync-push|\\.git/u)
+  }
+})
+
+test("the server CPU bound includes both edges, and missing worker evidence stays visible", async () => {
+  const root = await mkTempRoot("PRIVATE-")
+  const probe = workerProbe(root, false)
+  const dir = probe.env({}).DESK_BLACKBOX_WORKER_DIR
+  fs.writeFileSync(path.join(dir, "incomplete"), "")
+  fs.writeFileSync(path.join(dir, "server"), JSON.stringify({
+    role: "server", start: 1, end: 500, intervals: [[1, 0], [100, 10], [200, 25], [300, 30], [400, 55]],
+  }))
+  const stages = {}
+  probe.windows.set(stages, [125, 250])
+  probe.collect()
+  assert.equal(stages.load.serverCpuUpperMs, 20)
+  assert.equal(stages.load.serverSpanMs, 200)
+  assert.equal(stages.load.incomplete, 1)
 })
 
 test("a missing timing record cannot turn a late freshness hook into a pass", async () => {

@@ -85,7 +85,7 @@ function cpuTotals() {
 }
 
 /** Run one hook command. Resolves to { code, stdout, stderr, ms, timedOut }. */
-export function runHook({ command, shell, timeoutMs }, { env, cwd, payload, timingDir, rss }) {
+export function runHook({ command, shell, timeoutMs }, { env, cwd, payload, timingDir, rss, windows }) {
   return new Promise((resolve) => {
     // Finding the shell can block for seconds and is the tester's own work, so the hook's clock starts after it.
     const [file, args] = shell === "powershell"
@@ -119,6 +119,7 @@ export function runHook({ command, shell, timeoutMs }, { env, cwd, payload, timi
       clearTimeout(timer)
       const ms = performance.now() - started
       if (stages) {
+        windows?.set(stages, [performance.timeOrigin + started, performance.timeOrigin + started + ms])
         stages.testerActiveMs = performance.eventLoopUtilization(loop).active
         const end = cpuTotals()
         const total = end.total - cpu.total

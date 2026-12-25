@@ -15,7 +15,7 @@ import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptT
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, runHook, searchCounts } from "./lib/hooks.mjs"
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
-import { treeRssKiB } from "./lib/proc.mjs"
+import { treeRssKiB, workerProbe } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
@@ -76,6 +76,7 @@ const KNOWN = {
 const results = [] // { repeat, host, id, area, ok, ms, error, known }
 const metrics = [] // { repeat, host, name, value, unit }
 const skillIntakeHooks = []
+const dispatched = process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch"
 const parity = [] // { id, ok, detail }
 const progress = actionsProgress(process.env)
 
@@ -285,6 +286,7 @@ async function hostSession(options, host, repeat, shared) {
 
   await installLayoutChecks(ctx, world, shared)
   await sessionStartHooks(ctx, world, shared)
+  if (dispatched && WINDOWS && host === "copilot") world.workerProbe = workerProbe(root, repeat === 2)
   const session = await deskServer(ctx, world, shared)
   if (session) {
     try {
@@ -306,6 +308,7 @@ async function hostSession(options, host, repeat, shared) {
     const remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env)
     shared.unpushed[host] = remoteHead !== local
   })
+  world.workerProbe?.collect()
 
   // Keep the warm caches for the next run.
   progress("save_cache", ctx)
@@ -482,7 +485,7 @@ async function postToolHooks(ctx, world, call, rss) {
   }
   const launch = (entry, skill) => runHook(entry, {
     env: hookEnv(world, pluginRoot), cwd: world.desk, rss,
-    timingDir: process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? world.root : undefined,
+    timingDir: dispatched ? world.root : undefined, windows: world.workerProbe?.windows,
     payload: payloadFor(world, event, {
       toolName: "skill", toolArgs: JSON.stringify({ skill }),
       toolResult: { resultType: "success", textResultForLlm: 'Skill "brainstorming" loaded successfully. Follow the instructions in the skill context.' },
@@ -536,9 +539,11 @@ async function endHooks(ctx, world) {
 async function deskServer(ctx, world, shared) {
   return check(ctx, "desk_server.handshake", "mcp", async () => {
     const launch = serverLaunch(world, "desk")
+    if (world.workerProbe) launch.env = world.workerProbe.env(launch.env)
     const measuredLaunch = nativeReceiptLaunch(launch, process.env)
     const session = new McpSession({ ...measuredLaunch, name: `${world.host} desk`,
       ...(shared.nativeReceiptTrace ? { nativeReceiptTrace: shared.nativeReceiptTrace.session(ctx) } : {}) })
+    if (world.workerProbe) session.rss.gitPriority = world.workerProbe.gitPriority
     try {
       await session.handshake(world.host === "copilot" ? "github-copilot-cli" : "claude-code")
     } catch (error) {
