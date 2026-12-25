@@ -66,14 +66,15 @@ test("a Crew that has moved is answered by the new Worker at the same address, a
   const passed = [];
   const ask = (moved, url = link) => {
     const { sent, env } = setup();
-    env.CREWS = JSON.stringify({ birch: { repo: "made/birch", members: { sam: KEYS.birch }, moved }, check: { repo: "made/check", members: { sam: KEYS.check } } });
+    env.CREWS = JSON.stringify({ birch: { repo: "made/birch", members: { sam: KEYS.birch } }, check: { repo: "made/check", members: { sam: KEYS.check } } });
+    env.MOVED = moved;
     env.OPEN = { fetch: async (request) => (passed.push([request.url, request.headers.get("mcp-session-id"), await request.text()]), new Response("new")) };
     return worker.fetch(new Request(url, { method: "POST", headers: { "mcp-session-id": "older" }, body: "hello" }), env).then(async (reply) => ({ sent, text: await reply.text(), any: reply.headers.get("access-control-allow-origin") }));
   };
-  assert.deepEqual(await ask(true), { sent: [], text: "new", any: "*" });
+  assert.deepEqual(await ask("birch other"), { sent: [], text: "new", any: "*" });
   assert.deepEqual(passed.splice(0), [[link, "older", "hello"]]);
-  assert.deepEqual((await ask(true, `https://crew.example/mcp/${KEYS.check}`)).sent, ["POST crew:check"], "the others stay");
-  assert.deepEqual((await ask(true, `https://crew.example/mcp/${"x".repeat(32)}`)).sent, [], "a key that is nobody's goes nowhere");
-  assert.deepEqual((await ask(undefined)).sent, ["POST crew:birch"]);
+  assert.deepEqual((await ask("birch", `https://crew.example/mcp/${KEYS.check}`)).sent, ["POST crew:check"], "the others stay");
+  assert.deepEqual((await ask("birch", `https://crew.example/mcp/${"x".repeat(32)}`)).sent, [], "a key that is nobody's goes nowhere");
+  for (const back of [undefined, "", "bir"]) assert.deepEqual((await ask(back)).sent, ["POST crew:birch"]);
   assert.deepEqual(passed, []);
 });
