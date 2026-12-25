@@ -601,7 +601,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, ...opti
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
   const retried = originalObjects && built.pickFailure?.error?.code === "ETIMEDOUT"
   if (retried) built = attempt()
-  if (built.pickFailure) return { error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried }) }
+  if (built.pickFailure) return { code: built.code ?? "replay_failed", error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried }) }
   return built
 }
 
@@ -672,6 +672,14 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
+      // A refused pick can leave no operation to skip or abort. Ask Git: reftable need not write a CHERRY_PICK_HEAD file.
+      if (empty && conflicted.length === 0) {
+        const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
+        if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked }
+        if (active.status !== 0 || active.error || active.signal || active.stdout.trim() !== commit) {
+          return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...readFailureOf(active) }) }
+        }
+      }
       if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
         unresolved = conflicted
       } else {

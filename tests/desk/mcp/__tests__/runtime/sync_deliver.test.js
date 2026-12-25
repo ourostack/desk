@@ -1657,6 +1657,27 @@ test("a second timeout anywhere in the same replay leaves the entire batch pendi
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+test("a refused pick with no operation to clean up leaves earlier saves pending", async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "tasks/more.md", "more\n", "second")
+  const before = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("cherry-pick") && args.at(-1) === pending.at(-1)) return { status: 1, stderr: "pick refused" }
+    if (args.includes("--skip") || args.includes("--abort") || args.includes("push")) assert.fail("no pick to finish or publish")
+    return spawnSync(cmd, args, opts)
+  }
+  const result = deliver({ root: desk, spawnGit })
+  assert.equal(result.reason, "replay_failed")
+  assert.match(result.error, /git cherry-pick exited 1.*pick refused/u)
+  const unreadable = (cmd, args, opts) => args.includes("CHERRY_PICK_HEAD")
+    ? { status: 0, stdout: `${pending.at(-1)}\n`, error: { code: "ETIMEDOUT" } }
+    : spawnGit(cmd, args, opts)
+  assert.match(deliver({ root: desk, spawnGit: unreadable }).error, /CHERRY_PICK_HEAD.*ETIMEDOUT/u)
+  assert.equal(bare(origin, ["rev-parse", "main"]), before)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+})
+
 test("a timeout aborting a conflict on the retry cannot publish earlier saves (#3454)", async () => {
   const { origin, desk, elsewhere } = await mkDiverged()
   const first = git(desk, ["rev-parse", "HEAD"]).trim()
