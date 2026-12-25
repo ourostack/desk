@@ -1,0 +1,1 @@
+[Alert-only schedules](docs/schedules.md#alert-only-schedules) now date the condition they report. If delivery stalls, `schedule status` flags a stale report or unreliable check time. Retries keep the original alert. A gate decision or a refused retry no longer settles an earlier unconfirmed delivery.
