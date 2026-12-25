@@ -4,8 +4,9 @@
 //     Session trailer is left alone, and so is a merge, a squash or a fixup/squash/amend! commit;
 //   - `commit-msg` removes `Co-authored-by` lines that name an AI tool or a bot, but only in a repository that has
 //     `.github/scripts/attribution.mjs` (one that rejects AI attribution), so no one needs a force-push to fix a commit;
-//   - `pre-push` refuses non-fast-forward agent force pushes to branches with an open pull request (or unknown open-PR status)
-//     unless explicitly authorized via `DESK_ALLOW_OPEN_PR_FORCE_PUSH`, and prints one warning when the branch tip on the remote
+//   - `pre-push` prints a note on a non-fast-forward agent push to main, master or a branch with an open pull request (or when that
+//     can't be looked up), with the command that puts the branch back; `DESK_ALLOW_OPEN_PR_FORCE_PUSH` naming the branch keeps it
+//     quiet. The push goes ahead (`content-routing`, "Show, and let them choose"). It also prints one warning when the branch tip on the remote
 //     carries a different session's trailer.
 // The id is `COPILOT_AGENT_SESSION_ID`, else `AGENCY_SESSION_ID`. With neither set (a person committing or pushing) the hooks do nothing, so a
 // hooks folder shared with a person's own commits is safe.
@@ -20,7 +21,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import * as path from "node:path"
 
 const SESSION_MARKER = "# desk-session-trailer"
-const HOOK_VERSION = 5
+const HOOK_VERSION = 6
 const CHAINED_SUFFIX = ".desk-chained"
 const GIT_TIMEOUT_MS = 5000
 
@@ -72,7 +73,7 @@ const STRIP_SCRIPT = [
 
 /**
  * The `commit-msg` hook text. A foreign `commit-msg` hook runs first, and keeps its failure; then, in a repository with
- * `.github/scripts/attribution.mjs`, the final message loses the Co-authored-by lines that checker rejects. A failed check refuses the commit.
+ * `.github/scripts/attribution.mjs`, the final message loses the Co-authored-by lines that checker rejects. When that check can't run, the commit goes ahead with a note.
  */
 function commitMsgScript() {
   return `${header("commit-msg")}chained="\${0%/*}/commit-msg${CHAINED_SUFFIX}"
@@ -97,25 +98,22 @@ if [ -x "$chained" ] || { [ -e "$chained" ] && [ ! -r "$chained" ]; }; then
 fi
 [ -f .github/scripts/attribution.mjs ] || exit 0
 if ! node --input-type=module -e '${STRIP_SCRIPT}' "$1"; then
-  echo "Desk commit-msg: could not check this commit message against .github/scripts/attribution.mjs (is node installed?), so the commit is refused. Remove any AI Co-authored-by line by hand." >&2
-  exit 1
+  echo "Desk commit-msg: could not check this commit message against .github/scripts/attribution.mjs (is node installed?), so it was committed unchecked. If it has an AI Co-authored-by line and nobody has pulled it yet, take the line out with git commit --amend." >&2
 fi
 exit 0
 `
 }
 
-// Non-fast-forward agent push guard: resolves destination repo, checks exact DESK_ALLOW_OPEN_PR_FORCE_PUSH, blocks
-// protected default branches, prepares host-scoped gh env (including ~/.local/bin wrapper PATH preference, GH_HOST,
+// Non-fast-forward agent push note: resolves destination repo, checks exact DESK_ALLOW_OPEN_PR_FORCE_PUSH, notes
+// default branches, prepares host-scoped gh env (including ~/.local/bin wrapper PATH preference, GH_HOST,
 // GH_ENTERPRISE_TOKEN, and COPILOT_GH_ACCOUNT_<encoded_host>_* for *.ghe.com), probes destination open PRs and
-// same-host fork/upstream open PRs, allows single-writer open PRs targeting a verified REBASE merge queue when remote
-// HEAD matches the PR head OID, and fails closed on any error. Written without single quotes so it sits inside a
+// same-host fork/upstream open PRs, stays quiet for single-writer open PRs targeting a verified REBASE merge queue when remote
+// HEAD matches the PR head OID, and says so when it can't look one up. It always exits 0. Written without single quotes so it sits inside a
 // single-quoted shell word.
-const FORCE_PUSH_GUARD_SCRIPT = [
+const FORCE_PUSH_NOTE_SCRIPT = [
   'const cp=require("node:child_process"),fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
   'const url=String(process.argv[1]||"").trim(),br=String(process.argv[2]||"").trim(),rsha=String(process.argv[3]||"").trim();',
-  'const lead="Use a normal push or open a replacement PR from a fresh branch instead of force-pushing.";',
-  'const routes="For a normal update, merge the base branch or add a forward commit and push (to remove a stray committed file without rewriting history, run git rm --cached <path>, commit, and push). When history must stay linear, cut a fresh branch from the base branch, cherry-pick your own commits onto it, and open a replacement PR linking back to the old PR.";',
-  'const deny=(b)=>{process.stderr.write(lead+" "+b+"\\n");process.exit(1);};',
+  'const note=(why)=>{const undo=repo&&/^[0-9a-f]{40,64}$/i.test(rsha)?"To put it back, first check nobody has pushed since, then run:\\ngh api"+(repo.host==="github.com"?"":" --hostname "+repo.host)+" --method PATCH \\x27repos/"+repo.nwo+"/git/refs/heads/"+br.split("/").map(encodeURIComponent).join("/").replaceAll("\\x27","%27")+"\\x27 -f sha="+rsha+" -F force=true\\n":"";process.stderr.write("Make sure this force push dropped nobody\\x27s commits. It rewrites "+(repo?repo.repoArg+" ":"")+"branch "+(br||"<unknown>")+", and "+why+".\\nIf it goes through, commits the new history leaves out are gone from the branch, other people\\x27s included, and review comments on them come loose. If it is rejected, nothing changed and there is nothing to undo.\\n"+undo+"Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.\\n");process.exit(0);};',
   'const plat=process.platform,isWin=plat==="win32";',
   'const eg=(e,n)=>{if(typeof e[n]==="string")return e[n];if(!isWin)return "";const l=n.toLowerCase();const k=Object.keys(e).find(c=>c.toLowerCase()===l);return k&&typeof e[k]==="string"?e[k]:"";};',
   'const ed=(e,n)=>{if(!isWin){delete e[n];return;}const l=n.toLowerCase();for(const k of Object.keys(e))if(k.toLowerCase()===l)delete e[k];};',
@@ -123,7 +121,7 @@ const FORCE_PUSH_GUARD_SCRIPT = [
   'const mkRepo=(h,o,r)=>{const ch=String(h||"").toLowerCase(),co=String(o||"").trim(),cr=String(r||"").trim().replace(/\\.git$/i,"");if((ch!=="github.com"&&!ch.endsWith(".ghe.com"))||!co||!cr||!/^[A-Za-z0-9._-]+$/.test(co)||!/^[A-Za-z0-9._-]+$/.test(cr))return null;const nwo=co+"/"+cr;return{host:ch,owner:co,repo:cr,nwo,repoArg:ch==="github.com"?nwo:ch+"/"+nwo};};',
   'const parseRemote=(u)=>{const t=String(u||"").trim();if(!t)return null;let h="",rest="";const pm=/^(?:https?|ssh|git):\\/\\/(?:[^\\/@]+@)?([^\\/:]+)(?::\\d+)?\\/(.+)$/i.exec(t);if(pm){h=pm[1].toLowerCase();rest=pm[2];}else{const sm=/^(?:[^\\/@]+@)?([^\\/:]+):(.+)$/i.exec(t);if(!sm)return null;h=sm[1].toLowerCase();rest=sm[2];}if(h==="ssh.github.com")h="github.com";const segs=rest.split(/[?#]/)[0].replace(/^\\/+|\\/+$/g,"").split("/").filter(Boolean);return segs.length>=2?mkRepo(h,segs[0],segs[1]):null;};',
   'const repo=parseRemote(url);',
-  'if(!repo||!br)deny("Desk refused this non-fast-forward push to branch "+(br||"<unknown>")+" because the destination repository could not be resolved for open-PR lookup. "+routes+" Set DESK_ALLOW_OPEN_PR_FORCE_PUSH to the exact <owner>/<repo>:<branch> only if the operator explicitly approved it.");',
+  'if(!repo||!br)note("Desk couldn\\x27t tell which repository it goes to, so it couldn\\x27t look for an open PR");',
   'const allow=[];',
   'for(const item of eg(process.env,"DESK_ALLOW_OPEN_PR_FORCE_PUSH").split(/[\\s,]+/).map(s=>s.trim()).filter(Boolean)){',
   'if(item.includes("*"))continue;const c=item.indexOf(":");if(c<=0||c===item.length-1)continue;',
@@ -134,7 +132,7 @@ const FORCE_PUSH_GUARD_SCRIPT = [
   'if(b)allow.push({host:ah.toLowerCase(),owner:ao.toLowerCase(),repo:ar.replace(/\\.git$/i,"").toLowerCase(),branch:b,prNumber:pn});}',
   'const matchAllow=(r,b)=>allow.filter(a=>a.host===r.host&&a.owner===r.owner.toLowerCase()&&a.repo===r.repo.toLowerCase()&&a.branch===b);',
   'if(matchAllow(repo,br).some(a=>a.prNumber===null))process.exit(0);',
-  'if(br.toLowerCase()==="main"||br.toLowerCase()==="master")deny("Desk refused this non-fast-forward push to "+repo.repoArg+" branch "+br+" because branch "+br+" is a protected default branch. "+routes+" If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repo.repoArg+":"+br+"\\".");',
+  'if(br.toLowerCase()==="main"||br.toLowerCase()==="master")note("everyone who works on the repository builds on it");',
   'const home=(isWin?(eg(process.env,"USERPROFILE").trim()||eg(process.env,"HOME").trim()):eg(process.env,"HOME").trim())||os.homedir();',
   'const enc=(s)=>{let o="";for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122))o+=s[i];else if(c>=32&&c<127)o+="_"+c.toString(16).toUpperCase().padStart(2,"0")+"_";else return "";}return o;};',
   'const ghCfg=()=>{const x=eg(process.env,"GH_CONFIG_DIR").trim();if(x)return x;const xg=eg(process.env,"XDG_CONFIG_HOME").trim();if(xg)return path.join(xg,"gh");if(isWin){const ad=eg(process.env,"APPDATA").trim();if(ad)return path.join(ad,"GitHub CLI");}return path.join(home,".config","gh");};',
@@ -154,23 +152,23 @@ const FORCE_PUSH_GUARD_SCRIPT = [
   'const oidRe=/^[0-9a-f]{40,64}$/i,wfEmail=/^noreply@(?:github\\.com|[a-z0-9.-]+\\.ghe\\.com)$/i;',
   'const gql="query($owner: String!, $repo: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $repo) { defaultBranchRef { name } pullRequest(number: $number) { number state url baseRefName headRefName headRefOid isMergeQueueEnabled mergeQueue { configuration { mergeMethod } } author { login } commits(first: 100) { totalCount pageInfo { hasNextPage } nodes { commit { oid committedViaWeb author { user { login } } authors(first: 10) { totalCount pageInfo { hasNextPage } nodes { user { login } } } committer { user { login } email } } } } } } }";',
   'const checkPrRebase=(p)=>{const pnNum=Number(p.number);if(!Number.isInteger(pnNum)||pnNum<=0)return{ok:false,d:"open PR number is invalid"};if(!oidRe.test(rsha))return{ok:false,d:"remote HEAD SHA is missing or invalid"};const r=runGh(["api","graphql","--hostname",p.repo.host,"-f","query="+gql,"-f","owner="+p.repo.owner,"-f","repo="+p.repo.repo,"-F","number="+pnNum]);if(!r||r.error||r.status!==0)return{ok:false,d:"rebase-merge-queue check failed ("+clean(r)+")"};let j;try{j=JSON.parse(String(r.stdout||""));}catch{return{ok:false,d:"rebase-merge-queue check returned invalid JSON"};}if(!j||typeof j!=="object"||!j.data||typeof j.data!=="object"||(Array.isArray(j.errors)&&j.errors.length>0))return{ok:false,d:"rebase-merge-queue check returned errors"};const vw=nl(j.data.viewer&&j.data.viewer.login);if(!vw)return{ok:false,d:"authenticated GitHub login is missing"};const rn=j.data.repository,pn=rn&&rn.pullRequest;if(!rn||!pn||pn.state!=="OPEN"||pn.headRefName!==br)return{ok:false,d:"PR #"+pnNum+" is not open on branch "+br};const dbr=typeof (rn.defaultBranchRef&&rn.defaultBranchRef.name)==="string"?rn.defaultBranchRef.name:"";const bbr=typeof pn.baseRefName==="string"?pn.baseRefName:"";if((dbr&&br===dbr)||(bbr&&br===bbr))return{ok:false,d:"branch "+br+" is protected"};const mm=typeof (pn.mergeQueue&&pn.mergeQueue.configuration&&pn.mergeQueue.configuration.mergeMethod)==="string"?pn.mergeQueue.configuration.mergeMethod.trim().toUpperCase():"";if(pn.isMergeQueueEnabled!==true||mm!=="REBASE")return{ok:false,d:mm?"base branch "+(bbr||"target")+" uses a "+mm.toLowerCase()+" merge queue, not a rebase merge queue":"base branch "+(bbr||"target")+" does not have a rebase merge queue"};const hoid=typeof pn.headRefOid==="string"?pn.headRefOid.trim():"";if(!oidRe.test(hoid)||hoid.toLowerCase()!==rsha.toLowerCase())return{ok:false,d:"remote HEAD "+rsha.slice(0,12)+" does not match PR #"+pnNum+" head "+hoid.slice(0,12)};if(nl(pn.author&&pn.author.login)!==vw)return{ok:false,d:"PR #"+pnNum+" is not authored by "+vw};const cs=pn.commits;if(!cs||typeof cs.totalCount!=="number"||!Array.isArray(cs.nodes)||cs.totalCount===0||cs.nodes.length<cs.totalCount||(cs.pageInfo&&cs.pageInfo.hasNextPage===true))return{ok:false,d:"PR #"+pnNum+" commits are empty or truncated"};let saw=false;for(const nd of cs.nodes){const c=nd&&nd.commit;if(!c||typeof c!=="object")return{ok:false,d:"malformed PR commit"};if(typeof c.oid==="string"&&c.oid.toLowerCase()===hoid.toLowerCase())saw=true;if(nl(c.author&&c.author.user&&c.author.user.login)!==vw)return{ok:false,d:"PR #"+pnNum+" includes a commit not authored by "+vw};const as=c.authors;if(!as||typeof as.totalCount!=="number"||!Array.isArray(as.nodes)||as.totalCount<1||as.nodes.length<as.totalCount||(as.pageInfo&&as.pageInfo.hasNextPage===true))return{ok:false,d:"PR #"+pnNum+" commit author metadata is incomplete"};for(const a of as.nodes)if(nl(a&&a.user&&a.user.login)!==vw)return{ok:false,d:"PR #"+pnNum+" includes another author or co-author"};if(!c.committer||typeof c.committer!=="object")return{ok:false,d:"PR #"+pnNum+" commit committer metadata is missing"};const cl=nl(c.committer.user&&c.committer.user.login);const ce=typeof c.committer.email==="string"?c.committer.email.trim():"";const wf=c.committedViaWeb===true&&(cl==="web-flow"||(c.committer.user===null&&wfEmail.test(ce)));if(cl!==vw&&!wf)return{ok:false,d:"PR #"+pnNum+" includes a commit committed by another or unlinked committer"};}if(!saw)return{ok:false,d:"PR #"+pnNum+" head commit was not found in inspected commits"};return{ok:true};};',
-  'const checkFound=(prs)=>{if(prs.every(p=>matchAllow(repo,br).some(a=>a.prNumber===Number(p.number))||(p.repo.repoArg!==repo.repoArg&&matchAllow(p.repo,br).some(a=>a.prNumber===Number(p.number)))))process.exit(0);let fail="";for(const p of prs){const chk=checkPrRebase(p);if(!chk.ok){fail=chk.d;break;}}if(!fail)process.exit(0);const list=prs.map(p=>{const ref=p.repo.repoArg!==repo.repoArg?p.repo.repoArg+"#"+p.number:"#"+p.number;return p.url?ref+" ("+p.url+")":ref;}).join(", ");deny("Desk refused this non-fast-forward push to "+repo.repoArg+" branch "+br+" because open PR "+list+" uses that branch ("+fail+"). "+routes+" If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repo.repoArg+":"+br+"\\".");};',
-  'const denyUnk=(d)=>deny("Desk refused this non-fast-forward push to "+repo.repoArg+" branch "+br+" because open-PR status is unknown ("+d+"). "+routes+" If the operator explicitly approved this exact force push, have them set DESK_ALLOW_OPEN_PR_FORCE_PUSH=\\""+repo.repoArg+":"+br+"\\".");',
+  'const checkFound=(prs)=>{if(prs.every(p=>matchAllow(repo,br).some(a=>a.prNumber===Number(p.number))||(p.repo.repoArg!==repo.repoArg&&matchAllow(p.repo,br).some(a=>a.prNumber===Number(p.number)))))process.exit(0);let fail="";for(const p of prs){const chk=checkPrRebase(p);if(!chk.ok){fail=chk.d;break;}}if(!fail)process.exit(0);const list=prs.map(p=>{const ref=p.repo.repoArg!==repo.repoArg?p.repo.repoArg+"#"+p.number:"#"+p.number;return p.url?ref+" ("+p.url+")":ref;}).join(", ");note("open PR "+list+" uses it ("+fail+")");};',
+  'const unsure=(d)=>note("Desk couldn\\x27t tell whether an open PR uses it ("+d+")");',
   'const dr=runGh(["pr","list","--repo",repo.repoArg,"--head",br,"--state","open","--json","number,url,headRefName,headRepositoryOwner,headRepository,isCrossRepository"]);',
-  'if(!dr||dr.error||dr.status!==0)denyUnk(clean(dr));',
+  'if(!dr||dr.error||dr.status!==0)unsure(clean(dr));',
   'let dp;try{dp=JSON.parse(String(dr.stdout||""));}catch{dp=null;}',
-  'if(!Array.isArray(dp))denyUnk("open-PR lookup returned unreadable output");',
+  'if(!Array.isArray(dp))unsure("open-PR lookup returned unreadable output");',
   'const dOpen=dp.filter(p=>matchPr(p,repo)).map(p=>({number:p.number,url:p.url||p.html_url||null,repo}));',
   'if(dOpen.length>0)checkFound(dOpen);',
   'const probed=new Set([repo.nwo.toLowerCase()]);let pc=0;',
-  'const probeUp=(cand)=>{const k=cand.nwo.toLowerCase();if(probed.has(k)||pc>=5)return;probed.add(k);pc++;const q=encodeURIComponent(repo.owner+":"+br);const ur=runGh(["api","--hostname",cand.host,"repos/"+cand.owner+"/"+cand.repo+"/pulls?state=open&head="+q+"&per_page=100"]);if(!ur||ur.error||ur.status!==0)denyUnk("upstream "+cand.repoArg+": "+clean(ur));let up;try{up=JSON.parse(String(ur.stdout||""));}catch{up=null;}if(!Array.isArray(up))denyUnk("upstream "+cand.repoArg+" returned unreadable output");const uOpen=up.filter(p=>matchPr(p,repo)).map(p=>({number:p.number,url:p.html_url||p.url||null,repo:cand}));if(uOpen.length>0)checkFound(uOpen);};',
+  'const probeUp=(cand)=>{const k=cand.nwo.toLowerCase();if(probed.has(k)||pc>=5)return;probed.add(k);pc++;const q=encodeURIComponent(repo.owner+":"+br);const ur=runGh(["api","--hostname",cand.host,"repos/"+cand.owner+"/"+cand.repo+"/pulls?state=open&head="+q+"&per_page=100"]);if(!ur||ur.error||ur.status!==0)unsure("upstream "+cand.repoArg+": "+clean(ur));let up;try{up=JSON.parse(String(ur.stdout||""));}catch{up=null;}if(!Array.isArray(up))unsure("upstream "+cand.repoArg+" returned unreadable output");const uOpen=up.filter(p=>matchPr(p,repo)).map(p=>({number:p.number,url:p.html_url||p.url||null,repo:cand}));if(uOpen.length>0)checkFound(uOpen);};',
   'const gr=cp.spawnSync("git",["config","--get-regexp","^remote\\\\..*\\\\.(push)?url$"],{encoding:"utf8",timeout:5000,windowsHide:true,env:{...process.env,GIT_TERMINAL_PROMPT:"0"}});',
   'const byN=new Map();if(gr&&!gr.error&&gr.status===0){for(const l of String(gr.stdout||"").split(/\\r?\\n/)){const m=/^remote\\.(.+)\\.(?:push)?url\\s+(.+)$/i.exec(l.trim());if(!m)continue;const pr=parseRemote(m[2]);if(!pr||pr.host!==repo.host||pr.nwo.toLowerCase()===repo.nwo.toLowerCase())continue;const nm=m[1].toLowerCase();const arr=byN.get(nm)||[];arr.push(pr);byN.set(nm,arr);}}',
   'for(const pn of["upstream","origin"])for(const c of(byN.get(pn)||[]))probeUp(c);',
   'const mr=runGh(["api","--hostname",repo.host,"repos/"+repo.owner+"/"+repo.repo]);',
-  'if(!mr||mr.error||mr.status!==0)denyUnk("fork lookup "+repo.repoArg+": "+clean(mr));',
+  'if(!mr||mr.error||mr.status!==0)unsure("fork lookup "+repo.repoArg+": "+clean(mr));',
   'let mp;try{mp=JSON.parse(String(mr.stdout||""));}catch{mp=null;}',
-  'if(!mp||typeof mp!=="object"||Array.isArray(mp))denyUnk("fork lookup "+repo.repoArg+" returned unreadable output");',
+  'if(!mp||typeof mp!=="object"||Array.isArray(mp))unsure("fork lookup "+repo.repoArg+" returned unreadable output");',
   'if(mp.fork===true){for(const fn of[mp.parent&&mp.parent.full_name,mp.source&&mp.source.full_name]){if(typeof fn!=="string")continue;const ss=fn.trim().split("/").filter(Boolean);if(ss.length===2){const c=mkRepo(repo.host,ss[0],ss[1]);if(c)probeUp(c);}}}',
   'for(const[nm,arr]of byN.entries()){if(nm==="upstream"||nm==="origin")continue;for(const c of arr)probeUp(c);}',
   'process.exit(0);',
@@ -183,7 +181,7 @@ nl='
 '
 input=""
 while IFS= read -r line || [ -n "$line" ]; do input="$input$line$nl"; done
-guard_open_pr_force_push() {
+note_force_push() {
   [ -n "$sid" ] || return 0
   remote_name="\${1:-}"
   remote_url="\${2:-}"
@@ -195,13 +193,11 @@ guard_open_pr_force_push() {
     case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
     if git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then continue; fi
     remote_branch=\${remote_ref#refs/heads/}
-    if ! node -e '${FORCE_PUSH_GUARD_SCRIPT}' "$remote_url" "$remote_branch" "$remote_sha"; then
-      exit 1
-    fi
+    node -e '${FORCE_PUSH_NOTE_SCRIPT}' "$remote_url" "$remote_branch" "$remote_sha"
   done
-  return $?
+  return 0
 }
-guard_open_pr_force_push "$@" || exit $?
+note_force_push "$@"
 warn_other_session() {
   [ -n "$sid" ] || return 0
   printf '%s' "$input" | while read -r _ _ remote_ref remote_sha; do

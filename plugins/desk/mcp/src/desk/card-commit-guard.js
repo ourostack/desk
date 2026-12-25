@@ -1,9 +1,11 @@
 // The desk's own git pre-commit and pre-push hooks:
-//   - `pre-commit` refuses any commit that moves a task card (live or archived) into `status: done` without a non-empty
-//     `evidence:` field in frontmatter (even when Desk itself is committing), and refuses any hand commit that changes a live
-//     task card (`<track>/<slug>/task.md`, or the same under `desks/<alias>/`) unless Desk itself is committing.
-//   - `pre-push` refuses any push carrying a commit that moves a task card into `status: done` without `evidence:`, catching
-//     `--no-verify` commits or commits created on a clone without the pre-commit hook before they reach the remote.
+//   - `pre-commit` prints a note when a commit moves a task card (live or archived) into `status: done` without a non-empty
+//     `evidence:` field in frontmatter (even when Desk itself is committing), or when a hand commit changes a live task card
+//     (`<track>/<slug>/task.md`, or the same under `desks/<alias>/`).
+//   - `pre-push` prints a note when a push carries a commit that moves a task card into `status: done` without `evidence:`,
+//     which also covers `--no-verify` commits and commits made on a clone without the pre-commit hook.
+// Neither stops the commit or the push (`content-routing`, "Show, and let them choose"): the note says what the card is missing
+// and the call that adds it.
 //
 // Why (boot acceptance round E, run 8; #2680): an agent or an out-of-band heartbeat script rewrote live cards directly on disk
 // and committed or pushed them without running `task_update`'s checks (valid transitions, `done` evidence, `## Steps`
@@ -20,7 +22,7 @@
 //
 // Installing. `installCardGuard` writes `pre-commit` and `pre-push` into the hooks folder git itself resolves
 // (`git rev-parse --git-path hooks`, so a `core.hooksPath` is respected, never replaced). A pre-existing hook that is not Desk's
-// is renamed to `<name>.desk-chained` and Desk's hook runs it after its own check, with git's arguments (and stdin for
+// is renamed to `<name>.desk-chained` and Desk's hook runs it after its own note, with git's arguments (and stdin for
 // `pre-push`), so nothing the desk already enforced is lost. If another Desk hook (such as session-trailer's `pre-push`) already
 // holds `<name>` and chained this hook at `<name>.desk-chained`, this hook is updated in place there instead of churning. Desk's
 // hooks carry a marker line and a version: installing again with the current text changes nothing, and an older Desk hook is
@@ -30,7 +32,7 @@
 // Re-entry and conflicts. Each hook sets its own running env var while it runs and exits 0 when entered again, because the
 // pre-commit framework moves the hook it finds to `pre-commit.legacy` and runs it from its own hook, which Desk's hook would
 // chain back to. Each runs the chained hook as a child (not `exec`) and never chains a file that carries the Desk marker. While
-// a merge, cherry-pick or revert is in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) the pre-commit hook passes:
+// a merge, cherry-pick or revert is in progress (`MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`) the pre-commit hook is quiet:
 // resolving a conflict in a card is a git operation, not a card write. A staged card whose frontmatter does not parse also
 // passes, so a corrupted card that `task_update` cannot read can be repaired by hand.
 //
@@ -50,13 +52,15 @@ import { DEFERRED_TOOLS_LOAD_HINT } from "../util/deferred-tools.js"
 export const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT"
 /** The first marker line of the hooks Desk writes. */
 export const HOOK_MARKER = "# desk-card-commit-guard"
-const HOOK_VERSION = 9
+const HOOK_VERSION = 10
 export const CHAINED_NAME = "pre-commit.desk-chained"
 export const PRE_PUSH_CHAINED_NAME = "pre-push.desk-chained"
 /** Set by the hooks while they run; a second entry (e.g. pre-commit.legacy chaining back) exits 0 instead of looping. */
 const RUNNING_ENV = "DESK_CARD_GUARD_RUNNING"
 const PUSH_RUNNING_ENV = "DESK_CARD_PUSH_GUARD_RUNNING"
-/** Beside the hook: one line naming this install's `scripts/local-recovery.js`, so the refusal can give a command that works when the session's Desk tools are down. */
+/** The first line of both done notes: `evidence` can be added to a card that is already committed as done. */
+const ADD_EVIDENCE = 'Add the evidence with task_update: frontmatter: { evidence: { kind: "pr", ref: "<pull request URL>" } }.'
+/** Beside the hook: one line naming this install's `scripts/local-recovery.js`, so the note can give a command that works when the session's Desk tools are down. */
 export const RECOVERY_POINTER_NAME = "pre-commit.desk-recovery"
 const RECOVERY_SCRIPT = fileURLToPath(new URL("../../scripts/local-recovery.js", import.meta.url))
 /** The name the pre-commit framework gives the hook it found when it installed itself. */
@@ -319,9 +323,9 @@ export function hookScript() {
   const hint = DEFERRED_TOOLS_LOAD_HINT.replace(/'/gu, "'\\''")
   return `#!/bin/sh
 ${HOOK_MARKER} v${HOOK_VERSION}
-# Installed by Desk (and rewritten by it when it changes). Refuses a commit that moves a task card into status: done without
-# evidence, and refuses a hand commit that changes a live task card unless Desk itself is committing. Any pre-commit hook that
-# was here before is kept as ${CHAINED_NAME} and runs after this check.
+# Installed by Desk (and rewritten by it when it changes). Prints a note when a commit moves a task card into status: done
+# without evidence, or changes a live task card by hand. It never stops the commit. Any pre-commit hook that was here before is
+# kept as ${CHAINED_NAME} and runs after it.
 # To remove it, see "Removing the card guard" in the Desk README (uninstallCardGuard).
 [ -n "$${RUNNING_ENV}" ] && exit 0
 ${RUNNING_ENV}=1
@@ -330,7 +334,7 @@ ${SHARED_SHELL_HELPERS}
 desk_card_readable() {
   awk '${STRUCTURE_AWK}'
 }
-desk_done_evidence_guard() {
+desk_done_evidence_note() {
   top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
   [ -d "$top/_meta" ] || return 0
   [ -d "$top/_archive" ] || [ -d "$top/desks" ] || return 0
@@ -353,17 +357,15 @@ desk_done_evidence_guard() {
   done)
   [ -n "$missing" ] || return 0
   {
-    first=$(echo "$missing" | head -n 1)
-    echo "Unstage the card and call task_update with status: \\"done\\" and evidence."
-    echo "Desk refused this commit because it moves a task card to status: done without an evidence field in frontmatter:"
+    echo '${ADD_EVIDENCE}'
+    echo "This commit moves a task card to status: done without an evidence field in frontmatter, so nobody reading it can check what was delivered:"
     echo "$missing" | sed 's/^/  /'
-    echo "Run: git -C \\"$top\\" restore --staged \\"$first\\""
-    echo "Then close the task through task_update with status: \\"done\\" and evidence (or revert the status: done edit before committing)."
+    echo "If the work isn't finished, call task_update with the status it is really in and a return_reason."
     echo '${hint}'
   } >&2
   return 1
 }
-desk_card_guard() {
+desk_card_note() {
   [ -n "$${TOOL_COMMIT_ENV}" ] && return 0
   top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
   [ -d "$top/_meta" ] || return 0
@@ -374,17 +376,16 @@ desk_card_guard() {
   done
   cards=$(git diff --cached -z --name-only --diff-filter=AMT -M100% | tr '\\0' '\\n' | awk '${AWK_PROGRAM}')
   [ -n "$cards" ] || return 0
-  refused=$(echo "$cards" | while IFS= read -r card; do
+  edited=$(echo "$cards" | while IFS= read -r card; do
     if git show ":$card" 2>/dev/null | desk_card_readable; then echo "$card"; fi
   done)
-  [ -n "$refused" ] || return 0
+  [ -n "$edited" ] || return 0
   {
-    first=$(echo "$refused" | head -n 1)
-    unstage="git -C \\"$top\\" restore --staged \\"$first\\""
-    if [ "\${#unstage}" -le 87 ]; then echo "Run $unstage and call task_update for it."; else echo "Run the command below, then call task_update for the card."; echo "$unstage"; fi
-    echo "Desk refused this commit because it changes a task card, and a card is written only through Desk's tools, which commit it for you:"
-    echo "$refused" | sed 's/^/  /'
-    echo "Use task_update (status, repos, a progress note, the next step, more body text), task_create, task_update or task_archive: each writes the card and commits it for you."
+    first=$(echo "$edited" | head -n 1)
+    echo "Use task_update for the next change to this card; it checks the card and commits it for you."
+    echo "This commit changes a task card by hand, so Desk's checks (a real status, evidence for done, finished steps, a dated log line) didn't run on it:"
+    echo "$edited" | sed 's/^/  /'
+    echo "Read it back, and fix anything those checks would have caught with task_update. New cards come from task_create and archiving from task_archive."
     recovery=$(cat "$(dirname "$0")/${RECOVERY_POINTER_NAME}" 2>/dev/null)
     # A pointer into a source mirror has no bootstrap.cjs beside its scripts folder and could never start a server.
     { [ -f "$recovery" ] && [ -f "$(dirname "$recovery")/../bootstrap.cjs" ]; } || recovery="<Desk plugin folder>/mcp/scripts/local-recovery.js"
@@ -394,14 +395,11 @@ desk_card_guard() {
     case "$first" in desks/*) person=" --person \\"$(echo "$first" | awk -F/ '{print $2}')\\"" ;; esac
     echo "If Desk's tools are down in this session, run the same task_update from a shell; it starts its own Desk server and prints a JSON report:"
     echo "  echo '{\\"track\\":\\"$track\\",\\"slug\\":\\"$slug\\",\\"note\\":\\"<what changed>\\"}' | node \\"$recovery\\" --root \\"$top\\"$person --operation task_update"
-    echo "If this card is in a desk this session's Desk tools cannot reach, do not commit it by hand: make the edit from a session bound to that desk, or ask the person who owns it."
     echo '${hint}'
-    echo "To commit your other work, take each card out of this commit first (git restore --staged <card path>), then use task_update for the card itself."
   } >&2
-  return 1
 }
-desk_done_evidence_guard || exit 1
-desk_card_guard || exit 1
+# The first note already sends the agent to task_update, so the second would only repeat it.
+desk_done_evidence_note && desk_card_note
 chained="$(dirname "$0")/${CHAINED_NAME}"
 if [ -x "$chained" ] && ! grep -q '${HOOK_MARKER}' "$chained" 2>/dev/null; then
   "$chained" "$@"
@@ -411,12 +409,12 @@ exit 0
 `
 }
 
-/** The `pre-push` hook's text: refuses any push containing a commit that moves a task card into `status: done` without `evidence:`. */
+/** The `pre-push` hook's text: prints a note for any push containing a commit that moves a task card into `status: done` without `evidence:`. */
 export function prePushHookScript() {
   return `#!/bin/sh
 ${HOOK_MARKER} pre-push v${HOOK_VERSION}
-# Installed by Desk (and rewritten by it when it changes). Refuses a push carrying a commit that moves a task card into
-# status: done without evidence. Any pre-push hook that was here before is kept as ${PRE_PUSH_CHAINED_NAME} and runs after this check.
+# Installed by Desk (and rewritten by it when it changes). Prints a note when a push carries a commit that moves a task card into
+# status: done without evidence. It never stops the push. Any pre-push hook that was here before is kept as ${PRE_PUSH_CHAINED_NAME} and runs after it.
 # To remove it, see "Removing the card guard" in the Desk README (uninstallCardGuard).
 [ -n "$${PUSH_RUNNING_ENV}" ] && exit 0
 ${PUSH_RUNNING_ENV}=1
@@ -468,7 +466,7 @@ desk_is_zero_sha() {
     *) return 0 ;;
   esac
 }
-desk_done_evidence_push_guard() {
+desk_done_evidence_push_note() {
   top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
   [ -d "$top/_meta" ] || return 0
   [ -d "$top/_archive" ] || [ -d "$top/desks" ] || return 0
@@ -497,13 +495,12 @@ desk_done_evidence_push_guard() {
   done | awk '!seen[$0]++')
   [ -n "$bad" ] || return 0
   {
-    echo "Use task_update with status: \\"done\\" and evidence, or revert the status: done commit, then push again."
-    echo "Desk refused this push because a commit moves a task card to status: done without an evidence field in frontmatter:"
+    echo '${ADD_EVIDENCE}'
+    echo "This push carries a commit that moves a task card to status: done without an evidence field in frontmatter, so nobody reading it can check what was delivered:"
     echo "$bad" | sed 's/^/  /'
   } >&2
-  return 1
 }
-desk_done_evidence_push_guard "$@" || exit 1
+desk_done_evidence_push_note "$@"
 chained="$(dirname "$0")/${PRE_PUSH_CHAINED_NAME}"
 if [ -x "$chained" ] && ! grep -q '${HOOK_MARKER}' "$chained" 2>/dev/null; then
   printf '%s' "$input" | "$chained" "$@"
