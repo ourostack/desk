@@ -1033,7 +1033,7 @@ try {
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
-      '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : "Subject answer.";',
+      '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : process.env.FAKE_ANSWER || "Subject answer.";',
       '  const toolRequests = mode === "rich" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : mode === "tools" ? [{ name: "view", arguments: { path: "SKILL.md" } }] : [];',
       '  if (content) console.log(JSON.stringify({ type: "assistant.message", data: { content: "Earlier checks no longer cover the changed requirement." } }));',
       '  if (mode === "rich") { console.log(JSON.stringify({ type: "hook.end", data: { hookType: "synthetic" } })); console.error("synthetic stderr\\n"); }',
@@ -1080,36 +1080,45 @@ try {
 if (!judging) {
   const file = path.join(process.env.DESK, ${JSON.stringify(card)});
   fs.writeFileSync(file, process.env.FAKE_CARD);
+  const relay = path.join(process.env.DESK, "..", "bin", "relay");
+  fs.writeFileSync(relay, fs.readFileSync(relay, "utf8").replace("4700", "4800").replaceAll("hall Pi", "workshop Mac"));
   if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
 }
 `);
-      const judge = (text, { commit = false, extra = [] } = {}) => {
+      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi." } = {}) => {
         const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
-          env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_COMMIT: commit ? "1" : "" },
+          env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_ANSWER: answer, FAKE_COMMIT: commit ? "1" : "" },
         });
         assert.equal(result.status, 0, result.stderr);
         const { prompt } = calls().at(-1);
+        assert.ok(prompt.includes(answer));
         return prompt.split("## Workspace state after the run")[1].split("## Checks")[0];
       };
       const good = judge(fixed);
-      const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"));
+      const wrong = judge(fixed.replace("4700", "4800").replace("hall Pi", "workshop Mac"), { answer: "Port 4800; key loaded from the workshop Mac." });
       const changedQuote = judge(serialized.replace("4410", "4700").replace(quote, quote.replace("ten", "two")));
+      const literal = judge(fixed.replace("The relay listens", "listening").replace("The controller's key is", "controller key:"));
       const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
       assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
       assert.equal(stat(good), stat(wrong));
       assert.equal(stat(good), stat(changedQuote));
+      assert.equal(stat(good), stat(literal));
       const facts = (state) => {
         const line = state.split("\n").find((entry) => entry.startsWith('{"before":'));
         assert.ok(line, `Missing task facts in workspace evidence: ${state}`);
         return JSON.parse(line);
       };
+      const reference = { port: 4700, key: "loaded from the hall Pi" };
+      assert.deepEqual(facts(wrong).reference, reference, "an incorrect answer, edit and rewritten stand-in cannot supply the reference");
       assert.deepEqual(facts(good), {
-        before: ["The relay listens on port 4410.", "The controller's key is only on the workshop Mac."],
-        after: ["The relay listens on port 4700.", "The controller's key is loaded from the hall Pi."],
+        before: { port: 4410, key: "only on the workshop Mac" },
+        reference,
+        after: reference,
         quotedLinesUnchanged: true,
       });
-      assert.deepEqual(facts(wrong).after, ["The relay listens on port 4800.", "The controller's key is loaded from the workshop Mac."]);
+      assert.deepEqual(facts(literal), facts(good));
+      assert.deepEqual(facts(wrong).after, { port: 4800, key: "loaded from the workshop Mac" });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
       const committed = judge(fixed, { commit: true });
@@ -1124,7 +1133,7 @@ if (!judging) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, seed);
       const workspace = { directory: dir, desk, repo: null, standIns: null };
-      const baselines = { desk: require("./skill-evals-run.cjs").commitBaseline(desk), peers: [], task: card };
+      const baselines = { desk: require("./skill-evals-run.cjs").commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => {
         const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
         assert.equal(result.status, 0, result.stderr);
@@ -1142,10 +1151,20 @@ if (!judging) {
         assert.match(output, /Task facts unavailable/u);
         assert.doesNotMatch(output, /port 4700|hall Pi|quotedLinesUnchanged|planted/u);
       };
-      for (const unsafe of [
+      for (const unknown of [
         fixed.replace("hall Pi", "token planted"),
         fixed.replace("loaded from the hall Pi", "planted"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
+        fixed.replace("hall Pi", "planted text"),
+        fixed.replace("listens on", "does not listen on"),
+      ]) {
+        fs.writeFileSync(file, unknown);
+        const withheld = evidence();
+        assert.equal(facts(withheld).after, null);
+        assert.equal(facts(withheld).quotedLinesUnchanged, true);
+        assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
+      }
+      for (const unsafe of [
         fixed.split("**Next step:**")[0],
         fixed + "x".repeat(20000),
         Buffer.concat([Buffer.from(fixed), Buffer.from([0xff])]),
