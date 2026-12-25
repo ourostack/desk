@@ -1308,11 +1308,16 @@ function findEntry(entries, root, target, fail) {
   return entry;
 }
 
-function selectCases(suite, requested) {
-  if (requested === null) return suite.cases;
-  const unknown = requested.filter((id) => !suite.cases.some((testCase) => testCase.id === id));
-  if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}; choose from ${suite.cases.map(({ id }) => id).join(", ")}`);
-  return suite.cases.filter((testCase) => requested.includes(testCase.id));
+function selectCases(entries, requested) {
+  if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
+  const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
+  const unknown = requested.filter((id) => !available.has(id));
+  if (unknown.length > 0) {
+    if (entries.length === 1) throw new Error(`${entries[0].suite.id} has no case ${unknown.join(", ")}; choose from ${[...available].join(", ")}`);
+    throw new Error(`the changed suites have no case ${unknown.join(", ")}; choose case ids from the changed suites in evals/`);
+  }
+  return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases.filter(({ id }) => requested.includes(id)) }))
+    .filter((entry) => entry.selectedCases.length > 0);
 }
 
 function describeModels(options) {
@@ -1474,7 +1479,7 @@ async function runCommand(args, api) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
     return;
   }
-  entries = entries.map((entry) => ({ ...entry, selectedCases: selectCases(entry.suite, options.cases) }));
+  entries = selectCases(entries, options.cases);
   if (options.dryRun) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {

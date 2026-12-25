@@ -2173,6 +2173,26 @@ if (!judging) {
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
       added.reviewedSourceFingerprint = moved.reviewedSourceFingerprint;
       fs.writeFileSync(path.join(dir, "evals", "added.json"), `${JSON.stringify(added, null, 2)}\n`);
+      const selected = preview("--changed", "--case", "case-1");
+      assert.equal(selected.status, 0, selected.stderr);
+      assert.match(selected.stdout, /fixture: 1 case/u);
+      assert.doesNotMatch(selected.stdout, /added:/u);
+      const both = preview("--changed", "--case", "case-1,added-case-1");
+      assert.equal(both.status, 0, both.stderr);
+      assert.match(both.stdout, /added: 1 case/u);
+      assert.match(both.stdout, /fixture: 1 case/u);
+      for (const flags of [["--dry-run"], []]) {
+        const missing = run(["--changed", "--case", "case-1,missing", ...flags], tripwire);
+        assert.equal(missing.status, 1);
+        assert.match(missing.stderr, /no case missing/u);
+        assert.deepEqual(calls(), [], "reject missing cases before starting any selected case");
+      }
+      const filtered = run(["--changed", "--case", "case-1", ...fake]);
+      assert.equal(filtered.status, 0, filtered.stderr);
+      assert.match(filtered.stdout, /Running fixture: 1 case/u);
+      assert.doesNotMatch(filtered.stdout, /Running added:/u);
+      assert.deepEqual(calls().map(({ role }) => role), ["subject", "judge"]);
+      assert.equal(fs.existsSync(path.dirname(receiptFile)), false);
       const changed = run(["--changed", ...fake, "--base", "main", "--concurrency", "1"]);
       assert.equal(changed.status, 0, changed.stderr);
       assert.match(changed.stdout, /Running added:[\s\S]*Running fixture:|Running fixture:[\s\S]*Running added:/u, "a moved suite and a new suite both run");
