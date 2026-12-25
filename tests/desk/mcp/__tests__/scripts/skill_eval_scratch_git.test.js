@@ -71,6 +71,32 @@ test("setup commits ignore a hostile global Git config, ambient GIT_* variables 
   }
 })
 
+test("a setup commit starts no Git maintenance, which would change the repository while the runner copies it", async () => {
+  // The repository is made due for maintenance, run in the foreground, so a commit that starts it has left the hook's mark by the time it returns.
+  const root = await mkTempRoot("skill-eval-maintenance-")
+  const due = (name) => {
+    const directory = path.join(root, name)
+    mkdirSync(directory)
+    git(directory, ["init", "-q", "-b", "main"])
+    for (const [key, value] of [["maintenance.autoDetach", "false"], ["gc.autoDetach", "false"], ["maintenance.strategy", "gc"], ["gc.auto", "1"]]) git(directory, ["config", key, value])
+    mkdirSync(path.join(directory, ".git", "objects", "17"), { recursive: true })
+    for (const digit of "abc") writeFileSync(path.join(directory, ".git", "objects", "17", digit.repeat(38)), "")
+    mkdirSync(path.join(directory, ".git", "hooks"), { recursive: true })
+    writeFileSync(path.join(directory, ".git", "hooks", "pre-auto-gc"), "#!/bin/sh\ntouch maintained\nexit 1\n", { mode: 0o755 })
+    writeFileSync(path.join(directory, "file.txt"), "baseline\n")
+    return directory
+  }
+  const maintained = (directory) => existsSync(path.join(directory, "maintained")) || existsSync(path.join(directory, ".git", "maintained"))
+  const control = due("control")
+  git(control, ["add", "-A"])
+  git(control, ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"], { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "no-config") })
+  assert.equal(maintained(control), true, "an ordinary commit here does start maintenance")
+
+  const subject = due("subject")
+  assert.match(commitBaseline(subject), /^[0-9a-f]{40,64}$/u)
+  assert.equal(maintained(subject), false)
+})
+
 test("killProcessTree handles win32, POSIX group kill, fallback kill, and SIGKILL escalation", async () => {
   const winCalls = []
   assert.equal(killProcessTree({ pid: 42, kill: () => winCalls.push("kill") }, { platform: "win32" }), null)

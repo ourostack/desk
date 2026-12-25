@@ -218,7 +218,8 @@ function pluginDirectories(suite, root) {
 const baselineCommit = ["-c", "user.name=Skill eval", "-c", "user.email=skill-eval@example.invalid", "-c", "commit.gpgsign=false"];
 
 // The one Git config the subject and the harness's own setup Git share, so a contributor's global hooks, templates and signing never apply.
-const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n[safe]\n\tdirectory = *\n`;
+// Maintenance is off because Git runs it in the background after a commit or push, where it changes a repository while the runner copies it.
+const isolatedGitConfig = `[user]\n\tname = Skill eval\n\temail = skill-eval@example.invalid\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n[credential]\n\thelper =\n[url "file:///skill-eval-no-network/"]\n\tinsteadOf = https://\n\tinsteadOf = http://\n\tinsteadOf = ssh://\n\tinsteadOf = git@\n[safe]\n\tdirectory = *\n`;
 
 function withoutGitVariables(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
