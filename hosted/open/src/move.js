@@ -2,7 +2,7 @@
 import { count } from "./accounts.js";
 import { askGithub, chosen } from "./github.js";
 import { ACCOUNT, back, button, escapeHtml, form, go, show } from "./html.js";
-import { toSignIn, whoIsHere } from "./signin.js";
+import { byPerson, toSignIn, whoIsHere } from "./signin.js";
 
 export const GITHUB = "/github";
 const again = button("Try again", "github");
@@ -32,7 +32,7 @@ export function how(env, { github }, first = "") {
 /** Where GitHub sends them back to: first when they have chosen a repository, then when they have said who they are. */
 export async function fromGithub(request, env) {
   const here = await whoIsHere(request, env);
-  if (!here) return toSignIn(env, null, undefined, ACCOUNT, { prompt: "login" });
+  if (!here) return toSignIn(env, null, undefined, ACCOUNT, { prompt: "login", person: byPerson(request) });
   const { searchParams } = new URL(request.url);
   if (!searchParams.has("state")) {
     const { state, headers } = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { asked: GITHUB } });

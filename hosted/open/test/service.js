@@ -283,11 +283,11 @@ export async function startService({ signUps = "open", entry } = {}) {
   };
 }
 
-// A browser with cookies, on a network of its own unless it's given one. It stops at the first page or at an address outside the service, and can post a page's form.
+// A browser with cookies, which says when it opens a page, on a network of its own unless it's given one. It stops at the first page or at an address outside the service, and can post a page's form.
 export function browser(service, network = `10.${[...randomBytes(3)].join(".")}`) {
   const cookies = new Map();
   const visit = async (address, init = {}) => {
-    const response = await fetch(address, { redirect: "manual", ...init, headers: { ...init.headers, "cf-connecting-ip": network, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
+    const response = await fetch(address, { redirect: "manual", ...init, headers: { "sec-fetch-dest": "document", ...init.headers, "cf-connecting-ip": network, cookie: [...cookies].map((one) => one.join("=")).join("; ") } });
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
       if (value && !/max-age=0/i.test(line)) cookies.set(name, value);
