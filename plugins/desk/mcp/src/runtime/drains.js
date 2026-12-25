@@ -1413,6 +1413,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
   if (!drain || drain.pickupJournal || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
   let prior = structuredClone(state)
   const save = () => savePolled(paths.state, { [repo]: prior }, { [repo]: state }, undefined, { partial: true })
+  const moved = { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
   const predecessor = sessionOf(drain, state)
   if (state.targetGone.session !== predecessor) {
     delete state.targetGone
@@ -1425,7 +1426,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
     let since = state.recoverAt
     if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
       since = new Date(now).toISOString()
-      if (savePolled(paths.state, states, { ...states, [repo]: { ...state, recoverAt: since } }).moved.has(repo)) return { ok: true, changed: false, reason: "another process changed this drain; the next poll looks again" }
+      if (savePolled(paths.state, states, { ...states, [repo]: { ...state, recoverAt: since } }).moved.has(repo)) return moved
     }
     started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` })
     states = { ...readDrainStates(paths.state) }
@@ -1453,7 +1454,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
   } else {
     state.targetGone.error = `starting its successor failed: ${started.error}`
   }
-  save()
+  if (save().moved.has(repo)) return moved
   return { ok: started.ok, changed: started.ok, ...(started.ok ? { session: started.session, predecessor } : { error: started.error }) }
 }
 

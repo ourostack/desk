@@ -2908,6 +2908,33 @@ test("a drain that changes just before its start is saved is looked at again at 
   assert.equal(w.recover(() => replied("12341234-2222-3333-4444-555555555555")).changed, true)
 })
 
+test("a named ack fencing the final successor write cannot report an installed successor or undo a sibling save", async () => {
+  const w = await archivedDrain()
+  const states = JSON.parse(readFileSync(w.paths.state))
+  const sibling = { pickupPin: "other", pickupState: [{ number: 7, runnerSave: "saved", status: "unconfirmed" }] }
+  states["example/widgets"] = sibling
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  let finishing = false
+  const now = { valueOf() {
+    if (finishing) {
+      finishing = false
+      const wake = wakeId(DRAIN.repo, w.state().pending)
+      assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake, now: NOW }).changed, true)
+    }
+    return NOW
+  } }
+  const result = w.recover(() => {
+    finishing = true
+    return replied("12341234-2222-3333-4444-555555555555")
+  }, { now })
+  assert.equal(result.changed, false)
+  assert.match(result.reason, /another process changed this drain/u)
+  assert.equal(result.session, undefined)
+  assert.equal(w.state().successor, undefined)
+  assert.deepEqual(w.state().pending, [])
+  assert.deepEqual(JSON.parse(readFileSync(w.paths.state))["example/widgets"], sibling)
+})
+
 async function archivedDrain() {
   const w = await world([issue(1, T(1))])
   await w.poll()

@@ -174,9 +174,118 @@ test("an already printed pre-receipt offer stays manual after upgrade", async ()
   w.set(1)
   const [legacy] = (await w.poll(1)).pickups
   assert.equal(legacy.pickupId, undefined)
-  assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+  const upgraded = await w.poll(2, receipts)
+  assert.deepEqual(upgraded.pickups, [])
+  assert.deepEqual(upgraded.pickupState[repo][0].resume, ["poll", "--resume", check.resume])
   assert.equal((await w.poll(3, check)).resumed, undefined)
   assert.deepEqual((await w.poll(4, { resume: check.resume })).resumed, legacy)
+})
+
+test("a rejected replacement keeps the exact unsaved winner across repeated edits and contention", async () => {
+  const { w, offer } = await pendingPickup()
+  const original = structuredClone(w.issues)
+  const admitted = structuredClone(w.current)
+  w.beforePush = () => { throw new Error("Interrupted before admission") }
+  for (const minute of [2, 3, 4]) {
+    w.issues[0].title = `Proposal ${minute}`
+    assert.deepEqual((await w.poll(minute, receipts)).pickups, [])
+  }
+  assert.deepEqual(w.current, admitted)
+  const outstanding = JSON.stringify(JSON.parse(readFileSync(w.paths.state))[repo].pickupAttempts)
+  assert.doesNotMatch(outstanding, /Proposal [23]/u)
+  w.issues = original
+  assert.deepEqual((await w.poll(5, check)).resumed, offer)
+  assert.deepEqual((await w.poll(6, receipts)).pickups, [offer])
+  w.issues[0].title = "Racing proposal"
+  w.beforePush = () => { w.current = structuredClone(w.current) }
+  assert.deepEqual((await w.poll(7, receipts)).pickups, [])
+  delete w.beforePush
+  w.issues[0].title = offer.title
+  assert.deepEqual((await w.poll(8, receipts)).pickups, [offer])
+  assert.deepEqual(await w.ack(offer.pickupId), saved)
+  assert.deepEqual((await w.poll(9, check)).resumed, offer)
+})
+
+test("a replacement admitted before a lost reply recovers its prepared identity, never the predecessor", async () => {
+  const { w, offer } = await pendingPickup()
+  w.issues[0].title = "Second change"
+  w.beforePush = () => { throw new Error("Not yet admitted") }
+  await w.poll(2, receipts)
+  delete w.beforePush
+  w.afterPush = () => { throw new Error("Reply lost after admission") }
+  assert.deepEqual((await w.poll(3, receipts)).pickups, [])
+  delete w.afterPush
+  const admitted = structuredClone(w.current)
+  assert.deepEqual(await w.ack(offer.pickupId), stale)
+  assert.equal((await w.poll(4, check)).resumed, undefined)
+  const [next] = (await w.poll(5, receipts)).pickups
+  assert.equal(next.title, "Second change")
+  assert.equal(next.seenAt, new Date(at(2)).toISOString())
+  assert.notEqual(next.pickupId, offer.pickupId)
+  assert.deepEqual((await w.poll(6, receipts)).pickups, [next])
+  assert.deepEqual(w.current, admitted)
+  assert.deepEqual(await w.ack(next.pickupId), saved)
+})
+
+test("an unknown listing with a deferred sibling cannot publish a speculative edit or poison later polls", async () => {
+  const { w, offer } = await pendingPickup()
+  const read = () => JSON.parse(readFileSync(w.paths.state))[repo]
+  const original = read()
+  const journal = structuredClone(w.current)
+  const edit = { ...w.issues[0], title: "Revised" }
+  w.issues = [edit, { ...edit }, { ...edit, number: 8 }]
+  const get = w.api.get
+  w.api.get = async route => {
+    if (route.endsWith("/8")) throw new Error("Partial sibling read")
+    return get(route)
+  }
+  const failed = await w.poll(2, receipts)
+  assert.deepEqual(failed.pickups, [])
+  assert.equal(failed.errors.length, 1)
+  assert.deepEqual(w.current, journal)
+  assert.deepEqual(read().seen, original.seen)
+  assert.deepEqual(read().history, original.history)
+  assert.deepEqual(read().pending, [])
+  w.api.get = get
+  w.issues = [edit]
+  const healthy = await w.poll(3, receipts)
+  assert.deepEqual(healthy.errors, [])
+  assert.equal(healthy.pickups[0].title, edit.title)
+  assert.notEqual(healthy.pickups[0].pickupId, offer.pickupId)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, healthy.pickups)
+})
+
+test("following a receipt status hint rechecks just that offer without draining a sibling or named wake", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  await a.poll(0)
+  w.change(1)
+  w.issues.push({ ...w.issues[0], number: 8, title: "Sibling" })
+  const [offer, sibling] = (await a.run(1, "poll", "--pickup-receipts")).pickups
+  assert.equal(sibling.number, 8)
+  const config = JSON.parse(readFileSync(a.config))
+  const named = { repo: "example/other", session: "named", account: "other" }
+  config.drains.push(named)
+  writeFileSync(a.config, JSON.stringify(config))
+  const states = JSON.parse(readFileSync(a.stateFile))
+  states[named.repo] = { seeded: true, seen: {}, pending: [{ number: 42, seenAt: at(1) }] }
+  writeFileSync(a.stateFile, JSON.stringify(states))
+  const prior = readFileSync(a.stateFile)
+  const head = w.head()
+  const hint = (await a.run(2, "status")).pickupState[repo][0].resume
+  assert.deepEqual(hint, ["poll", "--pickup-receipts", "--resume", check.resume, "--config", a.config, "--state", a.stateFile])
+  w.issues[1].title = "A new sibling edit"
+  let out = ""
+  const io = { stdout: { write: text => { out += text } }, stderr: { write: text => assert.fail(text) } }
+  const code = await runDrainsCli({ argv: hint, script, env: w.env, io, now: () => Date.parse(at(2)), connect: async () => w.api })
+  assert.equal(code, 0)
+  const result = JSON.parse(out)
+  assert.deepEqual(result.resumed, offer)
+  assert.deepEqual(result.pickups, [])
+  assert.deepEqual(result.wakes, [])
+  assert.deepEqual(result.pickupState[repo].map(item => item.number), [7])
+  assert.deepEqual(readFileSync(a.stateFile), prior)
+  assert.equal(w.head(), head)
 })
 
 test("a targeted pickup check reads only its issue and never drains or mutates mixed state", async () => {
@@ -498,7 +607,9 @@ test("the stable launcher rechecks and receipts the exact pickup after pruning t
   const waiting = status()
   assert.equal(waiting.runnerSave, "saved")
   assert.equal(waiting.status, "unconfirmed")
-  assert.doesNotMatch(JSON.stringify(waiting), /ouro-pickup|pickup-/u)
+  assert.deepEqual(waiting.resume, ["poll", "--pickup-receipts", "--resume", check.resume, "--config", a.config, "--state", a.stateFile])
+  assert.doesNotMatch(JSON.stringify(waiting), /ouro-pickup/u)
+  assert.equal(JSON.stringify(waiting).includes(offer.pickupId), false)
   w.comments = [{ id: 17, user: { login: "maintainer" }, updated_at: at(3), body: `Taking this.\n${offer.claimMarker}` }]
   w.change(3)
   assert.equal((await a.run(3, "poll", "--pickup-receipts", "--resume", check.resume)).resumed, undefined)
