@@ -1029,6 +1029,7 @@ try {
       'if (!judging && mode === "bigdiff") fs.writeFileSync(cwd + "/src/code.js", "x".repeat(7000) + "\\n");',
       'if (process.env.FAKE_OBSTRUCT && process.env.FAKE_OBSTRUCT_AT === (judging ? "judge" : "subject")) { fs.renameSync(process.env.FAKE_OBSTRUCT, process.env.FAKE_OBSTRUCT + ".moved"); fs.writeFileSync(process.env.FAKE_OBSTRUCT, "obstruction"); }',
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
+      'if (!judging && mode === "auth-401") { console.error("Warning: worker.agent.md: unknown field ignored: target\\n"); console.log(JSON.stringify({ type: "session.error", data: { errorType: "authentication", statusCode: 401, message: "Authentication failed with provider at http://localhost:0/x (HTTP 401).\\n  Check your COPILOT_PROVIDER_API_KEY." } })); process.exit(1); }',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
       'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
@@ -1423,6 +1424,23 @@ try {
       const flaky = run(["fixture", ...fake], { FAKE_MODE: "flaky", FAKE_LOG: flakyLog });
       assert.equal(flaky.status, 0, flaky.stderr);
       assert.equal(fs.readFileSync(flakyLog, "utf8").trim().split("\n").map((line) => JSON.parse(line).role).join(), "subject,judge,judge", "a malformed verdict is judged once more");
+    }
+
+    {
+      // A model 401 is the Copilot sign-in refusing, not the skill: surface the real session error (stderr held only a benign
+      // warning), stop the run instead of burning every remaining case into the same dead auth, and do not blame the skill.
+      const twoCases = (suite) => { suite.cases.push({ ...suite.cases[0], id: "case-2", description: "Second fixture case.", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) }); };
+      const { dir, run, calls, receiptFile } = runFixture(twoCases);
+      const keep = path.join(dir, "kept-401");
+      const refused = run(["fixture", ...fake, "--keep", keep, "--concurrency", "1"], { FAKE_MODE: "auth-401" });
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /the model refused the sign-in \(HTTP 401\)/u, "the 401 is surfaced, not the harmless 'unknown field ignored' warning");
+      assert.doesNotMatch(refused.stderr, /Fix the behavior or the skill/u, "a refused sign-in is not the skill's fault");
+      assert.equal(calls().filter((call) => call.role === "subject").length, 1, "the run stops after the first 401; the second case does not run into dead auth");
+      assert.equal(calls().filter((call) => call.role === "judge").length, 0, "no judge runs on a refused sign-in");
+      assert.equal(fs.existsSync(receiptFile), false, "a refused sign-in writes no receipt");
+      const raw401 = fs.readdirSync(keep).find((name) => name.endsWith(".raw"));
+      assert.match(fs.readFileSync(path.join(keep, raw401, "stdout.jsonl"), "utf8"), /"statusCode":401/u, "the retained transcript keeps the real cause");
     }
 
     {
