@@ -17,6 +17,8 @@ export function sqlFiles(sql) {
     }
   };
   const stat = async (path) => {
+    // isomorphic-git asks for no path, twice for every call, only to see whether a promise comes back.
+    if (!path) return null;
     const { size, parts } = sql.exec("SELECT sum(length(data)) AS size, count(*) AS parts FROM files WHERE path = ?", path).one();
     if (!parts) throw fail("ENOENT", path);
     const isFile = size !== null;
@@ -29,14 +31,16 @@ export function sqlFiles(sql) {
       stat,
       lstat: stat,
       async readFile(path, options) {
-        const { size } = await stat(path);
-        const bytes = new Uint8Array(size);
+        if (!path) return null;
+        let bytes;
         let at = 0;
-        for (const { data } of sql.exec("SELECT data FROM files WHERE path = ? ORDER BY part", path)) {
+        for (const { data, size } of sql.exec("SELECT data, (SELECT sum(length(data)) FROM files WHERE path = ?1) AS size FROM files WHERE path = ?1 ORDER BY part", path)) {
           if (data === null) throw fail("EISDIR", path);
+          bytes ??= new Uint8Array(size);
           bytes.set(new Uint8Array(data), at);
           at += data.byteLength;
         }
+        if (!bytes) throw fail("ENOENT", path);
         return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
       },
       async writeFile(path, data) {

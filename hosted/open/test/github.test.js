@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import isomorphic from "isomorphic-git";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
@@ -218,6 +219,40 @@ test("a change made elsewhere is all that is downloaded, and a save gets through
   assert.ok(!(await desk.save({ note, add: "- [ ] rice" })).isError);
   assert.match((await desk.search({ words: "whole" })).text, /# Whole/);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("each note says who changed it last, after hundreds of changes by several people", async (t) => {
+  const { desk, repository } = await moved("sam/night");
+  const paths = new Set();
+  edit(t, repository, (copy) => {
+    const commits = Array.from({ length: 300 }, (_, n) => {
+      const [who, path] = [["Ann", "Ben", "Cat"][n % 3], `area-${n % 4}/task-${n % 7}/deep/note-${n % 5}.md`];
+      paths.add(path);
+      // The same few words come round again, so folders go back to what they were.
+      const text = `# Note ${n % 5}\n\nturn ${n % 2}\n`;
+      return `commit refs/heads/night\nauthor ${who} <a@example.com> ${1798000000 + n} +0000\ncommitter ${who} <a@example.com> ${1798000000 + n} +0000\ndata 4\nSave\n${n ? "" : "from refs/heads/main^0\n"}M 100644 inline ${path}\ndata ${text.length}\n${text}\n`;
+    });
+    execFileSync("git", ["-C", copy, "fast-import", "--quiet"], { input: commits.join("") });
+    git(copy, "checkout", "-q", "-B", "main", "night");
+  });
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  for (const path of [...paths].slice(0, 25)) {
+    // What a commit left as it was isn't a change.
+    const by = git(repository.at, "log", "-1", "--format=%an", "main", "--", path);
+    assert.match((await desk.search({ note: path })).text, new RegExp(`^last changed: .* by ${by}$`, "m"), path);
+  }
+});
+
+test("isomorphic-git still doesn't count how deep it reads, which is why Desk keeps what a pack is built on", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "desk-hub-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, "init", "-q");
+  add("a.md", "# A\n")(dir);
+  git(dir, "repack", "-qad");
+  const cache = {};
+  await isomorphic.readCommit({ fs, gitdir: join(dir, ".git"), oid: git(dir, "rev-parse", "HEAD"), cache });
+  const [index] = await Promise.all(cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")].values());
+  assert.ok(Number.isNaN(index.readDepth), "it counts now, so `keepBases` in repo.js can go");
 });
 
 test("what they take out of the history on GitHub isn't kept here", async (t) => {

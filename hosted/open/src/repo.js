@@ -16,6 +16,8 @@ export const MAIN = `refs/heads/${BRANCH}`;
 const NEWS = 700_000;
 // Bytes. A pack with nothing in it is only its own name.
 const EMPTY = 32;
+// Bytes of what was just downloaded that stay in memory for the next step. Reading them back from storage took longer than the download.
+const KEPT = 8_000_000;
 // Files asked for by name at once.
 export const BATCH = 400;
 const text = new TextEncoder();
@@ -65,7 +67,10 @@ const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).t
 const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
 export function openRepo(sql) {
-  const at = { fs: sqlFiles(sql), gitdir };
+  const files = sqlFiles(sql);
+  // What the last download brought, by path.
+  const fresh = new Map();
+  const at = { fs: { ...files, promises: { ...files.promises, readFile: async (path, options) => fresh.get(path) ?? files.promises.readFile(path, options) } }, gitdir };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
   const clear = (folder) => sql.exec("DELETE FROM files WHERE path = ?1 OR (path > ?1 || '/' AND path < ?1 || '0')", folder);
@@ -114,21 +119,25 @@ export function openRepo(sql) {
   }
 
   // Calls `each(path, before, after)` for every file and folder that isn't the same in two trees. Folders that are the same aren't opened.
-  async function walk(was, is, each, folder = "") {
+  // `known` keeps what is read of `was` for a walk that has it as `is`, as the next older commit does.
+  async function walk(was, is, each, folder = "", known = new Map()) {
     if (was === is) return;
-    const [before, after] = (await Promise.all([was, is].map(entries))).map((list) => new Map(list.map((entry) => [entry.path, entry])));
+    const [old, now] = await Promise.all([entries(was), known.get(is) ?? entries(is)]);
+    known.delete(is);
+    known.set(was, old);
+    const [before, after] = [old, now].map((list) => new Map(list.map((entry) => [entry.path, entry])));
     for (const path of new Set([...before.keys(), ...after.keys()])) {
       const [a, b] = [before.get(path), after.get(path)];
       if (a?.oid === b?.oid) continue;
       each(folder + path, a, b);
       const inside = (one) => (one?.type === "tree" ? one.oid : null);
-      if (inside(a) || inside(b)) await walk(inside(a), inside(b), each, `${folder}${path}/`);
+      if (inside(a) || inside(b)) await walk(inside(a), inside(b), each, `${folder}${path}/`, known);
     }
   }
-  async function markdown(was, is) {
+  async function markdown(was, is, known) {
     const found = new Map();
     const file = (one) => (one?.type === "blob" ? one.oid : null);
-    await walk(was, is, (path, a, b) => { if (path.endsWith(".md") && file(a) !== file(b)) found.set(path, [file(a), file(b)]); });
+    await walk(was, is, (path, a, b) => { if (path.endsWith(".md") && file(a) !== file(b)) found.set(path, [file(a), file(b)]); }, "", known);
     return found;
   }
 
@@ -150,6 +159,7 @@ export function openRepo(sql) {
       const still = { ...aside, fs: { promises: { ...at.fs.promises, stat } } };
       for (const [i, oid] of oids.entries()) {
         const { type, object } = await git.readObject({ ...still, oid, format: "content" });
+        if (!i) await keepBases(aside.cache);
         await each(oid, type, object);
         if (i % 200 === 0) await written();
       }
@@ -215,14 +225,17 @@ export function openRepo(sql) {
 
     /** Calls `each(path, name, at)` for every Markdown file changed after the commit `until`, newest first: who wrote that commit, and when. A very long history is read only so far back, and one held in part as far as it is here. */
     async changes(until, each) {
+      const known = new Map();
       let oid = await head();
-      for (let far = 0; oid && oid !== until && far < 2000; far += 1) {
-        const { author, tree, parent: [parent] } = await commitAt(oid);
+      let commit = oid && (await commitAt(oid));
+      for (let far = 0; commit && oid !== until && far < 2000; far += 1) {
+        const { author, tree, parent: [parent] } = commit;
         const before = parent && (await commitAt(parent).catch(missing));
-        if (parent && !before) return;
-        for (const path of (await markdown(before?.tree, tree)).keys()) each(path, plain(author.name), author.timestamp * 1000);
-        oid = parent;
+        if (parent && !before) break;
+        for (const path of (await markdown(before?.tree, tree, known)).keys()) each(path, plain(author.name), author.timestamp * 1000);
+        [oid, commit] = [parent, before];
       }
+      fresh.clear();
     },
 
     // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
@@ -298,9 +311,13 @@ export function openRepo(sql) {
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
+      let kept = 0;
+      fresh.clear();
       const download = async (from) => unpack(() => packOf(remote, [there], { part: remote.part, from }), async (oid, type, object) => {
         const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-        await at.fs.promises.writeFile(path, loose(type, object));
+        const data = loose(type, object);
+        await at.fs.promises.writeFile(path, data);
+        if ((kept += data.byteLength) <= KEPT) fresh.set(path, data);
         objects.add(path);
       });
       // A repository that can't send only a part is asked for all of it.
@@ -308,6 +325,8 @@ export function openRepo(sql) {
       const whole = !(there && from && (await reaches(there, from)));
       if (there && whole) {
         objects.clear();
+        fresh.clear();
+        kept = 0;
         await download();
       }
       return {
@@ -321,6 +340,22 @@ export function openRepo(sql) {
       };
     },
   };
+}
+
+// isomorphic-git 1.45.16 means to keep the objects that others in a pack are built on, but never starts the count that decides it, so it builds up to 50 again for each one it reads. Without its index here, that is all that happens.
+async function keepBases(cache) {
+  const packs = cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")];
+  for (const index of await Promise.all(packs?.values() ?? [])) {
+    let bytes = 0;
+    index.readDepth = 4;
+    index.offsetCache = new Proxy(new Map(), {
+      get: (kept, start) => kept.get(start),
+      set(kept, start, one) {
+        if ((bytes += one.object.byteLength) > KEPT) kept.clear(bytes = one.object.byteLength);
+        return Boolean(kept.set(start, one));
+      },
+    });
+  }
 }
 
 // Lets what was written be stored before going on. Cloudflare stops a desk whose writes have waited for half a minute, which taking 70 MB of notes apart in one go did.
