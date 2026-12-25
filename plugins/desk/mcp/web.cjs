@@ -1213,7 +1213,7 @@ function command(s, id, args, turn) {
     if (name === "screenshot") return result.text + keepPictures(s, folders, known);
     // A browser started here is recorded like the context's first one, so closing the context ends it.
     return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
-      return heldLaunch(s, record, dir, name, result.text);
+      return heldLaunch(s, record, dir, name);
     }).then(function (held) {
       return result.text + (held || webOptionHint(result.text)) + afterCommand(name, args);
     });
@@ -1229,22 +1229,19 @@ function askTab(s, dir, code) {
   });
 }
 
-// A command other than snapshot replies with a link to the page's snapshot file; this adds what the file says.
-function withSnapshot(dir, text) {
-  var link = /\[Snapshot\]\(([^)]+)\)/u.exec(text);
-  try { return link ? text + "\n" + fs.readFileSync(path.resolve(dir, link[1]), "utf8") : text; } catch (error) { return text; }
-}
-
 // What a fresh browser's reply says about an app the page tried to open since the last one. Only a new launch in some tab,
 // or a change of tab once there was one, asks the tab.
-function heldLaunch(s, record, dir, name, text) {
+function heldLaunch(s, record, dir, name) {
   var tried;
   try { tried = fs.statSync(path.join(daemonDir(dir), launch.MARK)).size; } catch (error) { return ""; }
   if (tried === record.launchesSeen && !/^tab-/.test(name)) return "";
   return askTab(s, dir, launch.TELL).then(function (held) {
     record.launchesSeen = tried;
     if (!held) return "";
-    return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(withSnapshot(dir, text)), opens: held }).note;
+    // Most replies carry no snapshot, so the page is read for its web option.
+    return runCli(s, dir, ["snapshot"], s.commandMs).then(function (page) {
+      return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(page.text), opens: held }).note;
+    });
   }, function () { return ""; /* the next reply asks again */ });
 }
 

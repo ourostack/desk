@@ -114,8 +114,33 @@ function holder() {
 // In a fresh browser the page lives in the driver's own process, which runs this module's default export for each tab. The
 // holder stays there on the page; Desk learns from the mark file's size that some tab tried a launch, then asks the tab.
 var MARK = "app-launches";
+
+// The browser's own console line about a launch quotes the whole link, so only its scheme is kept.
+function withoutLink(text) {
+  return String(text).replace(/^(Failed to launch|Not allowed to launch|Launched external handler for) '([a-z][a-z0-9+.-]*:).*'/su, "$1 '$2[held back]'");
+}
+function quiet(message) {
+  var text = withoutLink(message.text());
+  message.text = function () { return text; };
+  return message;
+}
+// The driver writes every tab's console to a file, from events and, for a tab the page opened, from the messages so far.
+// Both come through its Page class, which is changed once.
+function quietConsole(pages) {
+  if (Object.prototype.hasOwnProperty.call(pages, "deskQuiet")) return;
+  var emit = pages.emit;
+  var consoleMessages = pages.consoleMessages;
+  pages.deskQuiet = true;
+  pages.emit = function (name, message) {
+    if (name === "console") quiet(message);
+    return emit.apply(this, arguments);
+  };
+  pages.consoleMessages = async function () { return (await consoleMessages.apply(this, arguments)).map(quiet); };
+}
+
 async function watchPage(input) {
   var page = input.page;
+  quietConsole(Object.getPrototypeOf(page));
   var held = page.deskLaunch = holder();
   held.begun = Infinity;
   page.on("request", function (request) {
@@ -205,5 +230,5 @@ function report(input) {
 
 module.exports = {
   default: watchPage, webOptionIn: webOptionIn, webOptionInText: webOptionInText, report: report, addressOf: addressOf, externalScheme: externalScheme,
-  isMainNavigation: isMainNavigation, siteUrl: siteUrl, holder: holder, openHeld: openHeld, NOTHING_HELD: NOTHING_HELD, MARK: MARK, TELL: TELL, TOLD: TOLD
+  isMainNavigation: isMainNavigation, siteUrl: siteUrl, withoutLink: withoutLink, holder: holder, openHeld: openHeld, NOTHING_HELD: NOTHING_HELD, MARK: MARK, TELL: TELL, TOLD: TOLD
 };

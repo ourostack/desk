@@ -94,7 +94,8 @@ if (verb === "open" && mode === "open-trapped-pipe") {
   process.stderr.write("TRAPPED_PIPE_REASON\\n")
   setTimeout(() => {}, 10000)
 }
-if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
+if (verb === "snapshot" && mode === "launcher" && fs.existsSync("fake-tab.json") && fs.readFileSync("fake-tab.json", "utf8").includes("zoomus")) process.stdout.write('- button "Join from browser" [ref=f2e4]\\n')
+else if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
 else if (verb === "snapshot") process.stdout.write("- generic [ref=e1]\\n")
 if (verb === "screenshot" && mode !== "no-picture") { fs.writeFileSync(path.join(process.cwd(), "files", "page-1.png"), "PNG"); process.stdout.write("### Result\\n- [Screenshot](files/page-1.png)\\n") }
 // "launcher" is a page on zoom.example.test/app that tries to open an app; any other address holds nothing. "launcher-stuck" is one a dialog holds.
@@ -104,10 +105,6 @@ if (mode.startsWith("launcher")) {
     fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null }))
     fs.mkdirSync(process.env.PWTEST_DAEMON_SESSION_DIR, { recursive: true })
     fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, "app-launches"), ".")
-    const page = path.join("files", "launcher.yml")
-    if (!args[2].endsWith("/gone/app")) fs.writeFileSync(page, '- button "Join from browser" [ref=f2e4]\\n')
-    else fs.renameSync(page, page + ".old")
-    process.stdout.write("### Snapshot\\n- [Snapshot](" + page + ")\\n")
   } else if (verb === "goto") fs.writeFileSync(file, "{}")
   if (verb === "run-code") {
     if (mode === "launcher-stuck") { process.stderr.write("a dialog is open\\n"); process.exit(1) }
@@ -1779,7 +1776,6 @@ test("a fresh browser says when its page tried to open an app, and open-app open
   await run("tab-select", "0")
   assert.equal(calls().length - asked, 2, "a change of tab asks the tab that is now in front")
 
-  assert.match(text(await run("goto", "https://zoom.example.test/gone/app")), /held back .*shows no web option desk-web can find/u, "a snapshot file that has gone leaves the launch told")
   await run("goto", "https://zoom.example.test/other")
   assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another page drops it")
   options.env.FAKE_CLI_MODE = "launcher-stuck"
@@ -2577,6 +2573,23 @@ test("real: fresh goto opens a file: fixture and snapshot reads it", { skip: rea
   }
 })
 
+// Neither Desk nor the driver leaves the link in a file. The browser's own profile holds the page's script, so it is not read.
+function notInFiles(tmp, env) {
+  const wrote = []
+  let files = 0
+  const read = (folder) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const file = path.join(folder, entry.name)
+      if (entry.isDirectory() && entry.name !== "profile" && !entry.name.startsWith("playwright-core-")) read(file)
+      else if (entry.isFile() && ++files && fs.readFileSync(file).includes("SECRET_QUERY")) wrote.push(`${entry.name}: ${fs.readFileSync(file, "utf8").slice(0, 500)}`)
+    }
+  }
+  read(tmp)
+  read(env.DESK_BROWSER_STATE_DIR)
+  assert.ok(files > 2, "the driver's own files were read")
+  assert.deepEqual(wrote, [])
+}
+
 test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async () => {
   const { tmp, env, url, page } = await realSetup()
   page.removeAllListeners("request")
@@ -2606,29 +2619,20 @@ test("real: fresh reports a page's own app launch and hands it to the opener onl
     assert.match(await run("open-app"), /Nothing was opened/u)
     assert.equal(opened.length, 1)
 
+    notInFiles(tmp, env)
+
     // A tab the page itself opens is watched too.
     await run("goto", `${url}/opener`)
     const opener = await run("snapshot")
     assert.match(opener, /button "Meet" \[ref=\w+\]/u)
-    await run("click", /button "Meet" \[ref=(\w+)\]/u.exec(opener)[1])
-    let popup = await run("tab-select", "1")
+    let popup = await run("click", /button "Meet" \[ref=(\w+)\]/u.exec(opener)[1])
+    popup += await run("tab-list")
     for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-select", "1")
     assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\./u)
     assert.match(await run("open-app"), /handed the zoomus: link/u)
     assert.equal(opened.length, 2)
 
-    // Neither Desk nor the driver leaves the link in a file. The browser's own profile holds the page's script, so it is not read.
-    const wrote = []
-    const read = (folder) => {
-      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-        const file = path.join(folder, entry.name)
-        if (entry.isDirectory() && entry.name !== "profile" && !entry.name.startsWith("playwright-core-")) read(file)
-        else if (entry.isFile() && fs.readFileSync(file).includes("SECRET_QUERY")) wrote.push(file)
-      }
-    }
-    read(tmp)
-    read(env.DESK_BROWSER_STATE_DIR)
-    assert.deepEqual(wrote.map((file) => `${path.basename(file)}: ${fs.readFileSync(file, "utf8").slice(0, 500)}`), [])
+    notInFiles(tmp, env)
   } finally {
     await controller.closeAll()
     page.closeAllConnections()

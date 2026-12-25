@@ -1010,7 +1010,7 @@ function recorderFor(page) {
   page.on("requestfinished", function (request) { finish(request); });
   page.on("requestfailed", function (request) { finish(request, failureCode((request.failure() || {}).errorText)); });
   page.on("console", function (message) {
-    rec.messages.push({ type: message.type(), text: String(message.text()).slice(0, 1000) });
+    rec.messages.push({ type: message.type(), text: launch.withoutLink(message.text()).slice(0, 1000) });
     if (rec.messages.length > RECENT) rec.messages.shift();
     if (message.type() === "error") rec.errors++;
     else if (message.type() === "warning") rec.warnings++;

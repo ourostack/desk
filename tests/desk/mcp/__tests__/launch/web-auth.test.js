@@ -3672,6 +3672,10 @@ test("open-app opens the link the last reply reported, once an agent asks, and n
     assert.ok(untold.text, "the page's state comes with it")
     assert.deepEqual(runs, [], "a page's launch opens nothing by itself")
 
+    native.page.emit("console", { type: () => "error", text: () => "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler." })
+    const said = await adapter.call(["console"])
+    assert.equal(said.result[0].text, "Failed to launch 'zoomus:[held back]' because the scheme does not have a registered handler.")
+
     // Another app the page tries now is not the one the agent was told about.
     tryLaunch(native, "ms-other:SECRET_QUERY")
     const opened = await adapter.call(["open-app"])
@@ -3759,7 +3763,10 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
   const folder = await mkTempRoot("launch-mark-")
   const before = process.env.PWTEST_DAEMON_SESSION_DIR
   const main = {}
-  const page = Object.assign(new EventEmitter(), { url: () => "https://zoom.example.test/j/1", mainFrame: () => main })
+  const said = (line) => ({ text: () => line })
+  const failed = "Failed to launch 'zoomus://zoom.us/join?confno=SECRET_QUERY' because the scheme does not have a registered handler."
+  class Page extends EventEmitter { async consoleMessages() { return [said(failed), said("page's own 'words'")] } }
+  const page = Object.assign(new Page(), { url: () => "https://zoom.example.test/j/1", mainFrame: () => main })
   const request = (url, frame = main) => ({ url: () => url, isNavigationRequest: () => true, frame: () => frame })
   const ask = (code) => (0, eval)(`(${code})`)(page)
   const marks = () => fs.statSync(path.join(folder, launchOption.MARK)).size
@@ -3767,6 +3774,13 @@ test("in a fresh browser the tab keeps its own held link, marks each try, and dr
     process.env.PWTEST_DAEMON_SESSION_DIR = folder
     assert.deepEqual([ask(launchOption.TELL), ask(launchOption.TOLD)], [null, null], "a tab that is not watched holds nothing")
     await launchOption.default({ page })
+    await launchOption.default({ page: Object.assign(new Page(), { url: page.url, mainFrame: page.mainFrame }) })
+    const quiet = "Failed to launch 'zoomus:[held back]' because the scheme does not have a registered handler."
+    const lines = []
+    page.on("console", (message) => lines.push(message.text()))
+    page.emit("console", said(failed))
+    assert.deepEqual(lines, [quiet], "the driver's console log does not get the link")
+    assert.deepEqual((await page.consoleMessages()).map((message) => message.text()), [quiet, "page's own 'words'"])
     const link = "zoomus://zoom.us/join?confno=SECRET_QUERY"
     const attempt = () => { page.emit("request", request(link)); page.emit("requestfailed", request(link)) }
     page.emit("requestfailed", request("https://cdn.example.test/app.js"))
