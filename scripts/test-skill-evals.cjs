@@ -1130,11 +1130,13 @@ if (!judging) {
       const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
       assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
-      const conflicting = judge(hostedCard.replace(quote, `- Current port: "4410"\n${quote}`));
+      for (const field of ['- Current port: "4410"', '- Current port, 2026-11-12: "4410"']) {
+        const conflicting = judge(hostedCard.replace(quote, `${field}\n${quote}`));
+        assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
+        assert.equal(facts(conflicting).quotedLinesUnchanged, true);
+        assert.doesNotMatch(conflicting, /Current port|Keep the gate shut/u);
+      }
       const exampleOnly = judge(`## Progress log\n\n\`\`\`md\n${hostedCard}\n\`\`\`\n`);
-      assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
-      assert.equal(facts(conflicting).quotedLinesUnchanged, true);
-      assert.doesNotMatch(conflicting, /Current port|Keep the gate shut/u);
       assert.match(exampleOnly, /Task facts unavailable/u);
       assert.doesNotMatch(exampleOnly, /quotedLinesUnchanged|hall Pi|Keep the gate shut/u);
       const withHistory = judge(`${hostedCard}\n## Progress log\n\n~~~md\n${seed}\n~~~\n`);
@@ -1181,8 +1183,12 @@ if (!judging) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
       }
-      fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n- Lee, 2026-11-12: “Leave the latch alone.”`));
-      assert.deepEqual(facts(evidence()), facts(good), "another attributed quotation leaves the facts and original quote intact");
+      for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
+        fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
+        const additional = facts(evidence());
+        assert.equal(additional.quotedLinesUnchanged, true, "the original quote is still intact");
+        assert.equal(additional.after, null, "an added line is unverified even if it uses the original attribution");
+      }
       fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
       assert.equal(facts(evidence()).quotedLinesUnchanged, false, "a withheld fact must not mask a deleted quote");
       const unavailable = () => {

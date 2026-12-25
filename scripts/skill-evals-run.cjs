@@ -618,7 +618,7 @@ function connectionFacts(lines, locations) {
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
-function taskFacts(text) {
+function taskFactLines(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
   // The isolated evidence reader sits beside its plugin copies, not under scripts/.
   const root = path.basename(__dirname) === "readable" ? __dirname : path.dirname(__dirname);
@@ -629,10 +629,12 @@ function taskFacts(text) {
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
+  return lines;
+}
+
+function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
-  return { facts, quotes };
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -645,12 +647,14 @@ function taskEvidence(desk, baseline, task, reference) {
     const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
     if (seed.status !== 0 || seed.error) return unavailable;
     if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
-    const original = taskFacts(seed.stdout);
-    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
-    if (!original?.quotes.length || !final) return unavailable;
-    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
-    const before = connectionFacts(original.facts);
-    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    const original = taskFactLines(seed.stdout);
+    const final = taskFactLines(boundedText(path.dirname(desk), `desk/${task}`));
+    // Only the reviewed card identifies quotations. An added field can look like a speaker and date.
+    const quotes = original?.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
+    if (!quotes?.length || !final) return unavailable;
+    const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
+    const before = connectionFacts(taskFacts(original, quotes));
+    const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;
