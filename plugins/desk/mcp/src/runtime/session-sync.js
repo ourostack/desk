@@ -207,7 +207,8 @@ function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, schedul
     return result
   }
   const recorded = readSyncStatus({ root, env })
-  const left = pending ?? undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
+  // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
+  const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
   if (left === null || left.length === 0) {
     if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
     return result

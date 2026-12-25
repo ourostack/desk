@@ -216,6 +216,37 @@ test("syncWorkspace reports sync_deadline_exceeded and never attempts a fetch wh
   assert.equal(fetchCalled, false, "no fetch was ever attempted once the budget was already exhausted")
 })
 
+for (const cause of ["deadline", "unreachable", "auth_failed"]) test(`session sync counts pending saves without account lookup after ${cause} (#3498)`, async (t) => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "local.md", "local\n", "local save")
+  const previous = process.env.GIT_CONFIG_PARAMETERS
+  process.env.GIT_CONFIG_PARAMETERS = "'credential.helper='"
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_PARAMETERS
+    else process.env.GIT_CONFIG_PARAMETERS = previous
+  })
+  const spawnGit = (cmd, args, opts) => {
+    assert.equal(cmd, "git", "no synchronous account lookup after session sync stops")
+    // Only Desk sees a separate HTTPS promisor. Git itself has a file-only origin.
+    if (args.at(-1) === "extensions.partialclone") return { status: 0, stdout: "objects\n" }
+    if (args.at(-1) === "remote.objects.url") return { status: 0, stdout: "https://example.invalid/fixture/desk.git\n" }
+    if (args.includes("fetch")) {
+      assert.notEqual(cause, "deadline")
+      return { status: 128, stderr: cause === "unreachable" ? "fatal: Network is unreachable" : "remote: Repository not found." }
+    }
+    if (args.includes("--cherry-pick")) assert.equal(opts.env.GIT_NO_LAZY_FETCH, "1")
+    return spawnSync(cmd, args, opts)
+  }
+  const scheduled = []
+  const result = await syncWorkspace({
+    root, env, spawnGit, now: cause === "deadline" ? checkpointClock().now : Date.now,
+    scheduleDelivery: request => scheduled.push(request.root),
+  })
+  assert.equal(result.cause, cause)
+  assert.equal(result.unpushed.count, 1)
+  assert.deepEqual(scheduled, cause === "deadline" ? [root] : [])
+})
+
 test("runSessionSyncCli requires --root (or the DESK env var) and never throws when both are missing", async () => {
   const io = fakeIo()
   const code = await runSessionSyncCli({ argv: [], env: {}, io, syncFn: async () => { throw new Error("must not be called") } })

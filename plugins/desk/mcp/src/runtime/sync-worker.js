@@ -1508,11 +1508,14 @@ export function finalUnpushedCheck({ root, env, spawnGit = spawnSync }) {
 
   const reason = unverified ? queue.reason : existing?.blocked && typeof existing.reason === "string" ? existing.reason
     : unknown ? "pending_unreadable" : "unpushed_at_session_end"
-  // Decided against the record as it is at the write, so a block another writer just recorded is kept.
+  // A delivery may have cleared the block while Git was counting. Never put the earlier snapshot back.
   const counted = blockedCount(count, queue)
-  updateSyncStatus(root, env, current => current.blocked
-    ? ((queue || unknown) && isDeepStrictEqual(current, existing) ? counted : {})
-    : { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() })
+  const after = updateSyncStatus(root, env, current => {
+    if (!isDeepStrictEqual(current, existing ?? {})) return {}
+    if (current.blocked) return queue || unknown ? counted : {}
+    return { blocked: true, reason, paths: current.paths ?? [], ...counted, at: new Date().toISOString() }
+  })
+  if (after?.blocked === false && after.unpushed === 0 && (existing?.blocked || after.last_push_at !== existing?.last_push_at)) return { state: "clean" }
 
   const diagnostic = formatDeskProblem({
     mechanism: "desk-sync",

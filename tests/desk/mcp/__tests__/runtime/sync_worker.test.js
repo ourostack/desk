@@ -999,6 +999,24 @@ test("finalUnpushedCheck preserves a more specific reason and paths the worker a
   assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }), seeded, "an already-blocked status is left exactly as the worker recorded it")
 })
 
+test("a delayed unreadable session-end count cannot restore a block cleared by delivery (#3498)", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const env = process.env
+  await writeAndCommit(root, "local.md", "local\n", "local save")
+  updateSyncStatus(root, env, { blocked: true, reason: "conflict", paths: ["local.md"], unpushed: 1 })
+  let delivered
+  const spawnGit = (cmd, args, opts) => {
+    if (!args.includes("--cherry-pick")) return spawnSync(cmd, args, opts)
+    git(root, ["push", "-q", "origin", "main"])
+    delivered = updateSyncStatus(root, env, { blocked: false, reason: null, paths: [], unpushed: 0, last_push_at: new Date().toISOString() })
+    return { status: 128, stdout: "", stderr: "fatal: unable to read object" }
+  }
+  const result = finalUnpushedCheck({ root, env, spawnGit })
+  assert.ok(delivered)
+  assert.deepEqual(readSyncStatus({ root, env }), delivered)
+  assert.deepEqual(result, { state: "clean" })
+})
+
 test("finalUnpushedCheck falls back to its own reason when an existing blocked status has none", async () => {
   const { cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "more.md", "more\n", "more")
