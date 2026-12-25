@@ -224,7 +224,8 @@ function doneByHand(data, committed) {
 function ownEvidence(data) {
   if (!isPlainObject(data.evidence)) return undefined
   const sentBack = readRecord(data).returns.map(parseReturn).filter((entry) => entry?.from === "done").at(-1)
-  return sentBack === undefined || Date.parse(data.evidence.recorded_at) > Date.parse(sentBack.at) ? data.evidence : undefined
+  // Only a finish stamps `recorded_at`, so evidence without it was written since.
+  return sentBack !== undefined && Date.parse(data.evidence.recorded_at) <= Date.parse(sentBack.at) ? undefined : data.evidence
 }
 
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -1417,9 +1418,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     Object.assign(merged, kept)
     // A return from done leaves no current signoff: the card has one current delivery, and its history is in `returns`.
     if (kept.flow !== undefined && kept.signoff === undefined) delete merged.signoff
-    // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. The next `done` records its own.
+    // Nor its evidence: the proof of a delivery that was sent back no longer says the task is done. New evidence in this same call stays.
     if ((existing.data.status === "done" || recordBaseline.status === "done") && merged.status !== "done") {
-      delete merged.evidence
+      if (frontmatter?.evidence === undefined) delete merged.evidence
       delete merged.evidence_gaps
     }
   }
