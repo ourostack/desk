@@ -604,6 +604,11 @@ test("an unread reply with missing creation time cannot displace an original com
   w.commentsByIssue[2].push({ id: 21, user: { login: "reader" }, body: "New", created_at: null, updated_at: at(1) })
   meterWindow(w, 5000, 121)
   assert.equal((await w.poll(61)).errors[0]?.code, "drains_seed_history_unknown")
+  w.commentsByIssue[2][1].created_at = at(2)
+  const inconsistent = await w.poll(61, { peer: true })
+  assert.deepEqual(inconsistent.pickups, [])
+  assert.equal(inconsistent.errors[0]?.code, "drains_seed_history_unknown")
+  assert.equal(w.current.seedRemaining[2].held, undefined)
   w.commentsByIssue[2][1].created_at = at(1)
   assert.equal((await w.poll(62)).pickups[0]?.why, "comment 21 by reader")
 })
@@ -1190,6 +1195,21 @@ test("invalid issue identity or duplicate listing entries cannot produce a trust
     assert.deepEqual(result.pickups, [])
     assert.deepEqual(w.current, seed())
   }
+})
+
+test("a duplicate issue on later pages blocks recovery without discarding the winner", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const [winner] = (await w.poll(1)).pickups
+  const resume = { resume: `${repo}#7` }
+  w.issues.push({ ...w.issues[0] })
+  const uncertain = await w.poll(2, resume)
+  assert.equal(uncertain.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(uncertain.pickups, [])
+  assert.equal(uncertain.resumed, undefined)
+  w.issues.pop()
+  assert.deepEqual((await w.poll(3, resume)).resumed, winner)
 })
 
 test("a lost push reply followed by a failed issue read cannot release or discard the pending winner", async () => {

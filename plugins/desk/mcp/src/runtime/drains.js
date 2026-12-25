@@ -886,7 +886,10 @@ function pickupReason(issue, before, marker, changes) {
   return changes[0][0]
 }
 
-const seedUnknown = held => Object.assign(new Error("Check the issue history against the initial listing before continuing pickup. The intervening changes cannot be separated."), { code: "drains_seed_history_unknown", held })
+function seedUnknown(current, snapshot) {
+  const held = current && { updatedAt: current.updatedAt, titleHash: current.titleHash, digest: current.digest, snapshot }
+  return Object.assign(new Error("Check the issue history against the initial listing before continuing pickup. The intervening changes cannot be separated."), { code: "drains_seed_history_unknown", held })
+}
 
 // A row's update time is not the time we saw it. Events in the server observation interval need independent evidence.
 function sinceSeed(seed, evidence, rules, current, window) {
@@ -894,24 +897,24 @@ function sinceSeed(seed, evidence, rules, current, window) {
   const through = Date.parse(window.through)
   const later = value => Date.parse(value) > through
   const tiedToRead = value => Date.parse(value) >= from && Date.parse(value) <= through
-  const hold = () => seedUnknown({ updatedAt: current.updatedAt, titleHash: current.titleHash, digest: current.digest, snapshot: evidence.snapshot })
-  if (seed.unlisted) throw hold()
+  const hold = () => seedUnknown(current, evidence.snapshot)
   const added = evidence.added.filter(edit => Date.parse(edit.editedAt) >= from)
   if (added.length === PAGE) throw hold()
   if (seed.digest !== current.digest && seed.titleHash === current.titleHash &&
       (added.some(edit => tiedToRead(edit.editedAt) && !botEdit(edit)) || (!added.length && tiedToRead(seed.updatedAt)))) throw hold()
   const earlier = evidence.comments.filter(comment => Date.parse(comment.created_at) < from).length
   const tied = evidence.comments.filter(comment => tiedToRead(comment.created_at)).length
-  if (seed.comments && evidence.comments.some(comment => !validTime(comment.created_at))) throw seedUnknown()
-  if (seed.comments > earlier && seed.comments < earlier + tied) throw hold()
-  if (seed.comments < earlier || seed.comments > earlier + tied) throw seedUnknown()
+  if (seed.comments < earlier || evidence.comments.some(comment =>
+    !validTime(comment.created_at) || beforeTime(comment.updated_at, comment.created_at))) throw seedUnknown()
+  // A complete list cannot restore deleted replies or place a partial group of tied replies before the listing.
+  if (seed.comments !== earlier && seed.comments !== earlier + tied) throw hold()
   const changes = evidence.comments.filter(comment => {
     if (!seed.comments || later(comment.created_at) || (tiedToRead(comment.created_at) && seed.comments === earlier)) return true
     if (ownStatus(comment, rules.account) || ignoredComment(comment, rules.comments) ||
         (isBot(comment) && comment.body.includes(DRAIN_STATUS_MARKER))) return false
     if (tiedToRead(comment.updated_at)) throw hold()
     if (!later(comment.updated_at)) return false
-    if (isBot(comment)) throw seedUnknown()
+    if (isBot(comment)) throw hold()
     return true
   })
   const fieldChanges = new Set()
@@ -962,19 +965,19 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   let why = null
   if (issue.state === "closed") marker.goneAt = before?.goneAt ?? now
-  else if (state.seeded) {
-    // An old issue missed by both pages must not become a new arrival merely by showing up later.
-    if (!before && !beforeTime(state.seedWindow.through, issue.created_at)) {
-      const reopens = evidence.newEvents.filter(event => event.event === "reopened" && beforeTime(state.seedWindow.through, event.created_at))
-      if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown()
-      why = pickupReason(issue, before, marker, reopens.map(event => ["reopened", event.id]))
-    } else why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+  else if (seed?.unlisted || (state.seeded && !before && !beforeTime(state.seedWindow.through, issue.created_at))) {
+    // An old issue omitted from the first list is not a new arrival. A later reopen is evidence in either phase.
+    const reopens = evidence.newEvents.filter(event => event.event === "reopened" && beforeTime(state.seedWindow.through, event.created_at))
+    if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown(seed && seedRevision(issue, marker.digest), marker.snapshot)
+    why = pickupReason(issue, before, marker, reopens.map(event => ["reopened", event.id]))
+  } else if (state.seeded) {
+    why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
     if (!why && before?.seedPending) why = "changed during initial inventory"
   } else if (seed) {
     const current = seedRevision(issue, marker.digest)
     why = await pickupChanges(api, repo, issue, seed, marker, rules, sinceSeed(seed, evidence, rules, current, state.seedWindow))
-    if (why) marker.seedPending = true
   }
+  if (why && seed) marker.seedPending = true
   if (!why) readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
   seen[key] = marker
   return why

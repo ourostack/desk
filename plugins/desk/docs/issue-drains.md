@@ -84,9 +84,9 @@ When a bot edits its own report, shared pickup compares it with the previous ver
 
 ### When setup stops
 
-Desk uses GitHub’s server dates before and through the first listing, not an issue’s last update, to tell old activity from new work. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
+Desk uses GitHub’s server dates before and through the first listing, not an issue’s last update, to tell old activity from new work. An older issue missing from that listing is not a new arrival. A verified reopen after the listing counts even if setup paused for quota. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
 
-`drains_seed_history_unknown` means Desk cannot separate earlier activity from a change during setup. For example, a reader may have edited a comment in the second it was listed. Desk keeps the first listing. If the evidence is incomplete it retries the read; if two histories fit the same evidence it saves the verified snapshot under `seedRemaining[number].held`. A later status update, a different observer and time passing cannot clear that hold.
+`drains_seed_history_unknown` means Desk cannot separate earlier activity from a change during setup. Desk keeps the first listing and retries incomplete reads. If a complete read still leaves the history uncertain, Desk saves the verified snapshot under `seedRemaining[number].held`. For example, a reader may have edited a comment in the second it was listed, a bot may have replaced its report before Desk read the original, or someone may have deleted a reply. A later status update, a different observer and time passing cannot clear that hold.
 
 Only the trusted journal operator can reconcile a held snapshot. Stop all observers. Verify the pinned origin and latest linear history, then use the existing work journal’s `read()` to get `before`. Check the original issue, edit and comment history against the first listing and the exact held revision. Account for any work through that revision on the issue. If you cannot verify the boundary or the work, leave it held. Never substitute the latest revision or reset the queue.
 
