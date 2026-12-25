@@ -1,0 +1,1 @@
+Before putting away an untouched card, agents can see earlier decisions alongside unfinished steps in `desk_context`. Searching for a part of an archived plan now points back to its log, even when the owner's words don't mention that part by name. Archiving still works without another confirmation.

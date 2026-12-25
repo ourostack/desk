@@ -15,6 +15,9 @@ import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
+import { readSteps, SETTLED } from "../desk/steps.js"
+import { withoutFences } from "../desk/card-text.js"
+import { readableFile } from "../indexer/discover.js"
 import { settledLinks } from "./settled-links.js"
 
 export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
@@ -25,7 +28,9 @@ const MAX_TOKEN_BUDGET = 32000
 const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
 
-const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d \d\d:\d\d)\s*$/u
+const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*$/u
+// Select passages to read, never decide whether anyone has permission.
+const DECISION = /\b(?:go from|go[- ]ahead|no[- ]go|gave (?:the |their )?go|approv(?:al|ed|e)|permission|supersed(?:e|ed)|revok(?:e|ed)|withdraw(?:al|n)?|withdrew|rescinded|on hold|do not proceed|stop work|scope change)\b/iu
 
 function validateFolderSegment(field, value) {
   if (typeof value !== "string" || value.trim() === "") {
@@ -57,15 +62,56 @@ function truncateText(text, maxChars) {
 function parseLogEntries(raw) {
   const lines = raw.split(/\r?\n/u)
   const starts = []
-  for (let i = 0; i < lines.length; i += 1) {
-    const match = LOG_ENTRY_HEADING.exec(lines[i])
+  const prose = withoutFences(raw).split("\n")
+  for (let i = 0; i < prose.length; i += 1) {
+    const match = LOG_ENTRY_HEADING.exec(prose[i])
     if (match) starts.push({ index: i, stamp: match[1] })
   }
+  // A legacy log may give the date only in the words themselves.
+  if (DECISION.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: -1, stamp: null })
   return starts.map((entry, idx) => {
     const end = idx + 1 < starts.length ? starts[idx + 1].index : lines.length
     const body = redactCredentialLikeText(lines.slice(entry.index + 1, end).join("\n").trim())
     return { stamp: entry.stamp, text: body }
   })
+}
+
+function unfinishedSteps(content) {
+  const { rows, lines, fenced } = readSteps(content)
+  if (rows) return rows.filter(row => !SETTLED.includes(row.state)).map(row => row.id)
+  const items = lines.flatMap((line, i) => {
+    const item = !fenced[i] && /^\s*[-*+] \[ \]\s+(.+)$/u.exec(line)
+    return item ? [item[1]] : []
+  })
+  return items.length ? items : null
+}
+
+function decisionReview(entries, content, maxChars) {
+  const matches = entries.filter(entry => DECISION.test(withoutFences(entry.text)))
+  if (!matches.length) return null
+  const review = {
+    note: "Log excerpts, not permission. Check the owner's dated words and scope in the full log. Later limits or withdrawals by the owner take precedence. Guesses and archive status don't change their answer.",
+    entries: [],
+    truncated: false,
+  }
+  let remaining = maxChars - JSON.stringify(review).length
+  if (remaining < 0) return null
+  // Keep the newest passages whole: cutting off a condition can reverse the meaning.
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const size = JSON.stringify(matches[i]).length + 1
+    if (size > remaining) {
+      review.truncated = true
+      break
+    }
+    remaining -= size
+    review.entries.unshift(matches[i])
+  }
+  const steps = unfinishedSteps(content)?.map(redactCredentialLikeText)
+  if (steps) {
+    if (JSON.stringify({ unfinished_steps: steps }).length <= remaining) review.unfinished_steps = steps
+    else review.truncated = true
+  }
+  return review
 }
 
 async function listArtifactFiles(taskDir, deskRoot) {
@@ -113,26 +159,24 @@ async function readTrackContext(deskRoot, person, track, trackArchived, maxChars
   }
 }
 
-async function readLogTail(deskRoot, taskDir, maxChars) {
-  const logFile = path.join(taskDir, "log.md")
-  let raw
-  try {
-    raw = await fs.readFile(logFile, "utf8")
-  } catch {
-    return null
-  }
-  const all = parseLogEntries(raw)
+async function readLogTail(deskRoot, person, taskDir, content, maxChars) {
+  const rel = deskRelativePath(deskRoot, path.join(taskDir, "log.md"))
+  const logFile = await readableFile(deskRoot, rel, { person })
+  if (!logFile) return null
+  const all = parseLogEntries(await fs.readFile(logFile, "utf8"))
+  const review = decisionReview(all, content, maxChars)
   const selected = []
-  let used = 0
+  let used = review ? JSON.stringify(review).length : 0
   let truncated = false
   for (let i = all.length - 1; i >= 0; i -= 1) {
     const entry = all[i]
-    const entryChars = entry.stamp.length + entry.text.length + 8
+    const overhead = (entry.stamp?.length ?? 0) + 8
+    const entryChars = overhead + entry.text.length
     if (used + entryChars > maxChars) {
-      if (selected.length === 0 && maxChars > 40) {
-        const cut = truncateText(entry.text, maxChars - entry.stamp.length - 8)
+      if (selected.length === 0 && maxChars - used > 40 && !DECISION.test(entry.text)) {
+        const cut = truncateText(entry.text, maxChars - used - overhead)
         selected.push({ stamp: entry.stamp, text: cut.text })
-        used += entry.stamp.length + cut.text.length + 8
+        used += overhead + cut.text.length
       }
       truncated = true
       break
@@ -142,11 +186,14 @@ async function readLogTail(deskRoot, taskDir, maxChars) {
   }
   selected.reverse()
   return {
-    path: deskRelativePath(deskRoot, logFile),
-    total_entries: all.length,
-    included_entries: selected.length,
-    entries: selected,
-    truncated,
+    log: {
+      path: rel,
+      ...(review ? { decision_review: review } : {}),
+      total_entries: all.length,
+      included_entries: selected.length,
+      entries: selected,
+      truncated,
+    },
     usedChars: used,
   }
 }
@@ -210,8 +257,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
 
   // 3. Tail of log.md (up to 60% of what remains).
   const logCap = Math.floor(remaining * 0.6)
-  const logRaw = await readLogTail(deskRoot, taskDir, logCap)
-  const logUsed = logRaw?.usedChars ?? 0
+  const { log, usedChars: logUsed = 0 } = await readLogTail(deskRoot, person, taskDir, card.content, logCap) ?? {}
   remaining = Math.max(0, remaining - logUsed)
 
   // 4. Matching shelved lessons from LESSONS.md (up to 65% of what remains).
@@ -237,7 +283,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   const anyTruncated = Boolean(
     budgetedBody.truncated ||
     trackContext?.truncated ||
-    logRaw?.truncated ||
+    log?.truncated || log?.decision_review?.truncated ||
     (lessonsRaw && lessonsRaw.not_shown > 0) ||
     filesTruncated,
   )
@@ -266,15 +312,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
       truncated: budgetedBody.truncated,
     },
     ...(trackContext ? { track_context: trackContext } : {}),
-    ...(logRaw ? {
-      log_tail: {
-        path: logRaw.path,
-        total_entries: logRaw.total_entries,
-        included_entries: logRaw.included_entries,
-        entries: logRaw.entries,
-        truncated: logRaw.truncated,
-      },
-    } : {}),
+    ...(log ? { log_tail: log } : {}),
     ...(lessonsRaw ? {
       lessons: {
         path: lessonsRaw.path,

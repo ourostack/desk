@@ -41,6 +41,29 @@ async function machine(rows = registry) {
 
 const sources = result => result.results.map(hit => `${hit.desk}:${hit.path}`).sort()
 
+test("a part named only in a nested archived plan points to that member's log, without quoting it across desks", async () => {
+  const fixture = await machine(registry + crew)
+  const team = path.join(fixture.env.HOME, "team")
+  await writeFile(team, "_meta/desks.md", roster)
+  for (const member of ["red", "blue"]) {
+    const folder = `desks/${member}/_archive/garden/_archive/spring-plan`
+    await writeFile(team, `${folder}/task.md`, "Garden")
+    await writeFile(team, `${folder}/repo/first/planning.md`, "Part four: irrigation")
+    await writeFile(team, `${folder}/log.md`, `GO from ${member}, 3 March: "the garden only"`)
+  }
+  const page = await desk_recall({ ...fixture, input: { topic: "irrigation" } })
+  assert.deepEqual(sources(page), ["team:desks/red/_archive/garden/_archive/spring-plan/repo/first/planning.md"])
+  assert.doesNotMatch(JSON.stringify(page), /blue|the garden only/u)
+  const [hit] = page.results
+  assert.equal(hit.task_log, "desks/red/_archive/garden/_archive/spring-plan/log.md")
+  const source = await desk_search({ ...fixture, input: { desks: [hit.desk], path: hit.task_log } })
+  assert.equal(source.content, 'GO from red, 3 March: "the garden only"')
+  await writeFile(team, "_shared/_archive/spring-plan/task.md", "Trellis")
+  await writeFile(team, "_shared/_archive/spring-plan/log.md", "Shared notes")
+  const shared = await desk_recall({ ...fixture, input: { topic: "trellis" } })
+  assert.equal(shared.results[0].task_log, undefined)
+})
+
 test("match coverage wins before either desk truncates a crowded page", async () => {
   const fixture = await machine()
   const sibling = path.join(fixture.env.HOME, "there")

@@ -356,15 +356,26 @@ function parseStoredLogEntries(raw) {
   }
 }
 
+// A plan can be several folders below its card. Only a whole task or track move puts
+// `_archive` before the slug; an archived sibling file is not an archived task.
+function archivedTaskDir(file) {
+  const parts = file.split("/")
+  const start = parts[0] === "desks" && parts[1] !== "_archive" ? 2 : 0
+  const trackArchived = parts[start] === "_archive"
+  const track = trackArchived ? start + 1 : start
+  const taskArchived = parts[track + 1] === "_archive"
+  if ((!trackArchived && !taskArchived) || parts[track].startsWith("_")) return null
+  return parts.slice(0, track + (taskArchived ? 3 : 2)).join("/")
+}
+
 /**
- * Batch-load the owning `task.md` and `log.md` metadata for all active task-folder candidate rows.
+ * Batch-load the owning `task.md` and `log.md` metadata for task-folder candidate rows.
  * One indexed IN-lookup over `docs.path`; zero filesystem I/O at query time.
  */
 export function loadTaskContext(db, rows) {
   const dirs = new Set()
   for (const row of rows) {
-    if (row.is_archived) continue
-    const dir = owningTaskDir(row.doc_path, row.track, row.task_slug)
+    const dir = row.is_archived ? archivedTaskDir(row.doc_path) : owningTaskDir(row.doc_path, row.track, row.task_slug)
     if (dir) dirs.add(dir)
   }
   const tasks = new Map()
@@ -400,7 +411,14 @@ export function loadTaskContext(db, rows) {
  * Shared by `indexedSearch`, `indexedTimeline` and `desk_recall`'s meaning-based ranker.
  */
 export function enrichSearchRow({ row, owners, now }) {
-  const taskDir = row.is_archived ? null : owningTaskDir(row.doc_path, row.track, row.task_slug)
+  if (row.is_archived) {
+    const dir = archivedTaskDir(row.doc_path)
+    const log = owners.logs.get(dir)
+    // Even a hit in the log itself is only one passage; a later entry can withdraw it.
+    const extra = log && owners.tasks.has(dir) ? { task_log: log.path } : {}
+    return { status: row.status, stateStatus: row.status, multiplier: 1, extra }
+  }
+  const taskDir = owningTaskDir(row.doc_path, row.track, row.task_slug)
   const ownerTask = taskDir ? owners.tasks.get(taskDir) ?? null : null
   const ownerLog = taskDir ? owners.logs.get(taskDir) ?? null : null
   const isTaskChild = ownerTask !== null && row.doc_path !== ownerTask.path
@@ -437,7 +455,7 @@ export function enrichSearchRow({ row, owners, now }) {
     multiplier = FRESH_SIBLING_MULTIPLIER
   }
 
-  if (!row.is_archived && row.snapshot_date) {
+  if (row.snapshot_date) {
     extra.snapshot_date = row.snapshot_date
     const snapshotStale = assessSnapshotFreshness({
       snapshotDate: row.snapshot_date,
@@ -640,11 +658,15 @@ async function acrossDesks(context, desks, kind, input) {
   if (recall && files.length) {
     reply.note = [reply.note, `Exact words only: ${files.map(({ target }) => target.name).join(", ")}.`].filter(Boolean).join(" ")
   }
+  const page = results.slice(0, clampLimit(input.limit)).map(row => row.hit)
+  if (page.some(hit => hit.task_log)) {
+    reply.note = [reply.note, "Before asking again, read the archived task's log with desk_search (desks: [hit.desk], path: hit.task_log). Check the owner's dated words, scope and later changes; a card's status is not their answer."].filter(Boolean).join(" ")
+  }
   const searched = answers.map(({ target }) => target)
   const freshness = await crewFreshness(searched, before, signal, reply.note)
   if (!recall && others.length) reply.latency_ms = Date.now() - started
   return {
-    ...reply, results: results.slice(0, clampLimit(input.limit)).map(row => row.hit),
+    ...reply, results: page,
     desks_searched: searched.map(target => target.name), skipped_desks: skipped,
     ...freshness,
   }
