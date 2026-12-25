@@ -18,7 +18,7 @@ import { FINISHED_NEXT_STEP, REOPENED_NEXT_STEP, finishNextStep } from "../../..
 import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
-import { mkTempDeskRoot, readFront, exists } from "./_helpers.js"
+import { clean, gapped, mkTempDeskRoot, readFront, exists } from "./_helpers.js"
 import { beforeLanding } from "../_index_commit_seam.js"
 
 const DONE_EVIDENCE = { kind: "pr", ref: "https://github.com/example-org/example-repo/pull/1" }
@@ -457,22 +457,20 @@ test("already_archived stages and commits nothing", async () => {
   assert.equal(calls.length, 0, "schedulePush is never called on the idempotent already_archived path")
 })
 
-// ── Evidence/outcome gate on the archive bump (the invented-completion finding) ──
+// ── Evidence and outcome on the archive bump (the invented-completion finding) ──
 
-test("task_archive refuses to archive a non-terminal task with neither evidence nor outcome, moving nothing", async () => {
+test("task_archive finishes and archives a task with neither evidence nor outcome, and says no evidence was given and how to bring it back", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
     input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
   })
-
-  await assert.rejects(
-    task_archive({ deskRoot: root, input: { track: "t", slug: "book-flights" } }),
-    /task_archive: Pass `evidence: \{ kind, ref \}`: moving a task to `done` needs evidence.*evidence: \{ kind, ref \}/,
-  )
-
-  assert.equal(await exists(path.join(root, "t", "book-flights")), true, "the source directory is untouched")
-  assert.equal(await exists(path.join(root, "t", "_archive", "book-flights")), false, "nothing was archived")
+  const result = await task_archive({ deskRoot: root, input: { track: "t", slug: "book-flights" } })
+  gapped(result, /no evidence was given/u)
+  assert.match(result.done_gaps_note, /task_update \{"track":"t","slug":"book-flights","unarchive":true\}/u)
+  assert.equal(result.signoff_packet[1], "Delivered: no evidence was given")
+  const { data } = await readFront(path.join(root, "t", "_archive", "book-flights", "task.md"))
+  assert.deepEqual([data.status, data.evidence_gaps, data.signoff.state], ["done", ["no evidence was given"], "delivered_unsigned"])
 })
 
 test("task_archive refuses `evidence` and `outcome` together, moving nothing", async () => {
@@ -540,40 +538,17 @@ test("task_archive archives an already-`done` task with no evidence or outcome, 
   assert.equal(data.status, "done")
 })
 
-test("task_archive refuses malformed `evidence` the same way task_update does, moving nothing", async () => {
+test("task_archive records evidence Desk can't check, and says a person has to, the same as task_update", async () => {
   const root = await mkTempDeskRoot()
-  await task_create({
-    deskRoot: root,
-    input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
-  })
-
-  await assert.rejects(
-    task_archive({
-      deskRoot: root,
-      input: { track: "t", slug: "book-flights", evidence: { kind: "vibes", ref: "trust me" } },
-    }),
-    /task_archive: Pass `evidence: \{ kind, ref \}`: `evidence` is not valid.*"kind":"vibes"/,
-  )
-
-  assert.equal(await exists(path.join(root, "t", "book-flights")), true, "the source directory is untouched")
-})
-
-test("task_archive's evidence is shape-checked per kind, the same as task_update's, moving nothing on a bad ref", async () => {
-  const root = await mkTempDeskRoot()
-  await task_create({
-    deskRoot: root,
-    input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
-  })
-
-  await assert.rejects(
-    task_archive({
-      deskRoot: root,
-      input: { track: "t", slug: "book-flights", evidence: { kind: "pr", ref: "not a url" } },
-    }),
-    /task_archive: Pass a checkable `evidence\.ref`: `evidence\.ref` is not a checkable pr reference.*PR URL/,
-  )
-
-  assert.equal(await exists(path.join(root, "t", "book-flights")), true, "the source directory is untouched")
+  for (const [slug, evidence, pattern] of [
+    ["of-no-known-kind", { kind: "vibes", ref: "trust me" }, /can't check this reference, so a person has to/],
+    ["not-a-url", { kind: "pr", ref: "not a url" }, /can't check this reference.*For pr, give a PR URL/],
+  ]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "processing" } })
+    gapped(await task_archive({ deskRoot: root, input: { track: "t", slug, evidence } }), pattern, slug)
+    const { data } = await readFront(path.join(root, "t", "_archive", slug, "task.md"))
+    assert.deepEqual([data.status, data.evidence.ref], ["done", evidence.ref])
+  }
 })
 
 // ── the delivery record and the sign-off packet ─────────────────────────────
@@ -657,14 +632,6 @@ test("archive does not invent a pending packet for an accepted delivery or evide
     assert.equal(result.signoff_packet, undefined)
     assert.equal((await task_archive({ deskRoot: root, input: { track: "t", slug } })).signoff_packet, undefined)
   }
-})
-
-test("task_archive without evidence writes no signoff", async () => {
-  const root = await mkTempDeskRoot()
-  await task_create({ deskRoot: root, input: { track: "t", slug: "no-proof", title: "T" } })
-  await assert.rejects(task_archive({ deskRoot: root, input: { track: "t", slug: "no-proof" } }), /needs evidence/)
-  const { data } = await readFront(path.join(root, "t", "no-proof", "task.md"))
-  assert.equal(data.signoff, undefined)
 })
 
 test("task_archive with outcome cancelled on a card already done is not a move out of done: the card stays done and keeps its record", async () => {
@@ -754,20 +721,25 @@ test("task_archive refuses to cancel a hand-damaged card whose record cannot mov
   assert.equal(await exists(path.join(root, "t", "_archive", "damaged")), false)
 })
 
-test("task_archive compares against committed HEAD status so uncommitted working-tree status: done cannot bypass evidence (#2680)", async () => {
+test("task_archive compares against committed HEAD status so a done written by hand is still checked, on the card's own evidence when the call gives none (#2680)", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await task_create({ deskRoot: root, input: { track: "t", slug: "uncommitted-done", title: "Uncommitted", status: "processing" }, schedulePush: () => {} })
   const file = path.join(root, "t", "uncommitted-done", "task.md")
   await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
 
-  // Archiving without evidence or outcome is refused and moves nothing.
-  await assert.rejects(
-    task_archive({ deskRoot: root, input: { track: "t", slug: "uncommitted-done" }, schedulePush: () => {} }),
-    /needs evidence/,
-  )
-  assert.ok(await exists(file), "source stays in place")
-  assert.equal(await exists(path.join(root, "t", "_archive", "uncommitted-done")), false)
+  // Archiving without evidence or outcome goes ahead and says what is missing, unless the card already names evidence.
+  for (const [slug, own] of [["bare-done", ""], ["own-evidence", "
+evidence:
+  kind: pr
+  ref: https://github.com/acme/widgets/pull/1"]]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "processing" }, schedulePush: () => {} })
+    const byHand = path.join(root, "t", slug, "task.md")
+    await fs.writeFile(byHand, (await fs.readFile(byHand, "utf8")).replace(/^status: processing$/mu, `status: done${own}`), "utf8")
+    const result = await task_archive({ deskRoot: root, input: { track: "t", slug }, schedulePush: () => {} })
+    if (own === "") gapped(result, /no evidence was given/)
+    else assert.equal(clean(result).signoff_packet[1], "Delivered: https://github.com/acme/widgets/pull/1")
+  }
 
   // Archiving with valid evidence runs the done gate, writes evidence, and archives cleanly.
   const doneRes = await task_archive({ deskRoot: root, input: { track: "t", slug: "uncommitted-done", evidence: DONE_EVIDENCE }, schedulePush: () => {} })

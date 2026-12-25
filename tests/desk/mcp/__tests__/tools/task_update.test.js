@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { writeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
-import { mkTempDeskRoot, readFront } from "./_helpers.js"
+import { clean, gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
 import { notCommitted } from "./_route_around.js"
 import { removeTree } from "../_remove_tree.js"
 
@@ -214,62 +214,38 @@ test("task_update requires both task identifiers", async () => {
   )
 })
 
-// ── Evidence gate on `done` (the invented-completion finding) ──────────────
+// ── Evidence for `done`: what is missing is noted, and the move goes ahead (the invented-completion finding) ──────────────
 
-test("task_update refuses a bare move to `done`, leaving the card untouched, and names what to supply", async () => {
+test("task_update finishes a bare move to `done`, and the answer, the card and the packet say no evidence was given", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
     input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
   })
-  const filePath = path.join(root, "t", "book-flights", "task.md")
-  const before = await readFront(filePath)
-
-  await assert.rejects(
-    task_update({
-      deskRoot: root,
-      input: { track: "t", slug: "book-flights", frontmatter: { status: "done" } },
-    }),
-    /task_update: Pass `evidence: \{ kind, ref \}`: moving a task to `done` needs evidence.*evidence: \{ kind, ref \}/,
-  )
-
-  const after = await readFront(filePath)
-  assert.deepEqual(after.data, before.data, "a refused done transition writes nothing")
+  const result = await task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", frontmatter: { status: "done" } } })
+  gapped(result, /^no evidence was given\. .*Example: /u)
+  assert.match(result.done_gaps_note, /call task_update again with `status: "done"` and `evidence`/u)
+  assert.match(result.done_gaps_note, /"status":"processing","return_reason":"agent_error"/u)
+  assert.equal(result.signoff_packet[1], "Delivered: no evidence was given")
+  const { data } = await readFront(path.join(root, "t", "book-flights", "task.md"))
+  assert.deepEqual([data.status, data.evidence, data.evidence_gaps], ["done", undefined, ["no evidence was given"]])
+  // Evidence given later fills the gap, without counting a second delivery.
+  clean(await task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", status: "done", evidence: PR_EVIDENCE } }))
+  const filled = (await readFront(path.join(root, "t", "book-flights", "task.md"))).data
+  assert.deepEqual([filled.evidence.ref, filled.evidence_gaps, filled.flow.deliveries], [PR_EVIDENCE.ref, undefined, 1])
 })
 
-test("task_update refuses `done` with a malformed evidence object, naming the bad value", async () => {
+test("task_update records evidence of a kind it doesn't know and says a person has to check it; a blank ref counts as none", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
     input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
   })
-
-  await assert.rejects(
-    task_update({
-      deskRoot: root,
-      input: {
-        track: "t",
-        slug: "book-flights",
-        frontmatter: { status: "done" },
-        evidence: { kind: "vibes", ref: "trust me" },
-      },
-    }),
-    /task_update: Pass `evidence: \{ kind, ref \}`: `evidence` is not valid.*"kind":"vibes"/,
-  )
-
-  await assert.rejects(
-    task_update({
-      deskRoot: root,
-      input: {
-        track: "t",
-        slug: "book-flights",
-        frontmatter: { status: "done" },
-        evidence: { kind: "pr", ref: "   " },
-      },
-    }),
-    /task_update: Pass `evidence: { kind, ref }`: `evidence` is not valid/,
-    "a blank ref is not a reference",
-  )
+  const finish = (evidence) => task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", frontmatter: { status: "done" }, evidence } })
+  gapped(await finish({ kind: "vibes", ref: "trust me" }), /Desk can't check this reference, so a person has to/u)
+  const { data } = await readFront(path.join(root, "t", "book-flights", "task.md"))
+  assert.deepEqual([data.evidence.kind, data.evidence.ref], ["vibes", "trust me"])
+  gapped(await finish({ kind: "pr", ref: "   " }), /no evidence was given/u)
 })
 
 for (const evidence of [
@@ -349,20 +325,18 @@ for (const evidence of [
   { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "ftp://files.example.invalid/confirmation.txt", why: "a non-https URL scheme" },
   { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "C:\\Users\\ari\\confirmation.txt", why: "a Windows drive-letter path" },
 ]) {
-  test(`task_update refuses ${evidence.kind} evidence whose ref is ${evidence.why}, naming the expected shape`, async () => {
+  test(`task_update notes ${evidence.kind} evidence whose ref is ${evidence.why}, naming the expected shape`, async () => {
     const root = await mkTempDeskRoot()
     await task_create({
       deskRoot: root,
       input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
     })
 
-    await assert.rejects(
-      task_update({
-        deskRoot: root,
-        input: { track: "t", slug: "book-flights", frontmatter: { status: "done" }, evidence: { kind: evidence.kind, ref: evidence.ref } },
-      }),
-      new RegExp(`task_update: Pass a checkable \`evidence.ref\`: \`evidence.ref\` is not a checkable ${evidence.kind} reference`),
-    )
+    const result = await task_update({
+      deskRoot: root,
+      input: { track: "t", slug: "book-flights", frontmatter: { status: "done" }, evidence: { kind: evidence.kind, ref: evidence.ref } },
+    })
+    gapped(result, new RegExp(`Desk can't check this reference, so a person has to\\. For ${evidence.kind}, give `))
   })
 }
 
@@ -397,7 +371,7 @@ test("task_update accepts non_code evidence whose ref is a desk-relative path to
   assert.equal(data.evidence.ref, "reports/confirmation-photos")
 })
 
-test("task_update refuses non_code evidence whose ref escapes the desk root via \"..\", even though the target actually exists", async () => {
+test("task_update notes non_code evidence whose ref escapes the desk root via \"..\", even though the target actually exists", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
@@ -410,8 +384,8 @@ test("task_update refuses non_code evidence whose ref escapes the desk root via 
   await fs.writeFile(path.join(outside, "proof.md"), "not actually in this desk\n")
   const ref = path.join("..", path.basename(outside), "proof.md")
 
-  await assert.rejects(
-    task_update({
+  gapped(
+    await task_update({
       deskRoot: root,
       input: {
         track: "t",
@@ -420,36 +394,36 @@ test("task_update refuses non_code evidence whose ref escapes the desk root via 
         evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref },
       },
     }),
-    /task_update: Pass a checkable `evidence\.ref`: `evidence\.ref` is not a checkable non_code reference.*actually present inside the desk/,
+    /can't check this reference.*actually present inside the desk/,
   )
 })
 
-test("task_update refuses non_code evidence without a screenshot, and records one that is an https URL or a desk image", async () => {
+test("task_update notes non_code evidence without a screenshot, and records one that is an https URL or a desk image", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "book-flights", title: "T", status: "processing" } })
   const call = (evidence) => task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", frontmatter: { status: "done" }, evidence } })
   const ref = "https://example.invalid/proof"
 
-  await assert.rejects(call({ kind: "non_code", ref }), /Pass `evidence\.screenshot`: non_code evidence needs `screenshot`/)
-  await assert.rejects(call({ kind: "non_code", ref, screenshot: "reports/notes.md" }), /Pass `evidence\.screenshot`/)
-  await assert.rejects(call({ kind: "non_code", ref, screenshot: "reports/missing.png" }), /Pass `evidence\.screenshot`/)
+  gapped(await call({ kind: "non_code", ref }), /there is no screenshot of the result\. Add `screenshot`/)
+  gapped(await call({ kind: "non_code", ref, screenshot: "reports/notes.md" }), /Desk can't open the screenshot reports\/notes\.md/)
+  gapped(await call({ kind: "non_code", ref, screenshot: "reports/missing.png" }), /Desk can't open the screenshot reports\/missing\.png/)
 
   await fs.mkdir(path.join(root, "reports"), { recursive: true })
   await fs.writeFile(path.join(root, "reports", "shot.png"), "png")
-  await call({ kind: "non_code", ref, screenshot: "reports/shot.png" })
+  clean(await call({ kind: "non_code", ref, screenshot: "reports/shot.png" }))
   const { data: card } = await readFront(path.join(root, "t", "book-flights", "task.md"))
   assert.equal(card.evidence.screenshot, "reports/shot.png")
 })
 
-test("task_update refuses non_code evidence whose ref names nothing that exists in the desk", async () => {
+test("task_update notes non_code evidence whose ref names nothing that exists in the desk", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
     deskRoot: root,
     input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
   })
 
-  await assert.rejects(
-    task_update({
+  gapped(
+    await task_update({
       deskRoot: root,
       input: {
         track: "t",
@@ -458,7 +432,7 @@ test("task_update refuses non_code evidence whose ref names nothing that exists 
         evidence: { kind: "non_code", screenshot: "https://example.invalid/shot.png", ref: "reports/does-not-exist.md" },
       },
     }),
-    /task_update: Pass a checkable `evidence\.ref`: `evidence\.ref` is not a checkable non_code reference.*actually present inside the desk/,
+    /can't check this reference.*actually present inside the desk/,
   )
 })
 
@@ -953,12 +927,12 @@ test("task_update refuses `frontmatter.blocker`, which Desk would never read, an
   assert.equal(await fs.readFile(filePath, "utf8"), before)
 })
 
-test("task_update through the alias still refuses a bad status and still gates `done` on evidence", async () => {
+test("task_update through the alias still refuses a bad status and still says `done` has no evidence", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "alias-gate", title: "T" } })
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "alias-gate", status: "finished" } }), /set in `status` or `frontmatter.status`/)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "alias-gate", status: "done" } }), /needs evidence/)
-  assert.notEqual((await readFront(path.join(root, "t", "alias-gate", "task.md"))).data.status, "done")
+  gapped(await task_update({ deskRoot: root, input: { track: "t", slug: "alias-gate", status: "done" } }), /no evidence was given/)
+  assert.equal((await readFront(path.join(root, "t", "alias-gate", "task.md"))).data.status, "done")
 })
 
 test("task_update refuses an unknown top-level field, naming it and the accepted fields, and changes nothing", async () => {
@@ -1050,14 +1024,13 @@ test("the packet uses the slug when the card has no title", async () => {
   assert.equal(second.signoff_packet[0], "Asked: blank-title")
 })
 
-test("a failed evidence check writes no signoff", async () => {
+test("a delivery with a gap still gets its sign-off, and the packet names the gap", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "no-proof", title: "T" } })
-  const file = path.join(root, "t", "no-proof", "task.md")
-  const before = await fs.readFile(file, "utf8")
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "no-proof", frontmatter: { status: "done" } } }), /needs evidence/)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "no-proof", frontmatter: { status: "done" }, evidence: { kind: "pr", ref: "nope" } } }), /not a checkable pr reference/)
-  assert.equal(await fs.readFile(file, "utf8"), before)
+  const result = await task_update({ deskRoot: root, input: { track: "t", slug: "no-proof", frontmatter: { status: "done" }, evidence: { kind: "pr", ref: "nope" } } })
+  assert.equal(result.signoff, "delivered_unsigned")
+  assert.equal(result.signoff_packet[1], "Delivered: nope (Desk can't check this reference, so a person has to)")
+  assert.equal((await readFront(path.join(root, "t", "no-proof", "task.md"))).data.signoff.state, "delivered_unsigned")
 })
 
 test("a legacy card moved to done gets a flow record marked adopted", async () => {
@@ -1445,7 +1418,7 @@ test("a return whose job identity cannot be resolved hands the finalize request 
   })
 })
 
-// ── #2680: done-evidence guard compares against committed (HEAD) status ─────
+// ── #2680: the done-evidence check compares against committed (HEAD) status ─────
 
 test("task_update validates and writes evidence when working tree already has uncommitted status: done (#2680)", async () => {
   const root = await mkTempDeskRoot()
@@ -1461,24 +1434,7 @@ test("task_update validates and writes evidence when working tree already has un
   // Simulate heartbeat script editing task.md directly to status: done without evidence (uncommitted).
   await fs.writeFile(filePath, (await fs.readFile(filePath, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
 
-  // Delivery gate preflight still runs when seen.data.status is already done on disk.
-  await assert.rejects(
-    task_update({
-      deskRoot: root,
-      input: { track: "t", slug: "heartbeat-card", status: "done", evidence: PR_EVIDENCE },
-      fetchFn: async () => ({ status: 200, text: async () => JSON.stringify({ merged_at: null, state: "open", labels: [] }) }),
-      schedulePush: () => {},
-    }),
-    /is not merged/,
-  )
-
-  // Missing evidence is refused even though working tree already says done.
-  await assert.rejects(
-    task_update({ deskRoot: root, input: { track: "t", slug: "heartbeat-card", status: "done" }, schedulePush: () => {} }),
-    /needs evidence/,
-  )
-
-  // Valid evidence runs the done gate, writes evidence/flow/signoff, updates track.md, and commits.
+  // Valid evidence runs the done check, writes evidence/flow/signoff, updates track.md, and commits.
   const result = await task_update({
     deskRoot: root,
     input: { track: "t", slug: "heartbeat-card", status: "done", evidence: PR_EVIDENCE },
@@ -1498,96 +1454,65 @@ test("task_update validates and writes evidence when working tree already has un
   assert.equal(gitStatus(root), "")
 })
 
-test("task_update refuses unfinished ## Steps and out-of-repo PRs even when working tree already has uncommitted status: done (#2680)", async () => {
+test("a card marked done by hand is checked against its committed card: unmerged and out-of-repo PRs, unfinished steps and missing evidence are gaps (#2680)", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  // 1. Unfinished ## Steps table.
-  await task_create({
-    deskRoot: root,
-    input: {
-      track: "t",
-      slug: "unfinished-steps",
-      title: "Steps task",
-      status: "processing",
-      repos: ["widgets"],
-      steps: [{ id: "step-1", depends_on: [], repo: "widgets" }],
-    },
-    schedulePush: () => {},
-  })
-  const stepsFile = path.join(root, "t", "unfinished-steps", "task.md")
-  await fs.writeFile(stepsFile, (await fs.readFile(stepsFile, "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
-  const headBeforeSteps = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
-  await assert.rejects(
-    task_update({ deskRoot: root, input: { track: "t", slug: "unfinished-steps", status: "done", evidence: { kind: "steps" } }, schedulePush: () => {} }),
-    /1 step is not delivered or dropped/,
-  )
-  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBeforeSteps)
+  const cardOf = (slug) => path.join(root, "t", slug, "task.md")
+  const byHand = async (slug, extra = {}) => {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "processing", ...extra }, schedulePush: () => {} })
+    await fs.writeFile(cardOf(slug), (await fs.readFile(cardOf(slug), "utf8")).replace(/^status: processing$/mu, "status: done"), "utf8")
+  }
+  const finish = (slug, input, extra = {}) => task_update({ deskRoot: root, input: { track: "t", slug, status: "done", ...input }, schedulePush: () => {}, ...extra })
 
-  // 2. PR outside card's repos (including when uncommitted edit stripped repos from disk, and with string + object repos deduplicated).
-  await task_create({
-    deskRoot: root,
-    input: {
-      track: "t",
-      slug: "repo-scoped",
-      title: "Repo task",
-      status: "processing",
-      repos: ["plain-repo", { name: "acme/widgets" }],
-    },
-    schedulePush: () => {},
-  })
-  const repoFile = path.join(root, "t", "repo-scoped", "task.md")
-  const card = await readFront(repoFile)
-  card.data.status = "done"
+  await byHand("unmerged")
+  gapped(await finish("unmerged", { evidence: PR_EVIDENCE }, { fetchFn: async () => ({ status: 200, text: async () => JSON.stringify({ merged_at: null, state: "open", labels: [] }) }) }), /isn't merged/)
+
+  await byHand("bare")
+  const bare = await finish("bare", {})
+  gapped(bare, /no evidence was given/)
+  assert.equal(bare.signoff, "delivered_unsigned")
+
+  await byHand("unfinished-steps", { repos: ["widgets"], steps: [{ id: "step-1", depends_on: [], repo: "widgets" }] })
+  gapped(await finish("unfinished-steps", { evidence: { kind: "steps" } }), /1 step isn't delivered or dropped/)
+
+  // The repos the last commit names still count after an uncommitted edit strips them, and repeated entries are listed once.
+  await byHand("repo-scoped", { repos: ["plain-repo", { name: "acme/widgets" }] })
+  const card = await readFront(cardOf("repo-scoped"))
   delete card.data.repos
-  await writeMarkdown(repoFile, card.data, card.content)
-  const headBeforeRepo = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
-  await assert.rejects(
-    task_update({
-      deskRoot: root,
-      input: { track: "t", slug: "repo-scoped", status: "done", evidence: { kind: "pr", ref: "https://github.com/other/unrelated/pull/9" } },
-      schedulePush: () => {},
-    }),
-    /not in this task's repos.*plain-repo.*acme\/widgets/u,
-  )
-  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBeforeRepo)
-  // Valid PR in committed repo succeeds cleanly and deduplicates repeated repo entries.
-  const closed = await task_update({
-    deskRoot: root,
-    input: { track: "t", slug: "repo-scoped", status: "done", frontmatter: { repos: ["plain-repo", { name: "acme/widgets" }] }, evidence: { kind: "pr", ref: "https://github.com/acme/widgets/pull/12" } },
-    schedulePush: () => {},
-  })
-  assert.equal(closed.status, "updated")
-  assert.equal((await readFront(repoFile)).data.evidence.ref, "https://github.com/acme/widgets/pull/12")
+  await writeMarkdown(cardOf("repo-scoped"), card.data, card.content)
+  gapped(await finish("repo-scoped", { evidence: { kind: "pr", ref: "https://github.com/other/unrelated/pull/9" } }), /isn't in one of this task's repos: plain-repo \(no local clone recorded\), acme\/widgets \(no local clone recorded\)\. /u)
+  clean(await finish("repo-scoped", { frontmatter: { repos: ["plain-repo", { name: "acme/widgets" }] }, evidence: { kind: "pr", ref: "https://github.com/acme/widgets/pull/12" } }))
+  assert.equal((await readFront(cardOf("repo-scoped"))).data.evidence.ref, "https://github.com/acme/widgets/pull/12")
 })
 
-test("task_update carrying only a note refuses to sweep in uncommitted status: done, and restoring committed status needs no return_reason (#2680)", async () => {
+test("task_update carrying only a note commits a done written by hand and says so, and restoring the committed status needs no return_reason (#2680)", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  await task_create({ deskRoot: root, input: { track: "t", slug: "swept-done", title: "Swept", status: "processing" }, schedulePush: () => {} })
-  const filePath = path.join(root, "t", "swept-done", "task.md")
-  await fs.writeFile(
-    filePath,
-    (await fs.readFile(filePath, "utf8")).replace(/^status: processing$/mu, "status: done\nevidence:\n  kind: pr\n  ref: https://github.com/bogus/fake/pull/1"),
-    "utf8",
-  )
-  const beforeBytes = await fs.readFile(filePath, "utf8")
-  const headBefore = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+  const byHand = async (slug) => {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "processing" }, schedulePush: () => {} })
+    const filePath = path.join(root, "t", slug, "task.md")
+    await fs.writeFile(
+      filePath,
+      (await fs.readFile(filePath, "utf8")).replace(/^status: processing$/mu, "status: done\nevidence:\n  kind: pr\n  ref: https://github.com/bogus/fake/pull/1"),
+      "utf8",
+    )
+    return filePath
+  }
+  const swept = await byHand("swept-done")
+  const noted = await task_update({ deskRoot: root, input: { track: "t", slug: "swept-done", note: "follow-up note" }, schedulePush: () => {} })
+  gapped(noted, /^the card was marked done by hand, and its last commit says `?processing`?\. This update committed it as done\. If it isn't, set the status it is really at\.$/u)
+  assert.deepEqual([(await readFront(swept)).data.status, (await readFront(swept)).data.evidence.ref], ["done", "https://github.com/bogus/fake/pull/1"])
+  assert.equal(gitStatus(root), "")
 
-  await assert.rejects(
-    task_update({ deskRoot: root, input: { track: "t", slug: "swept-done", note: "follow-up note" }, schedulePush: () => {} }),
-    /committed HEAD is `processing`.*task_update_uncommitted_done.*Fix: call task_update with `status: "done"` and `evidence`.*`status: "processing"`/u,
-  )
-  assert.equal(await fs.readFile(filePath, "utf8"), beforeBytes, "nothing written on refusal")
-  assert.equal(spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout, headBefore, "nothing committed on refusal")
-
-  // Reverting the stray status: done back to committed processing succeeds without demanding return_reason and strips forged evidence.
+  // Setting it back to the committed status succeeds without a return_reason and drops the evidence written by hand.
+  const stray = await byHand("stray-done")
   const reverted = await task_update({
     deskRoot: root,
-    input: { track: "t", slug: "swept-done", status: "processing", note: "reverted stray heartbeat edit" },
+    input: { track: "t", slug: "stray-done", status: "processing", note: "reverted stray heartbeat edit" },
     schedulePush: () => {},
   })
   assert.equal(reverted.status, "updated")
-  const after = await readFront(filePath)
+  const after = await readFront(stray)
   assert.equal(after.data.status, "processing")
   assert.equal(after.data.evidence, undefined)
 })

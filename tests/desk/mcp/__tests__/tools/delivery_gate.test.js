@@ -9,7 +9,7 @@ import { checkDelivery, findPullRequests, prDelivery, makeRunGh, makeRunGhApi, P
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { mkTempDeskRoot, readFront } from "./_helpers.js"
+import { gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
 
 const PR = { kind: "pr", ref: "https://github.com/ourostack/desk/pull/200" }
 const LABEL_RULE = { paths: ["plugins/desk/**"], delivered_at: { kind: "github_label", name: "released" } }
@@ -41,7 +41,7 @@ function fakeGitHub({
   return { fetchFn, calls }
 }
 const ask = (fake, extra = {}) => prDelivery({ repo: "ourostack/desk", number: 200, env: {}, fetchFn: fake.fetchFn, ...extra })
-const run = (fake, evidence = PR, env = {}) => checkDelivery({ toolName: "task_update", evidence, env, fetchFn: fake.fetchFn })
+const run = (fake, evidence = PR, env = {}) => checkDelivery({ evidence, env, fetchFn: fake.fetchFn })
 const withPolicy = (policy, rest = {}) => fakeGitHub({ policy: { status: 200, body: policy }, ...rest })
 const filesOf = (...names) => [{ status: 200, body: names.map((filename) => ({ filename })) }]
 
@@ -53,19 +53,16 @@ test("a pull request that carries the label is delivered", async () => {
   assert.equal(fake.calls[1].url, `https://api.github.com/repos/ourostack/desk/contents/${POLICY_PATH}`, "no base branch given: the default branch's rules")
 })
 
-test("an unlabeled pull request that changes a ruled path is refused, naming the pull request and that no release carried it", async () => {
-  await assert.rejects(run(fakeGitHub()), (error) => {
-    assert.match(error.message, /^task_update: Leave the task at `validating` and check the release run, then repeat this call: ourostack\/desk#200 is not delivered yet/u)
-    assert.match(error.message, /must carry the `released` label, and it does not/u)
-    assert.match(error.message, /The release has not carried it yet\./u)
-    assert.doesNotMatch(error.message, /not merged/u)
-    return true
-  })
+test("an unlabeled pull request that changes a ruled path is undelivered, and the gap names it and what the release must carry", async () => {
+  const answer = await run(fakeGitHub())
+  assert.equal(answer.status, "undelivered")
+  assert.equal(answer.gap, "ourostack/desk#200 is merged but not released: ourostack/desk says it is delivered once the pull request carries the `released` label")
+  assert.match(answer.fix, /Check the release run/u)
 })
 
-test("a pull request that is not merged is never delivered, whatever the rules, and a missing one is refused before the merge-only shortcut", async () => {
+test("a pull request that is not merged is never delivered, whatever the rules, and a missing one is noted before the merge-only shortcut", async () => {
   const unmerged = { status: 200, body: { labels: [{ name: "released" }], merged_at: null } }
-  await assert.rejects(run(fakeGitHub({ pr: unmerged })), /not delivered: the pull request is not merged/u)
+  assert.equal((await run(fakeGitHub({ pr: unmerged }))).gap, "ourostack/desk#200 isn't merged")
   assert.deepEqual(await ask(withPolicy({ schema_version: 1, rules: [MERGE_RULE] }, { pr: unmerged })), { status: "undelivered", unmet: [{ need: "be merged" }], merged: false, state: "open" })
   const closed = { status: 200, body: { labels: [], merged_at: null, state: "closed" } }
   assert.equal((await ask(fakeGitHub({ pr: closed }))).state, "closed")
@@ -215,8 +212,8 @@ test("evidence that is not a GitHub pull request is not checked", async () => {
   assert.equal(never.calls.length, 0)
 })
 
-test("a pull request GitHub does not know is refused", async () => {
-  await assert.rejects(run(fakeGitHub({ pr: { status: 404, body: "" } })), /does not exist on GitHub/u)
+test("a pull request GitHub does not know is a gap", async () => {
+  assert.match((await run(fakeGitHub({ pr: { status: 404, body: "" } }))).gap, /doesn't exist on GitHub/u)
   assert.deepEqual(await ask(fakeGitHub({ pr: { status: 404, body: "" } })), { status: "not_found" })
 })
 
@@ -247,7 +244,7 @@ test("every way GitHub cannot answer is not_verified, never refused", async () =
 
 test("a request that hangs is aborted at the budget and skipped", async () => {
   const hangs = (url, { signal }) => new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))))
-  const result = await checkDelivery({ toolName: "task_update", evidence: PR, env: {}, fetchFn: hangs, budgetMs: 20 })
+  const result = await checkDelivery({ evidence: PR, env: {}, fetchFn: hangs, budgetMs: 20 })
   assert.match(result.reason, /unreachable/u)
 })
 
@@ -299,7 +296,7 @@ test("a caller that injects its own fetch and no runner never runs gh", async ()
 
 test("checkDelivery passes the runner through", async () => {
   const fake = fakeGitHub()
-  await checkDelivery({ toolName: "task_update", evidence: PR, env: {}, fetchFn: fake.fetchFn, ghRunner: async () => "viaCheck" }).catch(() => {})
+  await checkDelivery({ evidence: PR, env: {}, fetchFn: fake.fetchFn, ghRunner: async () => "viaCheck" })
   assert.equal(fake.calls[0].options.headers.Authorization, "Bearer viaCheck")
 })
 
@@ -429,16 +426,16 @@ test("a 401 on a token from the environment is left alone", async () => {
 })
 
 test("a node:test run with no fetch of its own makes no request", async () => {
-  assert.equal(await checkDelivery({ toolName: "task_update", evidence: PR, env: { NODE_TEST_CONTEXT: "child" } }), null)
+  assert.equal(await checkDelivery({ evidence: PR, env: { NODE_TEST_CONTEXT: "child" } }), null)
 })
 
 test("with no env given the process environment is used", async () => {
-  assert.equal(await checkDelivery({ toolName: "task_update", evidence: PR }), null)
+  assert.equal(await checkDelivery({ evidence: PR }), null)
 })
 
 // ── this repo's own policy ──────────────────────────────────────────────────
 
-test("this repo's delivery policy gates Desk's own path and nothing that ships at merge", async () => {
+test("this repo's delivery policy covers Desk's own path and nothing that ships at merge", async () => {
   const policy = JSON.parse(readFileSync(new URL("../../../../../.desk/delivery.json", import.meta.url), "utf8"))
   const gate = async (...names) => (await ask(withPolicy(policy, { files: filesOf(...names) }))).status
   assert.equal(await gate("plugins/desk/mcp/src/a.js"), "undelivered")
@@ -457,14 +454,18 @@ async function deskWithTask(slug) {
   return root
 }
 
-test("task_update refuses done on an undelivered PR and leaves the card alone; the labeled PR closes it and says why", async () => {
+test("task_update finishes on an undelivered PR and says so on the card; the released PR clears the gap and says why", async () => {
   const root = await deskWithTask("gated")
   const file = path.join(root, "t", "gated", "task.md")
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "gated", frontmatter: { status: "done" }, evidence: PR }, fetchFn: fakeGitHub().fetchFn }), /task_update: Leave the task at `validating` and check the release run, then repeat this call: ourostack\/desk#200 is not delivered yet/u)
-  assert.notEqual((await readFront(file)).data.status, "done")
+  const early = await task_update({ deskRoot: root, input: { track: "t", slug: "gated", frontmatter: { status: "done" }, evidence: PR }, fetchFn: fakeGitHub().fetchFn })
+  gapped(early, /ourostack\/desk#200 is merged but not released/u)
+  assert.equal(early.delivery_check, undefined)
+  assert.match(early.signoff_packet[1], /merged but not released/u, "the person reads it too")
+  assert.match((await readFront(file)).data.evidence_gaps[0], /merged but not released/u)
   const released = fakeGitHub({ pr: { status: 200, body: { labels: [{ name: "released" }], merged_at: MERGED_AT } } })
   const result = await task_update({ deskRoot: root, input: { track: "t", slug: "gated", frontmatter: { status: "done" }, evidence: PR }, fetchFn: released.fetchFn })
-  assert.equal((await readFront(file)).data.status, "done")
+  const { data } = await readFront(file)
+  assert.deepEqual([data.status, data.evidence_gaps], ["done", undefined])
   assert.equal(result.delivery_check, "delivered: carries the `released` label")
 })
 
@@ -482,9 +483,9 @@ test("task_update on a repo with no rules says so", async () => {
   assert.match(result.delivery_check, /^delivered: no delivery rule declared in ourostack\/desk/u)
 })
 
-test("task_archive refuses to bump an undelivered PR's task to done", async () => {
+test("task_archive finishes an undelivered PR's task and says it isn't released", async () => {
   const root = await deskWithTask("archived")
-  await assert.rejects(task_archive({ deskRoot: root, input: { track: "t", slug: "archived", evidence: PR }, fetchFn: fakeGitHub().fetchFn }), /is not delivered yet/u)
+  gapped(await task_archive({ deskRoot: root, input: { track: "t", slug: "archived", evidence: PR }, fetchFn: fakeGitHub().fetchFn }), /is merged but not released/u)
 })
 
 test("findPullRequests finds every distinct GitHub pull request URL inside some text", () => {
@@ -729,7 +730,7 @@ test("real synthetic ~/.local/bin/gh wrapper routes repository-scoped gh api ahe
   const doneResult = await task_update({ deskRoot: doneRoot, input: { track: "t", slug: "routed-done", frontmatter: { status: "done" }, evidence: { kind: "pr", ref: prUrl } }, env, ghApi })
   assert.match(doneResult.delivery_check, /^delivered: no delivery rule declared in acme-work\/widget/u)
 
-  // 3. Repo with .desk/delivery.json label rule: unlabeled -> undelivered (refused by task_archive), labeled -> delivered.
+  // 3. Repo with .desk/delivery.json label rule: unlabeled -> undelivered (a gap), labeled -> delivered.
   const labelPolicy = JSON.stringify({ schema_version: 1, rules: [{ paths: ["src/**"], delivered_at: { kind: "github_label", name: "released" } }] })
   await setState({
     "/repos/acme-work/widget/pulls/42": { status: 200, body: { merged_at: "2026-10-06T00:00:00Z", labels: [], base: { ref: "main" } } },
@@ -737,7 +738,7 @@ test("real synthetic ~/.local/bin/gh wrapper routes repository-scoped gh api ahe
     "/repos/acme-work/widget/pulls/42/files?per_page=100&page=1": { status: 200, body: [{ filename: "src/app.js" }] },
   })
   const archiveRoot = await deskWithTask("routed-archive")
-  await assert.rejects(task_archive({ deskRoot: archiveRoot, input: { track: "t", slug: "routed-archive", evidence: { kind: "pr", ref: prUrl } }, env, ghApi }), /is not delivered yet/u)
+  gapped(await task_archive({ deskRoot: archiveRoot, input: { track: "t", slug: "routed-archive", evidence: { kind: "pr", ref: prUrl } }, env, ghApi }), /is merged but not released/u)
   await setState({
     "/repos/acme-work/widget/pulls/42": { status: 200, body: { merged_at: "2026-10-06T00:00:00Z", labels: [{ name: "released" }], base: { ref: "main" } } },
     [`/repos/acme-work/widget/contents/${POLICY_PATH}?ref=main`]: { status: 200, body: labelPolicy },

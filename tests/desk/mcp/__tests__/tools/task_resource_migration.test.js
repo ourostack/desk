@@ -111,7 +111,7 @@ test("a refusal names checked recovery instead of directing a forbidden manual c
   })
 })
 
-test("the checked task update recovers legacy rows atomically and still refuses section replacement and missing completion evidence", async () => {
+test("the checked task update recovers legacy rows atomically and still refuses section replacement", async () => {
   const root = await mkTempDeskRoot()
   const file = path.join(root, "t", "recover-inventory", "task.md")
   console.log(`migration fixture root: ${root}; card: ${file}`)
@@ -119,7 +119,6 @@ test("the checked task update recovers legacy rows atomically and still refuses 
   const update = (extra) => task_update({ deskRoot: root, input: { track: "t", slug: "recover-inventory", ...extra } })
   const before = await fs.readFile(file, "utf8")
   await assert.rejects(update({ replace_section: { heading: "Resources", markdown: "replacement" } }), /cannot replace/u)
-  await assert.rejects(update({ status: "done", resource: { identity: "branch:o/r#old", migrate: MAPPING } }), /evidence/u)
   await assert.rejects(update({ resource: { identity: "branch:o/r#old", step: "missing", migrate: MAPPING } }), /not a step/u)
   await assert.rejects(update({ resource: { identity: "branch:o/r#old", migrate: { ...MAPPING, owner: "Missing" } }, note: "must not appear" }), /Missing/u)
   await assert.rejects(task_update({ deskRoot: root, person: "someone", input: { track: "t", slug: "recover-inventory", resource: { identity: "branch:o/r#old", migrate: MAPPING } } }), /task does not exist/u)

@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { codeEvidenceGap, recordedRepos } from "../../../../../plugins/desk/mcp/src/tools/done-evidence.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { mkTempDeskRoot, readFront } from "./_helpers.js"
+import { clean, gapped, mkTempDeskRoot, readFront } from "./_helpers.js"
 
 function git(dir, ...args) {
   const result = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" })
@@ -53,18 +53,6 @@ async function codeTask(repos, root) {
 
 const done = (root, evidence, extra = {}) =>
   task_update({ deskRoot: root, input: { track: "t", slug: "ship-it", frontmatter: { status: "done" }, evidence, ...extra } })
-
-/** The task finished and its evidence held up. */
-function clean(result, label) {
-  assert.ok(["updated", "archived"].includes(result.status), label)
-  assert.equal(result.done_gaps, undefined, label)
-}
-
-/** The task finished, and the answer says what is missing and what adds it. */
-function gapped(result, pattern, label) {
-  assert.ok(["updated", "archived"].includes(result.status), label)
-  assert.match((result.done_gaps ?? []).join("\n"), pattern, label)
-}
 
 test("a card with repos accepts a PR URL in one of them and records it", async () => {
   const { clone } = await makeClone("acme/widgets")

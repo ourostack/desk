@@ -1790,7 +1790,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         const refresh = await refreshSteps(sourceCard.content, { deskRoot, person, env, fetchFn, ghApi, mode: "close" })
         const live = await readMarkdown(srcFile)
         const steps = stepsView(applyRefresh(live.content, refresh.derived).body, refresh)
-        const checked = await doneEvidence(evidence, deskRoot, {
+        const checked = await doneEvidence(evidence ?? (isPlainObject(live.data.evidence) ? live.data.evidence : undefined), deskRoot, {
           repos: withCommittedRepos(committed.data?.repos, live.data.repos),
           existingRepos: committed.state === "present" ? committed.data.repos : live.data.repos,
           created: committed.data?.created ?? live.data.created,
