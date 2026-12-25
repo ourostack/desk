@@ -197,7 +197,7 @@ test("task_update refuses when the target already exists", async () => {
   assert.ok(await exists(path.join(root, "main-track", "task-one")), "source must be untouched on refusal")
 })
 
-test("task_update refuses an invalid to_slug and never echoes the candidate", async () => {
+test("task_update refuses a to_slug that cannot be a folder and never echoes the candidate", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await mkTrack(root, "main-track", { rows: [] })
@@ -207,11 +207,11 @@ test("task_update refuses an invalid to_slug and never echoes the candidate", as
     () =>
       moveTask({
         deskRoot: root,
-        input: { track: "main-track", slug: "old-name", to_slug: "hi-there-friend" },
+        input: { track: "main-track", slug: "old-name", to_slug: "hi there|friend" },
       }),
     (error) => {
       assert.match(error.message, /invalid to_slug/)
-      assertNoCandidateLeak(error.message, "hi-there-friend")
+      assertNoCandidateLeak(error.message, "hi there|friend")
       return true
     },
   )

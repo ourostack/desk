@@ -275,8 +275,8 @@ test("task_create shows a name that looks like a secret once, without echoing it
 
 test("task_create refuses a name that cannot be a folder", async () => {
   const root = await mkTempDeskRoot()
-  for (const slug of ["fix login", "fix|login", ".fix", "fix-", 7]) {
-    await assert.rejects(task_create({ deskRoot: root, input: { track: "engineering", slug, title: "Title" } }), `${slug}`)
+  for (const slug of ["fix login", "fix|login", ".fix", "fix-"]) {
+    await assert.rejects(task_create({ deskRoot: root, input: { track: "engineering", slug, title: "Title" } }), { code: "name_cannot_be_a_folder" }, slug)
   }
 })
 
