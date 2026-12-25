@@ -74,6 +74,9 @@ test("a new note with a made-up name is saved, and one that is there still needs
   const made = await sam.save({ note: "tent pegs", title: "Tent pegs", text: "In the red toolbox." });
   assert.match(made.text, /^Saved as a new note, because none is called tent pegs\. .*nothing there changed/);
   assert.notEqual(made.note, "tent pegs");
+  const untitled = await sam.save({ note: "locker number.md", text: "48." });
+  assert.match((await sam.search({ note: untitled.note })).text, /# locker number\n/);
+  assert.match((await sam.save({ note: "walnuts", title: "Nia is allergic to walnuts", about: "Nia" })).text, /put what they want remembered in text/);
   const { text, isError } = await sam.save({ note: made.note, title: "Tent pegs", text: "In the shed." });
   assert.ok(isError && /version/.test(text));
   const { result } = await rpc(service, sam.tokens.access_token, "tools/call", { name: "space_share", arguments: { title: "Camping", notes: [made.note] } });

@@ -100,6 +100,7 @@ function wrong({ title, text, note, version, forget, find, add, status, folder, 
   if (!forget && (find || add || (note && text === undefined && [status, whom, about, until].some((one) => one !== undefined)))) {
     if (!note) return ["needs_note", "Nothing was changed. Find the note with desk_search, then call desk_save again with its note and what changes. For a new note, give title and text."];
     if (find && text === undefined) return ["needs_text", "Nothing was changed. Give what goes in that piece's place in text, or empty text to take the piece out."];
+    if (title && !find && !add) return ["needs_text", "Nothing was changed or saved. For a new note, put what they want remembered in text and leave note out. To change one that is there, leave title out."];
     if (title || (text !== undefined && !find)) return ["mixed_change", "Nothing was changed. Give either the whole new note, with title, text and version, or only what changes: add, find with text, status, for, about or until."];
     return null;
   }
@@ -112,13 +113,13 @@ function wrong({ title, text, note, version, forget, find, add, status, folder, 
   return null;
 }
 
-// A name made up for a new note is no reason to lose it. One that is there needs its version, and AGENTS.md means that note.
+// A name made up for a new note is no reason to lose it, and does for a title. One that is there needs its version, and AGENTS.md means that note.
 async function withoutMadeUp({ note, ...args }, context) {
   const { title, text, version, find: piece, add, forget } = args;
-  const [near, name] = note && title?.trim() && text?.trim() && !(version || piece || add || forget) && !/(^|\/)AGENTS\.md$/i.test(note) ? find(context, note) : [];
+  const [near, name] = note && text?.trim() && !(version || piece || add || forget) && !/(^|\/)AGENTS\.md$/i.test(note) ? find(context, note) : [];
   const there = near && !near.handle ? (args.space ? oneCalled(context, args.space) : near) : null;
   const fresh = there && (await deskOf(context.env, there).search({ note: name, known: there.sent, root: there.root })).state !== "found";
-  return fresh ? [args, note] : [{ note, ...args }];
+  return fresh ? [{ ...args, title: title?.trim() ? title : note.split("/").at(-1).replace(/\.md$/, "").slice(0, 200) }, note] : [{ note, ...args }];
 }
 
 async function save(given, context) {
@@ -137,7 +138,7 @@ async function save(given, context) {
   if (!place) return noSpace(context, args.space, "Nothing was saved.");
   let whom = args.for?.trim();
   if (whom) {
-    if (!place.handle) return refuse("needs_space", `Nothing was saved. for tells someone else, and this would be on their own desk, where nobody else looks. ${spaces.length ? `If they want that person to know, call desk_save again with one of these as space:\n${spaces.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}` : "They don't share a space with anyone yet; space_share starts one."}`);
+    if (!place.handle) return refuse("needs_space", `Nothing was saved. for tells someone else, and this would be on their own desk, where nobody else looks. ${spaces.length ? `If they want that person to know, call desk_save again with one of these as space:\n${spaces.map((space) => `- ${space.title}, with ${space.people.length > 1 ? names(space) : "nobody else yet"} (${space.handle})`).join("\n")}` : "They don't share a space with anyone yet; space_share starts one."} If nobody needs telling, leave for out.`);
     whom = personIn(place, whom);
     if (!whom) return refuse("person_missing", `Nothing was saved, because ${place.title} doesn't have exactly one person called ${args.for.trim()}. In it: ${place.people.map((one) => one.name).join(", ")}. Use a name from there, or leave for out.`);
   }
