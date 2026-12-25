@@ -200,6 +200,27 @@ test("session start commits a task log entry an earlier server left uncommitted,
   assert.deepEqual(scheduled.map((options) => options.root), [cloneA])
 })
 
+test("session sync without an explicit environment keeps a deferred save local (#3498)", async (t) => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "local.md", "local\n", "local save")
+  const previous = process.env.DESK_PUBLICATION
+  t.after(() => {
+    if (previous === undefined) delete process.env.DESK_PUBLICATION
+    else process.env.DESK_PUBLICATION = previous
+  })
+  const scheduled = []
+  const sync = () => syncWorkspace({ root, scheduleDelivery: request => scheduled.push(request.root) })
+  process.env.DESK_PUBLICATION = "deferred"
+  const deferred = await sync()
+  assert.equal(deferred.unpushed.count, 1)
+  assert.equal(deferred.unpushed.delivering, false)
+  assert.deepEqual(scheduled, [])
+
+  delete process.env.DESK_PUBLICATION
+  assert.equal((await sync()).unpushed.delivering, true)
+  assert.deepEqual(scheduled, [root])
+})
+
 test("syncWorkspace reports sync_deadline_exceeded and never attempts a fetch when the budget is already exhausted", async () => {
   const { cloneA } = await mkOriginWithClone()
   const clock = checkpointClock()
