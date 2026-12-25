@@ -49,14 +49,18 @@ function alreadyRemote() {
   throw Object.assign(new Error("Check the pull request and default branch without pushing. The remote already shows the saved change."), { code: "desk_worktree_already_remote" })
 }
 
-function remoteSnapshot(read, { branch, base, parent, baseHead, head }) {
+// The remote's default tip, and the commit its copy of this branch is at (null when it has none).
+function remoteSnapshot(read, { branch, base, head }) {
   const ref = `refs/heads/${branch}`
   const [symref, target, ...heads] = read(["ls-remote", "--symref", "origin", "HEAD", ref]).split("\n")
   if (head && (target === `${head}\tHEAD` || heads.includes(`${head}\t${ref}`))) alreadyRemote()
   requireSafe(symref === `ref: refs/heads/${base}\tHEAD` && /^[0-9a-f]{40}(?:[0-9a-f]{24})?\tHEAD$/u.test(target) &&
-    (heads.length === 0 ? parent === baseHead : heads.length === 1 && heads[0] === `${parent}\t${ref}`), remoteFailure(branch))
-  return { tip: target.split("\t")[0], branchExists: heads.length === 1 }
+    (heads.length === 0 || (heads.length === 1 && heads[0].endsWith(`\t${ref}`))), remoteFailure(branch))
+  return { tip: target.split("\t")[0], remoteHead: heads[0]?.split("\t")[0] ?? null }
 }
+
+// A record saved before the branch could hold unpushed commits names no remote head: it was the parent, or there was none.
+const recordedRemoteHead = ({ remoteHead, branchExists, parent }) => remoteHead === undefined ? branchExists ? parent : null : remoteHead
 
 function fetchBase(git, base) {
   return git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", `refs/heads/${base}`], 60_000).status === 0
@@ -69,48 +73,54 @@ function cardScope(paths) {
   return scope
 }
 
+// The files that decide which writes this desk admits, and where they go.
+const ADMISSION = [".desk", "_meta/crew.json", "_meta/desks.md", "_meta/desk.json"]
+
 // Keep the original parent for checkout recovery. Only the PR base may advance, and none of
-// the paths in this PR (including earlier writes on the same branch) may have changed there.
+// the paths in this write may have changed there. Other commits on the branch are the pull request's to merge.
 function checkBeforePush({ read, git, gh, save, resuming }) {
-  const { branch, base, baseHead, parent, head, repo, branchExists } = save
+  const { branch, base, baseHead, parent, head, repo } = save
+  const remoteHead = recordedRemoteHead(save)
   const remote = remoteFailure(branch)
   const snapshot = remoteSnapshot(read, save)
-  requireSafe(snapshot.branchExists === branchExists, remote)
+  requireSafe(snapshot.remoteHead === remoteHead, remote)
   const { tip } = snapshot
   if (tip !== baseHead) {
     requireSafe(fetchBase(git, base) && git(["merge-base", "--is-ancestor", baseHead, tip]).status === 0, remote)
-    const touched = batchPaths(git, baseHead, head)
-    const admission = [".desk", "_meta/crew.json", "_meta/desks.md", "_meta/desk.json"]
+    const touched = batchPaths(git, parent, head)
     const scope = cardScope(touched ?? [])
     if (touched?.length && publicationDifferences(git, head, tip, scope)?.length === 0) alreadyRemote()
-    requireSafe(touched?.length && publicationDifferences(git, baseHead, tip, new Set([...scope, ...admission]))?.length === 0,
+    requireSafe(touched?.length && publicationDifferences(git, baseHead, tip, new Set([...scope, ...ADMISSION]))?.length === 0,
       `Compare the saved files and publication policy with ${base}. A path changed on ${base} or Git could not verify it.`)
   }
   if (tip === baseHead && !resuming) return
   publicationPolicy(git, tip)
-  if (parent === baseHead) {
+  if (save.url === null) {
     const prs = gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url,state,headRefOid"])
     if (Array.isArray(prs) && prs.some(pr => pr?.headRefOid === head)) alreadyRemote()
-    requireSafe(save.url === null && Array.isArray(prs) && prs.length === 0,
+    requireSafe(Array.isArray(prs) && prs.every(pr => ["CLOSED", "MERGED"].includes(pr?.state)),
       `Check gh pr list --state all --head ${branch}. Desk could not verify that this is a new pull request.`)
   } else {
-    const prior = recordedPull(gh, { ...save, head: parent }, remote)
+    const prior = recordedPull(gh, { ...save, head: remoteHead }, remote)
     requireSafe(prior.state === "OPEN", remote)
   }
   const latest = remoteSnapshot(read, save)
-  requireSafe(latest.tip === tip && latest.branchExists === branchExists, remote)
+  requireSafe(latest.tip === tip && latest.remoteHead === remoteHead, remote)
 }
 
-function pushBranch(git, gh, { head, branch, repo, base, url, branchExists, parent }) {
+function pushBranch(git, gh, save) {
+  const { head, branch, repo, base, url, own } = save
+  const remoteHead = recordedRemoteHead(save)
   const ref = `refs/heads/${branch}`
-  // The exact lease allows only creation or a single step from the verified parent.
+  // The exact lease allows only creation or a step on from the remote head Desk verified this commit descends from.
   // A plain fast-forward push would recreate a branch deleted after our last read.
-  const lease = `--force-with-lease=${ref}:${branchExists ? parent : ""}`
+  const lease = `--force-with-lease=${ref}:${remoteHead ?? ""}`
   const push = git(["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", lease, "origin", `${head}:${ref}`], 60_000)
   requireSafe(push.status === 0 && !push.error && !push.signal &&
-    push.stdout.split("\n").some(line => line.startsWith(`${branchExists ? " " : "*"}\t${head}:${ref}\t`)),
+    push.stdout.split("\n").some(line => line.startsWith(`${remoteHead ? " " : "*"}\t${head}:${ref}\t`)),
     `Check git ls-remote origin ${ref}: Desk could not confirm the push.`)
-  if (!url) gh(["pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", "Update Desk cards", "--body", "Review the card changes on this worktree branch."], false)
+  if (!url) gh(["pr", "create", "--repo", repo, "--head", branch, "--base", base, "--title", own ? `Update Desk cards, with the work on ${branch}` : "Update Desk cards",
+    "--body", own ? "Review the card changes and the other commits on this worktree branch." : "Review the card changes on this worktree branch."], false)
 }
 
 function prepare(root, binding, env) {
@@ -129,32 +139,42 @@ function prepare(root, binding, env) {
       !["index.lock", "BISECT_LOG"].some(file => existsSync(path.join(binding.gitDir, file))),
     "Run git status and reopen the intended worktree: the checkout changed or a Git operation is in progress.")
   }
-  const checkClean = () => {
-    checkLocal()
-    requireSafe(!read(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]),
-      "Check git status and preserve the changes before continuing. Desk needs a clean worktree. If a previous write was interrupted, check its pull request before repeating it.")
-  }
-  checkClean()
-  const known = readToolCommits(root)
-  requireSafe(git(["merge-base", "--is-ancestor", target, head]).status === 0 &&
-    read(["rev-list", `${target}..${head}`]).split("\n").filter(Boolean).every(sha => known.has(sha)),
-  `Start a clean branch at origin/${base}: this worktree has other commits or is behind.`)
+  checkLocal()
   publicationPolicy(git, target)
   const repo = repositoryOf()
   const gh = publicationClient({ repo, root, spawnGit: spawnSync })
   const refs = ["--repo", repo.full, "--head", branch, "--base", base]
+  const fields = "url,headRefName,headRefOid,baseRefName,state,isCrossRepository"
   const pull = expected => {
-    const prs = gh(["pr", "list", ...refs, "--state", "open", "--json", "url,headRefName,headRefOid,baseRefName,state,isCrossRepository"])
+    const prs = gh(["pr", "list", ...refs, "--state", "open", "--json", fields])
     const pr = prs[0]
     requireSafe(Array.isArray(prs) && prs.length === 1 && pr.state === "OPEN" && pr.isCrossRepository === false &&
       pr.headRefOid === expected && pr.headRefName === branch && pr.baseRefName === base && pr.url?.startsWith(`https://${repo.full}/pull/`),
     `Check gh pr list --head ${branch}: Desk could not verify one open pull request from this branch to ${base}.`)
     return pr.url
   }
-  const initial = remoteSnapshot(read, { branch, base, parent: head, baseHead: target })
-  requireSafe(initial.tip === target, remoteFailure(branch))
-  const prior = head === target ? null : pull(head)
-  checkClean()
+  const { tip, remoteHead } = remoteSnapshot(read, { branch, base })
+  requireSafe(tip === target || fetchBase(git, base), remoteFailure(branch))
+  const within = (older, newer) => git(["merge-base", "--is-ancestor", older, newer]).status === 0
+  requireSafe(!remoteHead || within(remoteHead, head),
+    `Pull origin/${branch} into this worktree, then retry: it holds commits this checkout doesn't have.`)
+  const baseHead = read(["merge-base", tip, head])
+  const changedOnBase = files => tip !== baseHead && git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", baseHead, tip, "--", ...files]).status !== 0
+  requireSafe(!changedOnBase(ADMISSION),
+    `Pull origin/${base} into this worktree, then retry: the desk's settings for what may be published changed there.`)
+  let prior = null
+  if (remoteHead || head !== baseHead) {
+    const prs = gh(["pr", "list", ...refs, "--state", "all", "--json", fields])
+    requireSafe(Array.isArray(prs), `Check gh pr list --head ${branch}: Desk could not read this branch's pull requests.`)
+    if (prs.some(pr => pr?.state === "OPEN")) prior = pull(remoteHead)
+    // A new pull request would offer again the commits a settled one already merged or turned down.
+    const settled = prior ? null : prs.find(pr => pr?.headRefOid && within(pr.headRefOid, head) && !within(pr.headRefOid, baseHead))
+    requireSafe(!settled, `Create a branch from origin/${base} for this change: ${settled?.url} already settled this branch's commits.`)
+  }
+  const known = readToolCommits(root)
+  // The commits this write is the first to put in the pull request, other than the ones Desk's own tools made.
+  const own = read(["rev-list", head, `^${prior ? remoteHead : baseHead}`, `^${tip}`]).split("\n").filter(sha => sha && !known.has(sha)).length
+  checkLocal()
   const expected = new Map()
   const relative = file => path.relative(root, file).split(path.sep).join("/")
   const listing = file => read(["--literal-pathspecs", "ls-files", "-v", "--", relative(file)])
@@ -163,17 +183,19 @@ function prepare(root, binding, env) {
     const entry = listing(file)
     requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
     requireSafe(!read(["--literal-pathspecs", "status", "--porcelain", "--", rel]),
-      `Inspect ${rel} before continuing: another writer changed it during this call.`)
+      `Commit or restore ${rel}, then retry: it holds a change this call didn't make. If an earlier Desk write stopped, follow its answer first.`)
+    requireSafe(!changedOnBase([rel]), `Pull origin/${base} into this worktree, then retry: ${rel} changed there since this branch left it.`)
     checkLocal()
     expected.set(file, text)
   }
-  function beforeStage() {
-    requireSafe(git(["diff", "--cached", "--quiet", head]).status === 0,
-      "Inspect the staged changes before continuing: another writer changed the index during this call.")
+  const holdsStaged = files => git(["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", ...files.map(relative)]).status !== 0
+  function beforeStage(files) {
+    requireSafe(!holdsStaged(files), "Commit or restore the staged changes to this card first: this call didn't make them.")
   }
-  const lane = { head, base, publish, capture, beforeStage, listing }
+  const lane = { head, base, publish, capture, beforeStage, holdsStaged, listing, own, opened: prior === null,
+    leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
   function publish(top, commit) {
-    const publication = { kind: "linked", head: commit, parent: head, base, baseHead: target, branch, branchExists: initial.branchExists, repo: repo.full, url: prior }
+    const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
     const stopped = (error, recoverable) => {
       const alreadyRemote = error.code === "desk_worktree_already_remote"
       return { ok: false, readback: alreadyRemote ? "unknown" : "absent", publication: commit, beforePush: publication, recoverable, linkedRoot: root,
@@ -187,11 +209,10 @@ function prepare(root, binding, env) {
       let blocked
       try { checkBeforePush({ read, git, gh, save: publication }) } catch (error) { blocked = error }
       checkLocal()
-      requireSafe(repositoryOf().full === repo.full && path.resolve(top) === root && [...expected].every(([file, text]) => readFileSync(file, "utf8") === text) &&
-        git(["diff", "--cached", "--quiet", commit]).status === 0 && git(["diff", "--quiet"]).status === 0 &&
-        !read(["ls-files", "--others", "--exclude-standard", "-z"]),
-        "Run git status and git remote -v: the checkout, staged paths or working files changed during the write.")
       const paths = pathsBetween(head, commit)
+      requireSafe(repositoryOf().full === repo.full && path.resolve(top) === root && [...expected].every(([file, text]) => readFileSync(file, "utf8") === text) &&
+        [["--cached", commit], []].every(args => git(["--literal-pathspecs", "diff", "--quiet", ...args, "--", ...paths]).status === 0),
+        "Run git status and git remote -v: the checkout or the files Desk was writing changed during the write.")
       const checkout = { top, branch, gitDir: binding.gitDir, paths, disk: captureFiles({ root, git, read, paths }) }
       requireSafe(rememberCheckout({ root, env, publication, checkout, pending: blocked && blocked.code !== "desk_worktree_already_remote" }), recordFailure)
       if (blocked) return stopped(blocked, true)
@@ -246,15 +267,16 @@ function captureFiles({ root, git, read, paths, expected }) {
   return disk
 }
 
-function recordedPull(gh, { branch, base, head, parent, baseHead, url, repo }, remote) {
+function recordedPull(gh, { branch, base, head, url, repo }, remote) {
   const fields = ["--repo", repo, "--json", "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit"]
   const prefix = `https://${repo}/pull/`
   let pr
-  if (parent === baseHead) {
+  if (url === null) {
     // A lost create response has no PR number. Do not choose between multiple possible receipts.
     const prs = gh(["pr", "list", "--head", branch, "--base", base, "--state", "all", ...fields])
-    requireSafe(url === null && Array.isArray(prs) && prs.length === 1, remote)
-    pr = prs[0]
+    const receipts = Array.isArray(prs) ? prs.filter(one => one?.headRefOid === head) : []
+    requireSafe(receipts.length === 1, remote)
+    pr = receipts[0]
   } else {
     const number = String(url).slice(prefix.length)
     requireSafe(/^[1-9]\d*$/u.test(number) && url === prefix + number, remote)
@@ -293,14 +315,14 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
   requireSafe(paths.length && JSON.stringify(paths) === JSON.stringify(checkout.paths), local)
   const gh = publicationClient({ repo, root, spawnGit })
   const remote = `Check gh pr list --state all --head ${branch} and git ls-remote --symref origin HEAD ${ref}. Desk could not verify the recorded pull request.`
-  const checkUnchanged = (...scope) => {
+  // Only the paths Desk published: other files in the worktree are the agent's, and moving the branch leaves them as they are.
+  const checkUnchanged = () => {
     for (const args of [["--cached", head], []])
-      requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", ...args, ...scope]).status === 0, changed)
+      requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", ...args, "--", ...paths]).status === 0, changed)
     captureFiles({ root, git, read, paths, expected: checkout.disk })
   }
   const verifyAndClaim = () => {
     checkUnchanged()
-    requireSafe(!read(["ls-files", "--others", "--exclude-standard", "-z"]), changed)
     checkLocal()
     // Consume the send permission before dispatch, or after verifying another writer's PR.
     if (!pending) return
@@ -326,12 +348,12 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
   const tip = target.split("\t")[0]
   if (merged) {
     // A squash does not contain the PR head. Require GitHub's exact merge on this default
-    // branch, then compare the PR's net paths and this operation's deletions at both commits.
+    // branch, then compare this operation's paths, deletions included, at both commits.
     const merge = pr.mergeCommit?.oid
     requireSafe(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(merge) &&
       git(["merge-base", "--is-ancestor", baseHead, merge]).status === 0 &&
       git(["merge-base", "--is-ancestor", merge, tip]).status === 0, remote)
-    const scope = cardScope([...paths, ...pathsBetween(baseHead, head)])
+    const scope = cardScope(paths)
     for (const commit of [merge, tip]) requireSafe(git(["--literal-pathspecs", "diff", "--quiet", "--ignore-submodules=none", head, commit, "--", ...scope]).status === 0,
       `Compare the published paths with ${pr.url} and origin/${base}. The merge or default branch differs.`)
   }
@@ -340,14 +362,14 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
   if (previous === parent) requireSafe(git(["update-ref", "--no-deref", ref, head, parent]).status === 0, local)
   requireSafe(read(["rev-parse", "--verify", "HEAD"]) === head && read(["symbolic-ref", "--quiet", "HEAD"]) === ref, local)
   recordToolCommit(root, process.env, head)
-  checkUnchanged("--", ...paths)
+  checkUnchanged()
   try {
     updateSyncStatus(root, env, { worktree_pr: { branch, base, head, url: pr.url } })
     clearCheckout({ root, env, save })
   } catch {
     requireSafe(false, "The branch already matches the publication. Restore access to Desk’s state folder and retry this recovery command.")
   }
-  const next = merged || tip !== baseHead
+  const next = merged
     ? `For the next change, run git fetch origin and git switch -c <unused-branch> origin/${base}.`
     : "Continue with the next change on this branch."
   return `sync-push.js: reconciled ${branch} with ${head} on the ${merged ? "merged" : "open"} pull request ${pr.url}. ${publishSaved ? "Desk pushed the saved commit." : "Nothing was pushed."} ${next}`
@@ -365,7 +387,11 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   } catch {
     // The verified receipt still belongs in this reply if status storage is unavailable.
   }
+  const { own, opened } = lane
+  const notes = [`Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`]
+  if (own) notes.push(`That push also carried ${own === 1 ? "a commit" : `${own} commits`} of yours already on this branch.`)
+  if ((own || opened) && lane.leftOut()) notes.push("Your other uncommitted files are not in it, and Desk left them as they were.")
   return { ...result, desk_root: root, desk_pr: lane.receipt, desk_pushed: true, desk_commit: head,
-    desk_note: `Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`,
+    desk_note: notes.join(" "),
     desk_commit_note: "desk_commit is the pull request head." }
 }

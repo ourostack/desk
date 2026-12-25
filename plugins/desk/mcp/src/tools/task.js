@@ -608,7 +608,7 @@ function conflictedCardRoute(filePath, track, slug) {
 // INCLUDED_CHANGES_NOTE). `spawnGit` is a test-only seam over `spawnSync`.
 function stagingAllowed(filePath, spawnGit) {
   const dir = path.dirname(filePath)
-  return isGitRepository(dir, spawnGit) && !hasUnstagedWork(dir, [path.basename(filePath)], spawnGit)
+  return isGitRepository(dir, spawnGit) && !hasUnstagedWork(dir, [path.basename(filePath)], spawnGit) && !worktreePublication()?.holdsStaged([filePath])
 }
 
 // After staging, commits exactly the one file staged (M4-6 Part 2: every
@@ -625,7 +625,7 @@ function stagingAllowed(filePath, spawnGit) {
 function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath)) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
-  worktreePublication()?.beforeStage()
+  worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
   const staged = stagePaths(dir, paths, spawnGit)
   if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
   const committed = commitPaths(dir, paths, message, spawnGit)
