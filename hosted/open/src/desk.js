@@ -19,7 +19,7 @@ const WANTED = "(?2 = '' OR notes.status = ?2 OR (?2 = 'open' AND notes.status =
 // Two files in one of these can stand for each other. In different ones they can't, because different people see them.
 const placeOf = (path) => /^(desks\/[^/]*|[^/]*)\//.exec(path)?.[1];
 // Raised when what `#reindex` makes of a repository changes, so that every desk is indexed again.
-const INDEX = "3";
+const INDEX = "4";
 const RETRY = 60_000;
 const TRIES = 8;
 // How long the same small change, asked for again, is taken for one whose answer was lost.
