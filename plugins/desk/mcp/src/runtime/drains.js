@@ -973,7 +973,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   } else if (state.seeded) {
     why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
     if (!why && before?.seedPending) why = "changed during initial inventory"
-  } else if (seed) {
+  } else {
     const current = seedRevision(issue, marker.digest)
     why = await pickupChanges(api, repo, issue, seed, marker, rules, sinceSeed(seed, evidence, rules, current, state.seedWindow))
   }
@@ -1098,7 +1098,6 @@ async function recordChanges(api, drain, state, { full, issues }, { now, desk, p
         : await changedByOthers(view, drain.repo, issue, before, rules, item.edited)
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
     } catch (error) {
-      if (!state.seeded) throw error
       // This issue's marker stays where it was, so the next poll judges the same change again; the others go on.
       if (before) seen[key] = before
       else delete seen[key]

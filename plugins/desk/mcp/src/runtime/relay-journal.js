@@ -90,9 +90,7 @@ export async function openRelayJournal(relay, env, requireContinuation) {
         Object.values(current.pulls).some((entry) => typeof entry?.pending !== "boolean")) throw invalid()
     if (seed.schema !== MERGE_RECEIPT || JSON.stringify(seed.pulls) !== "{}" || Object.keys(seed).length !== 2) throw invalid()
     return journal
-  } catch (error) {
-    if (error.code === "work_journal_history_mismatch") throw error
-    // Git diagnostics may echo a misconfigured URL, including its credentials.
+  } catch {
     throw invalid()
   }
 }
