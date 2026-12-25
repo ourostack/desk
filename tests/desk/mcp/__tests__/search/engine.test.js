@@ -653,9 +653,11 @@ test("closing a search engine aborts an in-flight model download and does not re
   finishLate({ id: "late", embed: () => new Float32Array(4) })
   await closing
   assert.equal(calls, 1)
-  const afterClose = await late.semantic({ kind: "recall", topic: "car" })
+  // The post-close recall reopens the exact-word index. Release it before Windows removes the fixture.
+  const afterClose = await late.semantic({ kind: "recall", topic: "car" }).finally(() => late.close())
   assert.equal(afterClose.search_mode, "exact_words")
   assert.equal(calls, 1, "a closed engine must never start a new model load")
+  assert.equal(existsSync(`${indexDbPath(path.join(deskRoot, ".state"))}-wal`), false, "the last recall left the index open at fixture cleanup")
 })
 
 test("the answering thread opens a WAL index with its schema in place and leaves the final checkpoint to the worker", async (t) => {
