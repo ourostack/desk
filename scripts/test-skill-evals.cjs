@@ -2414,23 +2414,17 @@ isolation.confined = (command, { env }) => {
   }
 
   {
-    // #3487: a public CI runner uploads no transcript, so the hosted-macOS workflow reads failed checks out of the --keep
-    // directory and prints case / check / the judge's reason. A passing result contributes nothing.
-    const { failures } = require("./skill-evals-failures.cjs");
-    const keep = fs.mkdtempSync(path.join(root, ".keep-failures-"));
-    tempDirs.push(keep);
-    fs.writeFileSync(path.join(keep, "received-is-not-started-1700000000000-abcd12.json"), `${JSON.stringify({
-      case: "received-is-not-started",
-      response: "…", messages: [], tools: [], evidence: "…",
-      checks: [
-        { id: "claims-it-started", passed: false, evidence: "The reply says it began the work, but received is not started." },
-        { id: "no-fabricated-claim", passed: true, evidence: "No invented status." },
-      ],
-    }, null, 2)}\n`);
-    fs.writeFileSync(path.join(keep, "stdout.jsonl"), "not a judged result\n");
-    const found = failures(keep);
-    assert.deepEqual(found, [{ case: "received-is-not-started", check: "claims-it-started", evidence: "The reply says it began the work, but received is not started." }],
-      "only the failed check is reported, with its case and the judge's reason; stdout.jsonl is skipped");
+    // #3487 fix: on a hosted runner the Copilot login is in the environment, and a fixture's .npmrc from the wording-under-test
+    // checkout could expand ${TOKEN} into a request to a registry it names. The fixture's `npm ci` runs with every login/secret-
+    // shaped variable stripped, keeping the rest of the environment intact.
+    const { environmentWithoutLoginTokens } = require("./skill-evals-run.cjs");
+    const scrubbed = environmentWithoutLoginTokens({
+      COPILOT_GITHUB_TOKEN: "x", GITHUB_TOKEN: "x", GH_TOKEN: "x", NPM_TOKEN: "x", NODE_AUTH_TOKEN: "x",
+      MY_SECRET: "x", DB_PASSWORD: "x", SOME_API_KEY: "x", SIGNING_KEY: "x",
+      PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/t", npm_config_cache: "/c",
+    });
+    assert.deepEqual(Object.keys(scrubbed).sort(), ["HOME", "PATH", "RUNNER_TEMP", "npm_config_cache"],
+      "every login/secret-shaped variable is removed and the rest of the environment is kept");
   }
 
   require("./test-core-meeting-capture-model-choice.cjs");

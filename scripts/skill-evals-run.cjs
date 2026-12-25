@@ -272,6 +272,17 @@ function fixtureName(suite) {
 }
 
 // Built once per suite and copied for each case, so one case's writes never reach another.
+// npm expands `${VAR}` references out of a project's .npmrc, so a fixture's own .npmrc could pull an inherited login token
+// into a request to a registry it names. The fixture is data from the wording-under-test checkout, and on a hosted runner
+// the Copilot login is in the environment, so npm ci on it runs with every login/secret-shaped variable removed.
+function environmentWithoutLoginTokens(env) {
+  const scrubbed = { ...env };
+  for (const key of Object.keys(scrubbed)) {
+    if (/TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|_KEY$/u.test(key.toUpperCase())) delete scrubbed[key];
+  }
+  return scrubbed;
+}
+
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
   const desk = path.join(directory, "desk");
@@ -292,7 +303,7 @@ function prepareTemplate(suite, root, log, isolated) {
     fs.cpSync(path.join(root, "evals", "fixtures", name), repo, { recursive: true, filter: (source) => path.basename(source) !== "node_modules" });
     if (fs.existsSync(path.join(repo, "package-lock.json"))) {
       log(`  installing the ${name} fixture's frozen dependencies`);
-      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true });
+      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true, env: environmentWithoutLoginTokens(process.env) });
       if (install.status !== 0) throw new Error(`npm ci failed for the ${name} fixture: ${`${install.stderr}`.trim().slice(-400)}`);
     }
     template.repo = repo;
@@ -1429,8 +1440,9 @@ function warmCopilotCache(command, cache) {
 
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
-// under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so nothing from the
-// wording-under-test checkout ever runs outside the walls, where the login is.
+// under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
+// wording-under-test checkout runs outside the walls, where the login is. (Its fixtures' `npm ci` runs with --ignore-scripts and a
+// login-stripped environment, so it executes no fixture code and cannot leak the login; see environmentWithoutLoginTokens.)
 function isolatedSuite(directory, suite, context) {
   const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
@@ -1634,7 +1646,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

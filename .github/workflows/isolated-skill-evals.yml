@@ -1,10 +1,13 @@
 name: Isolated skill evals (hosted macOS)
 
 # Manually started, main only. Runs skill-eval suites under --isolated on a GitHub macOS runner, so the suites stop
-# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout;
-# the wording under test comes from the ref named at dispatch, in a second checkout, and only ever runs inside the
-# isolation walls (as the subject, or the confined evidence gatherer). The Copilot login lives in an Environment that
-# only main may use and reaches only the step that runs the models. The repository is public, so nothing is uploaded.
+# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout.
+# The wording under test comes from the ref named at dispatch, in a second checkout: no code from it runs outside the
+# isolation walls (the subject and the confined evidence gatherer are inside; the one privileged touch of its files is
+# `npm ci --ignore-scripts` on a fixture, which runs no fixture script and is handed an environment with the login
+# stripped). The Copilot login lives in an Environment that only main may use and reaches only the step that runs the
+# models. The repository is public, so nothing is uploaded; the runner prints every failed check (case, check, the
+# judge's reason), so a red is read from the log alone.
 
 on:
   workflow_dispatch:
@@ -39,19 +42,24 @@ on:
         description: "Reasoning effort for both models."
         default: medium
       concurrency:
-        description: "Isolated subjects to run at once on the one macOS runner."
+        description: "Isolated subjects to run at once on the runner."
         default: "1"
       rounds:
         description: "How many times to run each suite."
         default: "1"
+      case_timeout_seconds:
+        description: "Per-case limit. A case over it is a failure, not a result."
+        default: "1200"
+      suite_timeout_seconds:
+        description: "Per-suite limit. Must cover every case run one at a time (cases x per-case time)."
+        default: "5400"
+      verify_receipts:
+        description: "After the runs, run `skill-evals.cjs verify` on each suite, so an isolated receipt is checked before the runner is gone."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-
-# One isolated run on the machine at a time: a second dispatch queues behind the first.
-concurrency:
-  group: isolated-skill-evals
-  cancel-in-progress: false
 
 jobs:
   run:
@@ -59,7 +67,9 @@ jobs:
     # Main only: a dispatch from any other ref is skipped, and could not reach the Environment's secret anyway.
     if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
-    timeout-minutes: 120
+    # Each dispatch gets its own runner, so there is no machine-level queue to serialise; this ceiling just has to cover
+    # every round of every suite at the chosen effort. Raise it at dispatch time if a large matrix needs more.
+    timeout-minutes: 360
     # Only `main` may use this Environment (deployment branch policy); it holds the Copilot-requests-only token.
     environment: copilot-evals
     steps:
@@ -100,36 +110,47 @@ jobs:
           REASONING_EFFORT: ${{ inputs.reasoning_effort }}
           CONCURRENCY: ${{ inputs.concurrency }}
           ROUNDS: ${{ inputs.rounds }}
+          CASE_TIMEOUT: ${{ inputs.case_timeout_seconds }}
+          SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
+          VERIFY_RECEIPTS: ${{ inputs.verify_receipts }}
         run: |
           set +e -u -o pipefail
           if [ -z "${COPILOT_GITHUB_TOKEN:-}" ]; then
             echo "::error title=Missing Copilot key::The copilot-evals Environment has no COPILOT_GITHUB_TOKEN. Add a Copilot-requests-only token (fine-grained PAT with the Copilot Requests permission) as its secret."
             exit 1
           fi
-          case "$CONCURRENCY" in (*[!0-9]*|'') echo "::error::concurrency must be a whole number"; exit 1;; esac
-          case "$ROUNDS" in (*[!0-9]*|'') echo "::error::rounds must be a whole number"; exit 1;; esac
+          for pair in "CONCURRENCY:$CONCURRENCY" "ROUNDS:$ROUNDS" "CASE_TIMEOUT:$CASE_TIMEOUT" "SUITE_TIMEOUT:$SUITE_TIMEOUT"; do
+            case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
+          done
           second="$PWD/wording-under-test"
-          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY")
+          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
           [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
           [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
           [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
-          echo "This one macOS runner carries $CONCURRENCY isolated subject(s) at once."
+          echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit ${CASE_TIMEOUT}s, per-suite ${SUITE_TIMEOUT}s."
           failed=0
           for round in $(seq 1 "$ROUNDS"); do
             for suite in $SUITES; do
               keep="$RUNNER_TEMP/keep-r${round}-$(echo "$suite" | tr '/.' '--')"
               mkdir -p "$keep"
               echo "::group::round $round — $suite"
+              # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
               if node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep"; then
                 echo "round $round — $suite: every case's checks passed"
               else
                 failed=1
-                echo "round $round — $suite: one or more checks failed — per-check detail (case / check: the judge's reason):"
+                echo "round $round — $suite: one or more cases failed (detail above)"
               fi
-              # Public runner: no transcript is uploaded; a red is read from these lines alone.
-              node scripts/skill-evals-failures.cjs "$keep" || true
               echo "::endgroup::"
             done
           done
+          if [ "$VERIFY_RECEIPTS" = "true" ]; then
+            echo "::group::verify receipts"
+            for suite in $SUITES; do
+              echo "verify $suite:"
+              node scripts/skill-evals.cjs verify "$suite" || echo "  (no current receipt to verify, or it did not match — see above)"
+            done
+            echo "::endgroup::"
+          fi
           exit "$failed"
