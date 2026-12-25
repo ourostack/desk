@@ -2592,6 +2592,43 @@ function notInFiles(tmp, env) {
   assert.deepEqual(wrote, [])
 }
 
+test("probe: events for a tab opened on an app link", { skip: real, timeout: 300000 }, async (t) => {
+  const { tmp, env, url, page: server } = await realSetup()
+  server.removeAllListeners("request")
+  server.on("request", (request, response) => { response.setHeader("content-type", "text/html"); response.end(`<title>Opener</title><button onclick="const w = window.open('zoomus://zoom.us/join?x=1'); document.title = w ? 'opened' : 'blocked'">Bare</button><a href="zoomus://zoom.us/join?x=2" target="_blank">Link</a>`) })
+  const controller = web.createController({ env, tmpDir: tmp })
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    const config = JSON.parse(fs.readFileSync(path.join(tmp, `desk-browser-${contextId}`, "config.json"), "utf8")).browser
+    await controller.closeAll()
+    const installed = fs.readdirSync(env.DESK_BROWSER_STATE_DIR).find((name) => name.startsWith("playwright-core-"))
+    const { chromium } = require(path.join(env.DESK_BROWSER_STATE_DIR, installed, "node_modules", "playwright-core"))
+    for (const press of ["button", "a"]) {
+      const context = await chromium.launchPersistentContext(path.join(tmp, `probe-${press}`), config.launchOptions)
+      const seen = []
+      context.on("request", (request) => seen.push(`request ${request.url()}`))
+      context.on("requestfailed", (request) => seen.push(`failed ${request.url()} ${request.failure()?.errorText}`))
+      context.on("console", (message) => seen.push(`console ${message.page()?.url()} ${message.text()}`))
+      context.on("page", (popup) => { seen.push(`page ${popup.url()}`); popup.on("close", () => seen.push("page closed")) })
+      const page = context.pages()[0]
+      await page.goto(url)
+      const cdp = await (context.browser() || { newBrowserCDPSession: async () => null }).newBrowserCDPSession()
+      if (cdp) {
+        for (const name of ["Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"]) cdp.on(name, (event) => seen.push(`${name} ${event.targetInfo?.type || ""} ${event.targetInfo?.url || ""}`))
+        await cdp.send("Target.setDiscoverTargets", { discover: true })
+      }
+      seen.length = 0
+      const pageCdp = await context.newCDPSession(page)
+      for (const name of ["Page.windowOpen", "Page.frameRequestedNavigation"]) pageCdp.on(name, (event) => seen.push(`${name} ${event.url}`))
+      await pageCdp.send("Page.enable")
+      await page.click(press)
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+      t.diagnostic(JSON.stringify({ press, title: await page.title(), pages: context.pages().map((tab) => tab.url()), seen }))
+      await context.close()
+    }
+  } finally { await controller.closeAll(); server.closeAllConnections(); server.close() }
+})
+
 test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async (t) => {
   const { tmp, env, url, page } = await realSetup()
   page.removeAllListeners("request")
