@@ -988,6 +988,22 @@ test("a search finds what was saved while the desk is still being read for the f
   await everything
 })
 
+test("searches joining a full refresh find the archived task without another pass when nothing changed", async (t) => {
+  const file = "food/_archive/old/task.md"
+  const deskRoot = await desk({ [file]: SOUP })
+  const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
+  const reading = holdRead(t, path.join(deskRoot, file))
+  const refresh = engine.reindex()
+  await reading.started
+  const visits = t.mock.method(fs, "readdir")
+  const searches = ["archived", "all"].map((scope) => engine.lexical({ query: "soup", scope }))
+  reading.resume()
+  await refresh
+  const answers = await Promise.all(searches)
+  assert.deepEqual(answers.map(({ results }) => results.map((r) => r.path)), [[file], [file]])
+  assert.ok(!visits.mock.calls.some((call) => call.arguments[0] === deskRoot))
+})
+
 test("searches sent together while a refresh runs all find what was saved after that refresh began", async (t) => {
   const deskRoot = await desk({ "food/task-a/task.md": SOUP })
   const engine = engineFor(t, deskRoot, { semantic: "unsupported", watch: () => ({ close() {} }) })
