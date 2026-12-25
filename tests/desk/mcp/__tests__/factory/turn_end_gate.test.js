@@ -468,9 +468,60 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
 }))
 
+test("replacing the transcript during a read invalidates even a complete ending", t => scratch(async ctx => {
+  const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
+  const log = f.payload.transcript_path
+  const read = fsSync.readSync
+  t.mock.method(fsSync, "readSync", (...args) => {
+    const n = read(...args)
+    fsSync.renameSync(log, `${log}.old`)
+    fsSync.copyFileSync(`${log}.old`, log)
+    return n
+  }, { times: 1 })
+  assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+  assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
+  assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
+}))
+
+test("unanswered calls and accumulated evidence have separate lifetimes, neither can grow without bound", () => scratch(async ctx => {
+  const f = await fixture(ctx, "copilot", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
+  const log = f.payload.transcriptPath
+  const prefix = await fs.readFile(log)
+  const start = (id, command) => JSON.stringify({ type: "tool.execution_start", timestamp: END, data: { toolCallId: id, toolName: "bash", arguments: { command } } }) + "\n"
+  const end = (id, content) => JSON.stringify({ type: "tool.execution_complete", timestamp: END, data: { toolCallId: id, result: { content } } }) + "\n"
+  const command = "x".repeat(256 * 1024)
+  for (let i = 0; i < 20; i++) await fs.appendFile(log, start(`long${i}`, command) + end(`long${i}`, ""))
+  assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
+  for (let i = 0; i < 20; i++) await fs.appendFile(log, start(`pending${i}`, command))
+  assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_limit")
+  await fs.writeFile(log, prefix)
+  const checks = Array.from({ length: 20000 }, (_, i) => `check\tpass\t${RUN}/job/${i + 1}`).join("\n")
+  await fs.appendFile(log, start("checks", "gh pr checks") + end("checks", checks))
+  assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_limit")
+  assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["done", "unverified", "unverified"])
+}))
+
 for (const host of ["copilot", "claude"]) {
+  test(`${host}: a large focus result switches cards even across a split UTF-8 character`, () => scratch(async ctx => {
+    const switched = { ...focused(), ...OTHER, notes: "x".repeat(65537) }
+    const steps = [FOCUS_STEP, CREATE, ["task_focus", OTHER, switched]]
+    const f = await fixture(ctx, host, { steps, reply: done(PR) })
+    const log = f.payload.transcriptPath ?? f.payload.transcript_path
+    const raw = await fs.readFile(log, "utf8")
+    const at = raw.indexOf(switched.notes)
+    const padding = "y".repeat(256 * 1024 - Buffer.byteLength(raw.slice(0, at)) - 1)
+    await fs.writeFile(log, raw.replace(switched.notes, `${padding}→${switched.notes}`))
+    const result = await checkTurnEnd(f)
+    assert.equal(result.status, "unverified")
+    assert.match(result.note, /other-card open: .*appears in no tool result/u)
+    assert.equal((await ledger(ctx))[0].card, "desk-plugin/other-card")
+    const withBoot = [FOCUS_STEP, CREATE, ["task_focus", OTHER, JSON.stringify(switched) + "Desk boot: ready"]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: withBoot, reply: done(PR) }))).status, "unverified")
+    const broken = [FOCUS_STEP, CREATE, ["task_focus", OTHER, JSON.stringify(switched).slice(0, -1)]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: broken, reply: done(PR) }))).diagnostic, "transcript_unreadable")
+  }))
   test(`${host}: a tool result over 2 MiB supplies proof, but a partial last event prevents judgment`, () => scratch(async ctx => {
-    const large = ["bash", { command: "gh pr create --fill" }, `${"x".repeat(2 * 1024 * 1024)}\n${PR}`]
+    const large = ["bash", { command: "gh pr create --fill" }, `${"\n".repeat(1024 * 1024)}${PR}`]
     const f = await fixture(ctx, host, { steps: [FOCUS_STEP, large], reply: done(PR) })
     assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, '{"type":"user"')
@@ -950,6 +1001,9 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, {
       kind: "github_issue", id: "github_issue:ourostack/desk#2064", repo: "ourostack/desk", number: 2064, url: ISSUE, verified: true, source: "create_issue",
     })
+    const issueCommand = ["bash", { command: "gh issue create" }, `Opening issue\r\n${ISSUE}\n \n`]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, issueCommand, WAKE_STEP], reply: legacyWait }))).status, "complete")
+    assert.equal((await ledger(ctx)).at(-1).ending.condition.source, "gh issue create")
 
     // 5. Condition provenance migrates across task_update moves and track_update renames.
     const runView = ["bash", { command: "gh run view 77001122 --repo ourostack/desk" }, `View this run on GitHub: ${RUN}\n`]

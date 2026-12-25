@@ -19,13 +19,17 @@ const {
   matchVerifiedPerson,
   personSourceSummary,
   parseConditionUrl,
-  observedConditionsFromShell,
+  outputLines,
+  lastOutputLine,
+  observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
 } = require("./turn-end-sources.cjs");
 const TAG = "[DESK_TURN_END_GATE]";
 const MAX_LINE = 16 * 1024 * 1024;
 const READ_BYTES = 256 * 1024;
+const MAX_RETAINED = 4 * 1024 * 1024;
+class TranscriptLimit extends Error {}
 const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_update|task_archive|task_signoff|track_update)$/u;
 // A wake exists only if a supported registrar returned a confirmed registration (see wake-state.cjs). Any other tool that looks like one is reported as unsupported.
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
@@ -67,7 +71,7 @@ const failure = diagnostic => ({ status: "unavailable", diagnostic });
 
 function fields(rest) {
   const out = {};
-  for (const part of rest.split(";")) {
+  for (const [part] of rest.matchAll(/[^;]+/gu)) {
     const at = part.indexOf(":");
     if (at > 0) out[part.slice(0, at).trim().toLowerCase()] = part.slice(at + 1).trim();
   }
@@ -77,9 +81,14 @@ function fields(rest) {
 // The reply's last `Ending:` line, within its final lines, as { kind, fields }, or null.
 function endingOf(reply) {
   if (!text(reply)) return null;
-  const lines = reply.split(/\r?\n/u).map(x => x.replace(/[*_`]/gu, "").trim()).filter(Boolean).slice(-6);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /^Ending:\s*(done|waiting|blocked|no ready work)\b[;:,.\s-]*(.*)$/iu.exec(lines[i]);
+  let end = reply.length, left = 6;
+  while (end > 0 && left > 0) {
+    const start = reply.lastIndexOf("\n", end - 1);
+    const line = reply.slice(start + 1, end).replace(/[*_`]/gu, "").trim();
+    end = start;
+    if (!line) continue;
+    left--;
+    const m = /^Ending:\s*(done|waiting|blocked|no ready work)\b[;:,.\s-]*(.*)$/iu.exec(line);
     if (m) return { kind: m[1].toLowerCase(), fields: fields(m[2]) };
   }
   return null;
@@ -87,6 +96,7 @@ function endingOf(reply) {
 
 function structuredEnding(raw) {
   if (!plain(raw) || !text(raw.kind) || !STRUCTURED_KINDS.has(raw.kind)) return null;
+  if (JSON.stringify(raw).length > MAX_RESULT) throw new TranscriptLimit();
   const out = {};
   for (const [key, value] of Object.entries(raw)) {
     if (key === "kind") continue;
@@ -159,20 +169,21 @@ function resultText(content) {
   return text(content) ? content : plain(content) ? JSON.stringify(content) : "";
 }
 const MAX_RESULT = 65536;
-function parse(value) {
+function parse(value, limit = MAX_RESULT) {
   if (plain(value)) return value;
   const t = resultText(value);
-  if (!t || t.length > MAX_RESULT || !t.trimStart().startsWith("{")) return null;
+  if (!t || t.length > limit || !t.trimStart().startsWith("{")) return null;
   try { const v = JSON.parse(t); return plain(v) ? v : null; } catch { return null; }
 }
 
 // The host flattens the server's appended startup text into the same string as the Desk result.
 function deskResult(raw) {
-  const value = parse(raw);
+  // A focus change can come with the full card. Losing it would credit the previous card.
+  const value = parse(raw, MAX_LINE);
   if (value) return value;
   // Card fields can themselves quote the boot text. Only split after the outer object.
   let quoted = false, depth = 0;
-  for (let i = 0; i < raw.length && i < MAX_RESULT; i++) {
+  for (let i = 0; i < raw.length; i++) {
     if (quoted && raw[i] === "\\") { i++; continue; }
     if (raw[i] === '"') quoted = !quoted;
     if (quoted) continue;
@@ -180,14 +191,30 @@ function deskResult(raw) {
     if (raw[i] !== "}" || --depth !== 0) continue;
     const tail = raw.slice(i + 1).trimStart();
     if (!/^(?:Desk boot(?:, named task only:| \(session start[,;]|:)|Desk's boot has not finished or did not leave a result\.|Push route and repos for \S+ were not checked in time;)/u.test(tail)) return null;
-    return parse(raw.slice(0, i + 1));
+    return parse(raw.slice(0, i + 1), MAX_LINE);
   }
   return null;
 }
 
 function state(sessionId) {
-  return { calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
+  return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
     human: null, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+}
+
+// Charge the projected text plus a fixed cost per entry, so neither huge values nor
+// many tiny ones can fill memory. Never evict an old fact that could change a verdict.
+function reserve(s, length) {
+  const cost = length + 256;
+  s.retained += cost;
+  if (s.retained > MAX_RETAINED) throw new TranscriptLimit();
+  return cost;
+}
+
+function keepEvidence(s, items, item) {
+  const encoded = JSON.stringify(item);
+  reserve(s, encoded.length);
+  // Detach short matches from the potentially multi-megabyte strings they slice.
+  items.push(JSON.parse(encoded));
 }
 
 function clearPause(s) {
@@ -258,17 +285,17 @@ function producedBy(words, raw) {
   if (!words || words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return null;
   if (words[0] === "gh" && (words[1] === "pr" && words[2] === "create" || words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-")))) {
     if (/already exists/iu.test(raw)) return null;
-    const lines = raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean);
-    const last = lines.filter(x => !/^ouro-pr:/u.test(x)).at(-1);
+    const last = lastOutputLine(raw, true);
     return last && PR_URL.test(last) ? last.toLowerCase() : null;
   }
   if (words[0] === "git" && words[1] === "commit") {
-    for (const line of raw.split(/\r?\n/u)) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line.trim()); if (m) return m[1].toLowerCase(); }
+    for (const line of outputLines(raw)) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
   }
   return null;
 }
 
 function migrateCard(s, fromCard, toCard) {
+  reserve(s, toCard.length);
   s.target = toCard;
   if (s.pausedCard === fromCard) s.pausedCard = toCard;
   if (s.priorBlockedClosure?.card === fromCard) s.priorBlockedClosure.card = toCard;
@@ -280,32 +307,32 @@ function migrateCard(s, fromCard, toCard) {
 function toolDone(s, call, failed, content, eventTime) {
   if (!call || failed) return;
   const raw = resultText(content);
+  const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
     const words = simpleCommand(call.command);
     const ref = producedBy(words, raw);
-    if (ref && call.card) s.produced.push({ ref, card: call.card });
+    if (ref && call.card) keepEvidence(s, s.produced, { ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
     if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
-    const conds = words ? observedConditionsFromShell(words, raw) : [];
-    if (conds.length && call.card) {
-      for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
-    } else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) {
-      s.unrecognizedCondition = true;
-    }
+    if (words && call.card) observeShellConditions(words, raw, observe);
+    else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) s.unrecognizedCondition = true;
   } else if (SHELL_RUNNERS.has(call.name)) {
     if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);
   } else if (call.name === "save_session_automation" || call.name === "get_session_automation") {
-    recordWakeTool(s.wake, { name: call.name, clear: call.clear, card: call.card, seq: call.seq, eventTime, value: parse(content) });
-  } else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) s.unsupported.add(call.name);
-  else if (!call.kind) {
+    const outcome = recordWakeTool(s.wake, { name: call.name, clear: call.clear, card: call.card, seq: call.seq, eventTime, value: parse(content) });
+    if (outcome.kind === "saved") reserve(s, outcome.id.length + (call.card?.length ?? 0));
+  } else if (WAKE_TOOL.test(call.name) && !call.kind && !/^(?:get|list)_/u.test(call.name)) {
+    if (!s.unsupported.has(call.name)) reserve(s, call.name.length);
+    s.unsupported.add(call.name);
+  } else if (!call.kind) {
     if (call.card === s.target && MUTATING_TOOLS.has(call.name)) clearPause(s);
-    const conds = observedConditionsFromTool(call.name, parse(content));
-    if (conds.length && call.card) {
-      for (const cond of conds) s.observedConditions.push({ ...cond, card: call.card });
+    if (call.card) {
+      for (const cond of observedConditionsFromTool(call.name, parse(content))) observe(cond.id, cond.source);
     }
   }
   if (!call.kind) return;
   const value = deskResult(raw);
+  if (!value && raw.length > MAX_RESULT) throw new SyntaxError("Unreadable Desk result");
   if (call.kind === "task_focus") {
     if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); return; }
     if (value?.status !== "focused") return;
@@ -369,10 +396,21 @@ function callOf(name, args) {
 }
 
 // A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
-function started(s, call) {
-  if (!call) return null;
+function started(s, id, call) {
+  takeCall(s, id);
+  if (!call) return;
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
-  return { ...call, card: s.target, seq };
+  const pending = { ...call, card: s.target, seq };
+  const cost = reserve(s, JSON.stringify([id, pending]).length);
+  s.calls.set(id, { call: pending, cost });
+}
+
+function takeCall(s, id) {
+  const pending = s.calls.get(id);
+  if (!pending) return null;
+  s.calls.delete(id);
+  s.retained -= pending.cost;
+  return pending.call;
 }
 
 function copilot(s, e, payload, eventTime) {
@@ -393,10 +431,9 @@ function copilot(s, e, payload, eventTime) {
     }
   }
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
-  if (e.type === "tool.execution_start") s.calls.set(d.toolCallId, started(s, callOf(d.toolName, d.arguments)));
+  if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments));
   if (e.type === "tool.execution_complete") {
-    const call = s.calls.get(d.toolCallId); s.calls.delete(d.toolCallId);
-    toolDone(s, call, d.success === false || d.result?.isError === true, d.result?.content, eventTime);
+    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
   // task_complete ends the interaction without a final assistant.message.
@@ -420,7 +457,7 @@ function claude(s, e, payload, eventTime) {
   }
   if (e.toolUseResult?.interrupted || e.message?.stop_reason === "refusal") s.interrupted = true;
   if (e.type === "assistant" && Array.isArray(blocks)) {
-    for (const b of blocks) if (b.type === "tool_use") s.calls.set(b.id, started(s, callOf(b.name, b.input)));
+    for (const b of blocks) if (b.type === "tool_use") started(s, b.id, callOf(b.name, b.input));
     if (["end_turn", "stop_sequence"].includes(e.message?.stop_reason)) {
       const replyText = blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n");
       if (replyText.trim()) s.final = replyText;
@@ -428,8 +465,7 @@ function claude(s, e, payload, eventTime) {
   }
   if (e.type === "user" && Array.isArray(blocks)) for (const b of blocks) {
     if (b.type !== "tool_result") continue;
-    const call = s.calls.get(b.tool_use_id); s.calls.delete(b.tool_use_id);
-    toolDone(s, call, b.is_error === true, b.content, eventTime);
+    toolDone(s, takeCall(s, b.tool_use_id), b.is_error === true, b.content, eventTime);
   }
 }
 
@@ -592,7 +628,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
       if (host === "copilot") copilot(s, e, payload, time); else claude(s, e, payload, time);
     });
     if (diagnostic) return cannotJudge(diagnostic);
-  } catch { return cannotJudge("transcript_unreadable"); }
+  } catch (error) { return cannotJudge(error instanceof TranscriptLimit ? "transcript_limit" : "transcript_unreadable"); }
   if (!s.envelope) return cannotJudge("foreign_session");
   if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
   const final = host === "claude" ? payload.last_assistant_message : s.final;

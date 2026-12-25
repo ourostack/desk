@@ -13,7 +13,7 @@ task_focus({ turn_end: { kind: "blocked", on: "<verified person from this desk o
 task_focus({ turn_end: { kind: "no_ready_work", checked: "<where you looked for ready work>" } })
 ```
 
-The gate reads events in order, so an early tool result still counts for the card that produced it even in a long session. It stops reading at 1.2 s, leaving 300 ms to record a missed deadline. There is no file-size cutoff. A single line over 16 MiB, a broken line or a transcript that changes during the read leaves the ending unjudged rather than judging a partial history.
+The gate reads events in order, so an early tool result still counts for the card that produced it even in a long session. It checks its deadline as it reads, reserving the last 300 ms of its 1.5 s for recording the outcome. There is no file-size cutoff. If a line exceeds 16 MiB, pending calls and evidence exceed their memory budget, or the transcript is broken or changes during the read, Desk records that it couldn't judge the ending. It never judges from a partial history.
 
 Copilot can finish with a `session.task_complete` summary instead of a final text reply. The gate checks either ending. A peer message or scheduled wake starts a fresh turn: the previous turn's closure cannot finish this one. The focused card survives Desk's appended startup notes and a same-directory resume that omits the session ID after a verified start. A milestone or a recovery schedule alone never closes a turn. An interrupted turn is left alone.
 
