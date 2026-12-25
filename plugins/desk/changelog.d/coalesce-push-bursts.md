@@ -1,1 +1,1 @@
-Rapid saves to the same desk now share a [background push worker](mcp/src/runtime/sync-worker.js) instead of starting competing Git processes for every save. A save that overlaps a push schedules one final check for late commits and task logs. Other servers and immediate recovery pushes still run independently.
+Rapid saves to the same branch from one server can share a [detached push worker](mcp/src/runtime/sync-worker.js) during its initial two-second wait. Later saves and immediate recovery pushes start their own workers, even if an earlier push is still running.

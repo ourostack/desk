@@ -7,8 +7,8 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// Overlapping saves from one server share a detached worker and one follow-up. Other processes remain independent:
-// the same commits on the same base always build the same commit, branch and pull request.
+// Saves from one server can share a detached worker only before its first debounce expires. Other processes remain
+// independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -53,6 +53,7 @@ import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
+import { readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
@@ -1132,11 +1133,21 @@ async function pushRound({
 // Scheduling: a synchronous, fire-and-forget hand-off to a detached worker.
 // ---------------------------------------------------------------------------
 
-const activePushes = new Map()
+const debouncing = new Map()
 
-// An unref'd child may outlive the server. Hand off any later saves before the server loses its exit callbacks.
-function flushPendingPushes() {
-  for (const owner of [...activePushes.values()]) owner.finish()
+// pushRound checks whether it can push before waiting. A changed or uncertain checkout needs a fresh worker.
+// Only compare destinations here: a new commit should change the tip. The worker still asks Git before delivery.
+function debounceTarget(root, env) {
+  try {
+    if (env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return null
+    const dir = path.join(root, ".git")
+    if (!lstatSync(dir).isDirectory()) return null
+    const refs = readUpstreamRefs(root, { forDelivery: true })
+    if (!refs) return null
+    const config = lstatSync(path.join(dir, "config"), { bigint: true })
+    if (!config.isFile()) return null
+    return [refs.branch, refs.remote, refs.merge, refs.tracking, config.dev, config.ino, config.ctimeNs].join("\0")
+  } catch { return null }
 }
 
 /**
@@ -1146,14 +1157,17 @@ function flushPendingPushes() {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now() }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
-  const key = JSON.stringify([root, launch.script])
-  const active = activePushes.get(key)
-  if (debounceMs === DEFAULT_DEBOUNCE_MS && active && active.env === env && active.spawnImpl === spawnImpl) {
-    active.pending = true
-    return
-  }
+  const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
+  const active = debouncing.get(root)
+  // Start the bound before spawn, not when spawn returns. The child cannot read logs or pending commits until
+  // its own full debounce has elapsed. Never slide the bound or rely on the server surviving to launch again.
+  const started = now()
+  if (target !== null && active?.target === target && active.env === env && active.spawnImpl === spawnImpl &&
+      started >= active.started && started - active.started < debounceMs &&
+      active.child.exitCode === null && active.child.signalCode === null && !active.child.killed) return
+  debouncing.delete(root)
   const child = spawnImpl(process.execPath, [launch.script, "--root", root, "--debounce-ms", String(debounceMs)], {
     detached: true,
     stdio: "ignore",
@@ -1163,26 +1177,11 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
-  if (debounceMs !== DEFAULT_DEBOUNCE_MS || !child.pid || active) return
-
-  const owner = { env, spawnImpl, pending: false, finish }
-  if (!activePushes.size) process.once("exit", flushPendingPushes)
-  activePushes.set(key, owner)
-  child.once("exit", finish)
-  child.once("error", finish)
-
-  function finish() {
-    if (activePushes.get(key) !== owner) return
-    activePushes.delete(key)
-    if (!activePushes.size) process.off("exit", flushPendingPushes)
-    // Even a successful worker may have made its final Git read just before the last save.
-    if (owner.pending) {
-      try {
-        defaultSpawnWorker({ root, env, debounceMs, spawnImpl, findNewerScript })
-      } catch (error) {
-        recordPushNotStarted({ root, env, error })
-      }
-    }
+  if (target !== null && child.pid) {
+    debouncing.set(root, { target, env, spawnImpl, started, child })
+    const clear = () => { if (debouncing.get(root)?.child === child) debouncing.delete(root) }
+    child.once("exit", clear)
+    child.once("error", clear)
   }
 }
 
