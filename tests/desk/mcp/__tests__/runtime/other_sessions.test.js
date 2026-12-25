@@ -24,10 +24,25 @@ test("boot without a card flags only another live worktree naming the same issue
   assert.equal(warning("drain/issue-43", "fix/issue-43-water").length, 1)
   assert.equal(warning("fix/replace-filter", "feat/replace-filter").length, 1)
   for (const [mine, theirs] of [["fix/issue-43", "fix/issue-430"], ["main", "topic/main"], ["review/issue-43", "fix/issue-43"],
-    ["fix/replace-filter", "review/replace-filter"], ["fix/replace-filter", "feature/supply-filter"]]) {
+    ["fix/replace-filter", "review/replace-filter"], ["verify/issue-43", "fix/issue-43"], ["fix/replace-filter", "feature/supply-filter"]]) {
     assert.deepEqual(warning(mine, theirs), [])
   }
   assert.deepEqual(warning("fix/issue-43", "another/issue-43", 0), [])
+})
+
+test("intake ignores unregistered, detached and incomplete peers without losing valid worktrees", async () => {
+  const base = realpathSync(await mkTempRoot("intake-trees-"))
+  assert.equal(await localWorktrees(base), null)
+  const folder = path.join(base, ".git", "worktrees")
+  for (const entry of ["removed", "detached", "broken", "oversized"]) mkdirSync(path.join(folder, entry), { recursive: true })
+  writeFileSync(path.join(base, ".git", "HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(path.join(folder, "removed", "HEAD"), "ref: refs/heads/issue-13\n")
+  writeFileSync(path.join(folder, "removed", "gitdir"), path.join(base, "gone", ".git"))
+  writeFileSync(path.join(folder, "detached", "HEAD"), "a".repeat(40))
+  writeFileSync(path.join(folder, "oversized", "HEAD"), "a".repeat(4097))
+  assert.deepEqual((await localWorktrees(base)).trees.map(t => t.branch), ["main"])
+  writeFileSync(path.join(base, ".git", "HEAD"), "b".repeat(40))
+  assert.equal(await localWorktrees(base), null)
 })
 
 test("git's worktree list reads as directories and branches, leaving out one git would prune", () => {

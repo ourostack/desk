@@ -78,7 +78,9 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
     return { root: { ...root, source: prior.source, hint: prior.hint }, launchBinding }
   }
   const root = resolveProjectRoot({ ...options, hostProjectRoot: host })
-  return { root, launchBinding: JSON.stringify({
+  // Copilot starts the server in the plugin directory. Without the session's project record it has no code checkout.
+  const admittedProject = projectId && (host || !env.COPILOT_AGENT_SESSION_ID) ? project : null
+  return { root, project: admittedProject, launchBinding: JSON.stringify({
     project, projectId, config, rootId: directoryId(root.root),
     root: { root: root.root, source: root.source, hint: root.hint, worktree: root.worktree },
   }) }

@@ -183,7 +183,8 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
 
   const taskDir = path.dirname(found.file)
   const [card, revision, log] = await Promise.all([readMarkdown(found.file), fileRevision(found.file), readLog(taskDir)])
-  const task = found.archived ? undefined : { track, slug, launchCwd: statusContext.launchCwd, latest: log?.all.at(-1)?.text }
+  const entry = log?.all.at(-1)
+  const task = found.archived ? undefined : { track, slug, launchCwd: statusContext.launchCwd, latest: entry && `${entry.stamp}: ${entry.text}` }
   const settled = await settledLinks({ card, env, gh, inspect, task })
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null

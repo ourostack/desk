@@ -271,7 +271,6 @@ export async function main({
       : null
   session = createDeskSession({
     runtimeRefresher,
-    launchCwd: cwd,
     handshakeMs: () => handshakeMs,
     args,
     env,

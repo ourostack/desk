@@ -359,7 +359,7 @@ function readTextIfFile(file) {
   }
 }
 
-function gitCheckoutOf(dir) {
+export function gitCheckoutOf(dir) {
   for (let current = dir; ; current = path.dirname(current)) {
     const dot = path.join(current, ".git")
     const stats = statSync(dot, { throwIfNoEntry: false })

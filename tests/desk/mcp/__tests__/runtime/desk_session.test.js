@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 import * as path from "node:path"
 import { ActivationFailure } from "../../../../../plugins/desk/mcp/src/activation/failures.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { createDeskSession, createFocusHolder, requirementMet, toolRequirement, watchGitHead } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
@@ -853,6 +854,55 @@ test("a changed policy or root drops the old authority and search engine", async
   await flush()
   assert.deepEqual(closed, ["closed", "closed"])
   assert.equal(session.context.root.root, path.join(base, "b"))
+})
+
+test("context follows the currently admitted Copilot project, never the plugin cwd or a replacement checkout", async t => {
+  const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
+  const home = await mkTempRoot("desk-project-switch-")
+  const env = { HOME: home, XDG_STATE_HOME: path.join(home, "state"), COPILOT_AGENT_SESSION_ID: "synthetic-builder" }
+  const project = path.join(home, "project")
+  const other = path.join(home, "other")
+  const plugin = path.join(home, "plugin")
+  for (const dir of [project, other, plugin]) mkdirSync(path.join(dir, ".git"), { recursive: true })
+  writeFileSync(path.join(project, ".git", "HEAD"), "ref: refs/heads/main\n")
+  writeFileSync(path.join(project, ".git", "config"), '[remote "origin"]\nurl = https://github.com/sample/flags.git\n')
+  const peer = path.join(project, "sibling")
+  const admin = path.join(project, ".git", "worktrees", "sibling")
+  mkdirSync(peer)
+  mkdirSync(admin, { recursive: true })
+  writeFileSync(path.join(peer, ".git"), `gitdir: ${admin}\n`)
+  writeFileSync(path.join(admin, "gitdir"), `${path.join(peer, ".git")}\n`)
+  writeFileSync(path.join(admin, "commondir"), "../..\n")
+  writeFileSync(path.join(admin, "HEAD"), "ref: refs/heads/fix/raise-flag\n")
+  const bind = folder => assert.ok(recordCopilotSession({ sessionId: env.COPILOT_AGENT_SESSION_ID, folder, env }))
+  let launchBinding
+  let observedProject
+  const { session, root } = await makeSession(t, {
+    env, runtime: fakeRuntime({ callTool: call => {
+      observedProject = call.statusContext.launchCwd
+      return callTool(call)
+    } }),
+    resolveInputs: async () => resolveAdmissionInputs({ args: { root }, env, cwd: plugin, homeDir: home, launchBinding, injectedReadinessPolicy: unsupported }),
+    rememberBinding: value => { launchBinding = value },
+  })
+  for (const folder of ["_meta", "_archive", "work/raise-flag"]) mkdirSync(path.join(root, folder), { recursive: true })
+  writeFileSync(path.join(root, "work/raise-flag/task.md"), "---\nstatus: processing\nrepos:\n  - name: sample/flags\n---\nFit the flag.\n")
+  const read = async () => payload(await session.callTool({ name: "desk_context", input: { track: "work", slug: "raise-flag" } })).task.before_editing
+  await session.start()
+  assert.equal(await read(), undefined)
+  assert.equal(observedProject, null, "the plugin folder is not the user's project")
+  bind(other)
+  assert.equal(await read(), undefined)
+  bind(project)
+  assert.match(await read(), /worktree list/u)
+  bind(other)
+  assert.equal(await read(), undefined)
+  bind(project)
+  assert.match(await read(), /worktree list/u)
+  renameSync(project, path.join(home, "old"))
+  mkdirSync(project)
+  assert.equal(await read(), undefined)
+  assert.equal(observedProject, undefined, "a replaced project loses its old binding")
 })
 
 test("ordinary gates reconcile a late destination without repeating unchanged admission", async (t) => {

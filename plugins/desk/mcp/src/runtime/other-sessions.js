@@ -8,9 +8,10 @@
 // slow is skipped, so the lines say less and never fail or hold boot past `BUDGET_MS`.
 
 import { execFile, execFileSync } from "node:child_process"
-import { readFileSync, statSync } from "node:fs"
+import { promises as fs, readFileSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { promisify } from "node:util"
+import { gitCheckoutOf } from "../util/paths.js"
 
 const run = promisify(execFile)
 
@@ -152,7 +153,8 @@ function span(ms) {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
 
-export const reviewBranch = (branch) => /(?:^|\/)(?:review(?:er)?|re-review|audit|probe)(?:[/-]|$)/iu.test(branch)
+export const reviewBranch = (branch) => /(?:^|\/)(?:review(?:er)?|re-review|audit|verify|verification|validate|validation|probe)(?:[/-]|$)/iu.test(branch)
+export const recentWork = (at, now = Date.now()) => Number.isFinite(at) && Math.floor(at) <= now && now - at < QUIET_MS
 const issueOf = (branch) => /(?:^|\/)(?:issue|gh)[/-](\d+)(?:[/-]|$)/iu.exec(branch)?.[1]
 
 // A worktree is a lead, never a claim. Compare exact issue numbers or multi-word outcomes, not files or repo names.
@@ -168,25 +170,52 @@ export function worktreeNotice({ trees, current, now, slug, issues, resources, r
     const sameOutcome = /^[a-z0-9]+(?:-[a-z0-9]+)+$/u.test(outcome) && tree.branch.split("/").at(-1) === outcome
     if (!issue && !sameOutcome && !resources?.includes(`worktree:${tree.dir}`) && !resources?.includes(`branch:${repo}#${tree.branch}`)) continue
     const activity = tree.activity === undefined ? lastGitActivity(tree.dir) : tree.activity
-    if (!(tree.sessions > 0 || (activity !== null && activity <= now && now - activity < QUIET_MS))) continue
+    if (!(tree.sessions > 0 || recentWork(activity, now))) continue
     const match = issue ? `issue #${number}` : sameOutcome ? "the same task name" : "a resource on this card"
     return `Another worktree matches ${match}. Compare it with \`git worktree list\` and coordinate before editing if the changes overlap.`
   }
   return undefined
 }
 
-// Refresh just Git's local list at task intake. Do not repeat boot's process scan.
-export async function localWorktrees(cwd, inspect) {
+// Read only the short metadata files Git maintains for registered worktrees. No Git or process-list spawn on intake.
+async function metadata(file) {
+  const info = await fs.lstat(file)
+  return info.isFile() && info.size <= 4096 ? (await fs.readFile(file, "utf8")).trim() : ""
+}
+
+async function registeredTrees(cwd) {
+  const checkout = gitCheckoutOf(await fs.realpath(cwd))
+  if (!checkout || path.basename(checkout.commonDir) !== ".git") return null
+  const { top: current, commonDir, gitDir = commonDir } = checkout
+  const folder = path.join(commonDir, "worktrees")
+  const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
+  const peers = entries.filter(entry => entry.isDirectory()).slice(0, MAX_CANDIDATES).map(entry => path.join(folder, entry.name))
+  const trees = await Promise.all([...new Set([commonDir, gitDir, ...peers])].map(async admin => {
+    try {
+      const branch = /^ref: refs\/heads\/(.+)$/u.exec(await metadata(path.join(admin, "HEAD")))?.[1]
+      if (!branch) return null
+      const pointer = admin === commonDir ? commonDir : await metadata(path.join(admin, "gitdir"))
+      const dir = path.dirname(path.resolve(admin, pointer))
+      if (path.basename(pointer) !== ".git" || gitDirOf(dir) !== admin) return null
+      return { dir, branch }
+    } catch {
+      return null // A peer can disappear while its registration is being read.
+    }
+  }))
+  const branch = trees.find(tree => tree?.dir === current)?.branch
+  return branch ? { trees: trees.filter(Boolean), current, branch } : null
+}
+
+export async function localWorktrees(cwd, inspect = registeredTrees) {
   if (!cwd) return null
+  let timer
   try {
-    const call = inspect ?? (async (file, args) => (await run(file, args, { cwd, timeout: 250, maxBuffer: 256 * 1024, windowsHide: true })).stdout)
-    const [top, list] = await Promise.all([call("git", ["rev-parse", "--show-toplevel"]), call("git", ["worktree", "list", "--porcelain"])])
-    const current = path.resolve(top.trim())
-    const trees = parseWorktrees(list)
-    const branch = trees.find(tree => tree.dir === current)?.branch
-    return branch ? { trees, current, branch } : null
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 80) })
+    return await Promise.race([inspect(cwd), deadline])
   } catch {
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
