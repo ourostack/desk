@@ -20,8 +20,8 @@
     "PUBLIC_URL": "https://my.ouro.bot",
     // "ours" lets only OUR_PEOPLE make a desk; "open" lets anyone.
     "SIGN_UPS": "ours",
-    // Where a sign-in may be sent. ChatGPT's callback joins this list once it has been proved.
-    "CALLBACKS": "https://claude.ai/api/mcp/auth_callback https://claude.com/api/mcp/auth_callback",
+    // Where a sign-in may be sent, besides ChatGPT and the person's own computer, which are always allowed.
+    "CALLBACKS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://vscode.dev/redirect,https://insiders.vscode.dev/redirect",
     "ENTRA_URL": "https://ourobot.ciamlogin.com/de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",

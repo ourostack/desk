@@ -214,10 +214,16 @@ test("current handoffs and delegated steps distinguish assignment from work; cal
   const write = (body, status = "processing") => fs.writeFile(file, `---\nstatus: ${status}\n---\n${body}\n`)
   const call = { deskRoot, input }
   await write("**Next step:** Handed off to the installation worker for implementation.")
-  assert.match((await taskFocus(call)).before_editing, /handoff.*confirm/iu)
-  assert.match((await desk_context(call)).task.before_editing, /handoff.*confirm/iu)
+  const focused = await taskFocus(call)
+  const resumed = await desk_context({ ...call, input: { ...input, token_budget: 200 } })
+  assert.match(focused.before_editing, /handoff.*confirm/iu)
+  assert.match(focused.before_handover, /each thing they asked for/u)
+  assert.equal(resumed.task.before_editing, focused.before_editing)
+  assert.equal(resumed.task.before_handover, focused.before_handover)
+  assert.ok(resumed.budget.used_chars <= resumed.budget.char_budget)
   const callback = await taskFocus({ ...call, input: { ...input, turn_end: { kind: "done", shipped: "abc1234" } } })
   assert.equal(callback.before_editing, undefined)
+  assert.equal(callback.before_handover, focused.before_handover)
   await fs.writeFile(file, "---\nstatus: processing\nupdated: 2001-01-01T00:00:00Z\n---\n**Next step:** Handed off to an installation worker.\n")
   assert.equal((await desk_context(call)).task.before_editing, undefined)
   const steps = "## Steps\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-filter | - | pumps | in progress | task:water/install-kit |"

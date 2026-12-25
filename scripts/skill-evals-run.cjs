@@ -886,6 +886,18 @@ function findEntry(entries, root, target, fail) {
   return entry;
 }
 
+// The Copilot CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on `--version`. Start one bounded headless
+// run, wait until that runtime has fully extracted, then stop it; offline so it reaches no model and spends nothing, and a hard
+// cap keeps a stuck warm from blocking the suite. macOS only, which `--isolated` already requires.
+function warmCopilotCache(command, cache) {
+  fs.mkdirSync(cache, { recursive: true });
+  const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
+  // Wait until a platform runtime has fully extracted (a versioned dir under pkg, with no `.extracting-*` temp left), so the
+  // read-only subject never has to finish the unpack itself.
+  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && [ -n "$ok" ] && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
+  spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
+}
+
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote.
 function isolatedSuite(directory, suite, context) {
@@ -893,9 +905,11 @@ function isolatedSuite(directory, suite, context) {
   const readable = path.join(directory, "readable");
   fs.cpSync(path.join(root, "plugins"), path.join(readable, "plugins"), { recursive: true });
   for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
-  // The CLI unpacks itself into its cache on first use, so it does that once here, not once per case.
+  // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
+  // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
+  // instead of trying to create the cache, which its sandbox forbids.
   const cache = path.join(readable, "copilot-cache");
-  spawnSync(context.command[0], [...context.command.slice(1), "--version"], { env: { ...process.env, COPILOT_CACHE_HOME: cache } });
+  warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
   const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
   const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable], port: model.port, env });
@@ -1053,7 +1067,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses };
+module.exports = { runCommand, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, killProcessTree, stopScratchProcesses, warmCopilotCache };
 
 // Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
 /* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
