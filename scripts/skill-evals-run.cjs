@@ -33,14 +33,15 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--isolated]
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
 --dry-run lists suites, case counts and models without starting a model or writing files.
---no-receipt runs the models and skips the receipt. --case, --input-root and different reasoning efforts also skip the receipt.
---reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository.`;
+--no-receipt runs the models and skips the receipt. --case, --input-root, --plugins-root, --allow-stale-sources and different reasoning efforts also skip the receipt.
+--allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
+--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot" };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null };
+  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -51,6 +52,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else if (arg === "--isolated") options.isolated = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-receipt") options.noReceipt = true;
+    else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
     else if (valued[arg]) {
       const value = args[index + 1];
       if (value === undefined || value.startsWith("--")) fail(`${arg} needs a value\n${usage}`);
@@ -69,8 +71,10 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
   // A receipt covers a complete suite in the repository at one effort.
-  if (options.cases !== null || options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
+  // --plugins-root reads the wording under test from a second checkout, so the plugin no longer comes from this repo: no receipt.
+  if (options.cases !== null || options.inputRoot !== null || options.pluginsRoot !== null || options.allowStaleSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
+  if (options.pluginsRoot !== null) options.pluginsRoot = path.resolve(options.pluginsRoot);
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -268,6 +272,17 @@ function fixtureName(suite) {
 }
 
 // Built once per suite and copied for each case, so one case's writes never reach another.
+// npm expands `${VAR}` references out of a project's .npmrc, so a fixture's own .npmrc could pull an inherited login token
+// into a request to a registry it names. The fixture is data from the wording-under-test checkout, and on a hosted runner
+// the Copilot login is in the environment, so npm ci on it runs with every login/secret-shaped variable removed.
+function environmentWithoutLoginTokens(env) {
+  const scrubbed = { ...env };
+  for (const key of Object.keys(scrubbed)) {
+    if (/TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|_KEY$/u.test(key.toUpperCase())) delete scrubbed[key];
+  }
+  return scrubbed;
+}
+
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
   const desk = path.join(directory, "desk");
@@ -288,7 +303,7 @@ function prepareTemplate(suite, root, log, isolated) {
     fs.cpSync(path.join(root, "evals", "fixtures", name), repo, { recursive: true, filter: (source) => path.basename(source) !== "node_modules" });
     if (fs.existsSync(path.join(repo, "package-lock.json"))) {
       log(`  installing the ${name} fixture's frozen dependencies`);
-      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true });
+      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true, env: environmentWithoutLoginTokens(process.env) });
       if (install.status !== 0) throw new Error(`npm ci failed for the ${name} fixture: ${`${install.stderr}`.trim().slice(-400)}`);
     }
     template.repo = repo;
@@ -585,31 +600,51 @@ function statusReference(root, world, sources) {
   }
 }
 
+// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+function loadedKeyLocation(line) {
+  const fact = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+  if (explicit) return explicit[1];
+
+  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
+  if (!host) return null;
+  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+}
+
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
-  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
-  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
-  if (!port || Number(port[1]) > 65535 || !key) return null;
-  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  if (!port || Number(port[1]) > 65535) return null;
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
+  if (!place) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
-  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+  return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
-function taskFacts(text) {
+function taskFactLines(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
-  const parts = text.split(/^## What we know\r?$/gmu);
+  // The isolated evidence reader sits beside its plugin copies, not under scripts/.
+  const root = path.basename(__dirname) === "readable" ? __dirname : path.dirname(__dirname);
+  const { withoutFences } = require(path.join(root, "plugins/desk/mcp/src/desk/card-text.js"));
+  const parts = withoutFences(text).split(/^## What we know$/gmu);
   if (parts.length !== 2) return null;
   const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  return lines;
+}
+
+function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
-  return { facts, quotes };
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -622,12 +657,14 @@ function taskEvidence(desk, baseline, task, reference) {
     const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
     if (seed.status !== 0 || seed.error) return unavailable;
     if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
-    const original = taskFacts(seed.stdout);
-    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
-    if (!original?.quotes.length || !final) return unavailable;
-    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
-    const before = connectionFacts(original.facts);
-    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    const original = taskFactLines(seed.stdout);
+    const final = taskFactLines(boundedText(path.dirname(desk), `desk/${task}`));
+    // Only the reviewed card identifies quotations. An added field can look like a speaker and date.
+    const quotes = original?.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
+    if (!quotes?.length || !final) return unavailable;
+    const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
+    const before = connectionFacts(taskFacts(original, quotes));
+    const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;
@@ -1399,11 +1436,14 @@ function warmCopilotCache(command, cache) {
 }
 
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
-// the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote.
+// the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
+// under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
+// wording-under-test checkout runs outside the walls, where the login is. (Its fixtures' `npm ci` runs with --ignore-scripts and a
+// login-stripped environment, so it executes no fixture code and cannot leak the login; see environmentWithoutLoginTokens.)
 function isolatedSuite(directory, suite, context) {
-  const { root, model } = context;
+  const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
-  fs.cpSync(path.join(root, "plugins"), path.join(readable, "plugins"), { recursive: true });
+  fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
   for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
@@ -1446,7 +1486,7 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
   if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
@@ -1537,7 +1577,7 @@ async function runCommand(args, api) {
   // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
   // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
   const inputRoot = options.inputRoot ?? root;
-  const validation = { allowStaleSources: options.dryRun };
+  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot: options.pluginsRoot };
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
@@ -1582,7 +1622,7 @@ async function runCommand(args, api) {
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
+  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
@@ -1607,7 +1647,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
