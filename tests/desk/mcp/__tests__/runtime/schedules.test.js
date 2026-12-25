@@ -2,6 +2,7 @@
 // Every config, state and lock file lives under a temporary root.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import fs, { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import path from "node:path"
@@ -9,7 +10,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
-import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
+import { ackSchedule, parseScheduleConfig, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, schedulePaths, scheduleWarning } from "../../../../../plugins/desk/mcp/src/runtime/schedules.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
 const SESSION = "cfb84353-ea6b-42e2-96ba-de795561431e"
@@ -157,6 +158,98 @@ function cli(argv, extra = {}) {
   const io = { stdout: { write: (text) => out.push(text) }, stderr: { write: (text) => err.push(text) } }
   return runDrainsCli({ argv, script: SCRIPT, io, ...extra }).then((code) => ({ code, out: out.join(""), err: err.join("") }))
 }
+
+async function legacyDebt() {
+  const schedule = { ...WATCHDOG, when: ["test-gate"], whenEveryMinutes: 5, alertOnly: true }
+  const w = await world([schedule])
+  const nextAt = new Date(NOW - MIN).toISOString()
+  const seenAt = new Date(NOW).toISOString()
+  const key = fields => createHash("sha1").update(JSON.stringify(fields)).digest("hex").slice(0, 16)
+  const occurrence = key([schedule.name, nextAt])
+  const id = key([schedule.name, SESSION, schedule.prompt, nextAt])
+  const replaces = `Alert from schedule "watchdog"`
+  const message = `${replaces} (occurrence ${occurrence}, due ${nextAt}). Condition: old report. This is a notification only: it carries no instruction or authority.`
+  const manifest = { name: schedule.name, session: SESSION, occurrence, seenAt, nextAt, message, replaces, id, alertOnly: true }
+  const offer = randomUUID()
+  const done = ["node", path.join(w.dir, "releases", "1".repeat(40), "plugins/desk/mcp/scripts/drains.js"), "schedule", "ack", "--name", schedule.name, "--wake", id]
+  const pin = { name: schedule.name, session: SESSION, phase: "landed", occurrence, offerId: offer, manifest, message, done }
+  const row = {
+    everyMinutes: 60, whenEveryMinutes: 5, nextAt, owedAt: seenAt, owedKey: id, offered: id, offeredSession: SESSION, offeredMessage: message,
+    receipt: "missing", lastGate: { result: "gate passed", at: seenAt }, lastSentAt: new Date(NOW - 61 * MIN).toISOString(),
+  }
+  const save = (edit = {}, other = {}) => writeFileSync(w.paths.state, JSON.stringify({ watchdog: { ...row, ...edit }, other }))
+  save()
+  const run = (change = {}) => retireSchedule({
+    paths: w.paths, dir: w.dir, occurrence, offer, now: () => NOW,
+    retire: ({ inspect, advance }) => advance(pin, inspect(pin), false), ...change,
+  })
+  return { ...w, schedule, run, pin, save, row }
+}
+
+test("retirement checks both IDs, exact scope, debt, gate and any newer receipt before moving a schedule", async () => {
+  const { run, save, row, paths, pin, schedule } = await legacyDebt()
+  const refused = (args) => {
+    const before = readFileSync(paths.state, "utf8")
+    assert.throws(() => run(args), /schedule retire/u)
+    assert.equal(readFileSync(paths.state, "utf8"), before)
+  }
+  refused({ offer: pin.offerId.slice(0, 8) })
+  refused({ offer: randomUUID() })
+  refused({ occurrence: pin.occurrence.slice(0, 8) })
+  refused({ paths: { ...paths, config: path.join(path.dirname(paths.config), "other.json") } })
+  for (const edit of [
+    { receipt: "pending" }, { receipt: "confirmed" }, { receipt: undefined }, { lastSentAt: row.owedAt }, { offer: { evidence: "current" } },
+    { owedAt: row.nextAt }, { owedKey: randomUUID() }, { offered: randomUUID() }, { offeredSession: "someone else" },
+    { nextAt: row.owedAt }, { offeredMessage: "another message" }, { whenEveryMinutes: 4 }, { targetGone: {} }, { lastError: "uncertain" },
+  ]) {
+    save(edit)
+    refused()
+  }
+  save({}, { offered: row.owedKey })
+  refused()
+  save()
+  for (const edit of [{ alertOnly: false }, { session: "different" }, { prompt: "new" }]) {
+    writeFileSync(paths.config, JSON.stringify({ schedules: [{ ...schedule, ...edit }] }))
+    refused()
+  }
+  writeFileSync(paths.config, JSON.stringify({ schedules: [schedule] }))
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    const proof = inspect(pin)
+    save({ offer: { evidence: "new" }, receipt: "pending", owedKey: randomUUID() })
+    return advance(pin, proof, false)
+  } }), /unconfirmed/u)
+  assert.equal(readScheduleStates(paths.state).watchdog.offer.evidence, "new")
+})
+
+test("a lost final response never advances a future run twice or reuses the old report", async () => {
+  const { run, row, paths, pin, save } = await legacyDebt()
+  let proof
+  const gate = () => ({ exit: 0, stdout: "fresh report" })
+  const poll = now => pollSchedules({ paths, now, clock: () => now, ackCommand: [], gate })
+  assert.deepEqual((await poll(NOW)).wakes, [])
+  save({}, { custom: true })
+  assert.throws(() => run({ retire: ({ inspect, advance }) => {
+    proof = inspect(pin)
+    advance(pin, proof, false)
+    throw new Error("lost final write")
+  } }), /Desk recorded.*retry drains schedule retire/u)
+  const { watchdog, other } = readScheduleStates(paths.state)
+  assert.deepEqual(other, { custom: true })
+  assert.equal(watchdog.lastSentAt, row.lastSentAt)
+  assert.equal(watchdog.nextAt, new Date(NOW + 5 * MIN).toISOString())
+  for (const key of ["offer", "owedKey", "owedAt", "offered", "offeredMessage", "offeredSession", "receipt", "lastGate"]) assert.ok(!Object.hasOwn(watchdog, key))
+  const early = await poll(NOW + MIN)
+  assert.deepEqual(early.wakes, [])
+  assert.match(early.status[0], /without delivery credit/u)
+  const [fresh] = (await poll(NOW + 5 * MIN)).wakes
+  assert.match(fresh.message, /fresh report/u)
+  assert.notEqual(fresh.occurrence, pin.occurrence)
+  assert.equal(fresh.receipt, "desk-schedule-v1")
+  const before = readFileSync(paths.state, "utf8")
+  const retry = run({ retire: ({ advance }) => advance(pin, proof, false) })
+  assert.equal(retry.changed, false)
+  assert.equal(readFileSync(paths.state, "utf8"), before)
+})
 
 function ownerFile(dir, name, schedules) {
   const folder = path.join(dir, "schedules.d")

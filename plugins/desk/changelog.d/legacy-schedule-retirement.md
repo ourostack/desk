@@ -1,0 +1,1 @@
+`drains schedule retire` lets you [give up a landed legacy run without delivery credit](docs/schedules.md#give-up-one-legacy-run-without-delivery-credit). Desk checks the gate again at the next interval. Shepherd keeps the landing and all blocked copies.

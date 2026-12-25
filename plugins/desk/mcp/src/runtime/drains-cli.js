@@ -2,8 +2,10 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
+import { realpathSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { pathToFileURL } from "node:url"
 import { withCallbackReceipt } from "../../scripts/drains-launcher.mjs"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
@@ -19,9 +21,9 @@ import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
-import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, scheduleStatusLines, schedulePaths } from "./schedules.js"
+import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
-import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, whyOf } from "./drains.js"
+import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
 const deskLabel = ({ version, release }) => (release ? `${version} ${release.slice(0, 8)}` : version)
@@ -70,6 +72,22 @@ const pathsOf = (defaults, flags) => ({
   ...(flags.config ? { config: path.resolve(flags.config) } : {}),
   ...(flags.state ? { state: path.resolve(flags.state) } : {}),
 })
+
+// Use the installed Shepherd library in this process. Never load code from the offer or run its old callback.
+async function retirementPartner(env) {
+  const homeDir = os.homedir()
+  const script = shepherdCommand({ env, homeDir }).at(-1)
+  try {
+    if (path.isAbsolute(script) && (!env.SHEPHERD_HOME || env.SHEPHERD_HOME === homeDir)) {
+      const bin = realpathSync(script)
+      if (path.basename(bin) === "shepherd.mjs" && path.basename(path.dirname(bin)) === "bin") {
+        const partner = await import(pathToFileURL(path.resolve(path.dirname(bin), "../src/schedule-retirement.mjs")))
+        if (typeof partner.retireLegacySchedule === "function") return partner.retireLegacySchedule
+      }
+    }
+  } catch { /* A missing or incompatible local library cannot fence this landing. */ }
+  throw new AxError({ code: "schedule-retire-unavailable", exit: 1, thing: "schedule retire", problem: "the local Shepherd cannot check this occurrence", fix: "Use the updated Shepherd on this home and retry the same command." })
+}
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */
 function withDesk(result, { script, env }) {
@@ -164,6 +182,17 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         const paths = pathsOf(schedulePaths({ env }), input)
         return ackSchedule({ paths, name: input.name, wake: input.wake, error: input.error, now: now() })
       }),
+      command("schedule retire", {
+        effect: "private", summary: "Give up one landed legacy run without a receipt or delivery credit. Use the original IDs from shepherd wakes status --json.",
+        flags: {
+          occurrence: { type: "string", required: true, description: "The full 16-character occurrence for this due slot." },
+          offer: { type: "string", required: true, description: "The original landed offerId (full UUID), never a blocked copy or wake id." },
+          config: CONFIG, state: STATE,
+        },
+      }, async (input) => retireSchedule({
+        occurrence: input.occurrence, offer: input.offer, paths: pathsOf(schedulePaths({ env }), input),
+        dir: drainsHome({ env }), now, retire: await retirementPartner(env),
+      })),
       command("schedule status", { effect: "private", summary: "List the schedules and refresh the local launcher without updating schedule state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return withDesk({ status: scheduleStatusLines(readScheduleConfig(paths.config), readScheduleStates(paths.state), now()) }, { script, env })
