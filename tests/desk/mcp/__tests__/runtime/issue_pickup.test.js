@@ -615,6 +615,40 @@ test("a peer confirming a marked claim during a receipt poll does not block the 
   assert.notEqual(next.pickups[0].pickupId, offer.pickupId)
 })
 
+test("a shared observer gets no new assignment from a peer's finished claim, even after a day", async () => {
+  const { w, offer } = await pendingPickup()
+  assert.equal((await w.ack(offer.pickupId)).reason, "saved")
+  const peer = { ...receipts, peer: true }
+  w.comments = [{ id: 61, user: { login: "maintainer" }, updated_at: at(2),
+    body: `Ready for review: coordinator verified transfer ${"a".repeat(64)}\n${offer.claimMarker}` }]
+  w.set(2)
+  assert.equal((await w.poll(2, peer)).pickupState[repo][0].status, "claimed")
+  w.issues.push({ number: 8, title: "New", state: "open", created_at: at(1500), updated_at: at(1500) })
+  const next = await w.poll(1500, peer)
+  assert.deepEqual(next.pickups.map(pickup => pickup.number), [8])
+  assert.doesNotMatch(next.pickups[0].message, /issuecomment-61/u)
+  assert.deepEqual((await w.poll(1500, receipts)).pickups, [])
+  w.issues[0].title = "New information"
+  w.issues[0].updated_at = at(1501)
+  const changed = (await w.poll(1501, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.match(changed.message, /https:\/\/github.com\/example\/widgets\/issues\/7#issuecomment-61/u)
+  assert.match(changed.message, /existing owner.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1502, peer)).pickups.find(pickup => pickup.number === 7), changed)
+  assert.deepEqual((await w.poll(1502, receipts)).pickups, [])
+  w.issues[0].title = "More information before confirmation"
+  w.issues[0].updated_at = at(1503)
+  const [replacement] = (await w.poll(1503, receipts)).pickups
+  assert.notEqual(replacement.pickupId, changed.pickupId)
+  assert.match(replacement.message, /existing owner.*issuecomment-61.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1504, receipts)).pickups, [replacement])
+  assert.equal((await w.poll(1504, { ...peer, resume: check.resume })).resumed, undefined)
+  w.comments.push({ id: 62, user: { login: "maintainer" }, updated_at: at(1505), body: `Answered.\n${replacement.answerMarker}` })
+  w.issues[0].updated_at = at(1505)
+  w.issues[0].title = "Another question after the answer"
+  const answered = (await w.poll(1505, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.doesNotMatch(answered.message, /issuecomment-61/u)
+})
+
 test("receipt checks hold on a changed binding, unreadable journal, torn state or concurrent verification", async () => {
   const { w, offer } = await pendingPickup()
   const original = readFileSync(w.paths.state)
@@ -1809,6 +1843,275 @@ test("a shared snapshot uses one conditional listing and no issue reads on an id
   assert.deepEqual(calls, ["listing"])
   assert.deepEqual(idle.errors, [])
   assert.deepEqual(idle.pickups, [])
+})
+
+test("two journal observers racing on an untouched look-again time admit one review per time", async t => {
+  const w = await observers()
+  const [a, b] = w.hosts
+  w.change(1, "Synthetic hold")
+  w.issues[0].body = "Look again by: 2026-12-01T01:05Z\nLook again by: private-note"
+  w.comments = [
+    { id: 1, user: { login: "Maintainer" }, body: "Look again by: 2026-12-01T01:03Z", updated_at: at(1) },
+    { id: 2, user: { login: "reader" }, body: "Look again by: 2026-12-01T01:02Z", updated_at: at(1) },
+  ]
+  assert.deepEqual((await a.poll(1)).pickups, [])
+  assert.deepEqual((await b.poll(1)).pickups, [])
+  const status = (await b.run(1, "status")).status.join(" ")
+  assert.match(status, /#7: invalid look-again time/u)
+  assert.doesNotMatch(status, /private-note/u)
+  const calls = []
+  w.api.changedIssues = async () => { calls.push("listing"); return { notModified: true } }
+  for (const method of ["editPage", "comments", "issueEvents", "timeline", "get"]) {
+    const read = w.api[method]
+    w.api[method] = async (...args) => { calls.push(method); return read(...args) }
+  }
+  const race = async minute => {
+    const results = await Promise.all([a.poll(minute), b.poll(minute)])
+    assert.deepEqual(results.flatMap(result => result.errors), [])
+    return results.flatMap(result => result.pickups)
+  }
+  assert.deepEqual(await race(2), [])
+  assert.deepEqual(calls.splice(0), ["listing", "listing"])
+  const first = await race(3)
+  assert.deepEqual(first.map(pickup => [pickup.number, pickup.why, pickup.lookAgain]), [[7, "look-again time passed", ["2026-12-01T01:03Z"]]])
+  assert.match(first[0].message, /Review only: a passed time does not lift a hold/u)
+  assert.doesNotMatch(JSON.stringify(await w.journal.read()), /Synthetic hold|private-note|Look again by:|Maintainer/u)
+  const dueCalls = calls.splice(0).length
+  assert.deepEqual(await race(4), [])
+  // A loser rechecks the inventory once before using conditional reads again.
+  calls.length = 0
+  assert.deepEqual(await race(4), [])
+  assert.deepEqual(calls.splice(0), ["listing", "listing"])
+  w.comments.push({ id: 3, user: { login: "maintainer" }, body: `Checked.\n${first[0].answerMarker}`, updated_at: at(4) })
+  w.issues[0].updated_at = at(4)
+  const second = await race(5)
+  assert.deepEqual(second.map(pickup => pickup.lookAgain), [["2026-12-01T01:05Z"]])
+  assert.notEqual(second[0].claimMarker, first[0].claimMarker)
+  assert.deepEqual(await race(6), [])
+  t.diagnostic(`Two observers: 1 request each on quiet 304s before and after; ${dueCalls} total on the first race including snapshot verification.`)
+})
+
+test("look-again pickup survives a lost push reply and unsaved retries, not removal or stale resume", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:01Z\n<!-- ouro-drain-status -->", updated_at: at(0) }]
+  await w.poll(0, receipts)
+  w.afterPush = () => { throw new Error("lost reply") }
+  const lost = await w.poll(1, receipts)
+  assert.deepEqual(lost.pickups, [])
+  assert.equal(lost.errors.length, 1)
+  delete w.afterPush
+  assert.deepEqual((await w.poll(2, { ...receipts, peer: true })).pickups, [])
+  const [offer] = (await w.poll(2, receipts)).pickups
+  assert.equal(offer.why, "look-again time passed")
+  assert.deepEqual((await w.poll(3, receipts)).pickups, [offer])
+  w.comments[0].body = "Still waiting.\n<!-- ouro-drain-status -->"
+  w.comments[0].updated_at = at(4)
+  w.set(4)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(5, check)).resumed, undefined)
+  assert.deepEqual(await w.ack(offer.pickupId), stale)
+})
+
+for (const ordinary of [false, true]) test(`withdrawing one grouped look-again time fences the old receipt ${ordinary ? "with" : "without"} ordinary news`, async () => {
+  const w = await localQueue()
+  const one = "2026-12-01T01:01Z"
+  const two = "2026-12-01T01:02Z"
+  const revise = (minute, times) => {
+    w.set(minute)
+    w.comments = [{ id: 1, user: { login: "maintainer" }, updated_at: at(minute),
+      body: ["<!-- ouro-drain-status -->", ...times.map(time => `Look again by: ${time}`)].join("\n") }]
+  }
+  if (!ordinary) revise(0, [one, two])
+  await w.poll(0, receipts)
+  if (ordinary) revise(2, [one, two])
+  const [both] = (await w.poll(2, receipts)).pickups
+  assert.deepEqual(both.lookAgain, [one, two])
+  assert.deepEqual(w.current.issues[7].lookAgain, [one, two])
+  revise(3, [two])
+  const [remaining] = (await w.poll(3, { ...receipts, peer: true })).pickups
+  assert.deepEqual(remaining?.lookAgain, [two])
+  assert.equal(remaining.why, ordinary ? "new issue" : "look-again time passed")
+  assert.notEqual(remaining.pickupId, both.pickupId)
+  assert.deepEqual(await w.ack(both.pickupId), stale)
+  assert.equal((await w.poll(3, check)).resumed, undefined)
+  revise(4, [])
+  const end = await w.poll(4, receipts)
+  assert.deepEqual(end.pickups.map(item => [item.why, item.lookAgain]), ordinary ? [["new issue", undefined]] : [])
+  assert.equal((await w.poll(4, { ...check, peer: true })).resumed, undefined)
+})
+
+test("an unresolved ordinary pickup and a later look-again review travel together until confirmed", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.set(1)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:02Z\n<!-- ouro-drain-status -->", updated_at: at(1) }]
+  const [first] = (await w.poll(1, receipts)).pickups
+  const [combined] = (await w.poll(2, { ...receipts, peer: true })).pickups
+  assert.equal(combined.why, first.why)
+  assert.match(combined.message, /Also review .*does not lift the hold/u)
+  assert.deepEqual(combined.lookAgain, ["2026-12-01T01:02Z"])
+  assert.deepEqual(await w.ack(first.pickupId), stale)
+  w.set(3)
+  w.comments.push({ id: 2, user: { login: "maintainer" }, body: `Checked.\n${combined.answerMarker}`, updated_at: at(3) },
+    { id: 3, user: { login: "reader" }, body: "New information", updated_at: at(3) })
+  const [news] = (await w.poll(3, receipts)).pickups
+  assert.equal(news.why, "comment 3 by reader")
+  assert.equal(news.lookAgain, undefined, "a simultaneous receipt settled the earlier review")
+})
+
+test("confirmation after a rejected mixed pickup fences the draft and retries only the outstanding review", async t => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.set(1)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:02Z\n<!-- ouro-drain-status -->", updated_at: at(1) }]
+  const [original] = (await w.poll(1, receipts)).pickups
+  w.beforePush = () => { throw new Error("Mixed proposal did not land") }
+  const rejected = await w.poll(2, receipts)
+  assert.equal(rejected.errors.length, 1)
+  assert.deepEqual(rejected.pickups, [])
+  const draft = JSON.parse(readFileSync(w.paths.state))[repo].pickupAttempts[7].replacement
+  assert.equal(draft.event.why, "new issue")
+  assert.deepEqual(draft.event.lookAgain, ["2026-12-01T01:02Z"])
+  delete w.beforePush
+  w.set(3)
+  w.comments.push({ id: 2, user: { login: "maintainer" }, body: `Done.\n${original.answerMarker}`, updated_at: at(3) })
+  const [retry] = (await w.poll(3, receipts)).pickups
+  assert.equal(retry.why, "look-again time passed")
+  assert.deepEqual(retry.lookAgain, draft.event.lookAgain)
+  assert.equal(retry.claimMarker.includes(draft.token), false)
+  assert.equal(retry.seenAt, new Date(at(3)).toISOString())
+  assert.equal(w.current.issues[7].news, undefined)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [retry])
+  assert.deepEqual(await w.ack(original.pickupId), stale)
+  t.diagnostic(`Rejected draft: ${draft.event.why} and ${draft.event.lookAgain.join(", ")}. After confirmation: ${retry.why}, ${retry.lookAgain.join(", ")}.`)
+})
+
+test("new ordinary news cannot drop the unresolved look-again part of a shared pickup", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:01Z", updated_at: at(0) }]
+  await w.poll(0, receipts)
+  const [review] = (await w.poll(1, receipts)).pickups
+  w.set(2)
+  w.comments.push({ id: 2, user: { login: "reader" }, body: "New information", updated_at: at(2) })
+  const [combined] = (await w.poll(2, { ...receipts, peer: true })).pickups
+  assert.equal(combined.why, "comment 2 by reader")
+  assert.deepEqual(combined.lookAgain, review.lookAgain)
+  assert.deepEqual(await w.ack(review.pickupId), stale)
+  assert.doesNotMatch(JSON.stringify(w.current), /reader|New information/u)
+})
+
+test("a confirmed ordinary pickup does not return with a later look-again review", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.set(1)
+  const [first] = (await w.poll(1, receipts)).pickups
+  w.set(2)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: `Look again by: 2026-12-01T01:03Z\n${first.claimMarker}`, updated_at: at(2) }]
+  const confirmed = await w.poll(2, receipts)
+  assert.equal(confirmed.pickupState[repo][0].status, "claimed")
+  const [review] = (await w.poll(3, { ...receipts, peer: true })).pickups
+  assert.equal(review.why, "look-again time passed")
+  assert.equal(w.current.issues[7].news, undefined)
+  w.set(4)
+  w.comments = []
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+})
+
+test("withdrawing the last unconfirmed review preserves the original claimant for the next observer", async () => {
+  const { w, offer } = await pendingPickup()
+  const peer = { ...receipts, peer: true }
+  w.set(2)
+  w.comments = [
+    { id: 71, user: { login: "maintainer" }, body: `Working.\n${offer.claimMarker}`, updated_at: at(2) },
+    { id: 72, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:03Z\n<!-- ouro-drain-status -->", updated_at: at(2) },
+  ]
+  assert.equal((await w.poll(2, receipts)).pickupState[repo][0].status, "claimed")
+  const [review] = (await w.poll(3, peer)).pickups
+  assert.equal(review.why, "look-again time passed")
+  assert.match(review.message, /issuecomment-71/u)
+  w.comments.pop()
+  w.set(4)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(4, { ...check, peer: true })).resumed, undefined)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+  w.set(6)
+  w.issues[0].title = "Reader revision"
+  const [changed] = (await w.poll(6, peer)).pickups
+  assert.match(changed.message, /existing owner.*issuecomment-71.*do not start another writer/iu)
+  assert.equal(changed.lookAgain, undefined)
+  assert.deepEqual((await w.poll(7, peer)).pickups, [changed])
+  assert.deepEqual((await w.poll(7, receipts)).pickups, [])
+})
+
+test("look-again pickup backfills an older journal and cannot wake a closed issue or consume an unverified time", async () => {
+  const w = await localQueue()
+  w.issues = [7, 8].map(number => ({ number, title: "Review", updated_at: at(0), body: "Look again by: 2026-12-01T01:01Z" }))
+  await w.poll(0)
+  for (const marker of Object.values(w.current.seen)) delete marker.lookAgain
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.issues.pop()
+  const read = w.api.comments
+  w.api.comments = async (_, n) => n === 7 ? [{ id: 1 }] : []
+  const incomplete = await w.poll(1)
+  assert.equal(incomplete.errors[0].code, "drains_pickup_snapshot_incomplete")
+  assert.deepEqual(incomplete.pickups, [])
+  w.api.comments = read
+  const retry = await w.poll(2, { peer: true })
+  assert.deepEqual(retry.pickups.map(event => [event.number, event.why]), [[7, "look-again time passed"]])
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
+test("a shared review outside the delta waits for quota and a matching issue before admission", async () => {
+  for (const problem of ["drains_rate_limited", "drains_pickup_stale"]) {
+    const w = await localQueue()
+    w.set(0)
+    w.issues[0].body = "Look again by: 2026-12-01T01:01Z"
+    await w.poll(0)
+    w.api.changedIssues = async () => ({ notModified: true })
+    const get = w.api.get
+    let reads = 0
+    w.api.get = async () => { reads++; return { body: { number: 8 } } }
+    if (problem === "drains_rate_limited") w.api.quota = () => ({ remaining: 25, limit: 5000, reset: Date.parse(at(2)) / 1000, at: at(1) })
+    const held = await w.poll(1)
+    assert.equal(held.errors[0]?.code, problem)
+    assert.equal(reads, problem === "drains_rate_limited" ? 0 : 1)
+    assert.deepEqual(held.pickups, [])
+    assert.equal(w.current.reviewed, undefined)
+    w.api.get = get
+    assert.equal((await w.poll(3)).pickups[0]?.why, "look-again time passed")
+  }
+})
+
+test("an older unconfirmed journal entry without a reason still carries ordinary work alongside a review", async () => {
+  const { w } = await pendingPickup()
+  delete w.current.issues[7].news
+  w.set(2)
+  w.comments = [{ id: 1, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:02Z\n<!-- ouro-drain-status -->", updated_at: at(2) }]
+  const [mixed] = (await w.poll(2, { ...receipts, peer: true })).pickups
+  assert.equal(mixed.why, "issue changed")
+  assert.deepEqual(mixed.lookAgain, ["2026-12-01T01:02Z"])
+  w.set(3)
+  w.comments = []
+  const [remaining] = (await w.poll(3, receipts)).pickups
+  assert.equal(remaining.why, "issue changed")
+  assert.equal(remaining.lookAgain, undefined)
+})
+
+test("a corrupt review receipt in a shared journal cannot suppress a due review", async () => {
+  const w = await observers()
+  const [a] = w.hosts
+  w.change(1)
+  w.issues[0].body = "Look again by: 2026-12-01T01:02Z"
+  await a.poll(1)
+  const original = await w.journal.read()
+  assert.equal(await w.journal.swap(original, { ...original, reviewed: { 7: ["2026-02-30T01:02Z"] } }), true)
+  const held = await a.poll(2)
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(held.pickups, [])
+  assert.equal(await w.journal.swap(await w.journal.read(), original), true)
+  assert.equal((await a.poll(3)).pickups[0]?.why, "look-again time passed")
 })
 
 test("a shared snapshot holds a disconnected edit window without advancing its last good marker", async () => {

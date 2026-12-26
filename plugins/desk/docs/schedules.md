@@ -68,7 +68,21 @@ A name missing from both reads in one poll counts as removed. Deleting first or 
 
 Scheduled prompts and alert-only notifications carry `"receipt": "desk-schedule-v1"` and a unique `id`. An unchanged retry keeps the same `id` across Desk releases. If a poll or acknowledgement sees the schedule removed or its prompt, destination, alert mode or gate changed, the old `id` cannot confirm delivery again, even if the edit is undone. A replacement for the same due slot gets a fresh `id` and keeps `occurrence`.
 
-Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` in the JSON from `schedule ack`. An error report can change state but never returns that proof. A repeated or stale acknowledgement returns `changed: false`. If the waiting offer predates this protocol or its evidence is incomplete, Desk holds it without sending a replacement. Check the delivery history and `schedule status` before acting.
+Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` in the JSON from `schedule ack`. An error report can change state but never returns that proof. A repeated or stale acknowledgement returns `changed: false`. If the waiting offer predates this protocol or its evidence is incomplete, Desk holds that offer without sending a replacement.
+
+### When an alert is held
+
+Check the delivery history and `schedule status`. **Do not resend the held alert or run its callback.** A hold is about one delivery, not the schedule. The first poll reserves a notice for `alertSession` or the keeper, naming the schedule and its last confirmed send. If there is no distinct owner, `schedule status` asks for one. A missing or uncertain receipt never triggers another notice.
+
+`when` continues on its normal interval. An unchanged report or a quiet check sends nothing. A new report gets its own due time, occurrence, queue prefix and `done` command. Use that exact command: neither its receipt nor the owner's spends the held alert. If the saved check time is missing or contradicts the report, the first poll starts a new check interval. An ungated schedule has no new finding to distinguish.
+
+For an ordinary `when` check, print one finding per line and keep its text stable. While an alert is held, Desk sends only new nonempty lines together in one prompt. If A was held, then the gate prints A and B, only B goes out. B alone does not send again. `alertOnly` still exposes just one sanitized line. Switching modes does not turn an earlier notification into an instruction. Desk does not interpret lists or changing deadlines inside a line.
+
+If the old report is missing, the first check establishes a baseline. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file. It keeps each finding's identity across restarts and quiet checks. Retirement moves that record to ` retired: <name>`. Late receipts still belong to their own findings. They cannot move the last confirmed send backwards or settle a later held alert, which gets its own owner notice.
+
+A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
+
+If the [launcher](issue-drains.md#a-runner-that-needs-no-checkout) discards a poll before printing it, Desk can recover the unsent findings and notices. It checks the owner again before sending. If the destination changed, the old message stays withdrawn and the next check can offer the finding to the new destination. A missing reply alone never permits another send.
 
 ### Give up one legacy run without delivery credit
 
@@ -76,7 +90,7 @@ Use this only to abandon a waiting gated run whose landing Shepherd recorded but
 
 1. Use the updated Desk and local Shepherd on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
 2. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. Use the original UUID, never the wake key or a blocked copy's ID.
-3. Check `schedule status` again for the next gate check. Desk leaves `lastSentAt` alone and schedules a fresh check one interval from retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
+3. Check `schedule status` again for the next gate check. Retirement gives the old run no delivery credit. It schedules a fresh check one interval later, respecting any cooldown from a newer confirmed delivery. A newer finding keeps its own receipt and is not offered again by retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
 
 Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
 
@@ -117,7 +131,7 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 
 `whenEveryMinutes` (a whole number, 1 or more) runs the gate more often than the prompt may go out: with `"everyMinutes": 45, "whenEveryMinutes": 5` the gate is checked every 5 minutes, and the prompt goes out at most every 45. After a delivery the gate is not run again until `everyMinutes` have passed, then it is checked every `whenEveryMinutes` until it says go. Without it, the gate runs once per `everyMinutes`.
 
-The rest is unchanged: a delivered prompt is one wake with one id until the runner reports it landed, and a runner that holds it gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
+An unconfirmed offer that Desk can still verify is different from a [held alert](#when-an-alert-is-held). The runner gets the same wake and the same `Why now:` text back with the next poll, without the gate running again. Changing that text under the same occurrence could prevent the runner from confirming a delivery that already landed. Write a gate that only reads, because it runs on every due poll and a failure of the gate costs the cheap path, not the safety net.
 
 ## Running it from Shepherd
 

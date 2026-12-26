@@ -531,39 +531,57 @@ function tryJson(raw) {
   try { return JSON.parse(trimmed); } catch { return null; }
 }
 
-function observedConditionsFromShell(words, raw) {
-  if (!Array.isArray(words) || words[0] !== "gh") return [];
-  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return [];
-  const found = new Map();
+// A single tool result may have millions of newlines. Don't turn it into an array.
+function* outputLines(raw) {
+  if (!text(raw)) return;
+  for (const [row] of raw.matchAll(/[^\n]+/gu)) {
+    const line = row.trim();
+    if (line) yield line;
+  }
+}
+
+function lastOutputLine(raw, skipOuro = false) {
+  let last = null;
+  for (const line of outputLines(raw)) if (!skipOuro || !line.startsWith("ouro-pr:")) last = line;
+  return last;
+}
+
+function observeShellConditions(words, raw, observe) {
+  if (!Array.isArray(words) || words[0] !== "gh") return;
+  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
+  const found = new Set();
+  const emit = (parsed, source) => {
+    if (found.has(parsed.id)) return;
+    observe(parsed.id, source);
+    found.add(parsed.id);
+  };
   const add = (url, source, allowedKinds = null) => {
     const parsed = parseConditionUrl(url);
     if (!parsed) return;
     if (allowedKinds && !allowedKinds.has(parsed.kind)) return;
-    if (!found.has(parsed.id)) found.set(parsed.id, { ...parsed, source });
+    emit(parsed, source);
     if (parsed.kind === "github_run" && parsed.job_id) {
       const parentUrl = `https://github.com/${parsed.repo}/actions/runs/${parsed.run_id}`;
       const parent = parseConditionUrl(parentUrl);
-      if (parent && !found.has(parent.id)) found.set(parent.id, { ...parent, source });
+      if (parent) emit(parent, source);
     }
   };
 
-  const lines = text(raw) ? raw.split(/\r?\n/u).map(x => x.trim()).filter(Boolean) : [];
-
   // gh ouro-pr / gh pr create
   if (words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"))) {
-    const last = lines.filter(x => !/^ouro-pr:/u.test(x)).at(-1);
+    const last = lastOutputLine(raw, true);
     if (last) add(last, "gh ouro-pr", new Set(["github_pr"]));
-    return [...found.values()];
+    return;
   }
   if (words[1] === "pr" && words[2] === "create") {
-    const last = lines.at(-1);
+    const last = lastOutputLine(raw);
     if (last) add(last, "gh pr create", new Set(["github_pr"]));
-    return [...found.values()];
+    return;
   }
   if (words[1] === "issue" && words[2] === "create") {
-    const last = lines.at(-1);
+    const last = lastOutputLine(raw);
     if (last) add(last, "gh issue create", new Set(["github_issue"]));
-    return [...found.values()];
+    return;
   }
 
   const group = words[1];
@@ -604,13 +622,12 @@ function observedConditionsFromShell(words, raw) {
         }
       }
     } else if (sub === "checks") {
-      for (const line of lines) {
-        const cols = line.split("\t").map(c => c.trim());
-        const tail = cols.at(-1);
+      for (const line of outputLines(raw)) {
+        const tail = line.slice(line.lastIndexOf("\t") + 1).trim();
         if (tail && RUN_CONDITION_RE.test(tail)) add(tail, source, new Set(["github_run"]));
       }
     }
-    return [...found.values()];
+    return;
   }
 
   if (group === "run" && (sub === "view" || sub === "list" || sub === "watch" || sub === "rerun")) {
@@ -637,12 +654,12 @@ function observedConditionsFromShell(words, raw) {
       if (Array.isArray(json)) json.forEach(visitRun);
       else if (plain(json)) visitRun(json);
     } else {
-      for (const line of lines) {
+      for (const line of outputLines(raw)) {
         const m = /^View this run on GitHub:\s+(https:\/\/github\.com\/\S+)$/u.exec(line);
         if (m) add(m[1], source, new Set(["github_run"]));
       }
     }
-    return [...found.values()];
+    return;
   }
 
   if (group === "issue" && (sub === "view" || sub === "list")) {
@@ -661,10 +678,7 @@ function observedConditionsFromShell(words, raw) {
       if (Array.isArray(json)) json.forEach(visitIssue);
       else if (plain(json)) visitIssue(json);
     }
-    return [...found.values()];
   }
-
-  return [];
 }
 
 function observedConditionsFromTool(name, parsed) {
@@ -702,7 +716,9 @@ module.exports = {
   matchVerifiedPerson,
   personSourceSummary,
   parseConditionUrl,
-  observedConditionsFromShell,
+  outputLines,
+  lastOutputLine,
+  observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
 };

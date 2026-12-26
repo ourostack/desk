@@ -371,6 +371,49 @@ for (const [label, reporterLag, blockedScript] of [
   })
 }
 
+test("the isolated offline controller stages timings outside the runner home for the workflow to retain", {
+  skip: process.platform !== "linux",
+}, async () => {
+  const root = await mkTempRoot("controller-timings-")
+  const home = path.join(root, "runner")
+  const runnerTemp = path.join(home, "work", "_temp")
+  const shard = path.join(runnerTemp, "desk-coverage-shard")
+  const workspace = path.join(root, "workspace")
+  const tmp = path.join(root, "tmp")
+  for (const dir of [shard, workspace, tmp]) mkdirSync(dir, { recursive: true })
+  const staged = path.join(workspace, "controller-failures.jsonl")
+  const retained = path.join(shard, "controller-failures.jsonl")
+  const repo = path.resolve(path.dirname(ownFile), "../../../../..")
+  const result = spawnSync(process.execPath, [
+    "--import", new URL("../_isolated_env.mjs", import.meta.url).href,
+    "--test", "--test-name-pattern=native deadline and null",
+    path.join(repo, "evals/offline/__tests__/controller-failures.test.mjs"),
+  ], {
+    encoding: "utf8", timeout: 30000,
+    env: {
+      PATH: process.env.PATH, HOME: home, TMPDIR: tmp, DESK_TEST_REAL_HOME: home,
+      DESK_COVERAGE_TIMINGS_PATH: path.join(shard, "timings.json"), DESK_CONTROLLER_FAILURES_OUTPUT: staged,
+    },
+  })
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  assert.equal(existsSync(retained), false)
+  const receipt = readFileSync(staged, "utf8")
+  const rows = receipt.trimEnd().split("\n").map(JSON.parse)
+  assert.ok(rows.some(row => row.phase === "run" && row.event === "end" && row.reads > 0 && row.runtimeBytes > 0))
+
+  const workflow = readFileSync(path.join(repo, ".github/workflows/desk-mcp-tests.yml"), "utf8")
+  const step = workflow.split("      - name: Run desk MCP coverage shard\n")[1].split("\n      - name:")[0]
+  assert.ok(step.includes("DESK_CONTROLLER_FAILURES_OUTPUT: ${{ github.workspace }}/controller-failures.jsonl"))
+  const retain = workflow.split("      - name: Retain controller failure timings\n")[1].split("\n      - name:")[0]
+  assert.ok(retain.includes("if: ${{ !cancelled() }}"), "a failed shard must still retain its progress")
+  const script = retain.split("        run: |\n")[1]
+  const copied = spawnSync("bash", ["-e", "-c", script], {
+    encoding: "utf8", timeout: 5000, env: { PATH: process.env.PATH, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: runnerTemp },
+  })
+  assert.equal(copied.status, 0, copied.stderr)
+  assert.equal(readFileSync(retained, "utf8"), receipt)
+})
+
 test("the watchdog artifact retains the test argument after a long inline loader", {
   skip: process.platform === "win32",
 }, async () => {

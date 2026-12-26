@@ -890,6 +890,15 @@
       ]
     },
     {
+      "id": "cli:plugins/desk/mcp/web-linux/xdg-settings",
+      "group": "desk-web-browser",
+      "when": "When Chromium checks whether it handles an app link itself, to answer yes so the Linux browser declines the launch without a prompt",
+      "effect": "read",
+      "errors": [
+        { "code": "unsupported-call", "means": "The browser helper refused a request other than check default-url-scheme-handler and changed nothing.", "fix": "Leave the check to Chromium and use browser_command to follow the page's web option." }
+      ]
+    },
+    {
       "id": "cli:node plugins/desk/mcp/src/activation/superpowers-context.js",
       "group": "desk-cli-local-checks",
       "when": "Before dispatching a Superpowers implementer or reviewer, to map a task's brief, report, review and progress paths inside the desk",
