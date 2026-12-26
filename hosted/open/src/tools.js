@@ -311,7 +311,7 @@ async function run({ name, arguments: args = {} }, context) {
     return result;
   } catch (error) {
     console.error(error);
-    if (error.message?.includes(TOO_BIG)) return refuse("desk_too_big", `Nothing was ${name === "desk_save" ? "saved" : "found"}, because their repository on GitHub is too big for Desk to open: Desk ran out of room each time it tried. Everything in it is safe on GitHub. Tell them it opens here again once the repository has fewer files and folders. Desk tries once a day, so don't try again now.`);
+    if (error.message?.includes(TOO_BIG)) return refuse("desk_too_big", `Nothing was ${name === "desk_save" ? "saved" : "found"}, because Desk can't open their repository on GitHub: each time it tried, it was stopped before it had read all of it. Most likely the repository is too big. Everything in it is safe on GitHub. Tell them that many files, big ones and the earlier versions of a big one can each do that, that Desk can't tell which it is, and that deleting a file leaves its earlier versions there. Desk tries once a day, so don't try again now.`);
     if (name === "space_share") return refuse("share_failed", "That may be only partly done. Something went wrong on Desk's side. Call space_share with nothing filled in to see their spaces before you try again.");
     if (name === "desk_save") return refuse("save_failed", "That may not be saved. Something went wrong on Desk's side. Look for it with desk_search before you try again.");
     return refuse("search_failed", "Desk couldn't look just now. Something went wrong on its side. Try once more.");

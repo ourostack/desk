@@ -531,18 +531,18 @@ test("someone further away gets their change in while Claude saves one note afte
 // GitHub says how big a repository is in KB. This one is as real as the rest, and says it is past what Desk can hold.
 const BIG = { size: 9_000_000 };
 /** A desk in a repository too big to hold: `many` notes, and 8 MB of other files. */
-async function big(t, name, many) {
+async function big(t, name, many, { size = BIG.size, files = 40, bytes = 200_000 } = {}) {
   const who = person();
   const desk = await connect(service, who);
   const [{ id }] = await service.rows("SELECT id FROM accounts ORDER BY rowid DESC LIMIT 1");
-  const repository = service.github.make(name, BIG);
+  const repository = service.github.make(name, { size });
   const copy = mkdtempSync(join(tmpdir(), "desk-hub-"));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
   git(copy, "init", "-q", "-b", "main");
   add("old.md", "# Old\n\nzebra\n")(copy);
   rmSync(join(copy, "old.md"));
   mkdirSync(join(copy, "files"));
-  for (let n = 0; n < 40; n += 1) writeFileSync(join(copy, `files/${n}.bin`), randomBytes(200_000));
+  for (let n = 0; n < files; n += 1) writeFileSync(join(copy, `files/${n}.bin`), randomBytes(bytes));
   for (let n = 0; n < many; n += 1) {
     mkdirSync(join(copy, `track-${n % 30}/task-${n}`), { recursive: true });
     writeFileSync(join(copy, `track-${n % 30}/task-${n}/task.md`), `# Task ${n}\n\nword${n} everywhere\n`);
@@ -555,6 +555,50 @@ async function big(t, name, many) {
   return { who, id, desk, repository };
 }
 const downloaded = () => service.github.state.taken.reduce((sum, one) => sum + one, 0);
+
+// Held whole, and just under the size at which only part of it would be.
+for (const how of ["is damaged", "is put back to an earlier day"]) test(`a working desk of 48 MB whose store ${how} takes its repository again, answers meanwhile, and a save that waited lands once`, { timeout: 400_000 }, async (t) => {
+  const { desk, repository } = await big(t, how === "is damaged" ? "sam/damaged" : "sam/earlier", 60, { size: 48_000, files: 24, bytes: 2_000_000 });
+  const { github } = service;
+  t.after(() => (github.state.down = false));
+  assert.match((await desk.search({ words: "word7" })).text, /# Task 7/);
+  assert.match((await desk.save({ title: "First", text: "A gecko." })).text, /^Saved\./);
+  await service.stop();
+  const putBack = service.keepStores();
+  await service.start();
+  if (how !== "is damaged") {
+    assert.match((await desk.save({ title: "Second", text: "An okapi." })).text, /^Saved\./);
+    edit(t, repository, add("theirs.md", "# Theirs\n\nA civet.\n"));
+    await service.stop();
+    putBack();
+    await service.start();
+  }
+  github.state.down = true;
+  assert.match((await desk.save({ title: "Waiting", text: "A tapir." })).text, /isn't safely saved yet/);
+  await service.stop();
+  const tree = git(repository.at, "rev-parse", "main:track-7/task-7");
+  if (how === "is damaged") service.damage("gecko", (db) => assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`).changes, 1));
+  github.state.down = false;
+  await service.start();
+  const before = downloaded();
+  if (how === "is damaged") assert.match((await desk.search({ words: "tapir" })).text, /# Waiting/);
+  const order = [];
+  const save = desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" }).then((done) => (order.push("save"), done));
+  await new Promise((done) => setTimeout(done, 300));
+  const search = desk.search({ words: "gecko" }).then((done) => (order.push("search"), done));
+  assert.match((await search).text, /# First/);
+  assert.match((await save).text, /^Saved\./);
+  if (how === "is damaged") {
+    assert.ok(downloaded() - before > 40_000_000, "all of it came again");
+    assert.deepEqual(order, ["search", "save"], "a search didn't wait for that");
+  }
+  for (const word of ["tapir", "lynx", "gecko", ...(how === "is damaged" ? [] : ["okapi", "civet"])]) {
+    assert.ok(!/No note has/.test((await desk.search({ words: word })).text), `${word} is found`);
+    assert.equal(git(repository.at, "grep", "-l", word, "main", "--", "*.md").split("\n").length, 1, `${word} is on GitHub once`);
+  }
+  assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /^Save .*waiting/i.test(one)).length, 1);
+  assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
 
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/filling", 1000);
@@ -717,8 +761,8 @@ test("a repository too big ever to load is given up with a clear answer, and tri
     await lost;
     await service.start();
   }
-  assert.match((await desk.search({ words: "everywhere" })).text, /too big for Desk to open[\s\S]*safe on GitHub[\s\S]*once a day/);
-  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Nothing was saved, because their repository on GitHub is too big/);
+  assert.match((await desk.search({ words: "everywhere" })).text, /too big[\s\S]*safe on GitHub[\s\S]*earlier versions[\s\S]*once a day/);
+  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Nothing was saved, because Desk can't open their repository on GitHub/);
   assert.equal(asked, 5, "it isn't asked for again");
 
   github.answer = answer;

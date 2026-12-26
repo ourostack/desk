@@ -31,7 +31,7 @@ function changed(old, changes) {
   return now;
 }
 
-/** Every object in `pack`, as `[oid, type, object]`. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. */
+/** Every object in `pack`, as `[oid, type, object, packed]`, and `packed` is it compressed when it came that way by itself. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. */
 export function* objectsIn(pack, most) {
   const end = pack.byteLength - 20;
   const head = new DataView(pack.buffer, pack.byteOffset, pack.byteLength);
@@ -71,7 +71,7 @@ export function* objectsIn(pack, most) {
   const inflated = ({ at, size }) => {
     try {
       const { buffer, engine } = inflateSync(pack.subarray(at, end), { info: true, chunkSize: Math.max(size + 1, 64), maxOutputLength: size + 1 });
-      if (buffer.byteLength === size) return { object: buffer, next: at + engine.bytesWritten };
+      if (buffer.byteLength === size) return { object: buffer, packed: pack.subarray(at, at + engine.bytesWritten), next: at + engine.bytesWritten };
     } catch (cause) {
       throw damaged("an object that doesn't unpack", cause);
     }
@@ -100,10 +100,10 @@ export function* objectsIn(pack, most) {
     }
     return one;
   };
-  const whole = (start, { type, object }) => {
+  const whole = (start, { type, object, packed }) => {
     const oid = sha1(`${type} ${object.byteLength}\0`, object);
     named.set(oid, start);
-    return [oid, type, object];
+    return [oid, type, object, packed];
   };
   let waiting = [];
   let at = 12;

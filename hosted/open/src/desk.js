@@ -532,10 +532,15 @@ export class Desk extends DurableObject {
     for await (const [oid, body] of this.repo.read(paths.keys(), this.#fact("part") && (() => this.#remote()))) for (const [path] of paths.get(oid)) yield [path, oid, body];
   }
 
-  // Takes a damaged store's objects from the repository again, when the repository has every commit. True when that was done.
+  // Takes a damaged store's objects from the repository again, and puts the commits it doesn't have yet on top. True when that was done.
   async #mend(error) {
-    if (error?.code !== "NotFoundError" || this.#fact("sent") !== (await this.repo.head())) return false;
-    await this.#restore();
+    if (error?.code !== "NotFoundError") return false;
+    if (this.#fact("sent") === (await this.repo.head())) await this.#restore();
+    else {
+      // As after a try that was stopped, so that all of it comes.
+      this.#fact("taking", "1");
+      await this.#rejoin();
+    }
     return true;
   }
 

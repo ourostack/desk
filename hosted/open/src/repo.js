@@ -93,9 +93,9 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
   const pathOf = (oid) => `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-  const keep = async (oid, type, object) => {
+  const keep = async (oid, type, object, packed) => {
     const path = pathOf(oid);
-    const data = loose(type, object);
+    const data = loose(type, object, packed);
     await at.fs.promises.writeFile(path, data);
     if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
     return path;
@@ -267,7 +267,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
   const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
 
-  // Calls `each(oid, type, object)` for every object in `pack`.
+  // Calls `each(oid, type, object, packed)` for every object in `pack`.
   async function unpack(pack, each) {
     room = Math.min(room, BOTH - pack.byteLength);
     let done = 0;
@@ -547,5 +547,15 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   };
 }
 
-// An object as Git keeps it in a file of its own.
-const loose = (type, object) => deflateSync(joined([text.encode(`${type} ${object.byteLength}\0`), object]));
+// An object as Git keeps it in a file of its own. When it came compressed it stays so, because compressing a file of 45 MB again took more memory than there is: what goes before it is put into the same stream as a piece that isn't compressed, and the sum at the end made to cover both (RFC 1950 and 1951).
+function loose(type, object, packed) {
+  const before = text.encode(`${type} ${object.byteLength}\0`);
+  if (!packed) return deflateSync(joined([before, object]));
+  let [a, b] = [1, 0];
+  for (const byte of before) b += a += byte;
+  const sum = new DataView(new ArrayBuffer(4));
+  const old = new DataView(packed.buffer, packed.byteOffset + packed.byteLength - 4, 4);
+  sum.setUint16(0, (b + old.getUint16(0) + (a - 1) * object.byteLength) % 65_521);
+  sum.setUint16(2, (a - 1 + old.getUint16(2)) % 65_521);
+  return joined([packed.subarray(0, 2), Uint8Array.of(0, before.byteLength, 0, ~before.byteLength, 255), before, packed.subarray(2, -4), new Uint8Array(sum.buffer)]);
+}
