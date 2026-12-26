@@ -209,7 +209,8 @@ async function harnessRunsInsideTheWalls() {
       const result = run(command);
       if (result.status !== 0) {
         console.error(`${label} inside the walls: status=${result.status} signal=${result.signal}`);
-        console.error(`${label} stderr: ${`${result.stderr || ""}`.trim().slice(-600)}`);
+        console.error(`${label} stdout: ${`${result.stdout || ""}`.trim().slice(0, 800)}`);
+        console.error(`${label} stderr: ${`${result.stderr || ""}`.trim().slice(0, 2500)}`);
         for (const dir of dirs) for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
           const mode = fs.lstatSync(at); console.error(`${(mode.mode & 0o777).toString(8).padStart(4, "0")} uid=${mode.uid} ${at}`);
         }
