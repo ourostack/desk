@@ -230,10 +230,13 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
     const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY}` :
       event.lookAgain ? " Also review the passed look-again time. It does not lift the hold." : ""
+    const existing = event.priorClaim
+      ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
+      : ""
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${existing}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
@@ -309,6 +312,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     let replacingDraft = false
     for (const event of state.pending) {
       const key = event.number
+      if (issues[key]?.status === "claimed") event.priorClaim = issues[key].commentId
       const winner = attempts[key]
       const prior = winner?.replacement ?? winner
       const predecessor = current.issues[key]?.owner

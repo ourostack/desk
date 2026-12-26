@@ -615,6 +615,28 @@ test("a peer confirming a marked claim during a receipt poll does not block the 
   assert.notEqual(next.pickups[0].pickupId, offer.pickupId)
 })
 
+test("a shared observer gets no new assignment from a peer's finished claim, even after a day", async () => {
+  const { w, offer } = await pendingPickup()
+  assert.equal((await w.ack(offer.pickupId)).reason, "saved")
+  const peer = { ...receipts, peer: true }
+  w.comments = [{ id: 61, user: { login: "maintainer" }, updated_at: at(2),
+    body: `Ready for review: coordinator verified transfer ${"a".repeat(64)}\n${offer.claimMarker}` }]
+  w.set(2)
+  assert.equal((await w.poll(2, peer)).pickupState[repo][0].status, "claimed")
+  w.issues.push({ number: 8, title: "New", state: "open", created_at: at(1500), updated_at: at(1500) })
+  const next = await w.poll(1500, peer)
+  assert.deepEqual(next.pickups.map(pickup => pickup.number), [8])
+  assert.doesNotMatch(next.pickups[0].message, /issuecomment-61/u)
+  assert.deepEqual((await w.poll(1500, receipts)).pickups, [])
+  w.issues[0].title = "New information"
+  w.issues[0].updated_at = at(1501)
+  const changed = (await w.poll(1501, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.match(changed.message, /https:\/\/github.com\/example\/widgets\/issues\/7#issuecomment-61/u)
+  assert.match(changed.message, /existing owner.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1502, peer)).pickups.find(pickup => pickup.number === 7), changed)
+  assert.deepEqual((await w.poll(1502, receipts)).pickups, [])
+})
+
 test("receipt checks hold on a changed binding, unreadable journal, torn state or concurrent verification", async () => {
   const { w, offer } = await pendingPickup()
   const original = readFileSync(w.paths.state)
