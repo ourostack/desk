@@ -284,6 +284,7 @@ for (const host of ["copilot", "claude"]) {
     const cases = [
       [["bash", { command: "gh pr view 1 --json url" }, OLD_PR]],
       [["bash", { command: "git log -1" }, `commit ${SHA}0000000000000000000000000000000000`]],
+      [["bash", { command: "gh api repos/ourostack/desk/pulls/1" }, { html_url: OLD_PR, state: "closed", merged: true }]],
       [["bash", { command: "cat notes.txt" }, OLD_PR]],
       [["view", { path: "/x" }, OLD_PR]],
       [["bash", { command: 'echo "gh pr create"' }, OLD_PR]],
