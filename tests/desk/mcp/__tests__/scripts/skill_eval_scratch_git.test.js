@@ -424,6 +424,7 @@ test("traceSteps renders one redacted step per root-agent call, in order, with i
     start("skill", null, { other: 1 }), // no skill argument, and no id to pair a completion to
     start("view", "v1", '{"path":"/x/y.PNG"}'), done("v1", false), // string arguments, extension shown, a failed read
     start("view", "v2", { path: "noext" }), done("v2", "maybe"), // no extension; a non-boolean success leaves "unknown"
+    start("view", "v3", {}), // no path at all, so no extension
     start("bash", "b1", "oops"), done("b1", true), // unparseable string arguments fall back to none
     start("", "", 7), // a blank tool name and non-object arguments
     start(9, "t2", undefined), // a non-string tool name and missing arguments
@@ -434,7 +435,7 @@ test("traceSteps renders one redacted step per root-agent call, in order, with i
   ].map((event) => JSON.stringify(event))
   const junk = ["not json", "{bad", JSON.stringify({ type: "x", data: null }), JSON.stringify({ type: "x", data: "str" }), JSON.stringify({ type: "x", data: [1] }), JSON.stringify({ type: "x" })]
   assert.deepEqual(traceSteps([...events, ...junk].join("\n")), [
-    "skill desk:visual-proof ok", "skill unknown", "skill unknown", "view .png failed", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
+    "skill desk:visual-proof ok", "skill unknown", "skill unknown", "view .png failed", "view unknown", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
   ])
   assert.deepEqual(traceSteps(""), [])
 })
