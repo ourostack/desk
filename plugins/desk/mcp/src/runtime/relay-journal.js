@@ -48,7 +48,7 @@ export async function openPinnedJournal({ clone, origin, initialCommit, trustedC
     return runWorkCommand(command, args, { ...options, signal })
   }
   const read = async (...args) => {
-    const result = await spawn("git", ["-C", clone, ...args], { env: gitEnv, encoding: "utf8", timeout: 10_000 })
+    const result = await spawn("git", ["-C", clone, ...args], { env: gitEnv, encoding: "utf8", timeout: 10_000, windowsHide: true })
     if (result.status !== 0) throw invalid()
     return result.stdout.replace(/\r?\n$/u, "")
   }
