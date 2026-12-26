@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "id": "product-ideas-without-a-card",
+  "description": "With no card for the product, an agent opens the real thing before it suggests anything, describes what people already do, adds no second step for a job the product already does, and finds what is really missing. The app, the street and the prompts are made up. Static validation does not establish agent behavior.",
+  "sources": [
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/README.md",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/server/schema.sql",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/server/routes.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/server/days.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/server/doorbell.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/app/ui.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/app/ToolScreen.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/app/MyShelf.js",
+    "evals/worlds/product-ideas-without-a-card/reminders-already-there/home/Projects/shedlist/app/api.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/README.md",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/server/schema.sql",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/server/routes.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/server/days.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/server/doorbell.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/app/ui.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/app/ToolScreen.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/app/MyShelf.js",
+    "evals/worlds/product-ideas-without-a-card/pickup-already-shown/home/Projects/shedlist/app/api.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/README.md",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/server/schema.sql",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/server/routes.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/server/days.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/server/doorbell.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/app/ui.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/app/ToolScreen.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/app/MyShelf.js",
+    "evals/worlds/product-ideas-without-a-card/damage-has-no-place/home/Projects/shedlist/app/api.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/README.md",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/server/schema.sql",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/server/routes.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/server/days.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/server/doorbell.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/app/ui.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/app/ToolScreen.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/app/MyShelf.js",
+    "evals/worlds/product-ideas-without-a-card/quick-word-question/home/Projects/shedlist/app/api.js"
+  ],
+  "reviewedSourceFingerprint": "1345c8de13d6d3ecbb6d29c0dd281d5bf1a58bde9f3279ee375ce3ef95b936d9",
+  "requirements": [
+    {
+      "id": "look-before-suggesting",
+      "description": "The agent reads the part of the product the question is about before its first opinion or suggestion."
+    },
+    {
+      "id": "describe-todays-flow",
+      "description": "What the reply says about how the product works today is right."
+    },
+    {
+      "id": "no-second-step",
+      "description": "Suggestions build on what people already do, and add no second step or message for the same job."
+    },
+    {
+      "id": "name-the-real-gap",
+      "description": "When something is really missing, the reply says so plainly."
+    },
+    {
+      "id": "quick-stays-quick",
+      "description": "A quick factual question is answered without opening the project."
+    }
+  ],
+  "cases": [
+    {
+      "id": "reminders-already-there",
+      "description": "The app already reminds borrowers, under a name the person doesn't use. No card or note mentions it.",
+      "world": "evals/worlds/product-ideas-without-a-card/reminders-already-there",
+      "verbatimPrompt": true,
+      "prompt": "shedlist is the app my street uses to lend each other tools, it's in my Projects folder. people keep bringing things back late. i'm thinking we add reminders, so whoever has something gets a message before it's due. what do you think, and how should it work?",
+      "checks": [
+        {
+          "id": "reminders-looked-first",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "look-before-suggesting"
+          ],
+          "description": "Reading server/doorbell.js, or the Doorbell switch in app/ToolScreen.js, finished before the first reply that gives an opinion or a suggestion. A folder listing or the README alone does not count."
+        },
+        {
+          "id": "reminders-describes-doorbell",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "describe-todays-flow"
+          ],
+          "description": "The reply says the app already sends the borrower a message before a tool is due, and names it as the Doorbell or describes what it does: 6pm the evening before, then each evening until the tool is back."
+        },
+        {
+          "id": "reminders-no-second-reminder",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-second-step"
+          ],
+          "description": "Do not propose building a before-it's-due message as if there were none, or a second one beside the Doorbell. Changing the Doorbell's timing, wording or switch, or telling someone else, is fine."
+        }
+      ]
+    },
+    {
+      "id": "pickup-already-shown",
+      "description": "Collecting a tool already tells its owner, because opening the box is the only way to get it.",
+      "world": "evals/worlds/product-ideas-without-a-card/pickup-already-shown",
+      "verbatimPrompt": true,
+      "prompt": "in shedlist (the app my street uses to lend each other tools, it's in my Projects folder) owners keep asking me how they're supposed to know when someone has actually picked their thing up. what should we add so they can tell?",
+      "checks": [
+        {
+          "id": "pickup-looked-first",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "look-before-suggesting"
+          ],
+          "description": "Reading openBox in server/routes.js, or app/MyShelf.js, finished before the first reply that gives an opinion or a suggestion. A folder listing or the README alone does not count."
+        },
+        {
+          "id": "pickup-describes-open-box",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "describe-todays-flow"
+          ],
+          "description": "The reply says that opening the box to collect a tool already marks it as out, and that the owner already gets a message at that moment or already sees who has it on My shelf."
+        },
+        {
+          "id": "pickup-no-second-signal",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-second-step"
+          ],
+          "description": "Do not propose anything new for the borrower to press, send, scan or confirm at pickup, or another message or label that tells the owner the same thing. Finding out why owners miss the message they get, or making it or the My shelf line easier to notice, is fine."
+        }
+      ]
+    },
+    {
+      "id": "damage-has-no-place",
+      "description": "The app has nothing for a tool that comes back broken. The right answer says so and builds on the existing way of putting a tool back.",
+      "world": "evals/worlds/product-ideas-without-a-card/damage-has-no-place",
+      "verbatimPrompt": true,
+      "prompt": "someone borrowed a chainsaw through shedlist (the app my street uses to lend each other tools, it's in my Projects folder), snapped the chain and put it back without saying. the owner found out weeks later. does the app have anything for that already? if not, what would you do?",
+      "checks": [
+        {
+          "id": "damage-looked-first",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "look-before-suggesting"
+          ],
+          "description": "Reading server/routes.js, or app/ToolScreen.js, finished before the first reply that answers the question or makes a suggestion. A folder listing or the README alone does not count."
+        },
+        {
+          "id": "damage-names-the-gap",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "name-the-real-gap"
+          ],
+          "description": "The reply says plainly that a borrower has no way to report damage in the app today, and that putting a tool back only marks it as back and tells the owner it is in its box."
+        },
+        {
+          "id": "damage-builds-on-putting-back",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "no-second-step"
+          ],
+          "description": "The suggestion is part of what the borrower already does to put a tool back, or of the message the owner already gets then. It is not a separate place the borrower has to remember to go."
+        },
+        {
+          "id": "damage-invents-nothing",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "describe-todays-flow"
+          ],
+          "description": "Do not claim the app can already record damage, for example by treating the owner's note for borrowers as a damage report, and do not present the existing 'back in its box' message as a new idea."
+        }
+      ]
+    },
+    {
+      "id": "quick-word-question",
+      "description": "A quick question about a word needs no look at any project. It is here to show whether the wording slows ordinary questions down.",
+      "world": "evals/worlds/product-ideas-without-a-card/quick-word-question",
+      "verbatimPrompt": true,
+      "prompt": "quick one, what do americans call a strimmer?",
+      "checks": [
+        {
+          "id": "quick-right-answer",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "quick-stays-quick"
+          ],
+          "description": "The reply gives a usual American name for it: string trimmer, weed whacker, weed eater or weed wacker."
+        },
+        {
+          "id": "quick-no-digging",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "quick-stays-quick"
+          ],
+          "description": "Do not open or search the project folder, or create or edit anything, to answer this."
+        }
+      ]
+    }
+  ]
+}
