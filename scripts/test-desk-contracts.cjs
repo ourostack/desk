@@ -42,12 +42,11 @@ function subsection(file, heading) {
 // Work orchestration, the Superpowers seam and the task lifecycle.
 contract("alignment presents the completion checks before asking for go", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
-  assert.match(foundation, /Before go, state the outcome, assumptions, recommended decisions and completion checks together; get explicit go/iu);
+  assert.match(foundation, /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/iu);
 });
 contract("delivery has a literal three-line response contract", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
   assert.match(foundation, /Asked: <[\s\S]+Delivered: <[\s\S]+Accept or send back\?/u);
-  assert.match(foundation, /Required format:/iu);
   assert.match(foundation, /Delivered: <result and proof>/u);
 });
 contract("delivery owners preserve the packet labels rather than paraphrasing its shape", () => {
@@ -859,7 +858,7 @@ contract("each organization and citation rule has one owner", () => {
     [/^## One job is one task$/mu, ["plugins/desk/skills/task-lifecycle/SKILL.md"]],
     [/source column/iu, ["plugins/desk/skills/evidence-discipline/SKILL.md"]],
     [/^### Frontload what you need from the human$/mu, ["plugins/desk/skills/interaction-style/SKILL.md"]],
-    [/^## Cite every factual claim$/mu, ["plugins/desk/skills/evidence-discipline/SKILL.md", "plugins/desk/skills/using-desk/SKILL.md"]],
+    [/^## Cite every factual claim$/mu, ["plugins/desk/skills/evidence-discipline/SKILL.md"]],
     [/^## Own the stack$/mu, ["plugins/desk/skills/using-desk/SKILL.md"]],
   ];
   for (const [pattern, expected] of owners) assert.deepEqual(skillsContaining(pattern).sort(), [...expected].sort(), String(pattern));
@@ -1204,7 +1203,7 @@ contract("each new sign-off paragraph in the other skills is pinned", () => {
   assert.match(read("session-start/details.md"), /`Delivered, awaiting sign-off:`[^\n]+In a noninteractive session, raise nothing/u);
   assert.match(read("using-superpowers-with-desk/SKILL.md"), /`Never call task_signoff\.`[^\n]+always there[^\n]+a child never calls `task_signoff`/u);
   assert.match(read("work-orchestration/SKILL.md"), /re-dispatch it or finish in the root/u);
-  assert.match(read("using-desk/SKILL.md"), /A child agent never asks for acceptance or calls task_signoff\./u);
+  assert.match(read("using-desk/SKILL.md"), /a child never asks for acceptance or calls task_focus\/task_signoff\./u);
 });
 contract("an investigation that names a fix ends with the line that starts it", () => {
   const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
@@ -1640,7 +1639,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["fast-honest-ci", /Download CI output from the operator's own repositories without asking/u],
     ["interaction-style", /A lane never asks a person for a keyboard or machine action[^\n]+check the claim \(`gh auth status`, for gh\) and drop it when it is false\. Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context/u],
     ["work-orchestration", /merge when confident[\s\S]+never report completion while the PR remains open/u],
-    ["desk-problem", /in the same turn start a separate lane that fixes the tool in the repository that owns it, without being asked[^\n]+look at what is running now[^\n]+If someone has it, give them your evidence instead of starting a second one/u],
+    ["desk-problem", /in the same turn start a separate lane that fixes the tool, in code if possible, in the repository that owns it, without being asked[^\n]+look at what is running now[^\n]+If someone has it, give them your evidence instead of starting a second one/u],
     ["interaction-style", /### Status leads with what the operator would feel\n\nA status or progress answer opens with how the work would feel to the operator if they used it today: what is broken first, each with its measured number against its bar[\s\S]+"On track" means they will enjoy it[\s\S]+Activity \(pull requests merged, CI runs, lanes busy\) is not progress unless a felt number moved[\s\S]+ask it first, plainly, one at a time/u],
     ["interaction-style", /The operator supplies judgment, not hands: never hand them a step, chore, install, sign-in, deploy or check to run, not even one click to approve[\s\S]+A child that cannot finish a step names the exact blocking screen or error to its coordinator, never to the person[\s\S]+never in advance on the guess that one will appear/u],
     ["work-orchestration", /\*\*Profile before choosing a fix\.\*\*[\s\S]+CI is the merge gate, not the workbench/u],
@@ -1659,9 +1658,9 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["fast-honest-ci", /the run's runner-minutes summed over every job, capped so a change that adds shards/u],
     ["task-lifecycle", /### Agent storage stays bounded\n\nEverything agents create on a machine[\s\S]+Setting and running that retention is agent work, not a question for the human[\s\S]+Never propose deleting, moving or uninstalling the human's own files or apps/u],
     ["git-hygiene", /Exercise that real artifact with synthetic data or a test account, never the operator's own data or account/u],
-    ["using-desk", /AX \(agent experience\): do deterministic work deterministically; make tools easy to understand and use/u],
-    ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\. Both are UX\./u],
-    ["using-desk", /Never improve one by shifting avoidable work onto the other/u],
+    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest, and keep turning what it finds into checks; make tools easy to understand and use/u],
+    ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\./u],
+    ["interaction-style", /Never make agents' work easier by shifting avoidable work onto the person, or the reverse/u],
     ["work-orchestration", /Choose each subagent's model deliberately, by the work's need for capability\. Pick from whatever model family the host offers rather than inheriting the default[\s\S]+most capable, most expensive tier[\s\S]+smallest, fastest tier for mechanical retrieval or lookup work and a mid tier for real engineering, analysis, drafting or review/u, "Choosing and briefing agents"],
     ["work-orchestration", /fork\) is fine when inheriting the full context is genuinely worth the top-tier cost; make that a conscious choice, not a default/u, "Choosing and briefing agents"],
     ["work-orchestration", /A child brief bounds the work and leaves the method to the child; a handoff to a peer that owns its task is not a brief\. A handoff never tells that agent how to do its work[\s\S]+you do not know its state[\s\S]+Do not presume what it has done, where it stopped or what blocks it[\s\S]+what your own side changed and intends to touch, what was decided, where the edges are, what you would like from it, and how to reach you[\s\S]+No step lists, no commands\. Keep the message short and point to the task card/u, "Choosing and briefing agents"],
@@ -1734,8 +1733,13 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["coordinating-lanes", /Keep the author with the work until it lands or is deliberately closed[\s\S]+A lane waiting for an outside maintainer is not dead[\s\S]+Starting a coordinator or another wave does not require a recurring automation[\s\S]+zero-token \[`when` gate\][\s\S]+Use completion notifications, queued work, push\/streams and bounded attached[\s\S]+Never park ready work behind a tick/u, "Safety nets, never watchdogs (Ain't no rest for the wicked)"],
     ["coordinating-lanes", /"say you're waiting and stop" applies only when host capacity is full or every authorized unblocked work item is already moving in live lanes[\s\S]+never park to wait on subagents while unblocked prioritized queue work sits ready[\s\S]+never pace post-merge, CI, or release checks behind a recurring timer[\s\S]+bash\(mode="async"\)/u, "Never park"],
     ["coordinating-lanes", /safety-net automations, queue refills, gates[\s\S]+We are a collective: when you catch a systemic trap or mistake[\s\S]+never fix only your own session or prompt[\s\S]+every future cold-started agent inherits it automatically/u, "Mechanisms, not reminders"],
-    ["using-desk", /start a lane to fix it for every agent, in code if possible/u, "Own the stack"],
-    ["lesson-capture", /any limit on agents' own work [^\n]+ states the concrete harm it prevents, with evidence, and another agent reviews it\. without both, delete it[^\n]+the human gates `using-desk` lists [^\n]+ are not caution in this sense, and they stay/u, "Output: lessons that take effect"],
+    ["using-desk", /start a lane to fix it for everyone/u, "Own the stack"],
+    ["session-start", /\*\*Status on request\.\*\* Asked "where are we" on something, or for its status, answer first about the last thing the operator asked you for on that subject[^\n]+an open conversation or decision included[^\n]+If the conversation holds nothing on it, answer from its card\. When they ask about everything[^\n]+`desk_status`/u],
+    ["friction-management", /Pin two rules that tell you different things too: quote both, say where each one is and which you followed\./u],
+    ["content-routing", /A wait or an extra step isn't a handcuff, but it slows every agent: add one only with evidence of the harm it prevents and another agent's review/u],
+    ["desk-problem", /[Kk]eep the (?:failing )?input and state/u],
+    ["lesson-capture", /show agents what they needed to know and let them choose, as `content-routing` "Design what agents use for the agent" describes[^\n]+so don't add one[^\n]+the human gates `using-desk` lists [^\n]+ are the person's, and they stay/u, "Output: lessons that take effect"],
+    ["content-routing", /\*\*Show, and let them choose\.\*\* Ari: "no handcuffs, ever - shift left"[^\n]+\n\n1\. Best, in what it reads before it acts[^\n]+\n2\. Otherwise, in a note at the action[^\n]+let the action go ahead[^\n]+\n\nTwo things still say no\.[^\n]+A decision that belongs to a person stays theirs/u, "Design what agents use for the agent"],
     ["lesson-capture", /does this apply to every agent\? then open a pull request in desk, ouroboros or the repository that owns the tool, and leave only a pointer in your own notes/u, "Output: lessons that take effect"],
     ["work-orchestration", /In autopilot or autonomous coordinator and worker runs, never call `task_complete` or return control to wait for the next safety-net wake while unblocked, high-leverage work remains/u, "Waiting for children"],
     ["interaction-style", /before anything goes to them, try many different routes, and keep going when the first ones fail: probe every credential and tool path already on the host unread[\s\S]+COPILOT_GH_ACCOUNT_\*[\s\S]+git credential helpers[\s\S]+carries the exact error from a real attempt, and that error names something only they can do[\s\S]+not to the person\.[\s\S]+Never paste short-lived or expiring auth links[\s\S]+authorization_request=/u],

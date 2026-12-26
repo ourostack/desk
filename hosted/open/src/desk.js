@@ -2,6 +2,7 @@
 // counts as saved once the desk's own repository has it too: in Cloudflare Artifacts, or on GitHub if they moved it there.
 import { DurableObject } from "cloudflare:workers";
 import git from "isomorphic-git";
+import { count } from "./accounts.js";
 import { githubRemote } from "./github.js";
 import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
 import { BATCH, FULL, MAIN, openRepo } from "./repo.js";
@@ -45,8 +46,13 @@ const LONGEST = 1_000_000;
 /** The version of a note longer than that. It is listed with a line saying where to read it, and can only be forgotten here. */
 export const TOO_LONG = "too-long";
 const COPYING = 30 * RETRY;
+const DAY = 86_400_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
 const OLD = 20_000;
+// Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough.
+const STOPS = 5;
+/** What a desk whose repository can't be taken in fails with. */
+export const TOO_BIG = "This desk's repository is too big to open here";
 
 const blobOf = async (content) => (await git.hashBlob({ object: new TextEncoder().encode(content) })).oid;
 const versionOf = async (content) => (await blobOf(content)).slice(0, 12);
@@ -108,7 +114,7 @@ export class Desk extends DurableObject {
     });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.repo = openRepo(this.sql);
+    this.repo = openRepo(this.sql, async () => (this.#fact("part") ? this.#remote() : null));
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */
@@ -282,21 +288,27 @@ export class Desk extends DurableObject {
       if (this.#fact("erased")) return;
       // Set before trying, so that no failure ends the tries; #send clears it once everything is sent.
       await this.ctx.storage.setAlarm(Date.now() + 10 * RETRY);
-      // What is due can be gone from the repository by now.
-      if (this.#due()) await this.#look();
-      await this.#ready();
-      if (this.#fact("left")) {
-        await this.#remote();
-        if (this.#fact("github")) await this.#drop();
-        this.#fact("left", null);
+      const began = Date.now();
+      let sent = false;
+      try {
+        // What is due can be gone from the repository by now.
+        if (this.#due()) await this.#look();
+        await this.#ready();
+        if (this.#fact("left")) {
+          await this.#remote();
+          if (this.#fact("github")) await this.#drop();
+          this.#fact("left", null);
+        }
+        sent = await this.#send();
+      } finally {
+        if (!sent) await this.#cutOff(began);
       }
-      await this.#send();
     });
   }
 
   // One at a time: two chats saving together would otherwise build on the same commit and lose one of them.
   #next(work) {
-    const turn = this.#line.then(work);
+    const turn = this.#line.then(work).finally(() => this.repo.rest());
     this.#line = turn.catch(() => {});
     return turn;
   }
@@ -312,7 +324,7 @@ export class Desk extends DurableObject {
   #names = (root, status = "") => this.sql.exec(`SELECT notes.name, title, status, marks${status && ", body"} FROM notes LEFT JOIN saved ON saved.path = notes.name WHERE ${HERE} AND ${WANTED} ORDER BY coalesce(saved.at, json_extract(marks, '$.at'), 0) DESC, id DESC LIMIT ?3`, root, status, status ? TO_DO : LISTED).toArray().map(({ body, ...note }, at) => ({ ...this.#shown(root)(note), next: body && at < NEXT ? nextOf(body) : undefined }));
 
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
-  async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared }) {
+  async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared, tracked }) {
     await this.#ready(known);
     if (note) await this.#fill(pathOf(note.normalize("NFC"), root));
     let old = note && this.#note(pathOf(note.normalize("NFC"), root));
@@ -344,7 +356,9 @@ export class Desk extends DurableObject {
     if (!forget && !this.#fact("github") && this.sql.databaseSize >= FULL) return { state: "full" };
 
     // Something to do that goes in one of the Desk plugin's tracks is a card there, in a folder of its own.
-    const end = !old && marks.status && folder && this.#there(`${root}${folder}/track.md`) ? "/task.md" : ".md";
+    const tracks = !old && marks.status ? this.#tracks(root) : [];
+    const end = tracks.includes(folder) ? "/task.md" : ".md";
+    if (tracked && tracks.length && end === ".md") return { state: "trackless", tracks };
     const path = old?.name ?? `${this.#free(`${root}${folder ? `${folder}/` : `${FOLDER}${month()}/`}${slugOf(title ?? titleOf(text))}`, (one) => this.#there(one + end))}${end}`;
     if (end !== ".md") content = cardOf(content, { track: folder, at: Date.now() });
     else if (content) content = dated(content, Date.now());
@@ -375,6 +389,8 @@ export class Desk extends DurableObject {
     };
   }
 
+  // The folders that hold task cards. The plugin makes a card in a folder that has no track.md too.
+  #tracks = (root) => [...new Set(this.sql.exec("SELECT name FROM (SELECT name FROM notes UNION SELECT path FROM due) WHERE substr(name, 1, length(?1)) = ?1 AND (name GLOB '*/track.md' OR name GLOB '*/task.md')", root).toArray().map(({ name }) => /^([^_/][^/]*)\/(track|[^_/][^/]*\/task)\.md$/.exec(name.slice(root.length))?.[1]).filter(Boolean))].sort();
   #there = (path) => this.#note(path) || this.#due(path);
   #credit = (path, name, at) => this.sql.exec("INSERT OR REPLACE INTO saved VALUES (?, ?, ?)", path, name, at);
 
@@ -415,6 +431,25 @@ export class Desk extends DurableObject {
     });
   }
 
+  // Counts this desk once when its tries have failed for 20 minutes, until it has sent everything again. `cut_off` is when the first of them began, or 0 once it is counted.
+  async #cutOff(began) {
+    const since = Number(this.#fact("cut_off") ?? began);
+    this.#fact("cut_off", String(since));
+    if (!since || began - since < 20 * RETRY) return;
+    const known = await this.env.DB.prepare("SELECT ours FROM accounts WHERE id = ?").bind(this.#fact("name")).first();
+    // A count that fails is made again after the next try.
+    if (await count(this.env, known?.ours, "cut_off")) this.#fact("cut_off", "0");
+  }
+
+  // Why the repository didn't answer or take something is only counted, such as push_403, or key_403 when it gave no key to it: an error's own words can hold a name, and this Worker keeps no log.
+  #failed(what, error) {
+    console.error(error);
+    this.#token = null;
+    const [, status] = /(?:answered|HTTP Error:) (\d{3})\b/.exec(error.message) ?? [];
+    count(this.env, false, `${error.step ?? what}_${status ?? (error.name === "TimeoutError" ? "timeout" : error.code === "GitPushError" ? "refused" : "other")}`);
+    return false;
+  }
+
   // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
   async #look() {
     this.#looked = Date.now();
@@ -426,12 +461,11 @@ export class Desk extends DurableObject {
         this.#fact("sent", null);
         if (await this.repo.head()) await this.ctx.storage.setAlarm(Date.now() + RETRY);
       } else if (there !== this.#fact("sent")) await this.#rejoin();
-      if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
+      // Not in the same request as a long catch-up.
+      else if (this.#fact("part") && this.#fact("sent") === (await this.repo.head()) && this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
       return true;
     } catch (error) {
-      console.error(error);
-      this.#token = null;
-      return false;
+      return this.#failed("look", error);
     }
   }
 
@@ -443,6 +477,7 @@ export class Desk extends DurableObject {
     const credits = new Map();
     await this.repo.changes(this.#fact("credited"), (path, name, at) => { if (!credits.has(path)) credits.set(path, [name === "Desk" ? null : name, at]); });
     this.ctx.storage.transactionSync(() => {
+      const due = new Map(this.sql.exec("SELECT path, oid FROM due").toArray().map(({ path, oid }) => [path, oid.slice(0, 12)]));
       if (!from) {
         this.sql.exec("DELETE FROM due");
         for (const { name } of this.sql.exec("SELECT name FROM notes").toArray()) if (!news.has(name)) news.set(name, []);
@@ -450,9 +485,9 @@ export class Desk extends DurableObject {
       for (const [path, [, oid]] of news) {
         const had = this.#note(path)?.version;
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
-        if (oid && had === oid.slice(0, 12)) continue;
         // Who changed it since isn't known when that commit isn't here.
-        if (had) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if ((due.get(path) ?? had) !== oid?.slice(0, 12)) this.sql.exec("DELETE FROM saved WHERE path = ?", path);
+        if (oid && had === oid.slice(0, 12)) continue;
         if (oid) this.sql.exec("INSERT INTO due VALUES (?, ?)", path, oid);
         else this.#index(path, null);
       }
@@ -472,7 +507,7 @@ export class Desk extends DurableObject {
     const put = (path, oid, body) => {
       const [title, long] = [titleOf(body), body.length > LONGEST];
       this.ctx.storage.transactionSync(() => {
-        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository, and in a copy downloaded from the account page.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
         this.sql.exec("DELETE FROM due WHERE path = ?", path);
       });
     };
@@ -506,17 +541,27 @@ export class Desk extends DurableObject {
 
   // Takes everything from the repository, then puts what is in `again` on top. Until all of it is here nothing changes, so a download that fails costs nothing.
   async #restore(from = null, again = false) {
-    // One that was stopped can have left what is no longer there, so the next one takes everything and clears it away.
-    if (this.#fact("taking")) from = null;
-    this.#fact("taking", "1");
+    // How many tries in a row were stopped. One that was can have left what is no longer there, so the next one takes everything and clears it away.
+    const stops = Number(this.#fact("taking"));
+    if (stops) from = null;
+    if (stops >= STOPS && Date.now() - this.#fact("tried") < DAY) throw new Error(TOO_BIG);
     const remote = await this.#remote();
+    this.#fact("taking", String(stops + 1));
+    this.#fact("tried", String(Date.now()));
     // Once held in part, it stays so.
     const part = remote.part || this.#fact("part");
-    const { head, take, whole } = await this.repo.restore({ ...remote, part }, from);
+    const { head, take, whole } = await this.repo.restore({ ...remote, part }, from).catch((error) => {
+      // It failed without being stopped, so it says nothing about how big it is.
+      this.#fact("taking", "1");
+      throw error;
+    });
     if (!head && (await this.repo.head())) throw new Error("The repository is empty and this desk isn't");
     await this.repo.init();
+    // With only its newest commit here, the repository itself says which of ours it has.
+    const landed = part && whole && head ? await this.repo.landed(remote, head, this.sql.exec("SELECT DISTINCT oid FROM again WHERE oid IS NOT NULL").toArray().map(({ oid }) => oid)) : [];
     this.ctx.storage.transactionSync(() => {
       take();
+      for (const oid of landed) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
       this.#fact("taking", null);
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
@@ -600,8 +645,8 @@ export class Desk extends DurableObject {
   // Where this desk's repository is and a key to it, both good for an hour.
   async #remote() {
     if (this.#token?.until > Date.now()) return this.#token;
-    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("The repository took too long")), 20_000));
-    return (this.#token = await Promise.race([this.#open(), late]));
+    const late = new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("The repository took too long"), { name: "TimeoutError" })), 20_000));
+    return (this.#token = await Promise.race([this.#open(), late]).catch((error) => { throw Object.assign(error, { step: "key" }); }));
   }
 
   async #open() {
@@ -644,12 +689,12 @@ export class Desk extends DurableObject {
           const was = this.#fact("sent");
           if (tries === TRIES || error.code !== "GitPushError" || !(await this.#look()) || this.#fact("sent") === was) throw error;
         }
-      } catch {
-        this.#token = null;
-        return false;
+      } catch (error) {
+        return this.#failed("push", error);
       }
     }
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0");
+    this.#fact("cut_off", null);
     if (!this.#fact("left") && !this.#due()) await this.ctx.storage.deleteAlarm();
     return true;
   }

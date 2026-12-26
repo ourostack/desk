@@ -758,7 +758,7 @@ function runTidy({
 
   const gitDir = gitCommonDir(status.root, spawnGit)
 
-  // The tidy ends in a hand commit of the cards it moved; the desk's own pre-commit hook (refuses a hand commit that edits a card) is installed with it.
+  // The tidy ends in a hand commit of the cards it moved; the desk's own pre-commit hook (prints a note on a hand commit that edits a card) is installed with it.
   // Best effort: a failure to install never stops the tidy, and the boot names it.
   installGuard(status.root, { spawnGit })
 

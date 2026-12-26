@@ -59,7 +59,7 @@ test("the hook prints the SessionStart envelope: the startup line first, then th
   assert.deepEqual(Object.keys(payload.hookSpecificOutput), ["hookEventName", "additionalContext"])
   assert.equal(payload.hookSpecificOutput.hookEventName, "SessionStart")
   const text = payload.hookSpecificOutput.additionalContext
-  const foundation = text.indexOf("The human supplies intent")
+  const foundation = text.indexOf("Within the human's intent")
   assert.ok(text.startsWith("Desk startup:"), "the startup line leads")
   assert.ok(text.indexOf("Desk runs the session boot itself") < foundation)
   // The separator follows the plugin root's own spelling: a Windows root keeps its backslashes.
@@ -73,7 +73,7 @@ test("the foundation path defaults to the plugin's own when the host passes none
   const result = runNode([], env)
   assert.equal(result.status, 0, result.stderr)
   const text = context(result.stdout)
-  assert.match(text, /The human supplies intent/u)
+  assert.match(text, /Within the human's intent/u)
   const root = path.resolve(path.dirname(hook), "..")
   const sep = root.includes("\\") ? "\\" : "/"
   assert.ok(text.endsWith(`Desk RFC: ${root}${sep}docs${sep}agentic-engineering-v3-rfc.md\n`))
@@ -96,7 +96,7 @@ test("a plugin root whose Desk modules cannot be loaded gets the could-not-resol
   assert.equal(result.status, 0, result.stderr)
   const text = context(result.stdout)
   assert.ok(text.startsWith("Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply;"))
-  assert.match(text, /The human supplies intent/u)
+  assert.match(text, /Within the human's intent/u)
 })
 
 test("a headless evaluator session prints nothing and exits 0, for exactly the values the shared rule names", () => {
@@ -127,7 +127,7 @@ test("a fake bash that exits 1 first on PATH changes nothing: the hook exits 0 w
   assert.equal(args.length, 2)
   const result = spawnSync(process.execPath, args, { env: fakeEnv, encoding: "utf8", cwd: ROOT })
   assert.equal(result.status, 0, result.stderr)
-  assert.match(context(result.stdout), /The human supplies intent/u)
+  assert.match(context(result.stdout), /Within the human's intent/u)
 })
 
 function spawnRead() {
@@ -145,7 +145,7 @@ test("a migration line from the check is passed through, after the startup line 
   const text = context(result.stdout)
   const line = text.indexOf("Desk migrations: sentinel-migration is reported by the check.")
   assert.ok(line > text.indexOf("Desk startup:"))
-  assert.ok(line < text.indexOf("The human supplies intent"))
+  assert.ok(line < text.indexOf("Within the human's intent"))
 })
 
 test("a host that closes the output pipe early does not make the hook fail", async () => {
@@ -171,6 +171,6 @@ test("a migration Detect that cannot run because bash is the WSL relay is report
   const text = context(result.stdout)
   const line = text.indexOf("Desk migrations:")
   assert.ok(line > text.indexOf("Desk startup:"))
-  assert.ok(line < text.indexOf("The human supplies intent"))
+  assert.ok(line < text.indexOf("Within the human's intent"))
   assert.match(text, /could not be checked at startup because bash could not run/u)
 })

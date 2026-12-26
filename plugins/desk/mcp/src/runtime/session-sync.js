@@ -18,7 +18,7 @@ import { isLinkedCheckout } from "../util/paths.js"
 import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
-import { applyPublicationMode } from "./publication-mode.js"
+import { applyPublicationMode, publicationDeferred } from "./publication-mode.js"
 import { commitWaitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
@@ -195,24 +195,23 @@ export async function syncWorkspace(options) {
   return withDelivery(options, result)
 }
 
-function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }) {
+function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }) {
   if (result.nothingToSync !== undefined) return result
   // Nothing the remote lacks: the checkout is exactly at its upstream, which two file reads can say without starting Git.
   const refs = spawnGit === spawnSync ? readUpstreamRefs(root) : null
   const offline = result.state === "unresolved" && OFFLINE.has(result.cause)
+  const canDeliver = !offline && !publicationDeferred(env)
   // A save fetched main already holds, or one waiting unconflicted past ten minutes, is settled by the worker now rather than waiting for the next write.
-  const waiting = !offline && hasActionableSave({ root, env, now, spawnGit })
+  const waiting = () => hasActionableSave({ root, env, now, spawnGit })
   if (result.cause === "publication_unverified" || (refs !== null && refs.head === refs.target)) {
-    if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
+    if (canDeliver && waiting()) scheduleDelivery({ root, env, debounceMs: 0 })
     return result
   }
   const recorded = readSyncStatus({ root, env })
-  const left = pending ?? undeliveredCommits({ root, spawnGit, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
-  if (left === null || left.length === 0) {
-    if (waiting) scheduleDelivery({ root, env, debounceMs: 0 })
-    return result
-  }
-  if (!offline) scheduleDelivery({ root, env, debounceMs: 0 })
+  // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
+  const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
+  if (canDeliver && (left === null || left.length > 0 || waiting())) scheduleDelivery({ root, env, debounceMs: 0 })
+  if (left === null || left.length === 0) return result
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
   const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
   const blocking = recorded?.blocked === true ? blockingEntriesFor(recorded) : []
@@ -220,7 +219,7 @@ function withDelivery({ root, env, now = Date.now, spawnGit = spawnSync, schedul
   return {
     ...result,
     unpushed: {
-      count: left.length, delivering: !offline, reason, paths,
+      count: left.length, delivering: canDeliver, reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },

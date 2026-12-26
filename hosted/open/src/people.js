@@ -1,6 +1,6 @@
 // The pages for sharing: who is in a space, inviting someone, and accepting. A person does these here, so that nothing written in a note can.
 import { addToClaude, ALWAYS_ALLOW, button, escapeHtml, form, go, ONE_CONNECTOR, show } from "./html.js";
-import { toSignIn, whoIsHere } from "./signin.js";
+import { byPerson, toSignIn, whoIsHere } from "./signin.js";
 import { callMe, invite, invitedTo, join, spacesOf, takeOut, uninvite, waiting } from "./spaces.js";
 
 const signInAgain = (address, label) => form(address, [], button(label, "again", true));
@@ -20,7 +20,7 @@ export async function people(request, env) {
   const fields = post ? await request.formData() : null;
   // These pages can have been left open on a computer other people use, so changing who is in a space needs a sign-in from the last few minutes.
   const account = await whoIsHere(request, env, fields ? 600 : undefined);
-  return place === "join" ? joining(env, account, key, fields, searchParams.has("signed")) : space(env, account, key, fields, searchParams);
+  return place === "join" ? joining(env, account, key, fields, searchParams.has("signed")) : space(env, account, key, fields, searchParams, byPerson(request));
 }
 
 async function joining(env, account, invitation, fields, signed) {
@@ -43,9 +43,9 @@ async function joining(env, account, invitation, fields, signed) {
   return show(`Join ${invited.title}`, `${signed ? AGAIN : ""}<p>Everyone in it can read what's there and change it. The rest of your desk stays private.</p>${form(address, [], button("Join"), nameField(account.name))}`);
 }
 
-async function space(env, account, handle, fields, arrived) {
+async function space(env, account, handle, fields, arrived, person) {
   const address = `/spaces/${handle}`;
-  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, fields && !fields.has("again") ? `${address}?signed` : address, { prompt: account || fields ? "login" : "create" });
+  if (!account || fields?.has("again")) return toSignIn(env, null, undefined, fields && !fields.has("again") ? `${address}?signed` : address, { prompt: account || fields ? "login" : "create", person });
   const here = (await spacesOf(env, account)).find((one) => one.handle === handle);
   if (!here) return nothing(address);
   const keeper = here.keeper === account.id;

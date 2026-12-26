@@ -204,6 +204,15 @@ test("the same address by another way in is told about its desk, and gets neithe
   assert.equal((await web.visit(`${service.url}${action}`, { method: "POST", body: new URLSearchParams({ x: "1" }) })).status, 400);
 });
 
+test("desks that save at the same moment don't get in each other's way", async () => {
+  const desks = [];
+  for (let one = 0; one < 6; one += 1) desks.push(await connect(service, person()));
+  for (let round = 1; round <= 5; round += 1) {
+    const said = await Promise.all(desks.map((desk) => desk.save({ title: `Round ${round}`, text: "Blue." })));
+    assert.deepEqual(said.filter(({ isError }) => isError).map(({ text }) => text), [], `round ${round}`);
+  }
+});
+
 test("saying no goes back to Claude with nothing connected", async () => {
   const web = browser(service);
   const { left } = await web.press(await web.visit((await client(service)).address), "Not now");
@@ -268,7 +277,14 @@ test("Slugger hears when people keep going to sign in and none come back, until 
   await connect(service, person());
   await stuck(5);
   await connect(service, person());
-  await stuck(5);
+  await stuck(2);
+  // A scanner trying addresses isn't someone signing in. A person who opens the same pages is.
+  const pages = ["/account", "/spaces/trip-1", "/github"].map((path) => service.url + path);
+  for (const page of [...pages, ...pages]) assert.equal((await fetch(page, { redirect: "manual" })).status, 303, page);
+  assert.equal((await fetch(pages[0], { method: "POST", redirect: "manual" })).status, 303);
+  service.ouro.stuck = true;
+  for (const page of pages) assert.match((await browser(service).visit(page)).html, /Microsoft's own page/, page);
+  service.ouro.stuck = false;
   assert.equal(await news(), undefined);
   await stuck(1);
   assert.equal((await news()).event, "6 sign-ins in a row were started and none finished");

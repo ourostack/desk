@@ -81,6 +81,14 @@ Desk checks a `step` against the card’s unfinished steps. It checks the form o
 
 **Background pushes.** A card write commits only its own files. The background worker also pushes earlier local commits. When both branches have advanced and Desk can push every local commit directly, it merges the original histories. That lets Git recognize an earlier edit even when unfinished work keeps the checkout behind. Desk replays changes instead when it must omit a commit, Git has replacement objects or the workspace requires a pull request. If the remote rejects the merge because it requires linear history, Desk fetches again and retries with a linear replay.
 
+On a personal desk, a direct replay sends the oldest saves first in small batches. If another writer moves the remote, Desk checks which saves still need to go and retries with a smaller batch. If you undo an edit and then make it again, publishing the first edit does not count as publishing the second. Desk leaves the checkout in place until the remaining saves are accounted for.
+
+In a partial clone, comparing local changes with the fetched branch can still require file contents from the remote. Desk uses its usual fetch account selection for that read. If the comparison fails, Desk leaves the count unknown and stops before replaying or pushing. Save replies, session-start summaries and session-end checks count pending commits using only the objects already on this machine. If session start cannot count them locally, the background worker checks them when publication is enabled and the remote has not refused the connection or access.
+
+During replay, Git lists the paths each commit changed and checks the private worktree without waiting on the shared checkout’s file monitor. If Git can’t give Desk a complete path list for a save, the whole batch stays pending. If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending. If Git replacement refs could change which versions get published, Desk stops at the first timeout.
+
+After a push, Desk checks the same branch and upstream for new commits. If the checkout is still detached or points to a different branch or upstream when Desk needs to continue, it leaves the remaining commits local. Once you return to the original branch and upstream, the next sync can send them.
+
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
 
 You can keep saving while the checkout is behind. Once Desk verifies the earlier publication, the next sync sends only the newer saves still missing from the remote. It applies them to the latest fetched files in a separate checkout and follows the workspace’s usual conflict and pull request rules. Before a direct push or a pull request, Desk records the exact commit and the saves it contains. If the worker stops before confirming a push, the next sync checks the fetched history before retrying.
@@ -185,6 +193,8 @@ Pass the full list of reader names. Check that the update reached the branch the
 In a batch, skip `task_archive_live_readers` and continue. Set aside `task_archive_invalid_live_readers` for repair with `task_update`. A scheduler outside Desk must handle these per-card replies itself. Desk cannot discover undeclared readers or stop manual moves, task moves or track renames.
 
 Sync before sweeping. Desk checks local Git history and the last fetched branch. If the publish fetch first reveals a reader, Desk leaves the remote path intact. For a worktree, preserve the staged move and reconcile it with the published card before retrying (`archive_pending` for a folder or `commit.status: "failed"` for a file). Background delivery skips the conflicting archive commit while replaying other work.
+
+If Git cannot list the paths a commit changed, Desk checks once more when it can read the same Git objects. If the paths are still unknown, it keeps the whole batch pending and reports the Git failure.
 
 To retire the dependency, redirect or stop every listed reader. Verify that each works without the old path, then call `task_update` with `{"track":"reports","slug":"publish-data","frontmatter":{"live_readers":[]}}`. Once the update lands, call `task_archive` as usual.
 

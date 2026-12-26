@@ -86,11 +86,13 @@ function sourceFile(repoRoot, source, fallbackRoot) {
   fail(`missing source: ${source}`);
 }
 
-function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = null) {
+function sourceFingerprint(sources, repoRoot = process.cwd(), fallbackRoot = null, pluginsRoot = null) {
   if (!Array.isArray(sources) || sources.length === 0) fail("sources must be a non-empty array");
   unique(sources, "source path");
   const entries = sources.slice().sort().map((source) => {
-    const file = sourceFile(repoRoot, source, fallbackRoot);
+    // The wording under test can live in a second checkout (--plugins-root): its plugin sources resolve there, so the
+    // fingerprint reflects the skill that actually runs, while the suite's own prompts and worlds resolve in its root.
+    const file = pluginsRoot !== null && /^plugins\//u.test(source) ? sourceFile(pluginsRoot, source, null) : sourceFile(repoRoot, source, fallbackRoot);
     const hash = crypto.createHash("sha256").update(normalizeSource(fs.readFileSync(file, "utf8"))).digest("hex");
     return `${source.replaceAll(path.sep, "/")}\n${hash}\n`;
   });
@@ -456,7 +458,7 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (unlisted !== undefined) fail(`${label}: world file ${unlisted} is not in sources; list every world file, as for a fixture`);
 }
 
-function validateSuite(suite, repoRoot, label, fallbackRoot = null) {
+function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStaleSources = false, pluginsRoot = null } = {}) {
   if (!isObject(suite)) fail(`${label}: suite must be an object`);
   if (suite.schemaVersion !== schemaVersion) fail(`${label}: schemaVersion must be ${schemaVersion}`);
   if (!hasText(suite.id)) fail(`${label}: suite id must be a non-empty string`);
@@ -523,8 +525,8 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null) {
     }
   }
 
-  const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot);
-  if (fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
+  const fingerprint = sourceFingerprint(suite.sources, repoRoot, fallbackRoot, pluginsRoot);
+  if (!allowStaleSources && fingerprint !== suite.reviewedSourceFingerprint) fail(`${label}: reviewedSourceFingerprint does not match current sources. Review its cases against the changed sources, set reviewedSourceFingerprint to ${fingerprint}, then run \`node scripts/skill-evals.cjs run ${label.replaceAll(path.sep, "/")}\` from this checkout (any machine with a signed-in \`copilot\`) and commit the suite with its receipt.`);
   for (const testCase of suite.cases) {
     if (testCase.world !== undefined) validateWorld(suite, testCase, repoRoot, label);
   }
@@ -539,7 +541,7 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null) {
   };
 }
 
-function validateRepo(repoRoot = process.cwd()) {
+function validateRepo(repoRoot = process.cwd(), { allowStaleSources = false, pluginsRoot = null } = {}) {
   const root = path.resolve(repoRoot);
   const suites = loadSuites(root);
   const suiteIds = new Set();
@@ -548,7 +550,7 @@ function validateRepo(repoRoot = process.cwd()) {
   const checkIds = new Set();
   const totals = { suites: 0, requirements: 0, cases: 0, checks: 0, entries: [] };
   for (const entry of suites) {
-    const result = validateSuite(entry.suite, root, path.relative(root, entry.file));
+    const result = validateSuite(entry.suite, root, path.relative(root, entry.file), null, { allowStaleSources, pluginsRoot });
     if (suiteIds.has(entry.suite.id)) fail(`duplicate suite id: ${entry.suite.id}`);
     suiteIds.add(entry.suite.id);
     for (const [label, ids, seen] of [
@@ -706,7 +708,7 @@ function recordReceipt(suiteFile, resultFile, repoRoot, stdinText) {
   return recordResult(suiteFile, () => (resultFile === "-" ? JSON.parse(stdinText) : readJson(path.resolve(root, resultFile))), root);
 }
 
-// The run command's options (--case, --keep, --dry-run) are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
+// The run command's options are documented in evals/README.md and parsed in scripts/skill-evals-run.cjs.
 function usage() {
   return "usage: node scripts/skill-evals.cjs validate [repoRoot] | run <suite-file|suite-id|--changed> | fingerprint <suite-file> [repoRoot] | verify <result-file> [repoRoot] | revision --request <request.json> [--controls <trusted-controls.json>] [--result <published-status.json>]";
 }

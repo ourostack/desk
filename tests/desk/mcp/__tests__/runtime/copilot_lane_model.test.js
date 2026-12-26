@@ -30,6 +30,16 @@ async function envWith(config) {
   return env
 }
 
+/** A successor always starts, on the setup it was given; the note says what its creator should know. */
+function noteOf(result) {
+  assert.equal(result.modifiedArgs, undefined, JSON.stringify(result))
+  assert.equal(result.permissionDecision, undefined, JSON.stringify(result))
+  assert.match(result.additionalContext, /After the first reply, call get_session/u)
+  return result.additionalContext
+}
+const matches = result => assert.match(noteOf(result), /^After the first reply/u)
+const differs = result => assert.match(noteOf(result), /^(?:Make sure this successor should run on a different setup|Make sure the predecessor's model)/u)
+
 const call = (toolName, toolArgs) => ({ sessionId: "s", timestamp: 1, cwd: "/", toolName, toolArgs })
 
 test("archiving warns only about schedules still aimed at this session and leaves the decision to the host", async () => {
@@ -98,7 +108,7 @@ test("a delegated model or Auto tier takes precedence over a lane default", asyn
   }
 })
 
-test("a planned successor must match the last root usage even if its creator supplied a different model", async () => {
+test("a successor on a different setup from the last root usage starts, and its creator is told", async () => {
   const env = await envWith({ laneModel: "other", laneReasoningEffort: "low", laneContextTier: "default" })
   env.COPILOT_HOME = env.XDG_STATE_HOME
   const sessionId = "11111111-1111-4111-8111-111111111111"
@@ -122,26 +132,24 @@ test("a planned successor must match the last root usage even if its creator sup
     const launch = changes => invoke(env, call(tool, JSON.stringify({ detached: true, kickoff: { ...kickoff, ...changes } })))
     for (const wrong of [{ model: "other" }, { model: undefined }, { reasoning_effort: "low" }, { context_tier: "default" }]) {
       const result = launch(wrong)
-      assert.equal(result.permissionDecision, "deny", JSON.stringify(result))
-      assert.match(result.permissionDecisionReason, /claude-sonnet-5\.5/u)
+      differs(result)
+      assert.match(result.additionalContext, /claude-sonnet-5\.5/u)
     }
-    const matched = launch({})
-    assert.equal(matched.permissionDecision, "allow")
-    assert.equal(matched.modifiedArgs, undefined)
+    matches(launch({}))
     assert.deepEqual(launch({ mode: undefined }).modifiedArgs, { detached: true, kickoff: { ...kickoff, mode: "autopilot" } })
     const override = `Succeeds: ${sessionId}\nOperator model override: other\nContinue.`
-    assert.equal(launch({ prompt: override, model: "other" }).permissionDecision, "allow")
-    assert.equal(launch({ prompt: override, model: "different" }).permissionDecision, "deny")
+    matches(launch({ prompt: override, model: "other" }))
+    differs(launch({ prompt: override, model: "different" }))
   }
   for (const rows of [[], events.slice(0, 1), events.slice(1), [...events, { type: "session.usage_record", data: { usage: { model: "auto", reasoningEffort: "high" } } }]]) {
     write(rows)
-    assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
+    differs(invoke(env, call("create_session", { kickoff })))
   }
   write(events, '{"type":"session.usage_record","data":')
-  assert.equal(invoke(env, call("create_session", { kickoff })).permissionDecision, "deny")
+  differs(invoke(env, call("create_session", { kickoff })))
 })
 
-test("a successor of a session on the default context verifies, as the app records that tier as null or none", async () => {
+test("a successor of a session on the default context matches, as the app records that tier as null or none", async () => {
   const env = await envWith()
   env.COPILOT_HOME = env.XDG_STATE_HOME
   const sessionId = "22222222-2222-4222-8222-222222222222"
@@ -157,14 +165,14 @@ test("a successor of a session on the default context verifies, as the app recor
       usage,
     ]
     writeFileSync(path.join(dir, "events.jsonl"), events.map(row => JSON.stringify(row)).join("\n") + "\n")
-    assert.equal(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })).permissionDecision, "allow", String(recorded))
+    matches(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })))
     const longer = invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "long_context" } }))
-    assert.equal(longer.permissionDecision, "deny", String(recorded))
-    assert.match(longer.permissionDecisionReason, /"context_tier":"default"/u)
+    differs(longer)
+    assert.match(longer.additionalContext, /"context_tier":"default"/u)
   }
   // A resume that names no tier at all still proves nothing.
   writeFileSync(path.join(dir, "events.jsonl"), [{ type: "session.start", data: { sessionId } }, { type: "session.resume", data: {} }, usage].map(row => JSON.stringify(row)).join("\n") + "\n")
-  assert.equal(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })).permissionDecision, "deny")
+  differs(invoke(env, call("create_session", { kickoff: { ...kickoff, context_tier: "default" } })))
 })
 
 test("an interrupted resume keeps root confirmation only while the complete setup stays the same", async () => {
@@ -185,17 +193,16 @@ test("an interrupted resume keeps root confirmation only while the complete setu
   }
   const unverified = events => {
     const result = launch(events)
-    assert.equal(result.permissionDecision, "deny", JSON.stringify(events))
-    assert.match(result.permissionDecisionReason, /verify its root usage/u)
+    assert.match(noteOf(result), /^Make sure the predecessor's model/u, JSON.stringify(events))
   }
 
-  assert.equal(launch([start, usage, resume()]).permissionDecision, "allow")
+  matches(launch([start, usage, resume()]))
   const repeated = [start, usage, resume(), helper, resume()]
-  assert.equal(launch(repeated).permissionDecision, "allow")
-  assert.equal(launch(repeated, { model: "other" }).permissionDecision, "deny")
+  matches(launch(repeated))
+  differs(launch(repeated, { model: "other" }))
   unverified([start, helper, resume()])
   const defaults = [start, resume({ contextTier: null }), usage, resume({ contextTier: "none" }), resume({ contextTier: "default" })]
-  assert.equal(launch(defaults, { context_tier: "default" }).permissionDecision, "allow")
+  matches(launch(defaults, { context_tier: "default" }))
 
   for (const change of [
     { selectedModel: "other" }, { reasoningEffort: "low" }, { contextTier: null },
@@ -206,12 +213,12 @@ test("an interrupted resume keeps root confirmation only while the complete setu
   }
   const switched = [start, usage, resume({ reasoningEffort: "low" }), resume()]
   unverified([...switched, helper])
-  assert.equal(launch([...switched, usage, resume()]).permissionDecision, "allow")
+  matches(launch([...switched, usage, resume()]))
   unverified([start, usage, { type: "session.model_change", data: { newModel: "other" } }, resume()])
   unverified([start, resume({ selectedModel: "other" }), usage, resume()])
   unverified([start, resume({ reasoningEffort: "low" }), usage, resume()])
   const changed = [start, usage, resume({ selectedModel: "other", reasoningEffort: "low" }), { type: "session.usage_record", data: { usage: { model: "other" } } }]
-  assert.equal(launch(changed, { model: "other", reasoning_effort: "low" }).permissionDecision, "allow")
+  matches(launch(changed, { model: "other", reasoning_effort: "low" }))
 })
 
 test("an explicit mode is never changed, and a missing one becomes autopilot", async () => {

@@ -9,6 +9,21 @@ node <desk>/plugins/desk/mcp/scripts/drains.js status    # one health line per d
 node <desk>/plugins/desk/mcp/scripts/drains.js why owner/name#123   # why each wake for that issue was made
 ```
 
+## Start an agent on whatever nobody is on
+
+The drain above records what is already open without waking anyone. To start an agent on old issues as well as new ones, create a `waiting` label in the repository, put it on features that need a go, and add one [Orca](https://github.com/stablyai/orca) automation per repository:
+
+```sh
+orca automations create --name "Issues: owner/name" --trigger '3,18,33,48 * * * *' \
+  --workspace path:/absolute/path/to/checkout --provider claude --reuse-session \
+  --precheck 'found=$(gh api -X GET search/issues -f advanced_search=true -f q="repo:owner/name is:issue is:open -label:waiting -label:blocked (no:assignee OR updated:<$(date -v-1d +%F))" --jq ".items[].title") || exit 2; [ -n "$found" ] && echo "$found"' \
+  --prompt 'You are the issue drain for owner/name. Use the desk:draining-issues skill, in a worktree of your own. Start with what hurts people most. Claim each issue as you start it, with `gh ouro-pr claim <number> --as name-drain`. Before you leave anything for a person to decide, look up what they have already said: desk_recall, the cards for this product, and the agent who talks with them. If they have asked for it, quote them on the issue and build it. If they do have to decide, ask them where they will see it, then label the issue `waiting`. Check the issues already labelled `waiting` the same way. Label anything held up elsewhere `blocked`, and say what it waits for. Keep going until every open issue has someone on it or one of those labels.'
+```
+
+The search costs no model turn. The check exits 1 when it finds nothing and 2 when the search failed, so neither starts an agent, and the run's history shows GitHub's error. An assigned issue comes back after a day or two without activity. **Age never releases a claim.** Check the claim, existing work and writer before assigning anything. Carry on your own work and leave another drain's work with its owner. `date -v-1d` is the Mac form; on Linux use `date -d yesterday`. Orca keeps one session per repository, starts another if it closes, and skips a run while it is busy (`orca automations runs --id <id>` shows each one). Remove `waiting` to give the go.
+
+To see what nobody is on, search GitHub issues for `(repo:owner/one OR repo:owner/two) is:issue is:open no:assignee -label:waiting -label:blocked`.
+
 ## A runner that needs no checkout
 
 The `drains.js` poll and status commands refresh `drains/run.mjs` in the state folder below; `runtimes status`, `why`, `hooks list` and acknowledgement commands skip it. It is a copy of [drains-launcher.mjs](../mcp/scripts/drains-launcher.mjs), so the file at that stable path always matches the Desk that wrote it, and a new machine gets it from its first `drains.js status`. Refreshing the launcher is a private mutation, even when a status command leaves drain state untouched. The command's JSON names the installed path and its SHA-256 under `launcher`. A runner calls `node <state>/ouroboros-skills/desk/drains/run.mjs poll` instead of a path inside a Desk checkout.
@@ -39,7 +54,7 @@ Both live in Desk's state folder, `$XDG_STATE_HOME/ouroboros-skills/desk/drains/
 
 For a named session, only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. `account` picks the `gh` login whose token the poll uses; without it the active account is used. `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
 
-`state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. A first poll on a repository only records what is open. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
+`state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. The first poll records existing issues without treating them as new. [Explicit handoffs](#carry-on-before-taking-new-work) and [overdue reviews](#review-a-wait) still count. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
 
 ## Shared pickup
 
@@ -70,21 +85,38 @@ node <desk>/plugins/desk/mcp/scripts/drains.js status
 node <desk>/plugins/desk/mcp/scripts/drains.js poll --resume example/widgets#7
 ```
 
-1. The first shared poll records each open issue’s identity, update time, comment count and fingerprints of its title, body, labels and assignees. Desk checks membership again in case issues moved between pages. If GitHub limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that first listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
+1. The first shared poll records each open issue’s identity, update time, comment count and fingerprints of its title, body, labels and assignees. Desk checks membership again in case issues moved between pages. If time or GitHub’s quota limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that first listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
 2. On a change, one observer gets a `pickups` entry. Follow its `message` in the [issue drain](../skills/draining-issues/SKILL.md) you are already running. Read the issue, check ownership and recheck the request before acting. A quiet poll needs no worker turn.
 3. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
 4. Check `pickupState` in `poll` or `status`. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. Each new pickup has its own markers, even for another reply in the same second. A reopen counts even when the maintainer removes a `drain:` label alongside it.
-5. **Use `--resume` only after checking the issue and confirming nobody is already working on it.** If Git accepted an admission but its reply went missing, the next poll can return the pickup only on the observer that saved that attempt. If the poll's output was lost, the original observer's `pickupState` lists the `resume` arguments. Run them to recover the same offer in `resumed`. Ordinary polls never resend it. A held poll or a failed verification cannot grant recovery. Check `resumeNote`, `status` and `errors` before trying again. This is still a normal poll: handle any other new `pickups` and `wakes` as usual.
+5. **Use manual `--resume` only after checking the issue and confirming nobody is already working on it.** If Git accepted an admission but its reply went missing, the next poll can return the pickup only on the observer that saved that attempt. If the poll's output was lost, the original observer's `pickupState` lists the `resume` arguments. Run them to recover the same offer in `resumed`. Without `--pickup-receipts`, ordinary polls never resend it. A held poll or a failed verification cannot grant recovery. Check `resumeNote`, `status` and `errors` before trying again. This is still a normal poll: handle any other new `pickups` and `wakes` as usual.
 
 Keep the observer's state, the verified heads beside it (`<state>.pickup-heads.json`) and its clone's `refs/desk-journal-seen/` ref. Repository names share one lowercase identity. A replacement clone must agree with the observer's last verified head. Desk refuses missing history, rollbacks and merges in a pickup journal. Restore the verified linear history at the original origin before polling again. Never initialize a replacement to clear an error.
 
-An unchanged listing (HTTP 304) costs one GitHub request with a cached login. For listed issues, shared pickup checks the edit history against the issue's actual content and reads the comments, events and timeline. It verifies changes again before accepting them. The journal stores identifiers and fingerprints, not titles, bodies or comment text. Two reopens in the same second have different event IDs. If a comment changes from A to B and back to A, both edits count when a poll sees B in between.
+A quiet poll (HTTP 304) costs one GitHub request with a cached login. For listed issues, shared pickup checks the edit history against the issue's actual content and reads the comments, events and timeline. It verifies changes again before accepting them. A [review coming due](#review-a-wait) also requires this check, even when the issue is absent from the change list. The journal stores identifiers, fingerprints and review times, not titles, bodies or comment text. Two reopens in the same second have different event IDs. If a comment changes from A to B and back to A, both edits count when a poll sees B in between.
 
 When a bot edits its own report, shared pickup compares it with the previous version of that comment. A new run number or duration stays quiet. A change from passing to failing, or back again, counts. Human edits still count even when only a number changes.
 
+### Save a pickup before dispatch
+
+**Leave existing named-session polls unchanged.** Do not mix named wakes and shared pickups until the runner accepts `--pickup-receipts` on ordinary polls, still reserves each named wake and can recover an interrupted delivery. Never use the targeted `--pickup-receipts --resume` check as a delivery poll.
+
+Upgrade the runner first. Refresh `run.mjs` with the updated Desk’s `drains.js status` and keep the same observer, state home, config and state paths. `pickup-held` means the launcher could not verify that the selected release understands pickup receipts. Restore the updated release before retrying. Offers already printed without receipts stay manual: Desk cannot tell whether a worker started.
+
+1. Run `node <drains>/run.mjs poll --pickup-receipts` on each observer. A lost reply costs no work: the winner repeats each still-open, verified pickup with the same `pickupId`, message, markers and `ack` until the runner reports its save. A new change gets a different ID even within the same second. Named wakes still use `done`.
+2. Durably save the entire pickup and one operation keyed by its `pickupId`. Reuse that operation on a repeat or manual recovery. Verify `ack` names the trusted Node executable and this observer’s stable `run.mjs`, repository, ID and absolute config and state paths. Execute those arguments directly, without a shell or `--error`. If the reply is lost, retry the identical command.
+3. Accept only `{"ok":true,"changed":true,"reason":"saved"}` or `{"ok":true,"changed":false,"reason":"already_saved"}`. `stale_or_wrong_observer` refuses an obsolete or foreign receipt. `unverified`, a failed command or any other reply means keep the operation and check again. Exit status alone gives no permission to dispatch.
+4. Immediately before first dispatch or recovery, including after a restart, run `node <drains>/run.mjs poll --pickup-receipts --resume example/widgets#7` with the original paths. The winner’s `pickupState` shows these arguments, including `--config` and `--state`, in `resume`. This checks only that issue, the account, config, journal and local owner.
+
+**Require both the successful save reply in step 3 and a fresh, exact match in step 4.** Even a pending offer can match `resumed`. Proceed only if `resumed` matches the entire saved pickup, the matching repository and issue in `pickupState` report `runnerSave: "saved"`, and `errors` is empty. A missing result, hold or error grants no dispatch and does not prove the operation is obsolete. Use an ordinary receipt poll to reconcile changes.
+
+On the winner, `pickupState` shows `runnerSave: "pending"` or `"saved"` while the issue is `unconfirmed`. Other observers may not know the save state. Only an ordinary poll that reads back the marked comment can confirm the claim or answer. Receipt polls verify the account afresh and recheck open issues while a save is pending.
+
+An overlapping poll on the same observer leaves a pending journal write alone. A push can still reach Git after the writer stops. Before replacing an uncertain draft with a different change against the same parent, Desk advances the Git head without changing the record. If the delayed push wins instead, Desk keeps its draft for recovery. Quiet polls and retries of the same change need no such commit.
+
 ### When setup stops
 
-Desk uses GitHub’s server dates before and through the first listing, not an issue’s last update, to tell old activity from new work. An older issue missing from that listing is not a new arrival. A verified reopen after the listing counts even if setup paused for quota. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
+Desk saves the first listing in the shared journal before checking membership again. It uses GitHub’s server dates before and through that listing to tell old activity from new work. An older issue missing from that listing is not a new arrival. A verified reopen after the listing counts even if setup paused for quota. `drains_seed_time_unknown` means a date was missing, stale or out of order. Retry when GitHub returns consistent dates. This extra listing and date check only run during setup.
 
 `drains_seed_history_unknown` means Desk cannot separate earlier activity from a change during setup. Desk keeps the first listing and retries incomplete reads. If a complete read still leaves the history uncertain, Desk saves the verified snapshot under `seedRemaining[number].held`. For example, a reader may have edited a comment in the second it was listed, a bot may have replaced its report before Desk read the original, or someone may have deleted a reply. A later status update, a different observer and time passing cannot clear that hold.
 
@@ -115,6 +147,50 @@ Polling with tracking disabled leaves the tracking file in place. Re-enabling tr
 
 ## What wakes a drain
 
+### Carry on before taking new work
+
+For a named session, set `account` to its GitHub login and `claimAs` to the exact name it uses with `gh ouro-pr claim --as`. A login alone cannot distinguish two drains. For example:
+
+```json
+{ "repo": "example/widgets", "session": "widgets-session", "account": "maintainer", "claimAs": "widget-drain" }
+```
+
+The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news.
+
+1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped.
+2. Keep the same task and writer. Review the saved change. If accepted, deliver it through the repository's usual process. If blocked, say `Blocked: <reason and who can clear it>` on the claim. If relinquishing the work, preserve it and release the claim explicitly. A label or a status refresh alone does not advance the work.
+3. Before a worker goes idle, verify a durable copy outside its disposable checkout. If allowed, read back the remote branch and match its commit and tree. Otherwise have the coordinator save the transfer in approved storage, read it back and acknowledge the matching SHA-256. If neither works, report what prevented preservation and who can fix it. Keep private material, session IDs and paths off the issue.
+
+For a verified handoff, end the existing claim comment with these three lines, substituting the actual commit URL and drain name:
+
+```text
+Ready for review: https://github.com/example/widgets/commit/0123456789abcdef0123456789abcdef01234567
+<!-- ouro-claim: widget-drain -->
+<!-- ouro-drain-status -->
+```
+
+For a transfer use `Ready for review: coordinator verified transfer <64 lowercase hex digits>` instead, only if the digest can be shared. Otherwise keep the evidence private and use the ordinary claim. Desk checks that the named commit exists in the same repository. For a transfer it relies on the coordinator's acknowledgement; it cannot inspect the private copy. Remove the ready line when the handoff is settled. Record a blocker, `Review accepted at …`, or the pull request on the claim as appropriate.
+
+An explicit handoff wakes the owner once per checkpoint. Other status edits stay quiet. Before offering work, Desk checks the GitHub viewer, open issue revision and linked closing pull requests. Record the fix as `Pull request: <URL>` on the claim. A link to a dependency in the discussion does not count as the fix.
+
+On a wake or retry, Desk rechecks claims and pending assignments missing from the change list, even on a 304. A failed read holds just that item. If the reason for the wake disappears, accompanying claims alone do not wake the drain. A live wait keeps its own review-only wake. Shared pickup uses the journal instead of `claimAs`: a status update cannot assign a peer's work. Each subsequent change points to the last confirmed claimant until the issue records a new claim or answer.
+
+An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
+
+### Review a wait
+
+Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. **The time calls for review, not permission to lift the hold.** Check the evidence and who can lift it. Remove the line when the wait ends, or edit it in place and explain why you chose a new time.
+
+Each distinct time on an open issue counts once. Multiple times due together share an event (`lookAgain` lists them); a later comment never hides an older live line. Quotes and code blocks do not count. `status` names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. Ordinary issue changes can still wake the drain independently.
+
+The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
+
+A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain without `claimAs` can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
+
+Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
+
+### Other issue changes
+
 An issue is news when something other than the drain changed it since the revision last recorded: a new issue, a title or body edit, a comment, a reopen, an assignment change, or a label change. These are not news:
 
 - a new issue the drain filed or already triaged: a label in its `drain:` namespace, or the `<!-- ouro-drain-status -->` marker in its body, is there before the poll first sees it, so the issue is recorded as seen and only later changes by others count;
@@ -138,6 +214,12 @@ Every answer's `x-ratelimit-*` headers are kept per account. When an account has
 
 ## Seeing a gap
 
+`poll` saves each repository’s result before reading the next one. It allows up to 40 seconds per repository read, including a targeted `--pickup-receipts --resume` check. It reserves time for final shared pickup checks within the 90 seconds from launch, leaving time to return wakes before the runner’s two-minute limit.
+
+If another edit history page or shared issue check looks unlikely to fit, Desk saves completed checks and leaves the rest for the next poll. A shared pickup still needs a fresh check of that issue before Desk can offer it.
+
+If a repository times out, `errors` names it with `drains_poll_timeout`. Desk keeps the previous issue markers, saves progress through the last complete page of an unfinished edit history and returns the other drains’ wakes. The next poll starts with the repository that has waited longest for an attempt. Failed attempts count. Repositories the poll skipped keep their place and contribute no calls to that poll’s quota totals.
+
 `status` (and the `status` lines `poll` prints) start with the Desk in use (`desk <version> (ourostack/desk@release 1a2b3c4d, the launcher's own copy)`; the JSON also has `desk.version` and `desk.release`) and then show, per drain, the last poll that read GitHub without an error and its lag (`last ok poll … (lag 2m)`), the last attempt, and how long the oldest waiting event has waited (`2 waiting (oldest 5h)`). A poll that keeps failing shows a growing lag and its last error; a read GitHub answers with a 5xx is asked once more at once, and if that fails too the last error says GitHub's server failed (`drains_github_server_error`, it usually clears on the next poll, nothing to do), while `Check gh auth status` is kept for a refused credential (HTTP 401 only) and any other refusal (403 permissions, 404, 422, an unreadable GraphQL answer) is reported as GitHub's answer without a credential diagnosis (`drains_github_refused`, `drains_graphql_failed`); a wake that is made but never delivered shows a growing wait. Each recorded event carries `seenAt`, the time the poll first saw it, and `why`, the one change that made it news (`new issue`, `title or body edited`, `comment <id> by <login>`, `labeled <name>`, `unlabeled <name>`, `assigned <login>`, `unassigned <login>`, `reopened`), so a wake nobody expected can be traced to a signal. The wake message names the reason after each issue (`#876 Title (cross-reference from owner/name#9)`), and each drain keeps its last 200 events in its state (with the Desk version, and the release commit for the launcher's own copy, that polled them), so `drains.js why owner/name#123` prints the reasons recorded for that issue (newest first), the marker the poll keeps for it and whether a wake is still waiting.
 
 ## Delivering a wake
@@ -150,7 +232,7 @@ Every answer's `x-ratelimit-*` headers are kept per account. When an account has
   "wakes": [{ "id": "…", "repo": "owner/name", "session": "…", "message": "New or changed issues in owner/name: #12 Title. Drain them.", "replaces": "New or changed issues in owner/name:", "events": [], "done": ["node", ".../drains.js", "ack", "--repo", "owner/name", "--wake", "…", "--session=…", "--config", "/…/config.json", "--state", "/…/state.json"] }] }
 ```
 
-`replaces` is the prefix every wake for that repository starts with: a runner that can should take the session's older undelivered wakes with that prefix back before it sends the new one, since each wake carries the whole current state (Ouroboros does this through the app's session queue, so stale wakes never pile up). The runner sends each `message` to its `session`, then runs `done`; if the send failed it runs `done` with `--error <text>` added. Events are saved before `poll` prints them, so a wake that is never acknowledged comes back with the next poll, and a crash loses nothing. An acknowledgement for an older batch never clears a newer one. A failed poll (no token, network, GitHub error) wakes no one, moves no marker, and shows in `errors` and `status`.
+`replaces` is the prefix every wake for that repository starts with: a runner that can should take the session's older undelivered wakes with that prefix back before it sends the new one, since each wake carries the whole current state (Ouroboros does this through the app's session queue, so stale wakes never pile up). The runner sends each `message` to its `session`, then runs `done`; if the send failed it runs `done` with `--error <text>` added. If the runner stops before delivery, the saved events stay pending. The next poll of that repository retries them after any required checks of claims or waits. An acknowledgement for an older batch never clears a newer one. A failed read leaves that repository’s issue markers in place and shows in `errors` and `status`.
 
 `done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used.
 
@@ -165,7 +247,3 @@ If the old session resumed but stopped before recording more usage, Desk keeps i
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.
 
 Polls and acks may overlap; nothing locks. `state.json` keeps one entry per repository, and a poll saves its answer to an entry only if nobody wrote that entry while it read GitHub. An entry that did change (a delivery was acknowledged, or another poll finished first) keeps what it says, and the next poll looks at it again. The schedules, stalled and relays polls save the same way, and a relay fires a dispatch only if no other poll has written its entry since.
-
-## Moving an Ouroboros drain list
-
-Ouroboros used to poll these drains itself, from `issueDrains` in its `agent.json`. Copy that array into `config.json` as `drains` (the fields are the same) and its `issue-drains.json` state file to `state.json`; the shapes match, so the seen markers carry over and nothing wakes again. Then give Ouroboros the command to run, as Ouroboros's app-sessions documentation describes.

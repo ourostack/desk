@@ -5,7 +5,7 @@ description: "Use in an authorized maintenance task, scheduled drain, or when de
 
 # Curator
 
-Curator runs the **clustered rollup and autonomous drain** workflow within this task's authorized scope (a scheduled maintenance loop via `schedules.json` / `drains schedule`, a coordinator seeing `desk_status.friction_backlog.drain_due`, or an operator request). Automatic card creation is not authority for an ordinary user-task agent to take a card, launch a child, or open a tooling PR. Respect existing repair owners; worker remains the agent.
+Curator runs the **clustered rollup and autonomous drain** workflow within this task's authorized scope (a scheduled maintenance loop via `schedules.json` / `drains schedule`, a coordinator seeing `desk_status.friction_backlog.drain_due`, or an operator request). An agent on an ordinary task leaves the cards alone and starts its own lane for what got in its way (`using-desk` "Own the stack"). Respect existing repair owners; worker remains the agent.
 
 ## The improvement-card routine
 

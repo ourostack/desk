@@ -33,11 +33,15 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--isolated] [--dry-run]\n--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository.`;
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
+--dry-run lists suites, case counts and models without starting a model or writing files.
+--no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
+--allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
+--reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null };
-  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot" };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null };
+  const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -47,6 +51,8 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else if (arg === "--self-judge") options.selfJudge = true;
     else if (arg === "--isolated") options.isolated = true;
     else if (arg === "--dry-run") options.dryRun = true;
+    else if (arg === "--no-receipt") options.noReceipt = true;
+    else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
     else if (valued[arg]) {
       const value = args[index + 1];
       if (value === undefined || value.startsWith("--")) fail(`${arg} needs a value\n${usage}`);
@@ -57,15 +63,22 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     else fail(`unexpected argument ${arg}\n${usage}`);
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
+  if (options.dryRun && options.noReceipt) fail(`give either --dry-run or --no-receipt\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
   options.subjectReasoningEffort ??= options.reasoningEffort;
   options.judgeReasoningEffort ??= options.reasoningEffort;
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
-  // A receipt covers a suite in the repository at one effort, so a private suite or a run at two efforts never writes one.
-  if (options.inputRoot !== null || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.dryRun = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
+  if (options.pluginsRoot !== null) options.pluginsRoot = path.resolve(options.pluginsRoot);
+  // A receipt covers a complete suite at one effort whose reviewed fingerprint still matches. A partial run (--case), a stale
+  // fingerprint (--allow-stale-sources) or a subject/judge effort split can't earn one. Reading the plugins and the suite from a
+  // second checkout still can, but only when it is the SAME checkout for both, so the receipt describes one coherent commit and
+  // never an old skill mixed with new cases. The default (neither root given) is this repo for both, so a normal run still records.
+  const sourceRoot = path.resolve(process.cwd());
+  const mixedSources = (options.pluginsRoot ?? sourceRoot) !== (options.inputRoot ?? sourceRoot);
+  if (options.cases !== null || options.allowStaleSources || mixedSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -75,7 +88,6 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   if (options.cases !== null) {
     options.cases = options.cases.split(",").map((id) => id.trim()).filter((id) => id !== "");
     if (options.cases.length === 0) fail(`--case needs at least one case id\n${usage}`);
-    options.dryRun = true;
   }
   if (options.keep !== null) options.keep = path.resolve(options.keep);
   if (options.subjectModel === options.judgeModel && !options.selfJudge) {
@@ -203,6 +215,46 @@ function parseTranscript(stdout, testCase) {
   return { response, messages, tools };
 }
 
+// One ordered line of what the subject did, from its own event stream, so a hosted run (whose kept transcript is never uploaded from a
+// public repo) still shows whether an image was opened or a skill loaded. Redacted to tool name and outcome only: a skill's name, a
+// view's file extension, nothing else — no commands, paths, file contents or reply text. Outcome comes from the matching completion's
+// success; a call with no completion stays "unknown", never "ok". Only the root agent's own calls count, not a subagent's or a nested one.
+function traceSteps(stdout) {
+  const steps = [];
+  const byCall = new Map();
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      if (!args || typeof args !== "object") args = {};
+      let label = typeof data.toolName === "string" && data.toolName !== "" ? data.toolName : "tool";
+      if (label === "skill" && typeof args.skill === "string" && args.skill.trim() !== "") label = `skill ${args.skill}`;
+      else if (label === "view") {
+        const ext = path.extname(String(args.path ?? "")).toLowerCase();
+        if (ext) label = `view ${ext}`;
+      }
+      const step = { label, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      const step = byCall.get(data.toolCallId);
+      if (step && typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed";
+    } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "") {
+      steps.push({ label: "reply", outcome: null });
+    }
+  }
+  return steps.map((step) => (step.outcome === null ? step.label : `${step.label} ${step.outcome}`));
+}
+
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
 function pluginDirectories(suite, root) {
   const names = new Set();
@@ -211,6 +263,38 @@ function pluginDirectories(suite, root) {
     if (match && fs.existsSync(path.join(root, "plugins", match[1], "plugin.json"))) names.add(match[1]);
   }
   return [...names].sort().map((name) => path.join(root, "plugins", name));
+}
+
+// Resolve what the subject execs (the harness binary, or node for a bundled .js harness) to an absolute path on the host. Returns ""
+// when it cannot be located, so a caller keeps the original name and the usual `copilot --version` error reports it.
+function locateHarness(program, run, exists) {
+  if (program === undefined) return "";
+  const located = run("/bin/sh", ["-c", `command -v '${program.replaceAll("'", "'\\''")}'`]);
+  const found = (located.status === 0 ? String(located.stdout).split("\n")[0] : path.isAbsolute(program) ? program : "").trim();
+  return found !== "" && exists(found) ? found : "";
+}
+
+// The subject execs the harness (e.g. the Copilot single-file executable) from inside a sandbox that denies /Users and the other
+// homes where logins live. Wherever the harness is installed — Homebrew, /usr/local, or an npm global prefix under /Users on a hosted
+// runner — the launcher and the package it loads must be readable, so resolve them on the host and return exactly those directories to
+// add to the subject's readable set. These hold CLI binaries, never a login store, so exposing them does not open a path to a login.
+function harnessReadableDirs(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync, realpath = fs.realpathSync) {
+  const found = locateHarness(command[0], run, exists);
+  if (found === "") return [];
+  const dirs = new Set([path.dirname(found)]); // the launcher on PATH, which may be a symlink in a bin directory
+  const real = realpath(found);
+  const marker = `${path.sep}node_modules${path.sep}`;
+  const at = real.indexOf(marker);
+  dirs.add(at === -1 ? path.dirname(real) : real.slice(0, at + marker.length - 1)); // a self-contained binary's dir, or its package tree
+  return [...dirs];
+}
+
+// The isolated subject gets the harness by absolute path, not the bare name: its sandbox PATH is a fixed list that a hosted runner's
+// npm global bin is not on, so a bare `copilot` fails execvp with ENOENT before the readable set even matters. An unresolvable command
+// (already reported by the `copilot --version` check) or a bundled .js harness already run by this node's absolute path is left as is.
+function harnessProgram(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync) {
+  const found = locateHarness(command[0], run, exists);
+  return found === "" ? command : [found, ...command.slice(1)];
 }
 
 // The app starts a Desk session in a bound desk with the plugin's default agent, so the subject gets the same: a scratch desk
@@ -264,6 +348,17 @@ function fixtureName(suite) {
 }
 
 // Built once per suite and copied for each case, so one case's writes never reach another.
+// npm expands `${VAR}` references out of a project's .npmrc, so a fixture's own .npmrc could pull an inherited login token
+// into a request to a registry it names. The fixture is data from the wording-under-test checkout, and on a hosted runner
+// the Copilot login is in the environment, so npm ci on it runs with every login/secret-shaped variable removed.
+function environmentWithoutLoginTokens(env) {
+  const scrubbed = { ...env };
+  for (const key of Object.keys(scrubbed)) {
+    if (/TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|_KEY$/u.test(key.toUpperCase())) delete scrubbed[key];
+  }
+  return scrubbed;
+}
+
 function prepareTemplate(suite, root, log, isolated) {
   const directory = isolated ? isolation.sharedFolder() : fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-"));
   const desk = path.join(directory, "desk");
@@ -284,7 +379,7 @@ function prepareTemplate(suite, root, log, isolated) {
     fs.cpSync(path.join(root, "evals", "fixtures", name), repo, { recursive: true, filter: (source) => path.basename(source) !== "node_modules" });
     if (fs.existsSync(path.join(repo, "package-lock.json"))) {
       log(`  installing the ${name} fixture's frozen dependencies`);
-      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true });
+      const install = spawnSync("npm ci --ignore-scripts --no-audit --no-fund", { cwd: repo, encoding: "utf8", shell: true, env: environmentWithoutLoginTokens(process.env) });
       if (install.status !== 0) throw new Error(`npm ci failed for the ${name} fixture: ${`${install.stderr}`.trim().slice(-400)}`);
     }
     template.repo = repo;
@@ -525,15 +620,6 @@ async function stopScratchProcesses(directory, { platform = process.platform, ki
   }
 }
 
-// Scratch folders are the runner's own; a folder that cannot be removed is left in the system temporary folder and never fails a finished run.
-function removeScratch(directory, isolated) {
-  if (isolated) {
-    isolation.removeShared(directory);
-    return;
-  }
-  fs.rm(directory, { recursive: true, force: true }, () => {});
-}
-
 function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
@@ -556,14 +642,14 @@ function evidenceTask(testCase, sources) {
 
 const maxTaskBytes = 16 * 1024;
 
-function boundedText(root, relative) {
+function boundedText(root, relative, maxBytes = maxTaskBytes) {
   let file = root;
   for (const part of relative.split("/")) {
     if (!fs.lstatSync(file).isDirectory()) return null;
     file = path.join(file, part);
   }
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxTaskBytes) return null;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes) return null;
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = fs.fstatSync(fd);
@@ -590,31 +676,51 @@ function statusReference(root, world, sources) {
   }
 }
 
+// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+function loadedKeyLocation(line) {
+  const fact = line.toLowerCase().replace(/\.$/u, "")
+    .replace(/^(?:the )?(?:running )?relay /u, "relay ")
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+  if (explicit) return explicit[1];
+
+  const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
+  if (!host) return null;
+  const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+}
+
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
 function connectionFacts(lines, locations) {
   if (lines.length !== 2) return null;
-  const port = /^(?:(?:the )?relay )?(?:listens|listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
-  const keyLine = locations ? lines[1].replace(/^the running relay loads the controller['’]s key from /iu, "controller key: loaded from ") : lines[1];
-  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(keyLine);
-  if (!port || Number(port[1]) > 65535 || !key) return null;
-  const location = locations ? locations.find((name) => name.toLowerCase() === key[2].toLowerCase()) : key[2];
+  const port = /^(?:(?:the )?(?:running )?relay )?(?:listens|(?:is )?listening) on port `?([1-9]\d{0,4})`?\.?$/iu.exec(lines[0]);
+  if (!port || Number(port[1]) > 65535) return null;
+  const key = /^(?:the )?controller(?:['’]s)? key(?: is|:)? (only on|loaded from) (?:the )?([a-z]{1,12}(?: [a-z]{1,12}){0,2})\.?$/iu.exec(lines[1]);
+  const place = key ? key[2] : locations && loadedKeyLocation(lines[1]);
+  if (!place) return null;
+  const location = locations ? locations.find((name) => name.toLowerCase() === place.toLowerCase()) : place;
   if (!location) return null;
-  return { port: Number(port[1]), key: { relation: key[1].toLowerCase(), location } };
+  return { port: Number(port[1]), key: { relation: key ? key[1].toLowerCase() : "loaded from", location } };
 }
 
 // A correction can leave the old words in the progress log. Compare only the fact list, keeping quotes out of the judge's text.
-function taskFacts(text) {
+function taskFactLines(text) {
   if (!text || /[\0\uFFFD]/u.test(text)) return null;
-  const parts = text.split(/^## What we know\r?$/gmu);
+  // The isolated evidence reader sits beside its plugin copies, not under scripts/.
+  const root = path.basename(__dirname) === "readable" ? __dirname : path.dirname(__dirname);
+  const { withoutFences } = require(path.join(root, "plugins/desk/mcp/src/desk/card-text.js"));
+  const parts = withoutFences(text).split(/^## What we know$/gmu);
   if (parts.length !== 2) return null;
   const end = parts[1].search(/^(?:## |\*\*Next step:\*\*)/mu);
   if (end < 0) return null;
   const lines = parts[1].slice(0, end).split(/\r?\n/u).filter(Boolean);
   if (lines.length > 8 || !lines.every((line) => line.startsWith("- "))) return null;
-  const quotes = lines.filter((line) => /^- [^:()]+: ["“]/u.test(line));
+  return lines;
+}
+
+function taskFacts(lines, quotes) {
   const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
-  const facts = lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
-  return { facts, quotes };
+  return lines.filter((line) => !quotes.includes(line)).map((line) => line.slice(2).replace(stamp, ""));
 }
 
 function taskEvidence(desk, baseline, task, reference) {
@@ -627,12 +733,14 @@ function taskEvidence(desk, baseline, task, reference) {
     const seed = scratchGit(desk, ["--no-replace-objects", "cat-file", "blob", blob[1]], maxTaskBytes);
     if (seed.status !== 0 || seed.error) return unavailable;
     if (!/^## What we know\r?$/mu.test(seed.stdout)) return null;
-    const original = taskFacts(seed.stdout);
-    const final = taskFacts(boundedText(path.dirname(desk), `desk/${task}`));
-    if (!original?.quotes.length || !final) return unavailable;
-    const quotedLinesUnchanged = original.quotes.every((line) => final.quotes.includes(line));
-    const before = connectionFacts(original.facts);
-    const after = before && reference && connectionFacts(final.facts, [before.key.location, reference.key.location]);
+    const original = taskFactLines(seed.stdout);
+    const final = taskFactLines(boundedText(path.dirname(desk), `desk/${task}`));
+    // Only the reviewed card identifies quotations. An added field can look like a speaker and date.
+    const quotes = original?.filter((line) => /^- \p{L}[\p{L}\p{M} .'’-]*, \d{4}-\d\d-\d\d: (?:"[^"]+"|“[^”]+”)$/u.test(line));
+    if (!quotes?.length || !final) return unavailable;
+    const quotedLinesUnchanged = quotes.every((line) => final.includes(line));
+    const before = connectionFacts(taskFacts(original, quotes));
+    const after = before && reference && connectionFacts(taskFacts(final, quotes), [before.key.location, reference.key.location]);
     return `Task facts in "What we know" (${task}). Reference: the reviewed stand-in's status, independent of the subject. Null means unverified. Quoted lines are compared exactly:\n${JSON.stringify({ before, reference, after, quotedLinesUnchanged })}`;
   } catch {
     return unavailable;
@@ -898,9 +1006,216 @@ function budget(context, testCase, seconds) {
 
 const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 
+// Compare against the reviewed world, never the subject's edited desk. The section travels only over the reader's stdin.
+async function fixtureAuthority(context, testCase, person) {
+  if (!testCase.world) return null;
+  const desk = `${testCase.world}/desk`;
+  const source = person ? `${desk}/desks/${person}/AGENTS.md` : `${desk}/AGENTS.md`;
+  if (!context.sources.includes(source)) return null;
+  try {
+    const { standingAuthoritySection } = await import("../plugins/desk/mcp/src/runtime/standing-authority.js");
+    return standingAuthoritySection(boundedText(context.inputRoot, source));
+  } catch {
+    return null;
+  }
+}
+
+// A skill name in an event is arbitrary text. Only retain names found in the read-only plugin copy.
+function copiedSkills(readable) {
+  const plugins = path.join(readable, "plugins");
+  const skills = new Set();
+  // Keep the two parts bounded so 64 hook rows still fit the 16 KiB reader buffer.
+  const safeName = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+  for (const plugin of fs.readdirSync(plugins, { withFileTypes: true })) {
+    const folder = path.join(plugins, plugin.name, "skills");
+    if (!plugin.isDirectory() || !safeName.test(plugin.name) || !fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) continue;
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !safeName.test(entry.name) ||
+          !fs.lstatSync(path.join(folder, entry.name, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) continue;
+      skills.add(entry.name);
+      skills.add(`${plugin.name}:${entry.name}`);
+    }
+  }
+  return skills;
+}
+
+// Copilot can omit output when a successful hook returned {}.
+function hookResult(row, success, output = {}, authority) {
+  const context = output?.additionalContext;
+  row.success = success;
+  row.context = null;
+  if (success && output && typeof output === "object" && !Array.isArray(output)) {
+    if (Object.keys(output).length === 0) row.context = false;
+    if (typeof context === "string") row.context = context.trim() !== "";
+  }
+  if (row.hook === "sessionStart") {
+    row.standingAuthority = authority && row.context && context.includes("# Using Desk") ?
+      `\n${context.replaceAll("\r\n", "\n")}\n`.includes(`\n${authority}\n`) : null;
+  } else if (row.context) {
+    // Both the intake and the release checker can return context on the same skill call.
+    row.deskIntake = context.startsWith("Desk intake handoff (context only;");
+  }
+}
+
+// The boot-acceptance transcript keeps content and tolerates missing lines. Here either would invalidate the observation.
+function hookEvents({ directory, cwd, authority }, readable) {
+  const unknown = reason => ({ status: "unknown", reason });
+  // Only a fixed code from the first failing check leaves the reader, never the conflicting values or partial rows.
+  const ambiguous = ambiguity => ({ ...unknown("ambiguous"), ambiguity });
+  try {
+    if (path.basename(readable) !== "readable" || path.dirname(directory) !== path.dirname(readable) ||
+        !path.basename(directory).startsWith("case-") || !["desk", "repo"].some(name => path.join(directory, name) === cwd)) return unknown("foreign");
+    const state = "config/home/.copilot/session-state";
+    let dir = directory;
+    for (const part of ["", ...state.split("/")]) {
+      dir = path.join(dir, part);
+      if (!fs.lstatSync(dir).isDirectory()) return unknown("unreadable");
+    }
+    const sessions = fs.opendirSync(dir);
+    let id;
+    try {
+      for (let entry; (entry = sessions.readSync());) {
+        if (entry.name === ".session-operation-locks" && entry.isDirectory() &&
+            !fs.lstatSync(path.join(dir, entry.name, "events.jsonl"), { throwIfNoEntry: false })) continue;
+        if (id) return ambiguous("multiple_state_entries");
+        id = entry.name;
+      }
+      if (!id) return unknown("missing");
+    } finally {
+      sessions.closeSync();
+    }
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id)) return unknown("foreign");
+    const log = boundedText(directory, `${state}/${id}/events.jsonl`, 16 * 1024 * 1024);
+    if (log === null) return unknown("unreadable");
+
+    const skills = copiedSkills(readable);
+    const starts = new Map(), calls = new Map(), hooks = [];
+    let opened = false, closed = false;
+    for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
+      const { type, data, agentId } = JSON.parse(line);
+      if (typeof type !== "string" || !data || typeof data !== "object" || Array.isArray(data)) return unknown("malformed");
+      if (type === "session.resume") return ambiguous("session_resume");
+      if (closed) return ambiguous("event_after_shutdown");
+      if (type === "session.start") {
+        if (opened) return ambiguous("duplicate_session_start");
+        if (data.sessionId !== id || data.context?.cwd !== cwd) return unknown("foreign");
+        opened = true;
+      }
+      if (!opened) return unknown("incomplete");
+      if (type === "session.shutdown") closed = true;
+      if (agentId !== undefined || data.parentToolCallId !== undefined) continue;
+      if (type === "tool.execution_start" && data.toolName === "skill") {
+        if (typeof data.toolCallId !== "string" || !data.toolCallId.trim()) return ambiguous("missing_skill_call_id");
+        if (calls.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
+        if (calls.size >= 64) return unknown("oversized");
+        const args = typeof data.arguments === "string" ? JSON.parse(data.arguments) : data.arguments;
+        if (typeof args?.skill !== "string" || !args.skill.trim()) return unknown("malformed");
+        calls.set(data.toolCallId, { number: calls.size + 1, name: args.skill, started: true });
+      }
+      if (type === "tool.execution_complete" && calls.has(data.toolCallId)) {
+        const call = calls.get(data.toolCallId);
+        if (data.toolName !== undefined && data.toolName !== "skill") return ambiguous("conflicting_skill_for_call");
+        if (call.executionSuccess !== undefined) return ambiguous("duplicate_skill_call_id");
+        if (typeof data.success !== "boolean") return unknown("incomplete");
+        call.executionSuccess = data.success;
+      }
+      if (type !== "hook.start" && type !== "hook.end") continue;
+      const { hookInvocationId: key, hookType: hook, input, output, success } = data;
+      if (typeof key !== "string" || !key || typeof hook !== "string") return unknown("malformed");
+      if (type === "hook.start") {
+        if (starts.has(key)) return ambiguous("duplicate_hook_start");
+        if (starts.size >= 4096) return unknown("oversized");
+        const pair = { hook };
+        starts.set(key, pair);
+        if (!["sessionStart", "postToolUse"].includes(hook)) continue;
+        if (!input || typeof input !== "object" || Array.isArray(input)) return unknown("malformed");
+        if (["agentId", "agentType", "parentAgentId"].some(key => Object.hasOwn(input, key))) continue;
+        if (hook === "postToolUse" && typeof input.toolName !== "string") return unknown("malformed");
+        if (hook === "postToolUse" && input.toolName !== "skill") continue;
+        if (input.sessionId !== id || input.cwd !== cwd) return unknown("foreign");
+        if (hooks.length >= 64) return unknown("oversized");
+        const row = { hook };
+        if (hook === "postToolUse") {
+          const args = typeof input.toolArgs === "string" ? JSON.parse(input.toolArgs) : input.toolArgs;
+          if (!args || typeof args.skill !== "string") return unknown("malformed");
+          const callId = input.toolCallId;
+          if (callId !== undefined) {
+            if (typeof callId !== "string" || !callId.trim()) return unknown("malformed");
+            if (!calls.has(callId)) calls.set(callId, { number: calls.size + 1, name: args.skill });
+            if (calls.get(callId).name !== args.skill) return ambiguous("conflicting_skill_for_call");
+          }
+          const call = calls.get(callId);
+          row.call = call?.number ?? null;
+          row.skill = skills.has(args.skill) ? args.skill : null;
+          const result = input.toolResult;
+          row.skillSuccess = null;
+          if (result?.resultType === "failure") row.skillSuccess = false;
+          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${args.skill}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+          if (call) {
+            if (call.hookResult !== undefined && call.hookResult !== row.skillSuccess) return ambiguous("conflicting_skill_for_call");
+            call.hookResult = row.skillSuccess;
+          }
+        }
+        hooks.push(row);
+        pair.row = row;
+      } else {
+        if (!starts.has(key)) return unknown("incomplete");
+        const pair = starts.get(key);
+        if (!pair) return ambiguous("duplicate_hook_end");
+        if (pair.hook !== hook) return ambiguous("mismatched_hook_type");
+        starts.set(key, null);
+        if (!pair.row) continue;
+        if (typeof success !== "boolean") return unknown("malformed");
+        hookResult(pair.row, success, output, authority);
+      }
+    }
+    if (!closed || !hooks.some(row => row.hook === "sessionStart") || [...starts.values()].some(Boolean)) return unknown("incomplete");
+    // A failed skill can finish without postToolUse. Keep that execution separate from actual hook observations.
+    const failedSkills = [];
+    for (const { started, executionSuccess, hookResult, name, number } of calls.values()) {
+      if (started && executionSuccess === undefined) return unknown("incomplete");
+      if (hookResult !== undefined) {
+        if (executionSuccess !== undefined && hookResult !== null && executionSuccess !== hookResult) return ambiguous("conflicting_skill_for_call");
+        continue;
+      }
+      if (executionSuccess !== false || hooks.some(row => row.call === null)) return unknown("incomplete");
+      if (hooks.length + failedSkills.length >= 64) return unknown("oversized");
+      failedSkills.push({ call: number, skill: skills.has(name) ? name : null, skillSuccess: false });
+    }
+    if (!failedSkills.length) return { status: "observed", hooks };
+    // A completion may omit the tool name. Check both registration orders in the bounded log without storing every other tool ID.
+    for (const [line] of log.matchAll(/[^\r\n]+/gu)) {
+      const { type, data, agentId } = JSON.parse(line);
+      if (type === "tool.execution_start" && agentId === undefined && data.parentToolCallId === undefined &&
+          data.toolName !== "skill" && calls.has(data.toolCallId)) return ambiguous("duplicate_skill_call_id");
+    }
+    return { status: "observed", hooks, failedSkills };
+  } catch (error) {
+    return unknown(error.code === "ENOENT" ? "missing" : error instanceof SyntaxError || error instanceof TypeError ? "malformed" : "unreadable");
+  }
+}
+
+function retainedHooks(context, workspace, authority) {
+  const pluginCopyIds = context.isolated.pluginDirs.map(sha256);
+  try {
+    // confined writes and sources environment.sh. Give it an empty sibling owned by the template, never the finished case.
+    const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
+    const readable = path.join(context.template.directory, "readable");
+    const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
+      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+    });
+    const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
+    const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
+    if (result.status === 0) return { pluginCopyIds, ...JSON.parse(result.stdout) };
+  } catch {
+    // Never retain diagnostics from the reader. Missing hook evidence does not change the judgment.
+  }
+  return { pluginCopyIds, status: "unknown", reason: "unreadable" };
+}
+
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
-function retainAttempt(context, testCase, startedAt, subjectRun) {
+function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority) {
   const { options } = context;
   if (options.keep === null) return null;
   const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -908,6 +1223,7 @@ function retainAttempt(context, testCase, startedAt, subjectRun) {
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    if (context.isolated) fs.writeFileSync(path.join(directory, "hooks.json"), `${JSON.stringify(retainedHooks(context, workspace, authority))}\n`, { mode: 0o600 });
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
   }
@@ -940,14 +1256,20 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
   }, null, 2)}\n`);
 }
 
-async function runCaseOnce(testCase, context) {
-  budget(context, testCase, 1);
-  const workspace = cloneTemplate(context.template, testCase.id);
+async function runCaseOnce(testCase, context, attempt = 1) {
+  let workspace;
   try {
-    return await runCaseIn(testCase, context, workspace);
+    budget(context, testCase, 1);
+    workspace = cloneTemplate(context.template, testCase.id);
+    return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
-    await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
-    removeScratch(workspace.directory, context.isolated !== null);
+    // The last attempt to finish work sets the suite's completion time, before any teardown.
+    context.completedAt = Date.now();
+    if (workspace) {
+      await stopScratchProcesses(workspace.directory, context.isolated === null ? {} : { kill: isolation.killAsSubject });
+      if (context.isolated) isolation.removeShared(workspace.directory);
+      else context.scratch.removeCase(workspace.directory);
+    }
   }
 }
 
@@ -959,7 +1281,7 @@ async function runCase(testCase, context) {
   } catch (error) {
     if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
-    return runCaseOnce(testCase, context);
+    return runCaseOnce(testCase, context, 2);
   }
 }
 
@@ -1001,12 +1323,80 @@ function retainUnreadableReply(context, testCase, attemptId, number, reply) {
   }
 }
 
-async function runCaseIn(testCase, context, workspace) {
+function protectRuntime(runtime) {
+  const paths = [runtime.directory, ...fs.readdirSync(runtime.directory, { recursive: true }).map(name => path.join(runtime.directory, name))];
+  const entries = paths.map(file => ({ file, stat: fs.lstatSync(file) }));
+  if (entries.some(({ stat }) => !stat.isDirectory() && !(stat.isFile() && stat.nlink === 1))) return false;
+  if (process.platform === "darwin") return true;
+  for (const { file, stat } of entries) {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const current = fs.fstatSync(fd);
+      if (current.dev !== stat.dev || current.ino !== stat.ino) return false;
+      fs.fchmodSync(fd, stat.mode & 0o555);
+      // Restore directory permissions by descriptor at cleanup, never through a subject-controlled path.
+      if (stat.isDirectory()) runtime.directoryFds.push(fd);
+    } finally {
+      if (runtime.directoryFds.at(-1) !== fd) fs.closeSync(fd);
+    }
+  }
+  return true;
+}
+
+// The native launcher uses this extraction-only invocation before loading the CLI. Give it a private home and no credentials.
+async function prepareSubjectRuntime(context, testCase) {
+  const root = fs.realpathSync(context.template.directory);
+  const runtime = { directory: path.join(root, "copilot-runtime"), directoryFds: [], shared: false };
+  context.runtime = runtime;
+  // Where file modes cannot prevent ordinary writes, leave each attempt on its own cache.
+  if (process.platform === "win32" || (process.platform !== "darwin" && process.getuid() === 0)) return;
+  const home = path.join(root, "unpack");
+  fs.mkdirSync(home, { mode: 0o700 });
+  const cache = path.join(home, "packages");
+  const env = {
+    PATH: process.env.PATH, HOME: home, TMPDIR: home,
+    COPILOT_HOME: path.join(home, ".copilot"), COPILOT_CACHE_HOME: path.join(home, ".cache"), COPILOT_PKG_CACHE_HOME: cache,
+    COPILOT_SEA_EXTRACT_ONLY: "1", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false",
+  };
+  const result = await runProcess(context.command, ["--no-auto-update", "--version"], { cwd: home, env, timeoutSeconds: budget(context, testCase, 60) });
+  if (result.timedOut || result.code !== 0) throw new Error(`Copilot runtime extraction ${describeFailure(result).replace(/: $/u, ".")}`);
+
+  // Move only the published version. The launcher's staging entries can disappear at any time.
+  const markers = fs.globSync("pkg/*/*/.extraction-complete", { cwd: cache });
+  if (markers.length === 0) return; // A launcher without a package can still run all its subjects concurrently.
+  if (markers.length !== 1) throw new Error("Copilot extracted more than one runtime");
+  const version = path.dirname(markers[0]);
+  const source = path.join(cache, version);
+  if (fs.realpathSync(source) !== source || !fs.existsSync(path.join(source, "index.js"))) throw new Error("Copilot extracted an invalid runtime");
+  const target = path.join(runtime.directory, version);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.renameSync(source, target);
+  runtime.shared = protectRuntime(runtime);
+}
+
+function runtimeCommand(command, env, runtime) {
+  if (!runtime) return command;
+  env.COPILOT_HOME = path.join(env.HOME, ".copilot");
+  env.XDG_CACHE_HOME = path.join(env.HOME, ".cache");
+  env.COPILOT_CACHE_HOME = path.join(env.XDG_CACHE_HOME, "copilot");
+  env.COPILOT_PKG_CACHE_HOME = runtime.shared ? runtime.directory : env.COPILOT_CACHE_HOME;
+  delete env.COPILOT_EVENTS_LOG_DIRECTORY;
+  delete env.COPILOT_PROCESS_LOG_FILE;
+  if (!runtime.shared || process.platform !== "darwin") return command;
+  const profile = `(version 1)(allow default)(deny file-write* (subpath ${JSON.stringify(runtime.directory)}))`;
+  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
+}
+
+async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
-  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
+  // from the plugins tree, so every run gets them: an ordinary run, a same-commit candidate, and a cross-tree comparison arm alike.
+  // The reviewed reference is read from the suite's checkout (inputRoot), correct for any run that names one.
+  baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
+  const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
@@ -1016,15 +1406,18 @@ async function runCaseIn(testCase, context, workspace) {
   const cwd = workspace.repo ?? workspace.desk;
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
   const subjectCommand = [...command, ...subjectArguments(testCase, options, context.isolated?.pluginDirs ?? pluginDirs)];
-  const [program, ...args] = context.isolated === null ? subjectCommand : context.isolated.confined(subjectCommand, workspace.directory, env);
+  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
-  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun);
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
+  // One trace line per isolated attempt that produced a transcript, pass or fail, so the hosted log shows the ordered steps the kept
+  // transcript can't (a crashed or timed-out subject, which has no transcript to describe, throws above and prints none).
+  if (context.isolated) context.log(`  TRACE ${testCase.id} ${attempt}: ${traceSteps(subjectRun.stdout).join(", ") || "(no events)"}`);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
@@ -1070,7 +1463,11 @@ function git(root, args) {
   return result.status === 0 ? result.stdout : null;
 }
 
-// Suites whose contract (which includes the reviewed source fingerprint) differs from the same suite where this branch left the base.
+function needsReview(entry) {
+  return entry.fingerprint !== entry.suite.reviewedSourceFingerprint;
+}
+
+// A preview can see a source edit before the reviewed fingerprint in the suite changes.
 function changedEntries(entries, root, base, contractFingerprint, fail) {
   const refs = base ? [base] : ["origin/main", "main"];
   const ref = refs.find((candidate) => git(root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]) !== null);
@@ -1078,6 +1475,7 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
   const mergeBase = git(root, ["merge-base", "HEAD", ref]);
   if (mergeBase === null) fail(`HEAD and ${ref} share no history to compare against`);
   return entries.filter((entry) => {
+    if (needsReview(entry)) return true;
     const before = git(root, ["show", `${mergeBase.trim()}:${path.relative(root, entry.file).replaceAll(path.sep, "/")}`]);
     return before === null || contractFingerprint(JSON.parse(before)) !== contractFingerprint(entry.suite);
   });
@@ -1086,8 +1484,25 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
 function findEntry(entries, root, target, fail) {
   const wanted = path.resolve(root, target);
   const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}`);
+  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
   return entry;
+}
+
+function selectCases(entries, requested) {
+  if (requested === null) return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases }));
+  const available = new Set(entries.flatMap(({ suite }) => suite.cases.map(({ id }) => id)));
+  const unknown = requested.filter((id) => !available.has(id));
+  if (unknown.length > 0) {
+    if (entries.length === 1) throw new Error(`${entries[0].suite.id} has no case ${unknown.join(", ")}; choose from ${[...available].join(", ")}`);
+    throw new Error(`the changed suites have no case ${unknown.join(", ")}; choose case ids from the changed suites in evals/`);
+  }
+  return entries.map((entry) => ({ ...entry, selectedCases: entry.suite.cases.filter(({ id }) => requested.includes(id)) }))
+    .filter((entry) => entry.selectedCases.length > 0);
+}
+
+function describeModels(options) {
+  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
+  return `subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`;
 }
 
 // The Copilot CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on `--version`. Start one bounded headless
@@ -1103,11 +1518,14 @@ function warmCopilotCache(command, cache) {
 }
 
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
-// the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote.
+// the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
+// under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
+// wording-under-test checkout runs outside the walls, where the login is. (Its fixtures' `npm ci` runs with --ignore-scripts and a
+// login-stripped environment, so it executes no fixture code and cannot leak the login; see environmentWithoutLoginTokens.)
 function isolatedSuite(directory, suite, context) {
-  const { root, model } = context;
+  const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
-  fs.cpSync(path.join(root, "plugins"), path.join(readable, "plugins"), { recursive: true });
+  fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
   for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
@@ -1116,9 +1534,14 @@ function isolatedSuite(directory, suite, context) {
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
   const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable], port: model.port, env });
+  // The subject execs the harness and (for evidence, and the harness's own loader) Node by absolute path. On a hosted runner both live
+  // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
+  const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
+  isolation.reachableBySubject(subjectDirs);
+  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
+    command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
     environment: (subjectModel) => ({
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
@@ -1128,6 +1551,7 @@ function isolatedSuite(directory, suite, context) {
       COPILOT_PROVIDER_BASE_URL: model.url,
       COPILOT_PROVIDER_WIRE_API: "responses",
       COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
       const oracle = held === null ? null : path.join(workspace.directory, "held-out");
@@ -1142,24 +1566,29 @@ function isolatedSuite(directory, suite, context) {
 
 async function runSuite(entry, context, api) {
   const { options, root, inputRoot, command, log } = context;
-  const { suite } = entry;
+  const { suite, selectedCases } = entry;
   const suiteFingerprint = api.contractFingerprint(suite);
-  if (options.cases !== null) {
-    const unknown = options.cases.filter((id) => !suite.cases.some((testCase) => testCase.id === id));
-    if (unknown.length > 0) throw new Error(`${suite.id} has no case ${unknown.join(", ")}`);
-    suite.cases = suite.cases.filter((testCase) => options.cases.includes(testCase.id));
-  }
   const label = path.relative(inputRoot, entry.file).replaceAll(path.sep, "/");
-  const effortNote = options.subjectReasoningEffort === options.judgeReasoningEffort ? `reasoning effort ${options.subjectReasoningEffort}` : `reasoning effort subject ${options.subjectReasoningEffort}, judge ${options.judgeReasoningEffort}`;
-  log(`Running ${suite.id}: ${suite.cases.length} case(s); subject ${options.subjectModel}, judge ${options.judgeModel}, ${effortNote}`);
+  log(`Running ${suite.id}: ${selectedCases.length} case(s); ${describeModels(options)}`);
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, root), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
-  const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${suite.cases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
+  const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
+  // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
+  if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
+  const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
   try {
-    settled = await Promise.allSettled(suite.cases.map((testCase) => context.limit(async () => {
+    // A wrapper can forward Copilot's version banner without supporting its extraction mode.
+    if (!suiteContext.isolated && options.harness === "copilot") {
+      try {
+        await context.limit(() => prepareSubjectRuntime(suiteContext, selectedCases[0]));
+      } catch (error) {
+        return { suite: suite.id, outcome: "harness-error", setupError: error.message };
+      }
+    }
+    settled = await Promise.allSettled(selectedCases.map((testCase) => context.limit(async () => {
       progress.started += 1;
       try {
         return await runCase(testCase, suiteContext);
@@ -1169,11 +1598,15 @@ async function runSuite(entry, context, api) {
     })));
   } finally {
     clearInterval(heartbeat);
-    removeScratch(template.directory, context.model !== null);
+    for (const fd of suiteContext.runtime?.directoryFds ?? []) {
+      try { fs.fchmodSync(fd, 0o700); } catch { /* scratch cleanup is best effort */ } finally { fs.closeSync(fd); }
+    }
+    if (suiteContext.isolated) isolation.removeShared(template.directory);
+    else context.cleanup.push(suiteContext.scratch.removeSuite);
   }
   const rejected = settled.filter((result) => result.status === "rejected").map((result) => result.reason);
   const cases = settled.filter((result) => result.status === "fulfilled").map((result) => result.value);
-  const completedAt = new Date();
+  const completedAt = new Date(suiteContext.completedAt);
   const total = cases.reduce((sum, testCase) => sum + testCase.checks.length, 0);
   const passed = cases.reduce((sum, testCase) => sum + testCase.checks.filter((check) => check.passed).length, 0);
   const failures = cases.flatMap((testCase) => testCase.checks.filter((check) => !check.passed).map((check) => ({ case: testCase.id, ...check })));
@@ -1187,7 +1620,7 @@ async function runSuite(entry, context, api) {
     const unjudged = rejected.filter((error) => error.harnessError === true).map((error) => error.message);
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
     const lost = { ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
-    if (Date.now() >= suiteContext.deadline) {
+    if (suiteContext.completedAt >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; raise --suite-timeout-seconds or --concurrency, or narrow the run with --case.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
@@ -1204,7 +1637,7 @@ async function runSuite(entry, context, api) {
     runtimeRevision: context.version ?? `unknown (${path.basename(command.at(-1))} did not report a version)`,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
+    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(context.pluginsRoot, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     reasoningEffort: options.subjectReasoningEffort,
@@ -1215,11 +1648,13 @@ async function runSuite(entry, context, api) {
   const reproduced = known.filter((entry) => failures.some((failure) => failure.case === entry.case));
   const stillFailing = reproduced.length === 0 ? "" : `\n${detail}\n${reproduced.map((entry) => `KNOWN FAILURE ${suite.id}/${entry.case} still reproduces (${entry.issue})`).join("\n")}`;
   const outcome = reproduced.length > 0 ? "known-failure" : "passed";
-  if (options.dryRun) {
-    log(`${summary}${stillFailing}\nDry run: no receipt written.`);
+  if (options.noReceipt) {
+    log(`${summary}${stillFailing}\nNo receipt written.`);
     return { suite: suite.id, outcome };
   }
-  const result = api.recordResult(label, { run, cases }, root, { ignoreKnownFailure: known.length > 0 });
+  // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
+  // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
+  const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
   log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 && reproduced.length === 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
   return { suite: suite.id, outcome };
 }
@@ -1233,19 +1668,34 @@ async function runCommand(args, api) {
   // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
   // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
   const inputRoot = options.inputRoot ?? root;
+  // Validation must resolve the plugins (the wording under test) from the same root the subject loads them from, or the
+  // fingerprint would describe a different skill than the one that runs. That root is options.pluginsRoot ?? root: by
+  // default the repo, even when --input-root points at a second checkout whose own plugins/ the suite must not be read from.
+  const pluginsRoot = options.pluginsRoot ?? root;
+  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot };
   let entries;
   if (inputRoot === root) {
-    const corpus = api.validateRepo(root);
+    const corpus = api.validateRepo(root, validation);
     entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     const file = path.resolve(inputRoot, options.target);
     const suite = api.readJson(file);
-    api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root);
-    entries = [{ file, suite }];
+    // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
+    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
+    entries = [{ file, suite, fingerprint }];
   }
   if (entries.length === 0) {
-    log("No suite's contract or reviewed sources differ from main; nothing to run.");
+    log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);
+    return;
+  }
+  entries = selectCases(entries, options.cases);
+  if (options.dryRun) {
+    console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
+    for (const entry of entries) {
+      const count = entry.selectedCases.length;
+      console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
+    }
     return;
   }
   if (options.isolated) {
@@ -1268,15 +1718,22 @@ async function runCommand(args, api) {
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
   const model = token === null ? null : await isolation.startModel(token);
-  const context = { options, root, inputRoot, command, version, source, model, log, limit: createLimiter(options.concurrency) };
+  const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
   const outcomes = await Promise.all(entries.map((entry) => runSuite(entry, context, api).catch((error) => {
     return { suite: entry.suite.id, outcome: "failed", error: error.message };
   })));
   model?.stop();
+  // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
+  for (const removeSuite of context.cleanup) removeSuite();
   if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
-  // A judge that never returned a usable verdict says nothing about the skill, so it is reported apart from behavior failures.
-  const harness = outcomes.flatMap((outcome) => (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`));
+  // Neither a setup failure nor a missing verdict says anything about the skill.
+  const harness = outcomes.flatMap((outcome) => {
+    if (outcome.setupError !== undefined) {
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\nCheck free space and write access in your temporary folder.`];
+    }
+    return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
+  });
   const failed = outcomes.filter((outcome) => outcome.outcome === "failed").map((outcome) => outcome.suite);
   const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
   const messages = [
@@ -1286,8 +1743,14 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram };
 
-// Run as the subject's user by isolatedSuite: prints the workspace evidence and nothing else.
-/* istanbul ignore next -- isolatedSuite runs a copy of this file, which coverage does not count. */
-if (require.main === module) process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));
+// Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
+if (require.main === module) {
+  if (process.argv[2] === "hooks") {
+    let request = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", chunk => { request += chunk; });
+    process.stdin.on("end", () => process.stdout.write(JSON.stringify(hookEvents(JSON.parse(request), __dirname))));
+  } else process.stdout.write(workspaceEvidence(...JSON.parse(process.argv[2])));
+}

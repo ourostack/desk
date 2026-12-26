@@ -1,6 +1,6 @@
 ---
 name: content-routing
-description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, lessons, or new skills.
+description: Use before encoding product behavior, interfaces, installation contracts, defaults, compatibility promises, release rules, lessons, or new skills, and before building or changing a tool, hook or rule that other agents meet, or when a mistake another agent made, or nearly made, shouldn't happen again.
 ---
 
 # Content routing — where does this belong?
@@ -43,7 +43,7 @@ A team on Crew adds two homes: its **team workspace** and its own **team tooling
 Two independent axes decide how a capability splits between a plugin skill and workspace files:
 
 - **Discoverability** decides where the trigger lives. Put a one-line pointer in the always-on foundation only when every session needs it; use a description-gated skill so it loads on matching intent without bloating unrelated turns; leave reference files in the workspace for the skill to pull on demand.
-- **Mutability** decides where the data lives. Plugin skills go through release and install cycles, so they own stable procedure, decision trees, verification gates, and guardrails — never live environment lists, mutable inventories, or copied upstream wikis.
+- **Mutability** decides where the data lives. Plugin skills go through release and install cycles, so they own stable procedure, decision trees, and checks — never live environment lists, mutable inventories, or copied upstream wikis.
 
 When a plugin is **paired with a context repository** (such as a shared team workspace), keep the skill as a thin front door that reads live inventories and facts from `_shared/` and team routing maps and playbooks from `_meta/`. Those files update immediately on `main` without cutting a plugin release.
 
@@ -66,6 +66,13 @@ Fold new context into existing docs when possible.
 ## Design what agents use for the agent
 
 Tools for agents are designed by their user: the agent. When building anything agents use (Desk, its skills, hooks, tools and messages), ask "what would I want to use, and what would confuse me?" and decide from that. The human is the conversation partner, not the customer.
+
+**Show, and let them choose.** Ari: "no handcuffs, ever - shift left". A handcuff is a tool stopping an agent from something it could do and has decided to do. A test or CI check that reports a defect in finished work and names the fix isn't one. When an agent makes a mistake, or nearly does, find the moment before it where one fact would have changed the choice, and put that fact where the agent is already looking then:
+
+1. Best, in what it reads before it acts: the tool's description, or the reply to the step before.
+2. Otherwise, in a note at the action. Say which rule or fact applies, why, and what the agent may want instead, and let the action go ahead. A note can arrive after the action has run, so also say how to undo it. If it can't be undone, the fact belongs in 1.
+
+Two things still say no. A call that can't work, such as one missing a field, fails and says how to fix it. A decision that belongs to a person stays theirs: their microphone, and the human gates `using-desk` lists (a send in their voice, money, irreversible acts, their credentials). When you find a handcuff already there, look up what it was added for and show that instead. A wait or an extra step isn't a handcuff, but it slows every agent: add one only with evidence of the harm it prevents and another agent's review (`lesson-capture`).
 
 ## Each rule has one owner
 

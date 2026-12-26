@@ -20,13 +20,18 @@
         },
         {
           "code": "copy-source-policy",
-          "means": "Opening mine, a required profile file failed qualification (identity, single link or readable bytes), with sanitized diagnostics.",
-          "fix": "Read the diagnostic tuple to see what blocked the copy, or open a fresh browser instead; leave the person's browser and desktop alone."
+          "means": "Opening mine, a profile file or folder it needs could not be read, kept changing, isn't a file or folder, or links to saved passwords.",
+          "fix": "Read the diagnostic to see which part failed and how, then open mine again if it was changing, or open a fresh browser."
         },
         {
-          "code": "auth-logging-refused",
-          "means": "Opening mine, the desk-web process runs with Node options, inspection or debug logging that could leak signed-in output.",
-          "fix": "Open a fresh browser, or have desk-web restarted without NODE_OPTIONS, DEBUG or an inspector."
+          "code": "browser-home-unsafe",
+          "means": "On a Mac, desk-web's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
+          "fix": "Have desk-web restarted with the account's normal HOME, or make the same call again to open the browser anyway."
+        },
+        {
+          "code": "browser-debugging-on",
+          "means": "Opening mine, desk-web runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
+          "fix": "Open a fresh browser or have desk-web restarted without them, or make the same call again to open mine anyway."
         },
         {
           "code": "auth-open-failed",
@@ -57,6 +62,11 @@
       "effect": "write",
       "errors": [
         {
+          "code": "browser-home-unsafe",
+          "means": "Desk can't verify the Mac Keychain folder under HOME. A fresh restart or an idle reopen of either fresh or mine can trigger a Keychain reset dialog.",
+          "fix": "Restart desk-web with the Mac account's normal HOME and use a fresh temporary browser profile."
+        },
+        {
           "code": "auth-snapshot-invalidated",
           "means": "In mine, the page replaced or navigated away from the element since its ref was read.",
           "fix": "Run [\"snapshot\"] again and act on a fresh ref; while a page loads, run [\"wait\",\"<text you expect>\"] first."
@@ -78,8 +88,13 @@
         },
         {
           "code": "auth-github-session-protected",
-          "means": "In mine, a GitHub session-mutating route was blocked so rotating shared cookies cannot sign out the live browser.",
-          "fix": "Use gh or the GitHub API, switch to the live browser extension (browser-use or Claude in Chrome), or open browser: \"fresh\"."
+          "means": "In mine, the first GitHub request of a kind (sign out, switch accounts, or sign in) was held back: it can sign the person out of their live browser.",
+          "fix": "Run the step again if you meant it: that kind now goes through. Otherwise use gh, the GitHub API, a live browser extension (browser-use, Claude in Chrome) or browser: \"fresh\"."
+        },
+        {
+          "code": "browser-reaches-others",
+          "means": "In fresh, the command reaches past this context's own browser: kill-all, attach, or open --profile.",
+          "fix": "Run the same command again to go ahead, or use browser_context to open or close only your own browser."
         },
         {
           "code": "auth-script-failed",
@@ -104,7 +119,7 @@
         {
           "code": "auth-timeout",
           "means": "In mine, the command ran out of time, and Desk closed the context.",
-          "fix": "Close the old contextId, open a new context and start again from the page you were on, keeping waits under a minute."
+          "fix": "Close it, open a new context and go back to your page, keeping waits under a minute. If the reply says to reuse the contextId, do that instead."
         },
         {
           "code": "browser-failure",

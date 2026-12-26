@@ -1,5 +1,267 @@
 # desk plugin — changelog
 
+## 3.2.1554 — 2026-12-26
+
+One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.
+
+Busy personal desks now publish older saves in small batches so a new commit on the remote no longer sends the whole backlog back to the start.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1553 — 2026-12-26
+
+**Agents fix the line, and know why.** When something you asked for is late or broken, an agent used to go round the app itself, write the list of fixes and push them through. The always-on foundation now tells it to first change what should have caught the problem without anyone, and to count the real case turning green as the proof. Someone being harmed still gets help first, by hand, and a typo, or a review or bug hunt you asked for, is just done. It also says why: when anyone wishes something existed, it should, done well, and that takes a system that can make it.
+
+What a model keeps finding becomes a check in code. A tool made for agents shows what matters and lets them choose, instead of stopping them; decisions that belong to a person still do. The foundation is no longer than before.
+
+**"Where are we on X" is answered about X.** [`session-start`](skills/session-start/SKILL.md) now tells an agent to answer first about the last thing you asked it for on that subject, an open conversation or decision included, before any card of the same name. "Status" still gives the whole list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1552 — 2026-12-26
+
+Session sync now delivers a waiting task archive after the last reader clears. If Desk cannot load its card parser, it reports the missing dependency instead of a reader conflict and keeps the archive local.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1551 — 2026-12-26
+
+When Git’s `HEAD` moves during a boot check, Desk now reports how many new staged differences also changed in the index. A change to `HEAD` alone no longer looks like someone staged a file. Desk leaves the work untouched and points to `git diff --cached` for inspection.
+
+When sync cannot replay a save, its error report now says which cherry-pick step failed: apply, continue, skip or abort. If a retry stops at a different step, the report also names the step that timed out first.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1550 — 2026-12-26
+
+When a transcript is replaced while Desk reads it, Desk now records the ending as unverified even if the two Windows file IDs round to the same number. Previously, Desk could mark the work done.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1549 — 2026-12-26
+
+The [Epoch 3 RFC](docs/agentic-engineering-v3-rfc.md) clarifies when to ask for help, why Desk protects other people's work, who supervises execution, what deleting tooling saves, when to push straight to `main` and how persistent agents hold each other accountable.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1548 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1389, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1547 — 2026-12-26
+
+An issue drain now looks up what a person has already said before it leaves an issue waiting for them or decides how something should behave, and puts a real question where they'll see it. It never waits on a person for a rule it can meet itself, and it looks again at issues left for a person earlier.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1546 — 2026-12-26
+
+Named issue drains can [carry on their own claims](docs/issue-drains.md#carry-on-before-taking-new-work) before new work. Set `claimAs` and `account` to see the quiet time and source on each wake. An explicit review handoff wakes the drain once. Shared pickups point back to the existing owner when the claimed issue changes.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1545 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1388, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1544 — 2026-12-26
+
+Desk now checks which files a saved change moves without waiting for Git’s file monitor. A slow monitor could hold up unrelated saves during an archive. Files still in use stay put, and the regular checkout keeps its monitor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1543 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1387, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1542 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI core v1.17.0 and Ouro UI v1.3.1386, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1541 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1384, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1540 — 2026-12-26
+
+Desk now [checks how a turn ended](docs/keep-the-work-moving.md) even when the session transcript exceeds 64 MiB. Large tool results no longer hide a change of card, so the next prompt can remind the agent about the right open card. The time limit hasn't changed.
+
+On Linux, Desk can now click “Join from browser” after a site tries to open an app. An invisible prompt used to swallow clicks and keystrokes in that tab, even on the next page.
+
+An untouched issue no longer misses its [look-again time](docs/issue-drains.md#review-a-wait). The drain asks for review once per time, including when several machines share pickup. The hold stays in place. `status` points out missing or invalid times.
+
+Desk's MCP server now vendors Ouro UI v1.3.1383, moved by Ouro Current.
+
+When Git needs file contents to check which saves are still local, Desk now uses the same account selection it uses for a fetch. If Git still cannot compare the changes, Desk leaves the count unknown and stops before replaying or pushing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1539 — 2026-12-26
+
+On macOS, `desk-web` now launches with the environment it checked, even if a script changes `HOME` for a test app while the driver starts. Restarting a fresh browser with `browser_command` also checks for the Keychain folder and gives the same warning as `browser_context` before the first risky launch. A script that launches its own browser outside `desk-web` still controls that browser’s environment.
+
+[Schedules](docs/schedules.md#when-an-alert-is-held) keep checking for new findings when Desk cannot verify an earlier alert. Desk notifies the owner once and gives each new finding its own receipt, without resending or settling the held alert.
+
+Desk's MCP server now vendors Ouro UI v1.3.1382, moved by Ouro Current.
+
+Background sync no longer waits for Git’s file monitor in the temporary checkout where Desk replays local saves. A slow monitor could stall both attempts and leave every save waiting. Your usual checkout keeps its file monitor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1538 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1381, moved by Ouro Current.
+
+Desk now gives Claude Code’s [background update](mcp/src/runtime/stale-desk-refresh.js) 30 seconds to refresh the marketplace and install Desk. The old eight-second limit could stop the update before installation. Sessions still start without waiting, and Desk still tries at most once an hour.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1537 — 2026-12-25
+
+**An agent using Desk's browser can now open the desktop app a page asks for.**
+
+A page that tries to open an app, such as Zoom or Teams, is still held back, and its web option is still offered. The reply now also names `["open-app"]`, which opens the app on the person's screen, in their account. It works in `mine` and `fresh`, and `fresh` now says when a page tried. The reply names the kind of link and the site that asked. It never shows the link itself, which can hold a meeting passcode. A page can't run `["open-app"]`, and a link is dropped when its tab loads another page.
+
+Desk's MCP server now vendors Ouro UI v1.3.1380, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1536 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1379, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1535 — 2026-12-25
+
+**Desk's browser says what a step can do to the person, then does it when asked again.**
+
+- **GitHub sign-in and sign-out in `mine`:** the first request to sign out, to switch accounts and to sign in is each held back and explained, because it can sign the person out of their live browser. From the agent's next action on, that kind goes through for the rest of that browser.
+- **Debugging and `HOME`:** debugging flags on a signed-in browser, and a Mac `HOME` with no keychain folder, are explained once before the browser opens. The same call again, sent after that reply, opens it.
+- **Pictures:** a screenshot of a page Desk can't fully read is kept, and every such picture's `blurNote` names the part whose secrets may not be blurred. Pages with closed shadow roots can be read and acted on.
+- **`fresh` commands:** every Playwright CLI command and option runs. `kill-all`, `attach` and `open --profile` first say that they reach other browsers, and the same command again runs.
+- **Linked profile files:** `mine` opens when `Local State`, a cookie file or its folder is a link, and says which one and where it leads. It brings the newest sign-ins from beside the real cookie file, and never follows a link to saved passwords.
+
+If Git times out while replaying your saves, Desk retries once in a clean private checkout when it can use the same commits. Desk also checks that Git listed every changed path before moving files a tool may still need. If recovery fails, the whole batch stays local and Desk reports what stopped the push.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1534 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1378, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1533 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1377, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1532 — 2026-12-25
+
+Claude Code now installs and updates Desk from the checked stable release, even when newer changes on `main` are still waiting for checks. Existing `desk@ourostack` installs switch on their next marketplace and plugin update. Desk then checks for newer versions on the same release branch at startup.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1531 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1376, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1530 — 2026-12-25
+
+The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now gives a check that tells a failed search from an empty queue. Before, a refused GitHub sign-in started an agent, and a lost network looked like nothing to do. Its prompt also has the drain look up what a person has already said before it leaves an issue waiting for them.
+
+Desk's MCP server now vendors Ouro UI v1.3.1375, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1529 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1374, moved by Ouro Current.
+
+The [issue drains guide](docs/issue-drains.md#start-an-agent-on-whatever-nobody-is-on) now shows how to have an agent start by itself on every open issue nobody is on, old ones included. It takes one Orca automation per repository, and checking an empty queue costs no model turn. The steps for moving a drain list out of Ouroboros are gone, because that move is finished.
+
+**Desk no longer holds an agent's turn open to ask how its task was left.** When a turn ends with the focused task open and nothing recorded, the turn ends, Desk's ledger records it, and the agent sees a note with its next prompt, once.
+
+**Turn endings are recorded again on Claude Code.** Claude Code writes some transcript lines with no timestamp, and Desk gave up at the first one without saying so. It now skips them. When it can't judge an ending, the ledger now says why, and an agent with an open card is told once a session.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1528 — 2026-12-25
+
+Rapid saves to the same branch from one server can share a [detached push worker](mcp/src/runtime/sync-worker.js) during its initial two-second wait. Switching away and back starts a fresh worker on the next save. Later saves and immediate recovery pushes still start independently.
+
+**Desk's git hooks now print a note and let the commit or push go ahead.** Committing a task card by hand, marking a card done without evidence, and force-pushing a branch others may use were refused. Each now goes through with a note that says what's missing or at stake. The done note gives the call that adds the evidence, and the force-push note gives the command that puts the branch back.
+
+Desk's MCP server now vendors Ouro UI v1.3.1373, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1527 — 2026-12-25
+
+**Desk's command hooks now show agents what matters and let the command run.** Force pushes, fast `gh` watchers, bash associative arrays and replacement sessions on a different model used to be refused. They now go ahead, with a note saying what's at stake and what to do instead; the force-push note includes the command that puts the branch back. The git hook Desk installs in each clone still refuses some force pushes; that changes separately.
+
+**Printing a credential file, or a test that can open a Mac password prompt, shows its note first.** Neither can be undone, so the first try returns the note instead of running. The same command sent again runs. Desk keeps a hash of each command that got a note this way, never its text.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1526 — 2026-12-25
+
+Desk now requires Plain Language 0.2.21, which opens with one principle: never answer a question that hasn't been asked. Defensive disclaimers, extra background and contrastive negation ("X, not Y") sit under it as three forms of the same mistake, with one test for every sentence: name the question it answers, or cut it. Concrete warnings, safety boundaries, blockers, checks that failed or are still open, corrections of something the reader was really told, and contrasts that tell two things apart are still said unasked. On 12 prompts kept out of the drafting, run eight times each on two models, unasked extras fell from 94 to 32 in 192 replies, and all 128 needed warnings stayed.
+
+**Agents that design tools for other agents are told to show, and let the agent choose.** `content-routing` now carries Ari's rule, "no handcuffs, ever - shift left", with where to put the fact an agent was missing, and it loads when an agent sets out to stop another agent's mistake. `lesson-capture` used to allow a cap, lock or gate that came with a reason; it now points to that rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1525 — 2026-12-25
+
+Superpowers 7.1.2: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now also asks about anything a design says will happen by itself (something notices, retries, wakes up, takes over) without saying what is running then and what sets it off. A design could promise a reminder or a recovery that nothing would ever start, and fresh readers could miss it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1524 — 2026-12-25
+
+[`friction_rollup`](mcp/src/desk/friction-rollup.js) now groups friction only on words that say what broke. Before, two entries that both said "ran", "two hours", "every" or "Claude Code" counted as one root cause, so on a real backlog of 274 entries the top clusters were unrelated snags (`setup:two-hours`, `setup:ran-subagent`, `setup:mac-every`, `setup:claude-code`) and a drain had nothing cohesive to fix. Counts, times, generic verbs and host names no longer link entries, and in a backlog of 40 or more items a word found in more than 5% of them (an operator's name, the main machine) no longer links them either. On that same backlog, each word-built cluster of three or more is now one cause: a merge queue, the shared checkout, or the active `gh` account.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1523 — 2026-12-25
+
+Desk now checks the original branch for commits that arrived during a push. A brief detach during that check no longer triggers a false sync report. If you switch branches, Desk leaves the new branch alone.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1522 — 2026-12-25
+
+Runners can opt into [shared pickup receipts](docs/issue-drains.md#save-a-pickup-before-dispatch). If a poll’s output gets lost, the winning observer offers the same change again until the runner records its save. The runner can recheck that offer without polling other issues. Only a marked comment on the issue confirms a claim or answer.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1521 — 2026-12-25
+
+When Desk builds a new search index in the background, a slow first document commit no longer holds up `desk_status` and other requests.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1520 — 2026-12-25
+
+If you move or archive a task while Desk starts, search now shows it only in its new folder. Searches outside the archive still answer without waiting for Desk to finish reading it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1519 — 2026-12-25
 
 If another change reaches `main` while `task_update` is saving a card in a linked worktree, Desk can send the same commit for review when the changes are unrelated. If Desk stops before pushing, the reply shows how to check `main` and publish the saved commit if it’s missing, without repeating the update. An unconfirmed write no longer prompts for signoff or archiving.

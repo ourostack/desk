@@ -1,4 +1,4 @@
-// Every denial Desk shows an agent opens with the fix. Hosts cut a denial at about one line (Copilot's UI showed one line of a
+// Every denial or note Desk shows an agent opens with the fix. Hosts cut a denial at about one line (Copilot's UI showed one line of a
 // real denial on 2026-10-01, so the agent never saw the fix and spent turns on it), so the first sentence is at most 120
 // characters and starts with an imperative verb or the command to run; the reason follows it. This test builds every denial
 // the code can produce, from representative inputs and the exported message constants, and applies that rule. A new guard
@@ -14,7 +14,6 @@ import { assertActionable, firstSentence } from "./_guard_text.js"
 import { assertNotRealStateUnderTest as assertNotRealRuntimeState } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { assertNotRealStateUnderTest as assertNotRealFactoryState } from "../../../../../plugins/desk/mcp/src/factory/test-state-guard.js"
 import { hookScript, prePushHookScript } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
-import { checkDelivery } from "../../../../../plugins/desk/hooks/lib/delivery-stop.cjs"
 import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { decide as decideGitGuard } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 import { decide as decideLaneModel } from "../../../../../plugins/desk/hooks/lib/lane-model.cjs"
@@ -38,7 +37,7 @@ test("the rule: a first sentence of at most 120 characters that starts with a ve
   assert.throws(() => assertActionable(assert, 5), /is text/u)
 })
 
-test("the pre-commit card guard's refusal opens with the fix, naming the staged card", (t) => {
+test("the pre-commit card note opens with the fix, naming the card", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-precommit-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -52,20 +51,12 @@ test("the pre-commit card guard's refusal opens with the fix, naming the staged 
   chmodSync(hook, 0o755)
   git("add", "-A")
   const result = git("commit", "-qm", "edit")
-  assert.notEqual(result.status, 0)
+  assert.equal(result.status, 0, result.stderr)
   assertActionable(assert, result.stderr, "pre-commit")
-  // The command names the repository root, so it opens the line when it fits and follows it when the root is long.
-  assert.match(result.stderr, /git -C "[^"]+" restore --staged "greenhouse\/watering-api\/task\.md"/u)
-  assert.match(firstSentence(result.stderr), /^Run (?:git -C .* restore --staged .* and call task_update for it|the command below, then call task_update for the card)/u)
+  assert.match(result.stderr, /greenhouse\/watering-api\/task\.md/u)
 })
 
-test("the pre-commit card guard puts the command in the first sentence only when the whole sentence stays within the 120-character rule", () => {
-  // The sentence is "Run <command> and call task_update for it." (33 characters around the command), so the command may be at most 87 long.
-  const limit = Number(/\$\{#unstage\}" -le (\d+)/u.exec(hookScript())?.[1])
-  assert.ok(limit + "Run  and call task_update for it.".length <= 120, `a command of ${limit} characters makes a first sentence of ${limit + 33}`)
-})
-
-test("the pre-commit and pre-push done-evidence refusals open with an actionable fix within 120 characters", (t) => {
+test("the pre-commit and pre-push done-evidence notes open with an actionable fix within 120 characters", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-done-evidence-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -80,9 +71,8 @@ test("the pre-commit and pre-push done-evidence refusals open with an actionable
   writeFileSync(prePush, prePushHookScript()); chmodSync(prePush, 0o755)
   git("add", "-A")
   const commitRes = git("commit", "-qm", "done without evidence")
-  assert.notEqual(commitRes.status, 0)
+  assert.equal(commitRes.status, 0, commitRes.stderr)
   assertActionable(assert, commitRes.stderr, "pre-commit done-evidence")
-  assert.equal(git("commit", "-qm", "done without evidence", "--no-verify").status, 0)
   const sha = git("rev-parse", "HEAD").stdout.trim()
   const pushRes = spawnSync("sh", [prePush, "origin", path.join(root, "remote.git")], {
     cwd: root,
@@ -90,7 +80,7 @@ test("the pre-commit and pre-push done-evidence refusals open with an actionable
     encoding: "utf8",
     env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" },
   })
-  assert.notEqual(pushRes.status, 0)
+  assert.equal(pushRes.status, 0, pushRes.stderr)
   assertActionable(assert, pushRes.stderr, "pre-push done-evidence")
 })
 
@@ -102,26 +92,7 @@ test("the test-isolation refusals open with the fix", () => {
 
 // ---- the registry: a new denial must be added to this file ----
 
-test("the bounded existing stop-hook correction opens with its actionable fix", () => scratch(async ctx => {
-  const log = path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl")
-  const payload = { sessionId: ID, cwd: ctx.desk, transcriptPath: log, timestamp: Date.parse(END), stopReason: "end_turn", stop_hook_active: false }
-  const packet = ["Asked: A useful artifact", "Delivered: 1234567890abcdef1234567890abcdef12345678", "Accept or send back?"]
-  mkdirSync(path.dirname(log), { recursive: true })
-  writeFileSync(log, [
-    { type: "session.start", timestamp: START, data: { sessionId: ID, context: { cwd: ctx.desk } } },
-    { type: "user.message", timestamp: START, data: { content: "Go.", interactionId: "human" } },
-    { type: "tool.execution_start", timestamp: START, data: { toolCallId: "done", toolName: "desk-task_update", arguments: { track: "one", slug: "artifact", status: "done" } } },
-    { type: "tool.execution_complete", timestamp: END, data: { toolCallId: "done", success: true, interactionId: "human", result: { content: JSON.stringify({ status: "updated", signoff: "delivered_unsigned", signoff_packet: packet }) } } },
-    { id: "reply", type: "assistant.message", timestamp: END, data: { interactionId: "human", content: "Finished.", toolRequests: [] } },
-    { id: "end", parentId: "reply", type: "assistant.turn_end", timestamp: END, data: {} },
-    { parentId: "end", type: "hook.start", timestamp: END, data: { hookType: "agentStop", input: payload } },
-  ].map(x => JSON.stringify(x)).join("\n") + "\n")
-  const result = await checkDelivery({ host: "copilot", payload, env: ctx.env })
-  assert.equal(result.output.decision, "block")
-  assertActionable(assert, result.output.reason, "delivery reply correction")
-}))
-
-test("the turn-end gate's correction opens with the fix", () => scratch(async ctx => {
+test("the turn-end gate's note opens with the fix", () => scratch(async ctx => {
   const { checkTurnEnd } = await import("../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs")
   const payload = { sessionId: ID, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl"), stopReason: "end_turn" }
   mkdirSync(path.dirname(payload.transcriptPath), { recursive: true })
@@ -133,38 +104,38 @@ test("the turn-end gate's correction opens with the fix", () => scratch(async ct
     { type: "assistant.message", timestamp: END, data: { interactionId: "human", content: "Working.", toolRequests: [] } },
   ].map(x => JSON.stringify(x)).join("\n") + "\n")
   const result = await checkTurnEnd({ host: "copilot", payload, env: ctx.env })
-  assert.equal(result.output.decision, "block")
-  assertActionable(assert, result.output.reason, "turn-end gate correction")
+  assert.equal(result.output, undefined)
+  assertActionable(assert, result.note, "turn-end gate note")
   assert.equal(judge(null, { tools: [], wakes: [] }, 0).ok, false)
 }))
 
-test("the git guard's associative-array refusal opens with the fix", () => {
+test("the git guard's associative-array note opens with the fix", () => {
   const out = decideGitGuard({ tool_name: "Bash", tool_input: { command: "declare -A seen; seen[x]=1" } }, { host: "claude", phase: "pre" })
-  assert.equal(out.hookSpecificOutput.permissionDecision, "deny")
-  assertActionable(assert, out.hookSpecificOutput.permissionDecisionReason, "git guard associative array")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.hookSpecificOutput.additionalContext, "git guard associative array")
 })
 
-test("macOS shell guard opens each Keychain prompt refusal with the safe alternative", () => {
+test("macOS shell guard opens each Keychain prompt note with the safe alternative", () => {
   for (const command of [`HOME=./scratch node -e 'chromium.launch()'`, `python3 -c 'import Security; Security.SecItemAdd(item, None)'`]) {
     const out = decideGitGuard({ toolName: "bash", toolArgs: { command } }, { platform: "darwin" })
-    assert.equal(out.permissionDecision, "deny")
-    assertActionable(assert, out.permissionDecisionReason, "macOS Keychain prompt")
+    assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+    assertActionable(assert, out.additionalContext, "macOS Keychain prompt")
   }
 })
 
-test("the git guard's fast CI-watcher refusal opens with the fix", () => {
+test("the git guard's fast CI-watcher note opens with the fix", () => {
   const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "gh run watch 123" } }, { host: "copilot", phase: "pre" })
-  assert.equal(out.permissionDecision, "deny")
-  assertActionable(assert, out.permissionDecisionReason, "git guard CI watcher interval")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.additionalContext, "git guard CI watcher interval")
 })
 
-test("the git guard's credential-file refusal opens with the fix", () => {
+test("the git guard's credential-file note opens with the fix", () => {
   const out = decideGitGuard({ toolName: "bash", toolArgs: { command: "cat ~/.npmrc" } }, { host: "copilot", phase: "pre" })
-  assert.equal(out.permissionDecision, "deny")
-  assertActionable(assert, out.permissionDecisionReason, "git guard credential file")
+  assert.equal((out.hookSpecificOutput ?? out).permissionDecision, undefined)
+  assertActionable(assert, out.additionalContext, "git guard credential file")
 })
 
-test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push refusals open with the fix", () => {
+test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-status force-push notes open with the fix", () => {
   const headOid = "abcdef0123456789abcdef0123456789abcdef01"
   const spawnGit = (args) => {
     const joined = args.join(" ")
@@ -212,9 +183,9 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(openPr.permissionDecision, "deny")
-  assertActionable(assert, openPr.permissionDecisionReason, "git guard non-rebase open PR force push")
-  assert.match(openPr.permissionDecisionReason, /replacement PR/u)
+  assert.equal((openPr.hookSpecificOutput ?? openPr).permissionDecision, undefined)
+  assertActionable(assert, openPr.additionalContext, "git guard non-rebase open PR force push")
+  assert.match(openPr.additionalContext, /replacement PR/u)
 
   // Rebase merge queue + single-writer open PR + unleased push (short branch) -> opens with exact leased command <= 120 chars.
   const rebaseShort = decideGitGuard(
@@ -231,9 +202,9 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(rebaseShort.permissionDecision, "deny")
-  assertActionable(assert, rebaseShort.permissionDecisionReason, "git guard rebase queue short branch")
-  assert.match(rebaseShort.permissionDecisionReason, new RegExp(`--force-with-lease=fix-5810:${headOid}`, "u"))
+  assert.equal((rebaseShort.hookSpecificOutput ?? rebaseShort).permissionDecision, undefined)
+  assertActionable(assert, rebaseShort.additionalContext, "git guard rebase queue short branch")
+  assert.match(rebaseShort.additionalContext, /--force-with-lease=fix-5810:SHA_YOU_READ/u)
 
   // Rebase merge queue + single-writer open PR + unleased push (long branch) -> still opens within 120 chars.
   const longBranch = "arimendelow/very-long-branch-name-that-would-overflow-one-hundred-twenty-characters-easily"
@@ -251,16 +222,16 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       ),
     },
   )
-  assert.equal(rebaseLong.permissionDecision, "deny")
-  assertActionable(assert, rebaseLong.permissionDecisionReason, "git guard rebase queue long branch")
+  assert.equal((rebaseLong.hookSpecificOutput ?? rebaseLong).permissionDecision, undefined)
+  assertActionable(assert, rebaseLong.additionalContext, "git guard rebase queue long branch")
 
   // Protected default branch (`main`).
   const protectedMain = decideGitGuard(
     { toolName: "bash", toolArgs: { command: `git push --force-with-lease=main:${headOid} origin main` }, cwd: process.cwd() },
     { host: "copilot", phase: "pre", env: {}, spawnGit, spawnGh: () => ({ status: 0, stdout: "[]", stderr: "" }) },
   )
-  assert.equal(protectedMain.permissionDecision, "deny")
-  assertActionable(assert, protectedMain.permissionDecisionReason, "git guard protected branch")
+  assert.equal((protectedMain.hookSpecificOutput ?? protectedMain).permissionDecision, undefined)
+  assertActionable(assert, protectedMain.additionalContext, "git guard protected branch")
 
   // Unknown PR status.
   const unknownPr = decideGitGuard(
@@ -273,12 +244,12 @@ test("the git guard's open-PR, rebase-queue, protected-branch, and unknown-statu
       spawnGh: () => ({ status: 1, stdout: "", stderr: "network unreachable" }),
     },
   )
-  assert.equal(unknownPr.hookSpecificOutput.permissionDecision, "deny")
-  assertActionable(assert, unknownPr.hookSpecificOutput.permissionDecisionReason, "git guard unknown PR force push")
-  assert.match(unknownPr.hookSpecificOutput.permissionDecisionReason, /replacement PR/u)
+  assert.equal((unknownPr.hookSpecificOutput ?? unknownPr).permissionDecision, undefined)
+  assertActionable(assert, unknownPr.hookSpecificOutput.additionalContext, "git guard unknown PR force push")
+  assert.match(unknownPr.hookSpecificOutput.additionalContext, /replacement PR/u)
 })
 
-test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
+test("the pre-push open-PR force-push note opens with the fix", (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "lint-prepush-")))
   t.after(() => removeTreeSync(root))
   const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(root, "none"), GIT_CONFIG_NOSYSTEM: "1" } })
@@ -300,17 +271,17 @@ test("the pre-push open-PR force-push refusal opens with the fix", (t) => {
     encoding: "utf8",
     env: { ...process.env, COPILOT_AGENT_SESSION_ID: "lint-sess" },
   })
-  assert.notEqual(res.status, 0)
-  assertActionable(assert, res.stderr, "pre-push open-PR guard")
+  assert.equal(res.status, 0, res.stderr)
+  assertActionable(assert, res.stderr, "pre-push open-PR note")
   assert.match(res.stderr, /git rm --cached/u)
 })
 
-test("a successor refusal opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {
+test("a successor note opens with the fix when usage is missing or differs from the requested model", () => scratch(async ctx => {
   const request = { toolName: "create_session", toolArgs: { kickoff: { prompt: `Succeeds: ${ID}`, model: "different" } } }
   const check = () => {
     const result = decideLaneModel(request, { env: ctx.env })
-    assert.equal(result.permissionDecision, "deny")
-    assertActionable(assert, result.permissionDecisionReason, "successor setup")
+    assert.notEqual(result.permissionDecision, "deny")
+    assertActionable(assert, result.additionalContext, "successor setup")
   }
   check()
   const dir = path.join(ctx.env.COPILOT_HOME, "session-state", ID)
@@ -341,16 +312,12 @@ test("a shared merge relay opens both unconfirmed outcomes with the action to ta
 }))
 
 test("every file under plugins/desk that emits a denial is accounted for in this test", () => {
-  const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |unstage="git -C|echo "Desk refused this commit|new Error\(\s*`Resolve state/gmu
+  const sites = /[^.\w]unresolved\(|decision: "block"|permissionDecision: "deny"|permissionDecisionReason: |new Error\(\s*`Resolve state/gmu
   // Files that build a denial's own text, with how many sites each has. A new guard adds its messages to the tests above
   // and its count here; a count that moves fails, so a message cannot be added or removed unnoticed.
   const expected = {
-    "hooks/lib/delivery-stop.cjs": 1,
     "hooks/lib/git-guard.cjs": 4,
-    "hooks/lib/lane-model.cjs": 1,
-    "hooks/lib/turn-end-gate.cjs": 1,
     "mcp/src/runtime/test-state-guard.js": 1, "mcp/src/factory/test-state-guard.js": 1,
-    "mcp/src/desk/card-commit-guard.js": 3,
     // Each unresolved(...) call reports one of the two unconfirmed relay outcomes above.
     "mcp/src/runtime/relays.js": 15,
     // Its `unresolved` is a sync outcome, not a denial.

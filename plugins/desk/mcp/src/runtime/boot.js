@@ -1588,7 +1588,7 @@ export async function bootOnce({
   // A failure is reported where the routes are awaited, below; this only keeps it from being an unhandled rejection meanwhile.
   pushStarted?.catch(() => {})
 
-  // The desk's own pre-commit hook (refuses a hand commit that changes a task card; see desk/card-commit-guard.js). Installing is idempotent and quiet;
+  // The desk's own pre-commit hook (prints a note on a hand commit that changes a task card; see desk/card-commit-guard.js). Installing is idempotent and quiet;
   // only a failure to install is worth a line.
   try {
     const guard = headless || root.worktree ? { state: "skipped" } : cardGuardFn(root.path, { spawnGit })
@@ -1884,8 +1884,7 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       const prepared = finding === null ? { state: "unavailable" } : planStaleRefresh(options)
       if (finding !== null) {
         const started = prepared.state === "ready"
-        // The release notice already says how to pick the release up, so a started refresh does not replace it.
-        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started && finding.channel !== "release" ? startedLine(finding, prepared.plan) : finding.line } }
+        result = { ...result, stale_desk: { ...finding, auto_refresh: started ? "started" : prepared.state, line: started ? startedLine(finding, prepared.plan) : finding.line } }
       }
       const { text_instructions: _textOnly, text_intro: _introOnly, ...structured } = result
       full = result

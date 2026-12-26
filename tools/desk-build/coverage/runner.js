@@ -29,6 +29,7 @@ const defaultRepoRoot = path.resolve(toolRoot, "..", "..")
 const defaultMcpRoot = path.join(defaultRepoRoot, "plugins", "desk", "mcp")
 // The tests live outside the shipped plugin folder, in tests/desk/mcp, which mirrors plugins/desk/mcp.
 const defaultTestRoot = path.join(defaultRepoRoot, "tests", "desk", "mcp", "__tests__")
+const offlineTestRoot = "evals/offline/__tests__"
 // nyc and the ESM loader hook are dev dependencies of the Desk MCP package, installed in its node_modules.
 const require = createRequire(path.join(defaultMcpRoot, "package.json"))
 
@@ -54,15 +55,13 @@ export function runCoverageCommand(options = {}) {
   const repoRoot = realpathSync(paths.repoRoot)
   const fsOps = options.fsOps ?? defaultFsOps()
   const config = JSON.parse(fsOps.readText(paths.configPath))
-  const requiredFiles = collectChangedCoverageFiles({
-    repoRoot,
-    spawn,
-    env,
-  })
+  const changedFiles = collectChangedFiles({ repoRoot, spawn, env })
+  const requiredFiles = collectChangedCoverageFiles({ repoRoot, changedFiles })
   const coverageIncludeFiles = filterCoverageIncludeFiles({
     requiredFiles,
     exclusions: config.exclusions,
   })
+  const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles: coverageIncludeFiles, changedFiles })
   const tmp = fsOps.makeTempDir()
 
   try {
@@ -72,6 +71,7 @@ export function runCoverageCommand(options = {}) {
         request,
         requiredFiles,
         coverageIncludeFiles,
+        offline,
         weights: loadDurations(paths.shardWeightsPath),
         reportDirectory: tmp,
         fsOps,
@@ -86,6 +86,7 @@ export function runCoverageCommand(options = {}) {
         request,
         requiredFiles,
         coverageIncludeFiles,
+        offline,
         reportDirectory: tmp,
         fsOps,
         spawn,
@@ -102,6 +103,7 @@ export function runCoverageCommand(options = {}) {
       const testResult = runInstrumentedTests({
         repoRoot,
         requiredFiles: coverageIncludeFiles,
+        offline,
         reportDirectory: tmp,
         fsOps,
         spawn,
@@ -146,9 +148,9 @@ export function runCoverageCommand(options = {}) {
 /** The most test output the gate collects from the instrumented suite. */
 export const COVERAGE_OUTPUT_MAX_BYTES = 256 * 1024 * 1024
 
-export function collectChangedCoverageFiles({ repoRoot, spawn = spawnSync, env = process.env }) {
-  const changed = new Set(collectChangedFiles({ repoRoot, spawn, env }))
-  return collectCoverageRequiredFiles({ repoRoot })
+export function collectChangedCoverageFiles(options) {
+  const changed = new Set(options.changedFiles ?? collectChangedFiles(options))
+  return collectCoverageRequiredFiles({ repoRoot: options.repoRoot })
     .filter((file) => changed.has(file))
 }
 
@@ -161,19 +163,21 @@ export function filterCoverageIncludeFiles({ requiredFiles, exclusions = [] }) {
   return requiredFiles.filter((file) => !excludedPaths.has(normalizePath(file)))
 }
 
-// --no-renames: a moved or renamed file is new at its new path and must be measured there; with rename detection, --diff-filter=AM would drop it.
+// A move must select tests at the old path (a removed helper can break them) and measure production at the new path.
+const diffPathArgs = ["--name-only", "--no-renames", "--diff-filter=AMDT", "-z"]
+
 export function collectChangedFiles({ repoRoot, spawn = spawnSync, env = process.env }) {
   return unique([
     ...changedSinceMergeBase({ repoRoot, spawn, env }),
-    ...gitLines({ repoRoot, spawn, args: ["diff", "--name-only", "--no-renames", "--diff-filter=AM"] }),
-    ...gitLines({ repoRoot, spawn, args: ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AM"] }),
-    ...gitLines({ repoRoot, spawn, args: ["ls-files", "--others", "--exclude-standard"] }),
+    ...gitPaths({ repoRoot, spawn, args: ["diff", ...diffPathArgs] }),
+    ...gitPaths({ repoRoot, spawn, args: ["diff", "--cached", ...diffPathArgs] }),
+    ...gitPaths({ repoRoot, spawn, args: ["ls-files", "--others", "--exclude-standard", "-z"] }),
   ].map(normalizePath))
 }
 
 export function changedSinceMergeBase({ repoRoot, spawn = spawnSync, env = process.env }) {
   const base = resolveCoverageBase({ repoRoot, spawn, env })
-  return gitLines({ repoRoot, spawn, args: ["diff", "--name-only", "--no-renames", "--diff-filter=AM", `${base}..HEAD`] })
+  return gitPaths({ repoRoot, spawn, args: ["diff", ...diffPathArgs, `${base}..HEAD`] })
 }
 
 export function resolveCoverageBase({ repoRoot, spawn = spawnSync, env = process.env }) {
@@ -230,7 +234,7 @@ export function collectCoverageTestFiles({ repoRoot, offline }) {
   const testRoot = path.join(repoRoot, "tests", "desk", "mcp", "__tests__")
   const files = walkTestFiles(testRoot).filter((file) => file.endsWith(".test.js"))
   if (offline.selected) {
-    const offlineTests = path.join(repoRoot, "evals", "offline", "__tests__")
+    const offlineTests = path.join(repoRoot, offlineTestRoot)
     if (existsSync(offlineTests)) {
       for (const entry of readdirSync(offlineTests)) {
         if (entry.endsWith(".test.mjs")) files.push(path.join(offlineTests, entry))
@@ -257,14 +261,13 @@ function walkTestFiles(dir) {
 /** The manifest schema each shard writes next to its raw coverage. */
 export const COVERAGE_SHARD_SCHEMA_VERSION = 1
 
-function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFiles, weights, reportDirectory, fsOps, spawn, env, io }) {
+function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFiles, offline, weights, reportDirectory, fsOps, spawn, env, io }) {
   const output = path.resolve(request.output)
   if (existsSync(output) && readdirSync(output).length) {
     io.stderr.write(`[coverage-gate] shard output ${output} already has content; no coverage was measured\n`)
     return 1
   }
   mkdirSync(output, { recursive: true })
-  const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles: coverageIncludeFiles })
   const { files: testFiles } = assignShards(collectCoverageTestFiles({ repoRoot, offline }), request.total, weights)[request.index - 1]
   const rawDirectory = path.join(output, "raw")
   const started = Date.now()
@@ -273,6 +276,7 @@ function runCoverageShard({ repoRoot, request, requiredFiles, coverageIncludeFil
     const result = runInstrumentedTests({
       repoRoot,
       requiredFiles: coverageIncludeFiles,
+      offline,
       reportDirectory,
       rawDirectory,
       testFiles: testFiles.map((file) => path.join(repoRoot, file)),
@@ -370,7 +374,7 @@ function selectNewestShardAttempts(input) {
 /**
  * Admit the combined shards: every shard of one split is present once and passed, measured the same changed files, and together they ran exactly the test files one whole-suite run would. Their raw coverage is then reported as one run.
  */
-function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, reportDirectory, fsOps, spawn, env }) {
+function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, offline, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
   const { manifests, issues: selectionIssues } = selectNewestShardAttempts(input)
   if (selectionIssues.length) return { issues: selectionIssues }
@@ -390,7 +394,6 @@ function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageInclude
       issues.push(`coverage shard ${manifest.index}/${manifest.total} measured a different changed-file set than this merge`)
     }
   }
-  const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles: coverageIncludeFiles })
   const expectedTests = collectCoverageTestFiles({ repoRoot, offline })
   const ranTests = manifests.flatMap((manifest) => manifest.test_files ?? [])
   const counts = new Map()
@@ -435,7 +438,7 @@ function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory
     exclude: requiredFiles.length ? [
       "tests/desk/mcp/__tests__/**",
       "plugins/desk/mcp/node_modules/**",
-      ...(offline.selected ? ["evals/offline/__tests__/**"] : []),
+      ...(offline.selected ? [`${offlineTestRoot}/**`] : []),
     ] : ["**"],
     // The maintained offline selection is only parsed and measured when its own extensions are admitted; without them nyc silently reports no entry at all for those production leaves.
     extension: [".js", ".cjs", ...(offline.selected ? [".mjs", ".ts"] : [])],
@@ -456,6 +459,7 @@ function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory
 function runInstrumentedTests({
   repoRoot,
   requiredFiles,
+  offline,
   reportDirectory,
   rawDirectory = path.join(reportDirectory, "raw"),
   testFiles,
@@ -464,7 +468,6 @@ function runInstrumentedTests({
   spawn,
   env,
 }) {
-  const offline = resolveOfflineEvaluationScope({ repoRoot, requiredFiles })
   const configPath = writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory, rawDirectory, silent: Boolean(testFiles), fsOps })
   const loader = new URL("./loader.js", import.meta.url).href
   // Migration Detect children stay uninstrumented (see detect-child.js); the registration inlines the one shared predicate.
@@ -516,10 +519,12 @@ function envWithoutDriverMarker(env) {
   return rest
 }
 
-function resolveOfflineEvaluationScope({ repoRoot, requiredFiles }) {
+function resolveOfflineEvaluationScope({ repoRoot, requiredFiles, changedFiles }) {
   const required = requiredFiles.filter(isOfflineEvaluationScope)
-  if (!required.length) return { selected: false, requiresTypeScript: false, registrationPath: null, testTargets: [] }
-  const testDirectory = path.join(repoRoot, "evals", "offline", "__tests__")
+  if (!required.length && !changedFiles.some((file) => file.startsWith(`${offlineTestRoot}/`))) {
+    return { selected: false, requiresTypeScript: false, registrationPath: null, testTargets: [] }
+  }
+  const testDirectory = path.join(repoRoot, offlineTestRoot)
   const hasOfflineTests = existsSync(testDirectory) &&
     readdirSync(testDirectory).some((entry) => entry.endsWith(".test.mjs"))
   const contractTest = path.join(repoRoot, "scripts", "test-skill-evals.cjs")
@@ -567,8 +572,13 @@ function gitText({ repoRoot, spawn, args }) {
   return result.status === 0 ? result.stdout.trim() : ""
 }
 
-function gitLines({ repoRoot, spawn, args }) {
-  return gitText({ repoRoot, spawn, args }).split("\n").filter(Boolean)
+function gitPaths({ repoRoot, spawn, args }) {
+  const result = spawn("git", args, { cwd: repoRoot, encoding: "utf8" })
+  if (result.error || result.status !== 0) {
+    const reason = result.error?.code ?? result.error?.message ?? result.signal ?? `exit ${result.status}`
+    throw new Error(`git ${args.join(" ")} failed (${reason}); coverage cannot determine which files changed`)
+  }
+  return result.stdout.split("\0").filter(Boolean)
 }
 
 function normalizePath(file) {

@@ -10,7 +10,7 @@ export async function code(env, value) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, text.encode(value))).toHex();
 }
 
-/** Adds one to today's `name`. A count that fails is lost, so it never fails what it counts. */
+/** Adds one to today's `name`. A count that fails answers nothing and is lost, so it never fails what it counts. */
 export function count(env, ours, name, many = 1) {
   return env.DB.prepare("INSERT INTO counts VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET count = count + excluded.count").bind(day(), Number(Boolean(ours)), name, many).run().catch(console.error);
 }

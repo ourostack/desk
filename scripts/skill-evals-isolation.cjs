@@ -39,14 +39,37 @@ function sharedFolder() {
   return directory;
 }
 
-// Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
-// and every port but the model's. It writes only in its case, and of the folders people, services and other
-// sessions keep files in, it reads only that one. The two rules on
-// process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
-// layer between a subject and the operator.
+// Let the subject traverse to each directory and the binaries in it. The harness and Node are execed by absolute path, and on a hosted
+// runner both sit under the runner's home, which is `drwxr-x---`: `nobody` cannot pass through it, whatever the sandbox profile allows.
+// Grant search down the ancestor chain, the same `chmod +a` `sharedFolder` uses. Search only, never read, so the profile stays the sole
+// gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Skip a directory others can
+// already search, so only the ones that block get a lasting entry; if a grant that is needed fails, stop and name the directory.
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
-function profile(caseDirectory, readable, port) {
+function reachableBySubject(directories) {
+  const ancestors = new Set();
+  for (const directory of directories) for (let at = directory; at !== path.dirname(at); at = path.dirname(at)) ancestors.add(at);
+  for (const directory of ancestors) {
+    if ((fs.statSync(directory).mode & 0o001) !== 0) continue; // others can already search it, so no lasting grant is needed
+    const added = spawnSync("/bin/chmod", ["+a", `user:${account} allow search,readattr,readextattr,readsecurity`, directory], { encoding: "utf8" });
+    if (added.status !== 0) throw new Error(`cannot grant the subject search on ${directory}: ${`${added.stderr || ""}`.trim()}`);
+  }
+}
+
+// Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
+// and every port but the model's and the one loopback port it may serve its own preview on. It writes only in its case, and of the
+// folders people, services and other sessions keep files in, it reads only that one. The two rules on
+// process-info and kern.procargs work only together. They are the only thing between two subjects, which are both `nobody`, and a second
+// layer between a subject and the operator. `previewPort` lets the subject serve and fetch one page on this machine's loopback (its own
+// `$PORT`); it still cannot reach any other local port, so another host service, another subject's server, the LAN and the internet stay closed.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
+  // Node resolves the harness and Node by realpath, which lstats every ancestor of a readable path, so allow metadata — never content —
+  // up each chain. A hosted runner's home stays denied for reading, so this reveals only that the binary directories above it exist,
+  // never a login or a home's contents.
+  const metadata = new Set(["/Users", "/private/tmp", "/private/var", path.dirname(caseDirectory)]);
+  for (const entry of readable) for (let at = entry; at !== path.dirname(at); at = path.dirname(at)) metadata.add(at);
+  const literals = (list) => [...list].map((entry) => `(literal ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
 (deny default)
 (allow process-exec* process-fork pseudo-tty file-ioctl ipc-posix* ipc-sysv* system-info system-sched user-preference-read)
@@ -54,24 +77,38 @@ function profile(caseDirectory, readable, port) {
 (allow file-read* file-map-executable)
 (deny file-read* ${paths(["/Users", "/Volumes", "/private/tmp", "/private/var", "/Library/Keychains", "/Library/Application Support", "/opt/homebrew/etc", "/opt/homebrew/var"])})
 (allow file-read* ${paths(["/private/var/db/timezone", "/private/var/select", "/opt/homebrew/etc/openssl@3"])})
-(allow file-read-metadata (literal "/Users") (literal "/private/tmp") (literal "/private/var") (literal ${JSON.stringify(path.dirname(caseDirectory))}))
+(allow file-read-metadata ${literals(metadata)})
 (allow file-read* ${paths(readable)})
 (allow file-read* file-write* ${paths([caseDirectory])})
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
-(allow network-outbound (remote tcp "localhost:${port}"))
+(allow network-outbound (remote tcp "localhost:${port}") (remote tcp "localhost:${previewPort}"))
+(allow network-bind network-inbound (local tcp "localhost:${previewPort}"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.notification_center") (global-name "com.apple.system.logger"))
 (deny process-info*)
 (allow process-info* (target self))
 (allow sysctl-read (require-not (sysctl-name-prefix "kern.procargs")))`;
 }
 
-/** The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list arguments. */
+/** A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. */
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
-function confined(command, { caseDirectory, readable, port, env }) {
+function freeLoopbackPort() {
+  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(`${s.address().port}`);s.close();});'], { encoding: "utf8" });
+  const chosen = Number(probe.stdout.trim());
+  if (!Number.isInteger(chosen) || chosen <= 0) throw new Error("could not reserve a loopback port for the subject's preview");
+  return chosen;
+}
+
+/**
+ * The command that runs `command` as the subject, with exactly the variables in `env`: they go through a file, since anyone can list
+ * arguments. The subject is given one loopback port it may serve a preview on, as `$PORT`; pass `previewPort` to fix it, or let a free one be chosen.
+ */
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function confined(command, { caseDirectory, readable, port, previewPort = freeLoopbackPort(), env }) {
   const file = path.join(caseDirectory, "environment.sh");
-  fs.writeFileSync(file, Object.entries(env).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
+  const variables = { ...env, PORT: String(previewPort) };
+  fs.writeFileSync(file, Object.entries(variables).map(([key, value]) => `export ${key}='${String(value).replaceAll("'", "'\\''")}'\n`).join(""));
   const start = '. "$0"; exec "$@"';
-  return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port), ...command];
+  return ["sudo", "-n", "-u", account, "/usr/bin/env", "-i", "/bin/sh", "-c", start, file, "/usr/bin/sandbox-exec", "-p", profile(caseDirectory, readable, port, previewPort), ...command];
 }
 
 /** Signals a process the subject's user owns, or its group when `pid` is negative. */
@@ -133,10 +170,12 @@ function serveModel(token, send = https.request) {
     }
     let body;
     let serverTool;
+    let hasImage = false;
     try {
       const chunks = await request.toArray();
       body = JSON.stringify(JSON.parse(Buffer.concat(chunks).toString("utf8"), (name, value) => {
         if (name === "tools" && Array.isArray(value)) serverTool ??= value.find((tool) => tool?.type !== undefined && !clientTools.has(tool.type))?.type;
+        if (name === "type" && value === "input_image") hasImage = true;
         return value;
       }));
     } catch {
@@ -147,7 +186,8 @@ function serveModel(token, send = https.request) {
       refuse(400, `The tool ${JSON.stringify(serverTool)} would run on the model's servers. Only tools that run in the client are available here.`);
       return;
     }
-    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli" };
+    // A request that carries an image needs this header, or the API drops the image; the proxy sends only its own headers, so it must add it.
+    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
     const upstream = send({ host: "api.githubcopilot.com", path: "/responses", method: "POST", headers }, (reply) => {
       if (reply.statusCode !== 200) {
         reply.resume();
@@ -202,4 +242,4 @@ if (require.main === module && process.argv.length > 2) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };

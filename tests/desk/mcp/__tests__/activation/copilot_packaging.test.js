@@ -75,12 +75,6 @@ function parseScalar(raw) {
   return raw
 }
 
-function marketplacePlugin(name) {
-  return loadJson(".claude-plugin", "marketplace.json")
-    .plugins
-    .find((plugin) => plugin.name === name)
-}
-
 function splitMarkdownRow(row) {
   return row.trim().replace(/^\|/u, "").replace(/\|$/u, "")
     .split("|")
@@ -233,7 +227,7 @@ test("Copilot root plugin metadata exposes Desk worker and MCP without manual re
 
   assert.equal(deskPlugin.name, "desk")
   assert.equal(deskPlugin.version, activation.version)
-  assert.equal(deskPlugin.version, marketplacePlugin("desk").version)
+  assert.equal(deskPlugin.version, loadJson("plugins", "desk", ".claude-plugin", "plugin.json").version)
   assert.equal(deskPlugin.agents, "./agents/")
   assert.equal(deskPlugin.skills, "./skills/")
   assert.equal(deskPlugin.mcpServers, "./.mcp.copilot.json")
@@ -311,7 +305,7 @@ test("Copilot root packaging declares a generated flattened dependency closure",
   })
   assert.deepEqual(deskPlugin.activation?.copilot?.dependencies?.["plain-language"], {
     path: "../plain-language",
-    version: "0.2.20",
+    version: "0.2.21",
     resolution: "flattened",
     bundleMetadata: copilotBundlePath,
   })
@@ -437,7 +431,7 @@ test("Copilot packaging validation rejects missing root surfaces and stale versi
   staleDeskVersion.deskPlugin.version = "1.7.2"
   assert.deepEqual(
     validateCopilotPackagingContract(staleDeskVersion),
-    ["Copilot root Desk version must match activation version 3.2.1519"],
+    ["Copilot root Desk version must match activation version 3.2.1554"],
   )
 
   const staleWorkSuiteVersion = clone(currentCopilotPackagingInput())
@@ -451,7 +445,7 @@ test("Copilot packaging validation rejects missing root surfaces and stale versi
   stalePlainLanguageVersion.plainLanguagePlugin.version = "0.0.9"
   assert.deepEqual(
     validateCopilotPackagingContract(stalePlainLanguageVersion),
-    ["Copilot root Plain Language version must match activation lock 0.2.20"],
+    ["Copilot root Plain Language version must match activation lock 0.2.21"],
   )
 })
 

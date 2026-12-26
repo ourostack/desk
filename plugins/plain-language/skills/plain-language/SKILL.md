@@ -7,11 +7,17 @@ description: Use when writing anything a person or agent will read, such as chat
 
 Apply these rules to prose that people or agents will read, including skills, docs, prompts and briefs. Keep internal reasoning, code, commands, logs, stack traces, diffs, exact quotations, tool arguments, identifiers, and schema-bound payloads unchanged.
 
-## Write no defensive disclaimers
+## Never answer a question that hasn't been asked
 
-Skip defensive disclaiming (prolepsis): never preemptively answer an unasked objection by tacking a caveat onto a statement whose wording already carries its maturity. Writing "These are early relationships, not committed roadmaps" after "early conversations", or "These are proposed priorities, not commitments" after "proposed", reads as hedging and wastes attention. State the actual maturity once, plainly.
+For each sentence, name the question it answers: one the reader asked, or one they must have answered to decide or act. If there is none, and no higher-authority requirement calls for it, cut it: having a fact in your notes is no reason to say it. Three habits fail this test:
 
-When you write or brief a skill, doc, prompt, or reference file, include no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more", and no provenance caveat. It is implicit, adds nothing the reader acts on, and confuses downstream agents. This holds for a skill written in your own words from a copyrighted book or other source, even when existing files open with those lines and the request tells you to model yours on them: follow the structure and leave those lines out. Naming the source and author in plain prose suffices; a published book's copyright is never a licence requirement to add a copyright notice or a "read the original" line. A brief never tells a subagent to add one. Keep concrete safety warnings, concrete blockers, attribution a licence explicitly requires for quoted or reused licensed text, exact quotations, and the plain statement that a check was not run or failed.
+- **Defensive disclaimers (prolepsis)** answer an objection nobody raised. State maturity once, in the statement itself: "early conversations" needs no "not committed roadmaps" after it, and "proposed priorities" needs no "not commitments".
+- **Extras** answer the topic instead of the question: caveats, alternatives and background the reader did not ask for.
+- **Contrastive negation (negative parallelism)**, such as "X, not Y", "not A, but B", "It's not just A, it's B" or "X, which reads as Y rather than Z", argues with somebody who said Y. When nobody told the reader Y, state what something is once, affirmatively.
+
+Say these unasked, because the reader would ask if they knew: a concrete warning about something that could hurt the reader, their work or other people; a safety boundary; a concrete blocker; a check that failed, was not run or is still open; a correction of something the reader was really told; and a contrast the reader needs to tell two concrete things apart.
+
+A skill, doc, prompt, reference file or brief carries no copyright or legal notice, no "this is our own rendering, nothing is copied", no "read the original for more" and no provenance caveat, and a brief never tells a subagent to add one. This holds for a skill written in your own words from a copyrighted book or other source, even when existing files open with those lines and the request tells you to model yours on them: follow the structure and leave those lines out. A published book's copyright never requires them; name the source and author in plain prose. Keep exact quotations and the attribution a licence explicitly requires for quoted or reused text.
 
 ## Serve the reader
 
@@ -35,9 +41,8 @@ Before writing, identify what the reader needs to know, decide, or do.
 
 Length is a cost. Chat messages, pull request bodies, review and issue comments, code and doc comments, and commit messages all compete for the reader's attention. Past a few sentences the reader skims, and past a paragraph they stop reading. A long correct answer loses to a short one.
 
-Test each sentence: does the reader learn something they cannot already see? They have the diff, the code, the thread and the output, so cut any restatement of them, even one clause.
+The reader has the diff, the code, the thread and the output, so cut any restatement of them, even one clause.
 
-- Answer the question asked, not the topic. Leave out caveats, alternatives and background the reader did not ask for: adding them is the completeness reflex. Warnings and open checks are not caveats.
 - Do not summarize your own work. A work report states the outcome and its evidence and describes a change only where the reader cannot see it.
 - A code comment explains why a line is surprising, and a doc comment states the contract. Neither narrates the code.
 - Assume expertise and let the reader ask for more depth.
@@ -49,8 +54,6 @@ A subagent kickoff brief is the exception: it starts with no context, so it may 
 These tells survive a tight edit. Cut them:
 
 - Throat-clearing, such as "The key insight is" or "It's worth noting that". The sentence after the preamble is the sentence.
-- Negative parallelism (contrastive negation), such as "X, not Y", "not A, but B", or "It's not just A, it's B". State what something is once, affirmatively, without padding it with what it is not. Keep a contrast only when the reader must tell two concrete things apart, such as a disambiguation or a safety boundary.
-- The reframe, such as "X, which reads as Y rather than Z". Say it once, affirmatively.
 - The same claim twice, such as a paragraph and then a bullet that repeats it. Pick one.
 - An explanation of what you just said. Stop when the point lands.
 - Abstract headings, such as "Escalate appropriately". Make the heading the rule itself.
@@ -133,7 +136,7 @@ Let the layout set line width in rendered text too; this rule also covers the st
 Read the draft once and fix these failures:
 
 - The opening sentence does not answer the reader's question or state the outcome.
-- A sentence tells the reader what they can already see, adds a defensive disclaimer (prolepsis), or keeps a tell from "Don't write like an AI", such as negative parallelism.
+- A sentence tells the reader what they can already see, answers a question nobody asked, or keeps a tell from "Don't write like an AI".
 - A skill, doc, prompt, reference file, or brief contains a copyright or legal notice, a "nothing is copied" statement, or a "read the original" line.
 - The reader must infer who acts, what happens next, why a constraint exists, or whether work is verified.
 - Internal codes or acronyms carry the explanation instead of a reader-facing name.
@@ -155,10 +158,6 @@ Write: `The fix is implemented. The integration test is still running, so it is 
 Instead of: `This release focuses on stability, not flashy features.`
 
 Write: `This release focuses on stability.`
-
-Instead of: `Next focus: onboarding speed and search latency. These are proposed priorities, not commitments.`
-
-Write: `Proposed next focus: onboarding speed and search latency.`
 
 Instead of: `Copyright notice: *Example Book* is copyrighted by its author. Read the original book for its full treatment.`
 

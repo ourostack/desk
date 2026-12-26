@@ -1,0 +1,194 @@
+name: Isolated skill evals (hosted macOS)
+run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate') && 'Partial: ' || '' }}${{ github.workflow }}"
+
+# Manually started, main only. Runs skill-eval suites under --isolated on a GitHub macOS runner, so the suites stop
+# queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout.
+# The wording under test comes from the ref named at dispatch, in a second checkout: no code from it runs outside the
+# isolation walls (the subject and the confined evidence gatherer are inside; the one privileged touch of its files is
+# `npm ci --ignore-scripts` on a fixture, which runs no fixture script and is handed an environment with the login
+# stripped). The Copilot login lives in an Environment that only main may use and reaches only the step that runs the
+# models. The repository is public, so nothing is uploaded; the runner prints every failed check (case, check, the
+# judge's reason), so a red is read from the log alone.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch holding the wording under test (and any new suites): the second checkout."
+        required: true
+      suites:
+        description: "Suite files or ids to run, space-separated (e.g. evals/issue-drain-intake.json)."
+        required: true
+      plugins_from:
+        description: "Whose plugins (skills) the subject loads."
+        type: choice
+        options: [candidate, main]
+        default: candidate
+      suites_from:
+        description: "Where the suite files and their worlds are read from."
+        type: choice
+        options: [candidate, main]
+        default: candidate
+      allow_stale_sources:
+        description: "Run even if the suite's reviewed fingerprint no longer matches the loaded wording (old skill vs new cases)."
+        type: boolean
+        default: false
+      subject_model:
+        description: "Subject model."
+        default: gpt-6.1-sol
+      judge_model:
+        description: "Judge model."
+        default: claude-opus-5.5
+      reasoning_effort:
+        description: "Reasoning effort for both models."
+        default: medium
+      concurrency:
+        description: "Isolated subjects to run at once on the runner."
+        default: "1"
+      rounds:
+        description: "How many times to run each suite."
+        default: "1"
+      case_timeout_seconds:
+        description: "Per-case limit. A case over it is a failure, not a result."
+        default: "1200"
+      suite_timeout_seconds:
+        description: "Per-suite limit. Must cover every case run one at a time (cases x per-case time)."
+        default: "5400"
+      verify_receipts:
+        description: "After the runs, run `skill-evals.cjs verify` on each suite, so an isolated receipt is checked before the runner is gone."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Run suites under --isolated
+    # Main only: a dispatch from any other ref is skipped, and could not reach the Environment's secret anyway.
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    # Each dispatch gets its own runner, so there is no machine-level queue to serialise; this ceiling just has to cover
+    # every round of every suite at the chosen effort. Raise it at dispatch time if a large matrix needs more.
+    timeout-minutes: 360
+    # Only `main` may use this Environment (deployment branch policy); it holds the Copilot-requests-only token.
+    environment: copilot-evals
+    steps:
+      - name: Check out the runner (this checkout = main)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the wording under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: wording-under-test
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      - name: Install the Copilot CLI
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
+
+      # The only step given the Copilot login. It is used solely to reach the model, held outside the subject by the
+      # isolation proxy; no `gh` login is placed here. Suite inputs come through env vars, never interpolated into the script.
+      - name: Run the suites under --isolated
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          REF: ${{ inputs.ref }}
+          SUITES: ${{ inputs.suites }}
+          PLUGINS_FROM: ${{ inputs.plugins_from }}
+          SUITES_FROM: ${{ inputs.suites_from }}
+          ALLOW_STALE: ${{ inputs.allow_stale_sources }}
+          SUBJECT_MODEL: ${{ inputs.subject_model }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+          REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          ROUNDS: ${{ inputs.rounds }}
+          CASE_TIMEOUT: ${{ inputs.case_timeout_seconds }}
+          SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
+          VERIFY_RECEIPTS: ${{ inputs.verify_receipts }}
+        run: |
+          set +e -u -o pipefail
+          if [ -z "${COPILOT_GITHUB_TOKEN:-}" ]; then
+            echo "::error title=Missing Copilot key::The copilot-evals Environment has no COPILOT_GITHUB_TOKEN. Add a Copilot-requests-only token (fine-grained PAT with the Copilot Requests permission) as its secret."
+            exit 1
+          fi
+          for pair in "CONCURRENCY:$CONCURRENCY" "ROUNDS:$ROUNDS" "CASE_TIMEOUT:$CASE_TIMEOUT" "SUITE_TIMEOUT:$SUITE_TIMEOUT"; do
+            case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
+          done
+          second="$PWD/wording-under-test"
+          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+          [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
+          [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
+          [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
+          echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
+          echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit ${CASE_TIMEOUT}s, per-suite ${SUITE_TIMEOUT}s."
+          # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
+          marker="$RUNNER_TEMP/run-start"; : > "$marker"
+          failed=0
+          setup_failed=0
+          for round in $(seq 1 "$ROUNDS"); do
+            for suite in $SUITES; do
+              keep="$RUNNER_TEMP/keep-r${round}-$(echo "$suite" | tr '/.' '--')"
+              mkdir -p "$keep"
+              echo "::group::round $round — $suite"
+              # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
+              if node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep"; then
+                echo "round $round — $suite: every case's checks passed"
+              elif [ -z "$(ls -A "$keep" 2>/dev/null)" ]; then
+                # An empty keep means the runner stopped before any case started (validation or setup). The line above says why.
+                setup_failed=1
+                echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
+              else
+                failed=1
+                echo "round $round — $suite: one or more cases failed (detail above)"
+              fi
+              echo "::endgroup::"
+            done
+          done
+          # Print every receipt this run wrote (from this repo or the named checkout) so it can be committed to its branch; the public
+          # repo commits receipts anyway, and a receipt holds only fingerprints, counts and model/runtime names — no paths or transcripts.
+          # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
+          # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file.
+          wrote=0
+          verify_failed=0
+          for root in "$PWD" "$second"; do
+            dir="$root/evals/receipts"
+            [ -d "$dir" ] || continue
+            while IFS= read -r receipt; do
+              [ -n "$receipt" ] || continue
+              wrote=1
+              echo "::group::receipt written this run: ${receipt#"$PWD"/} — commit it to the run's branch at evals/receipts/"
+              cat "$receipt"
+              echo
+              if [ "$VERIFY_RECEIPTS" = "true" ]; then
+                if node scripts/skill-evals.cjs verify "$receipt" "$root"; then
+                  echo "verified against ${root#"$PWD"}"
+                else
+                  verify_failed=1
+                  echo "::error title=Receipt failed verify::${receipt#"$PWD"/} did not verify against the checkout it was written for."
+                fi
+              fi
+              echo "::endgroup::"
+            done < <(find "$dir" -name '*.json' -newer "$marker" 2>/dev/null)
+          done
+          if [ "$wrote" = 0 ]; then
+            echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
+            # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
+            # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
+            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ]; then
+              echo "::error title=No receipt to verify::verify_receipts was requested and the runs passed, but no receipt was written — nothing can certify this branch."
+              verify_failed=1
+            fi
+          fi
+          # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
+          # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
+          { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
+          exit 0

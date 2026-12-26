@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import isomorphic from "isomorphic-git";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
@@ -220,6 +221,64 @@ test("a change made elsewhere is all that is downloaded, and a save gets through
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
 });
 
+test("each note says who changed it last, after hundreds of changes by several people", async (t) => {
+  const { desk, repository } = await moved("sam/night");
+  const paths = new Set();
+  edit(t, repository, (copy) => {
+    const commits = Array.from({ length: 300 }, (_, n) => {
+      const [who, path] = [["Ann", "Ben", "Cat"][n % 3], `area-${n % 4}/task-${n % 7}/deep/note-${n % 5}.md`];
+      paths.add(path);
+      // The same few words come round again, so folders go back to what they were.
+      const text = `# Note ${n % 5}\n\nturn ${n % 2}\n`;
+      return `commit refs/heads/night\nauthor ${who} <a@example.com> ${1798000000 + n} +0000\ncommitter ${who} <a@example.com> ${1798000000 + n} +0000\ndata 4\nSave\n${n ? "" : "from refs/heads/main^0\n"}M 100644 inline ${path}\ndata ${text.length}\n${text}\n`;
+    });
+    execFileSync("git", ["-C", copy, "fast-import", "--quiet"], { input: commits.join("") });
+    git(copy, "checkout", "-q", "-B", "main", "night");
+  });
+  assert.ok(!(await desk.save({ title: "Hat", text: "Blue." })).isError);
+  for (const path of [...paths].slice(0, 25)) {
+    // What a commit left as it was isn't a change.
+    const by = git(repository.at, "log", "-1", "--format=%an", "main", "--", path);
+    assert.match((await desk.search({ note: path })).text, new RegExp(`^last changed: .* by ${by}$`, "m"), path);
+  }
+});
+
+test("a note that changed again, by nobody knows who, doesn't keep the name from before", async (t) => {
+  const { desk, repository } = await big(t, "sam/renamed", 60);
+  assert.ok(!(await desk.save({ title: "Mark", text: "pangolin" })).isError);
+  const path = "track-7/task-7/task.md";
+  await service.stop();
+  // It isn't in search yet, and Ben is known to have changed it.
+  service.damage("pangolin", (db) => {
+    db.prepare("DELETE FROM notes WHERE name = ?").run(path);
+    db.prepare("INSERT OR REPLACE INTO due VALUES (?, ?)").run(path, "0".repeat(40));
+    db.prepare("INSERT OR REPLACE INTO saved VALUES (?, 'Ben', 1798000000000)").run(path);
+  });
+  await service.start();
+  edit(t, repository, (copy) => {
+    // The history from before is gone, and only the last commit comes, which isn't the one that changed it.
+    git(copy, "checkout", "-q", "--orphan", "again");
+    add(path, "# Task 7\n\nCat's words\n")(copy);
+    add("other.md", "# Other\n")(copy);
+    git(copy, "branch", "-M", "main");
+  }, "--force");
+  const { text } = await desk.search({ note: path });
+  assert.match(text, /Cat's words/);
+  assert.doesNotMatch(text, /Ben/);
+});
+
+test("isomorphic-git still doesn't count how deep it reads, which is why Desk keeps what a pack is built on", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "desk-hub-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, "init", "-q");
+  add("a.md", "# A\n")(dir);
+  git(dir, "repack", "-qad");
+  const cache = {};
+  await isomorphic.readCommit({ fs, gitdir: join(dir, ".git"), oid: git(dir, "rev-parse", "HEAD"), cache });
+  const [index] = await Promise.all(cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")].values());
+  assert.ok(Number.isNaN(index.readDepth), "it counts now, so `keepBases` in repo.js can go");
+});
+
 test("what they take out of the history on GitHub isn't kept here", async (t) => {
   const { desk, repository } = await moved("sam/purged");
   edit(t, repository, add("secret.md", "# Secret\n\nzebra\n"));
@@ -250,6 +309,57 @@ test("what was saved during a failed download goes to GitHub with what changed t
   assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main").split("\n").length, 4);
   for (const words of ["ferry", "Size", "Blue"]) assert.match((await desk.search({ words })).text, new RegExp(words));
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("why GitHub didn't get a save is counted, without its words", async (t) => {
+  const { desk, repository } = await moved("sam/turned-away");
+  const counts = async () => Object.fromEntries((await service.rows("SELECT name, sum(count) AS n FROM counts WHERE name LIKE 'push_%' OR name LIKE 'look_%' OR name LIKE 'key_%' GROUP BY name")).map(({ name, n }) => [name, n]));
+  const more = async (title) => {
+    const before = await counts();
+    assert.match((await desk.save({ title, text: "Blue." })).text, /safely saved yet/);
+    return Object.entries(await counts()).filter(([name, n]) => n > (before[name] ?? 0)).map(([name]) => name).sort();
+  };
+  writeFileSync(join(repository.at, "hooks/pre-receive"), "#!/bin/sh\necho 'sam/turned-away is locked'\nexit 1\n", { mode: 0o755 });
+  assert.deepEqual(await more("Hat"), ["push_refused"]);
+  service.github.state.down = true;
+  t.after(() => (service.github.state.down = false));
+  // It asks for a new key after a push that failed, and GitHub refuses that too.
+  assert.deepEqual(await more("Coat"), ["key_503"]);
+});
+
+test("Slugger hears once when one of our own desks is cut off for over 20 minutes, and not when it's back sooner", async (t) => {
+  const [long, short] = [await moved("sam/cut-off", [{ title: "Key", text: "Long outage." }]), await moved("sam/held-up", [{ title: "Key", text: "Short outage." }])];
+  await service.rows("UPDATE accounts SET ours = 1 WHERE json_extract(github, '$.name') IN ('sam/cut-off', 'sam/held-up')");
+  t.after(() => (service.github.state.down = false));
+  const waits = async ({ desk }, title) => assert.match((await desk.save({ title, text: "Blue." })).text, /safely saved yet/);
+  const since = (words, minutes) => service.damage(words, (db) => db.prepare("INSERT OR REPLACE INTO facts VALUES ('cut_off', ?)").run(String(Date.now() - minutes * 60_000)));
+  const facts = async (words) => { let value; await service.stop(); service.damage(words, (db) => (value = db.prepare("SELECT value FROM facts WHERE name = 'cut_off'").get()?.value)); await service.start(); return value; };
+  const cutOff = async () => (await service.rows("SELECT coalesce(sum(count), 0) AS n FROM counts WHERE name = 'cut_off' AND ours = 1"))[0].n;
+  service.github.state.down = true;
+  for (const one of [long, short]) await waits(one, "Hat");
+  await service.stop();
+  since("Long outage", 21);
+  since("Short outage", 5);
+  await service.start();
+  // A count that can't be made isn't lost: the next try makes it.
+  await service.rows("ALTER TABLE counts RENAME TO away");
+  await minuteLater();
+  await service.rows("ALTER TABLE away RENAME TO counts");
+  assert.equal(await cutOff(), 0);
+  await waits(long, "Coat");
+  // Nobody opens either desk: the next try by itself is enough.
+  await minuteLater();
+  assert.equal(await cutOff(), 1);
+  assert.equal(await facts("Long outage"), "0", "it isn't counted again");
+  await service.tick();
+  const told = () => service.ouro.news.filter(({ what }) => what === "cut_off").map(({ event }) => event);
+  assert.deepEqual(told(), ["one of our own desks still can't reach its repository, after over 20 minutes"]);
+  service.github.state.down = false;
+  for (const { desk } of [long, short]) assert.ok(!(await desk.save({ title: "Scarf", text: "Red." })).isError);
+  for (const words of ["Long outage", "Short outage"]) assert.equal(await facts(words), null, "it starts afresh next time");
+  await service.rows(`UPDATE counts SET count = 2, day = '${new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}' WHERE name = 'cut_off'`);
+  await service.tick();
+  assert.equal(told()[1], "one of our own desks still can't reach its repository, after over 20 minutes. That's 2 times in one day", "a second one is told too, and one from just before midnight");
 });
 
 test("small changes that waited while GitHub was out of reach are made to what is there by then", async (t) => {
@@ -455,7 +565,7 @@ async function big(t, name, many) {
   await service.rows(`UPDATE accounts SET github = '${JSON.stringify({ installation: 7, id: repository.id, name })}' WHERE id = '${id}'`);
   Object.assign(service.github.state, { taken: [], sends: Infinity });
   t.after(() => (service.github.state.sends = Infinity));
-  return { who, desk, repository };
+  return { who, id, desk, repository };
 }
 const downloaded = () => service.github.state.taken.reduce((sum, one) => sum + one, 0);
 
@@ -550,4 +660,84 @@ test("a repository too big to hold takes saves while others change it, and keeps
   assert.deepEqual(left.slice(0, 2), [0, 0]);
   assert.ok(left[2] < 100, `${left[2]} objects are left: the folders as they are, and no older ones`);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+test("a folder put back as it was before a desk held in part began comes too", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/undone", 20);
+  const plan = (text) => add("track-1/task-1/task.md", `# Plan\n\n${text}\n`);
+  edit(t, repository, plan("walnut"));
+  edit(t, repository, plan("cherry"));
+  assert.match((await desk.search({ words: "cherry" })).text, /# Plan/);
+  edit(t, repository, plan("walnut"));
+  // As GitHub keeps it: it then knows everything that the desk's last commit leads back to, and takes the desk to have it.
+  git(repository.at, "repack", "-qadb");
+  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Saved\./);
+  assert.match((await desk.search({ words: "walnut" })).text, /# Plan/);
+});
+
+for (const lost of [false, true]) test(`too much came since for a desk held in part to take every commit, and a save that ${lost ? "got there, though the answer didn't come back," : "never got there"} is there once, by who made it`, { timeout: 200_000 }, async (t) => {
+  const { id, repository } = await big(t, lost ? "sam/days-lost" : "sam/days", 20);
+  const { github } = service;
+  const key = randomBytes(24).toString("base64url");
+  await service.rows(`INSERT INTO links VALUES ('${createHash("sha256").update(key).digest("hex")}', '${id}', 'jo')`);
+  const save = async (args) => (await (await fetch(`${service.url}/mcp/${key}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_save", arguments: args } }) })).json()).result.content[0].text;
+  const list = "desks/jo/list.md";
+  const has = () => git(repository.at, "show", `main:${list}`);
+  const theirs = (text) => (copy) => { mkdirSync(join(copy, "desks/jo"), { recursive: true }); add(list, text)(copy); };
+  edit(t, repository, theirs("# List\n\n- [ ] milk\n"));
+  assert.match(await save({ title: "First", text: "Here." }), /^Saved\./);
+
+  const { answer } = github;
+  t.after(() => (github.answer = answer));
+  github.answer = async (request, url, body, json, response) => {
+    if (!url.pathname.endsWith("/git-receive-pack")) return answer(request, url, body, json, response);
+    if (lost && !/tea/.test(has())) await new Promise((end) => answer(request, url, body, json, { writeHead: () => ({ end }) }));
+    json({}, 503);
+  };
+  assert.match(await save({ note: "list.md", add: "- [ ] tea" }), /isn't safely saved yet/);
+  assert.equal(/tea/.test(has()), lost);
+  edit(t, repository, (copy) => {
+    // As big as thousands of commits.
+    writeFileSync(join(copy, ".git/long"), randomBytes(4_000_000).toString("base64"));
+    git(copy, "commit", "-q", "--allow-empty", "-F", ".git/long");
+    theirs(`# List\n\n- [ ] milk\n- [ ] eggs\n${lost ? "- [ ] green tea\n" : ""}`)(copy);
+  });
+  github.answer = answer;
+  assert.match(await save({ title: "Hat", text: "Blue." }), /^Saved\./);
+  assert.equal(has(), `# List\n\n- [ ] milk\n- [ ] eggs\n- [ ] ${lost ? "green tea" : "tea"}`);
+  assert.deepEqual(git(repository.at, "log", "--format=%an", "main", "--", list).split("\n"), lost ? ["Sam", "jo", "Sam"] : ["jo", "Sam", "Sam"]);
+  assert.doesNotMatch(git(repository.at, "ls-tree", "-r", "--name-only", "main"), /list-2/);
+});
+
+test("a repository too big ever to load is given up with a clear answer, and tried again a day later", { timeout: 200_000 }, async (t) => {
+  const { desk } = await big(t, "sam/endless", 20);
+  const { github } = service;
+  const { answer } = github;
+  t.after(() => (github.answer = answer));
+  let asked = 0;
+  let began;
+  // Each try is cut off partway, as Cloudflare does to one that uses up its processor time or memory.
+  github.answer = (request, url, body, json, response) => {
+    if (!url.pathname.startsWith("/github/sam/endless.git/") || !url.pathname.endsWith("/git-upload-pack") || !body.includes("command=fetch")) return answer(request, url, body, json, response);
+    asked += 1;
+    began();
+  };
+  for (let stopped = 0; stopped < 5; stopped += 1) {
+    const begun = new Promise((resolve) => (began = resolve));
+    const lost = desk.search({ words: "everywhere" }).catch(() => {});
+    await begun;
+    await service.stop();
+    await lost;
+    await service.start();
+  }
+  assert.match((await desk.search({ words: "everywhere" })).text, /too big for Desk to open[\s\S]*safe on GitHub[\s\S]*once a day/);
+  assert.match((await desk.save({ title: "Hat", text: "Blue." })).text, /^Nothing was saved, because their repository on GitHub is too big/);
+  assert.equal(asked, 5, "it isn't asked for again");
+
+  github.answer = answer;
+  await service.stop();
+  // As if that was more than a day ago.
+  service.stores((db) => db.prepare("UPDATE facts SET value = '0' WHERE name = 'tried' AND EXISTS (SELECT 1 FROM facts WHERE name = 'taking' AND value = '5')").run().changes);
+  await service.start();
+  assert.match((await desk.search({ words: "everywhere" })).text, /everywhere/);
 });
