@@ -358,7 +358,7 @@ async function squashHold(ctx, state, relay, pr) {
     const { total, ids, credited } = await cached(ctx, state, route, ({ total_commits, commits }) => ({
       total: total_commits,
       ids: commits.map(({ sha, commit }) => typeof commit?.message === "string" ? sha : null),
-      credited: commits.some(({ commit }) => /co-authored-by:[^\n]*copilot/iu.test(commit?.message)),
+      credited: commits.some(({ commit }) => /^[ \t]*co-authored-by:[^\n]*copilot/imu.test(commit?.message)),
     }))
     if (credited) return "Squash merge paused because a branch commit credits Copilot. See https://github.com/ourostack/.github/issues/749"
     if (total !== pr.commits || !ids.every(isText)) return incomplete
@@ -372,6 +372,7 @@ function waitPage(comments, next) {
   let open = null
   for (const { author_association, body } of comments) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
+    if (typeof body !== "string") return { incomplete: true }
     const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*>]+/u, "").trimEnd()
     if (/^(no longer )?waiting( on|:|$)/iu.test(line)) open = /^waiting on/iu.test(line)
   }
@@ -386,12 +387,13 @@ async function ouroPrHold(ctx, state, relay, number, pr) {
   for (let page = 1; ; page++) {
     const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
     const part = await cached(ctx, state, route, waitPage)
+    if (part.incomplete) return incomplete
     open = part.open ?? open
     seen += part.count
     if (!part.more) break
     if (!part.count || seen > pr.comments) return incomplete
   }
-  if (seen < pr.comments) return incomplete
+  if (seen !== pr.comments) return incomplete
   return open ? "A gh ouro-pr wait is open. When it is resolved, post “No longer waiting” on this pull request." : null
 }
 
