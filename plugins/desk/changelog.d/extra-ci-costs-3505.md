@@ -1,0 +1,1 @@
+[Fast, honest CI](skills/fast-honest-ci/SKILL.md#3-spend-runners-like-money) keeps already authorized pull request checks moving. For extra runs, agents now distinguish a verified stop on charges from a forecast of unused compute. If a run could cost money and isn't already covered, they ask once with the maximum across all jobs and retries.
