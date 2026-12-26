@@ -1,5 +1,43 @@
 # desk plugin — changelog
 
+## 3.2.1552 — 2026-12-26
+
+Session sync now delivers a waiting task archive after the last reader clears. If Desk cannot load its card parser, it reports the missing dependency instead of a reader conflict and keeps the archive local.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1551 — 2026-12-26
+
+When Git’s `HEAD` moves during a boot check, Desk now reports how many new staged differences also changed in the index. A change to `HEAD` alone no longer looks like someone staged a file. Desk leaves the work untouched and points to `git diff --cached` for inspection.
+
+When sync cannot replay a save, its error report now says which cherry-pick step failed: apply, continue, skip or abort. If a retry stops at a different step, the report also names the step that timed out first.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1550 — 2026-12-26
+
+When a transcript is replaced while Desk reads it, Desk now records the ending as unverified even if the two Windows file IDs round to the same number. Previously, Desk could mark the work done.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1549 — 2026-12-26
+
+The [Epoch 3 RFC](docs/agentic-engineering-v3-rfc.md) clarifies when to ask for help, why Desk protects other people's work, who supervises execution, what deleting tooling saves, when to push straight to `main` and how persistent agents hold each other accountable.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1548 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1389, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1547 — 2026-12-26
+
+An issue drain now looks up what a person has already said before it leaves an issue waiting for them or decides how something should behave, and puts a real question where they'll see it. It never waits on a person for a rule it can meet itself, and it looks again at issues left for a person earlier.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1546 — 2026-12-26
 
 Named issue drains can [carry on their own claims](docs/issue-drains.md#carry-on-before-taking-new-work) before new work. Set `claimAs` and `account` to see the quiet time and source on each wake. An explicit review handoff wakes the drain once. Shared pickups point back to the existing owner when the claimed issue changes.

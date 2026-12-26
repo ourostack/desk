@@ -3,8 +3,8 @@
 // calling MCP tool's own short-lived process, so a debounced push survives that process exiting before
 // the debounce window elapses (ruling 1, spec.md §2 "Background push, one retry") -- see
 // `runSyncPushCli`/`runPushWorker` in src/runtime/sync-worker.js for the CLI surface and the
-// retry logic, and their own tests. It runs straight from the installed plugin, so it imports nothing
-// outside Node's built-ins and Desk's own dependency-free modules.
+// retry logic, and their own tests. Delivery restores the shipped parser on demand when running from
+// the installed plugin without a neighboring node_modules.
 import { runSyncPushCli } from "../src/runtime/sync-worker.js"
 
 // runPushWorker and its own writers already degrade internally rather than throw (including a state-guard
