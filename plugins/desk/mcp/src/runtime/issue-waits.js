@@ -2,6 +2,7 @@ import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
 export const REVIEW_ONLY = "Review only: a passed time does not lift a hold."
+export const REVIEW_ACTION = "On each issue, check every due hold. If it ended and you have authority, lift it, record the evidence and remove its line. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
 
 const validTime = text => {
   if (typeof text !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/u.test(text)) return false
@@ -46,15 +47,39 @@ export const validWaits = waits => waits && typeof waits === "object" && !Array.
   (waits.times === undefined || validTimes(waits.times)) && [undefined, "invalid", "missing"].includes(waits.problem) &&
   (waits.replies === undefined || waits.replies === true)
 
-export function dueTimes(marker, reviewed, now) {
-  if (marker.goneAt !== undefined || !marker.lookAgain?.times) return []
-  return marker.lookAgain.times.filter(time => Date.parse(time) <= now && !reviewed?.includes(time))
+export function recordReviewOffer(state, number, times, at) {
+  state.reviewOffers ??= {}
+  const offers = state.reviewOffers[number] ??= {}
+  for (const time of times) offers[time] = at
+}
+
+// Keep clocks only for live lines. For an older observer's offers, take the best
+// available delivery time once, before unrelated wakes move lastWakeAt.
+export function recoverReviewOffers(state, pickups, now) {
+  for (const [number, reviewed] of Object.entries(state.reviewed ?? {})) {
+    const marker = state.seen[number]
+    const live = marker?.goneAt === undefined ? marker?.lookAgain?.times : undefined
+    const offers = state.reviewOffers?.[number]
+    if (offers) {
+      for (const time of Object.keys(offers)) if (!live?.includes(time)) delete offers[time]
+      if (!Object.keys(offers).length) delete state.reviewOffers[number]
+    }
+    const missing = live?.filter(time => offers?.[time] === undefined && reviewed.includes(time))
+    if (!missing?.length) continue
+    const at = Date.parse(pickups?.[number]?.offeredAt ?? state.lastWakeAt)
+    recordReviewOffer(state, number, missing, Number.isFinite(at) ? at : now)
+  }
 }
 
 export function waitWarnings(state) {
   const warnings = []
+  const unanswered = []
   for (const [number, marker] of Object.entries(state.seen ?? {})) {
-    if (marker.goneAt === undefined && marker.lookAgain?.problem) warnings.push(`#${number}: ${marker.lookAgain.problem} look-again time`)
+    if (marker.goneAt !== undefined || !marker.lookAgain) continue
+    if (marker.lookAgain.problem) warnings.push(`#${number}: ${marker.lookAgain.problem} look-again time`)
+    const live = marker.lookAgain.times?.filter(time => state.reviewed?.[number]?.includes(time))
+    if (live?.length) unanswered.push(`#${number} (${live.join(", ")})`)
   }
-  return warnings.length ? `, ${warnings.join(", ")}; put a UTC time on its own line, e.g. Look again by: 2026-12-26T22:00Z` : ""
+  const invalid = warnings.length ? `, ${warnings.join(", ")}; put a UTC time on its own line, e.g. Look again by: 2026-12-26T22:00Z` : ""
+  return invalid + (unanswered.length ? `, unanswered hold reviews: ${unanswered.join(", ")}` : "")
 }

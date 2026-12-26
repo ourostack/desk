@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#review-a-wait) offer an unanswered hold again 90 minutes after delivery. Each wake names every issue due for review and asks for evidence that the hold ended or a finding and a new time. `status` lists the holds still awaiting an answer.

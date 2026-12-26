@@ -14,9 +14,9 @@ import { setTimeout as pause } from "node:timers/promises"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
-import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
+import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { dueTimes, issueWaits, REVIEW, REVIEW_ONLY, waitWarnings } from "./issue-waits.js"
+import { issueWaits, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, waitWarnings } from "./issue-waits.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
@@ -275,10 +275,13 @@ export function wakeMessage(repo, events, claimAs) {
     const why = event.lookAgain && event.why !== REVIEW ? `${event.why}; ${REVIEW}` : event.why
     return `#${event.number} ${oneLine(event.title)}${why ? ` (${why})` : ""}`
   })
-  const more = ordinary.length > MAX_TITLES ? `, and ${ordinary.length - MAX_TITLES} more` : ""
+  const overflow = ordinary.slice(MAX_TITLES)
+  const reviews = overflow.filter(event => event.lookAgain).map(event => `#${event.number}`)
+  if (reviews.length) shown.push(`${reviews.join(", ")} (${REVIEW})`)
+  const more = overflow.length > reviews.length ? `, and ${overflow.length - reviews.length} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work, deliver if accepted and authorized, name the blocker and who can clear it, or release the claim.` : ""
-  const action = events.length && events.every(event => event.why === REVIEW) ? REVIEW_ONLY
-    : events.some(event => event.lookAgain) ? "Drain them. Passed times are for review only; they do not lift holds." : "Drain them."
+  const action = ordinary.every(event => event.why === REVIEW) ? `${REVIEW_ONLY} ${REVIEW_ACTION}`
+    : ordinary.some(event => event.lookAgain) ? `Drain them. Passed times are for review only; they do not lift holds. ${REVIEW_ACTION}` : "Drain them."
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && ordinary.some(event => event.why !== REVIEW)
     ? `Check existing claims before assigning work. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>".`
@@ -803,14 +806,31 @@ async function listIssues(api, drain, state, now, saveSeed) {
   return { full: false, issues: changed.issues, etag: changed.etag ? { since, tag: changed.etag } : undefined, newEtag: true }
 }
 
+function dueTimes(state, key, now, pickups) {
+  const marker = state.seen[key]
+  if (marker.goneAt !== undefined || !marker.lookAgain?.times) return []
+  const pickup = pickups?.[key]
+  const cutoff = now - TURN_MS
+  return marker.lookAgain.times.filter(time => {
+    if (!(Date.parse(time) <= now)) return false
+    if (!state.reviewed?.[key]?.includes(time)) return true
+    if (pickup?.status === "unconfirmed" && pickup.lookAgain?.includes(time)) {
+      return retryPickupReview(state.pickupAttempts?.[key], pickup, cutoff)
+    }
+    // An undelivered wake already retries with its original id, however old it is.
+    const offeredAt = state.reviewOffers?.[key]?.[time] ?? Date.parse(pickup?.offeredAt ?? state.lastWakeAt)
+    return offeredAt <= cutoff && !state.pending.some(event => event.number === Number(key) && event.lookAgain?.includes(time))
+  })
+}
+
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
-async function includeWakeIssues(api, repo, state, listed, now, extra) {
+async function includeWakeIssues(api, repo, state, listed, now, { extra, pickups }) {
   const present = new Set(listed.issues.map(issue => issue.number))
   const deferred = []
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
-    if (present.has(number) || (!extra?.has(number) && !dueTimes(marker, state.reviewed?.[key], now).length)) continue
+    if (present.has(number) || (!extra?.has(number) && !dueTimes(state, key, now, pickups).length)) continue
     listed.untouched = false
     try {
       const hold = quotaHold(api.quota?.(), null, now)
@@ -835,11 +855,11 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
   const extra = new Set(state.pending.map(event => event.number))
   const entries = Object.entries(state.seen)
   if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
-      (handoffDue(marker) || dueTimes(marker, state.reviewed?.[key], now).length))) {
+      (handoffDue(marker) || dueTimes(state, key, now).length))) {
     for (const [key, marker] of entries) if (marker.claim && marker.goneAt === undefined) extra.add(Number(key))
   }
   const offset = listed.issues.length
-  deferred.push(...await includeWakeIssues(api, drain.repo, state, listed, now, extra))
+  deferred.push(...await includeWakeIssues(api, drain.repo, state, listed, now, { extra }))
   if (listed.issues.length > offset) {
     const supplement = { issues: listed.issues.slice(offset), full: false, deferred }
     const result = await recordChanges(api, drain, state, supplement, { now, supplement: true, canRead })
@@ -899,13 +919,14 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (!pickups && (state.waitLogin !== api.login || state.claimOwner !== claimOwner(drain))) delete state.syncedAt
     const previous = new Map(state.pending.filter(event => event.carryOn).map(event => [event.number, event]))
     const listed = await listIssues(api, drain, state, now, saveSeed)
-    if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain.repo, state, listed, now)
+    if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain.repo, state, listed, now, { pickups })
     const canRead = readBudget(remaining)
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead })
     if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
+    recoverReviewOffers(state, pickups, now)
     if (!pickups || (state.seeded && !listed.untouched)) recordEvents(state, recorded, deferred, now, desk, pickups, drain.claimAs)
     if (drain.claimAs) {
       await includeClaims(api, drain, state, previous, deferred, now, desk, () => canSpend(api, state, now))
@@ -1095,7 +1116,10 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   if (why && seed) marker.seedPending = true
   // A receipt may settle the previous admission in the very read that brings the next change.
-  readPickupReceipt(rules.pickups[key], evidence.comments, api.login)
+  const pickup = rules.pickups[key]
+  const confirmedAt = readPickupReceipt(pickup, evidence.comments, api.login)
+  // A late claim is the first delivery evidence visible to other observers.
+  if (confirmedAt !== undefined && pickup.lookAgain) recordReviewOffer(state, key, pickup.lookAgain, confirmedAt)
   seen[key] = marker
   return why
 }
@@ -1312,20 +1336,20 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, claimAs) {
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
     if (left.has(number) || marker.goneAt !== undefined) continue
-    const times = dueTimes(marker, state.reviewed?.[key], now)
+    const times = dueTimes(state, key, now, pickups)
     const prior = pickups?.[key]?.status === "unconfirmed" ? pickups[key] : undefined
     const outstanding = prior?.lookAgain ?? []
     const live = outstanding.filter(time => marker.lookAgain?.times?.includes(time))
     const withdrawn = live.length !== outstanding.length
     if (!times.length && !withdrawn && !(live.length && news.has(number))) continue
     if (times.length) {
-      // Keep the receipt independent of the live lines and the bounded wake history, even across removal.
+      // `reviewed` stays compatible with older observers. It means offered, not answered.
       state.reviewed ??= {}
-      state.reviewed[key] = [...(state.reviewed[key] ?? []), ...times]
+      state.reviewed[key] = [...new Set([...(state.reviewed[key] ?? []), ...times])]
     }
     // Replacing even part of a shared offer fences its receipt. Keep the other live reasons
     // until an issue-side claim or answer settles them, not merely until the runner saves.
-    const reviews = [...live, ...times]
+    const reviews = [...new Set([...live, ...times])]
     const ordinary = prior?.news ?? (prior && !prior.lookAgain ? "issue changed" : undefined)
     if (!reviews.length && !ordinary && !news.has(number)) {
       // Withdrawing a review fences its offer, not the last confirmed claimant.
@@ -1336,7 +1360,10 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, claimAs) {
     const event = news.get(number) ?? { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: ordinary ?? pending.get(number)?.why ?? REVIEW }
     // A receipt can settle the ordinary part of a rejected mixed draft without changing its times.
     if (pickups) pickupReason(marker.change, marker, [[REVIEW, reviews, event.why]])
-    if (reviews.length) event.lookAgain = reviews
+    if (reviews.length) {
+      event.lookAgain = reviews
+      recordReviewOffer(state, key, reviews, now)
+    }
     news.set(number, event)
   }
   for (const event of news.values()) {
@@ -1620,7 +1647,7 @@ function unresumableStreak(state, session, error, now) {
 
 /** Record how a wake went: delivered clears its events, failed keeps them and records why. A batch that has since changed is left alone. */
 export function ackWake({ paths, repo, session: expected, wake, error, now, env = process.env, openPickup = openPickupJournal }) {
-  if (wake.startsWith("pickup-")) return ackPickup({ paths, repo, wake, session: expected, error, env, openPickup,
+  if (wake.startsWith("pickup-")) return ackPickup({ paths, repo, wake, session: expected, error, now, env, openPickup,
     command: pickupCommand(env), configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) })
   return updateStates(paths.state, states => {
     const state = states[repo]
@@ -1667,7 +1694,9 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     delete state.targetGone
     if (state.successor) delete state.successor.unconfirmed
     state.lastWakeCount = events.length
+    recoverReviewOffers(state, undefined, now)
     for (const event of events) {
+      if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
       if (!event.carryOn?.handoff) continue
       const sent = state.seen[event.number].notifiedHandoffs ??= []
       if (!sent.includes(event.carryOn.handoff)) sent.push(event.carryOn.handoff)

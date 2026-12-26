@@ -179,15 +179,21 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 ### Review a wait
 
-Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. **The time calls for review, not permission to lift the hold.** Check the evidence and who can lift it. Remove the line when the wait ends, or edit it in place and explain why you chose a new time.
+Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
 
-Each distinct time on an open issue counts once. Multiple times due together share an event (`lookAgain` lists them); a later comment never hides an older live line. Quotes and code blocks do not count. `status` names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. Ordinary issue changes can still wake the drain independently.
+**The time calls for review. It never gives permission to lift a hold.** Check each due hold on each issue. If you have authority and evidence that the wait ended, lift the hold, record the evidence and remove the line. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
+
+`ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
+
+`status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time.
 
 The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
 
 A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain without `claimAs` can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
 
-Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
+Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains.
+
+While a pickup is unconfirmed, only its winning observer can renew the review. Its 90 minutes start when the runner saves the pickup, or when Desk prints it for manual pickup. Until the runner saves, the same offer keeps its ID. A marked claim or answer settles that pickup. If the time remains, any observer can offer a fresh review 90 minutes after the marked comment, with the usual ownership checks.
 
 ### Other issue changes
 
