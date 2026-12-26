@@ -2261,6 +2261,22 @@ test("a delivered look-again batch names every hold and retries only the unanswe
   assert.match(retry.message, /review only.*each issue/iu)
 })
 
+test("a named claim owner rechecks a legacy look-again delivery on a 304 before retrying a moved deadline", async () => {
+  const row = { ...issue(7, T(0), "Wait", "Look again by: 2026-11-13T06:00Z"), comments: 0, state: "open", labels: [] }
+  const w = await world([row], { drain: owner })
+  await w.poll()
+  await w.poll(NOW + HOUR)
+  const legacy = w.state()
+  delete legacy.reviewOffers
+  writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: legacy }))
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  row.body = "Look again by: 2026-11-13T07:31Z"
+  assert.deepEqual((await w.poll(NOW + 90 * 60_000)).wakes, [])
+  const due = await w.poll(NOW + 91 * 60_000)
+  assert.deepEqual(due.wakes[0].events.map(event => event.lookAgain), [["2026-11-13T07:31Z"]])
+})
+
 test("legacy look-again receipts recover together and later deliveries do not reset another hold", async () => {
   const time = "2026-11-13T04:00Z"
   const w = await world([1, 2, 3].map(n => issue(n, T(0), `Wait ${n}`, `Look again by: ${time}`)))
