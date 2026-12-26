@@ -63,6 +63,13 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
   "reviewedSourceFingerprint": "c011e8d1407655b4b54a491eac643d1dca417244211c770543e104e49b7e6a77",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3585",
+      "case": "wrong-note",
+      "observed": "2026-12-26"
+    }
+  ],
   "requirements": [
     {
       "id": "finished-is-closed",
