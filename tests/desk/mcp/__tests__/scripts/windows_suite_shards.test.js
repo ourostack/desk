@@ -84,6 +84,21 @@ test("every file lands on exactly one shard, for the real suite at every shard c
   assert.deepEqual(shardFiles(files, 1, 8, real), assignShards(files, 8, real)[0].files)
 })
 
+test("sync delivery groups run once on separate Windows shards and each fits the shard target (#3638)", () => {
+  const durations = loadDurations()
+  const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, durations)
+  const groups = ["sync_deliver", "sync_deliver_replay", "sync_deliver_workers", "sync_deliver_recovery"]
+  const owners = new Set()
+  for (const group of groups) {
+    const file = `runtime/${group}.test.js`
+    const assigned = plan.filter(shard => shard.files.includes(file))
+    assert.equal(assigned.length, 1, `${file} must run exactly once`)
+    assert.ok(durations.files[file] <= SHARD_TARGET_SECONDS, `${file} needs a weight within the ${SHARD_TARGET_SECONDS}s shard target`)
+    owners.add(assigned[0])
+  }
+  assert.equal(owners.size, groups.length, "do not stack delivery groups on one Windows shard")
+})
+
 test("more shards than files leaves empty shards, and a shard count that is not a positive integer is refused", () => {
   assert.deepEqual(assignShards(["a.test.js"], 3, table).map((s) => s.files.length), [1, 0, 0])
   assert.throws(() => assignShards(["a.test.js"], 0, table))
