@@ -383,11 +383,80 @@ function suppliedImages(workspace) {
 
 // One trace line and one verify line per isolated attempt, both tagged with the attempt id that names its kept folder, so the hosted
 // log carries the ordered steps and the trusted yes/no reading that the public repo must never carry the kept transcript for.
-function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied) {
+// A case's shell steps in order, for a case that declares `commandOrder`, so a hosted run's public log carries the order and outcome a
+// script could read without the kept transcript. Each root-agent `bash` call becomes a step with the author's label (the first `labels`
+// pattern its command matches, else "other"), its start and completion emission sequence (so a reader can tell which call finished before
+// another started, as the subject runs calls in parallel), and the completion's success. The command itself is matched but never emitted:
+// the printed tokens are the author's label words and sequence numbers only, so a private message in a send command stays out of the log.
+function commandOrderSteps(stdout, labels) {
+  const matchers = (Array.isArray(labels) ? labels : []).flatMap((entry) => {
+    if (!entry || typeof entry.label !== "string" || typeof entry.match !== "string") return [];
+    try { return [{ label: entry.label, re: new RegExp(entry.match, "u") }]; } catch { return []; }
+  });
+  const steps = [];
+  const byCall = new Map();
+  let seq = 0;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      seq += 1;
+      if (data.toolName !== "bash") continue;
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
+      const hit = matchers.find((m) => m.re.test(command));
+      const step = { label: hit ? hit.label : "other", start: seq, done: null, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      seq += 1;
+      const step = byCall.get(data.toolCallId);
+      if (step) { step.done = seq; if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed"; }
+    }
+  }
+  return steps;
+}
+
+// A case's command-order config, read from `command-order.json` in its world in the suite's checkout. It is deliberately not a suite
+// source and not in the suite JSON, so it changes neither the source nor the contract fingerprint (a receipt stays valid), and seedWorld
+// never copies it, so the subject never sees it. Absent, unreadable or shapeless means the case declares no command order: no STEPS line.
+function readCommandOrder(root, world) {
+  if (!root || typeof world !== "string" || world === "") return null;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(root, world, "command-order.json"), "utf8"));
+    return config && typeof config === "object" && Array.isArray(config.labels) ? config : null;
+  } catch {
+    return null;
+  }
+}
+
+// How many records the case's stand-in wrote, read from the file the stand-in appends to (a sibling of its own command log), so criterion
+// "exactly one matching received record" is a count in the log, not the records themselves. Unreadable or absent reads as 0 records.
+function receivedCount(standInLog, relative) {
+  if (typeof relative !== "string" || relative === "" || !standInLog) return null;
+  try {
+    const file = path.join(path.dirname(standInLog), relative);
+    return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
   const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
   context.log(`  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`);
   context.log(`  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`);
+  const order = testCase.world ? readCommandOrder(context.inputRoot, testCase.world) : null;
+  if (order) {
+    const steps = commandOrderSteps(stdout, order.labels).map((s) => `[${s.label} ${s.start}>${s.done ?? "?"} ${s.outcome}]`);
+    const received = receivedCount(workspace?.standIns?.log ?? null, order.received);
+    context.log(`  STEPS ${testCase.id} ${attempt} ${attemptId}: ${steps.join(" ") || "(no shell)"} received=${received ?? "n/a"}`);
+  }
 }
 
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
@@ -1590,7 +1659,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
-    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied);
+    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
@@ -1604,7 +1673,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     } catch (error) {
       evidenceError = error;
     }
-    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied);
+    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
@@ -1945,7 +2014,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, commandOrderSteps, receivedCount, readCommandOrder, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
