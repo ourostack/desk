@@ -1,0 +1,1 @@
+The [merge-when-green relay](docs/relays.md#merge-when-green) now waits for every `gh ouro-pr` hold on a pull request. It used to look only at the newest, so ending one could merge a pull request that still waited on another ([ourostack/.github#753](https://github.com/ourostack/.github/issues/753)).
