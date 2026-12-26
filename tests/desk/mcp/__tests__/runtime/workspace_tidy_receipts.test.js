@@ -479,7 +479,12 @@ test("F1-I01 exhausted canonical capacity refuses before cleanup and acknowledge
     await acknowledgeRepair(f.desk, { id: entry.id, digest: entry.digest, canonicalEvidence: "task.md#resources" })
   }
   const resumed = await runRepair(f.desk)
-  assert.ok(resumed.removed.some((entry) => entry.path === w.directory))
+  const detail = (text) => text.replaceAll(f.root, "<fixture>").slice(0, 200)
+  assert.ok(resumed.removed.some((entry) => entry.path === w.directory), JSON.stringify({
+    expectedRemoval: path.basename(w.directory),
+    left: resumed.left.map((entry) => ({ path: path.basename(entry.path), reason: detail(entry.reason) })),
+    issues: resumed.issues.map(detail),
+  }))
   const after = await readReport(file)
   assert.deepEqual(after.resources.filter((entry) => entry.path !== w.directory), historical.slice(4))
   assert.ok((await fs.stat(file)).size <= 1_048_576)
