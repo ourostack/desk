@@ -54,7 +54,7 @@ const POLL_SLACK_MS = 10_000
 const POLL_MS = 90_000
 const REPOSITORY_MS = 40_000
 const CHECKPOINT_MS = 5_000
-const READ_PAUSE = { kind: "deferred", message: "too little time for another read", code: "drains_issues_deferred" }
+const READ_PAUSE = { kind: "deferred", message: "Wait for the next poll to finish this check. There was too little time for another read.", code: "drains_issues_deferred" }
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
 const QUOTA_RESERVE = 25
@@ -864,11 +864,11 @@ export function quotaHold(quota, lastPollAt, now) {
 function readBudget(remaining) {
   let start
   let longest = 0
-  return () => {
+  return (reads = 1) => {
     const left = remaining()
     if (start !== undefined) longest = Math.max(longest, start - left)
     start = left
-    return left > longest + CHECKPOINT_MS
+    return left > reads * longest + CHECKPOINT_MS
   }
 }
 
@@ -1222,7 +1222,8 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before?.updatedAt ?? issue.updated_at) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
     const { issue, key, before } = item
-    const verdict = pickups && !canRead() ? READ_PAUSE : verdicts.get(issue.number)
+    // Unlike an unchanged issue, a changed pickup needs a second matching snapshot.
+    const verdict = pickups && !canRead(2) ? READ_PAUSE : verdicts.get(issue.number)
     if (verdict === READ_PAUSE) state.nextPickup ??= key
     try {
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })

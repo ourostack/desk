@@ -1225,6 +1225,23 @@ test("an edit inside a multi-page observation interval is not proven later by th
   assert.equal(w.current.seeded, false)
 })
 
+test("a changed pickup after two slow unchanged reads gets time for its second snapshot", async t => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  await w.poll(0, receipts)
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(3)) })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(11_000)
+    return read(...args)
+  }
+  const run = () => pollDrains({ ...receipts, paths: w.paths, connect: async () => w.api,
+    openPickup: w.openPickup, now: Date.now(), clock: Date.now })
+  Object.assign(w.issues[2], { updated_at: at(2), title: "Changed" })
+  assert.deepEqual((await run()).pickups, [])
+  assert.deepEqual((await run()).pickups.map(item => item.number), [3])
+})
+
 test("slow shared setup saves verified members for the next observer and rechecks changes before offering them", async t => {
   const w = await localQueue()
   w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(0) }))
