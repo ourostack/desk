@@ -1409,14 +1409,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
-  // One trace line per isolated attempt, pass or fail, so the hosted log shows the ordered steps the kept transcript can't.
-  if (context.isolated) context.log(`  TRACE ${testCase.id} ${attempt}: ${traceSteps(subjectRun.stdout).join(", ") || "(no events)"}`);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
+  // One trace line per isolated attempt that produced a transcript, pass or fail, so the hosted log shows the ordered steps the kept
+  // transcript can't (a crashed or timed-out subject, which has no transcript to describe, throws above and prints none).
+  if (context.isolated) context.log(`  TRACE ${testCase.id} ${attempt}: ${traceSteps(subjectRun.stdout).join(", ") || "(no events)"}`);
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
   const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
