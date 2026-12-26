@@ -367,34 +367,51 @@ async function squashHold(ctx, state, relay, pr) {
   return seen.size === pr.commits && seen.has(pr.headSha) ? null : incomplete
 }
 
-// GitHub lists comments oldest first. Store only the last trusted gh ouro-pr decision on each page.
+// GitHub lists comments oldest first. Store only each page's trusted gh ouro-pr marks: a hold's comment id, or an end with
+// the id of the hold it names, if any.
 function waitPage(comments, next) {
-  let open = null
-  for (const { author_association, body } of comments) {
+  const marks = []
+  for (const { id, author_association, body } of comments) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
     if (typeof body !== "string") return { incomplete: true }
-    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*>]+/u, "").trimEnd()
-    if (/^(no longer )?waiting( on|:|$)/iu.test(line)) open = /^waiting on/iu.test(line)
+    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
+    if (/^waiting on/iu.test(line)) marks.push({ hold: String(id) })
+    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
   }
-  return { open, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+  return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+}
+
+/** Whether a hold still stands. An end that names none counts only while one hold stands and no end before it named one, as in gh ouro-pr. */
+function stillHeld(marks) {
+  let holds = []
+  let named = false
+  for (const { hold, ends } of marks) {
+    if (hold) holds.push(hold)
+    else if (ends) holds = holds.filter((id) => id !== ends)
+    else if (holds.length === 1 && !named) holds = []
+    named ||= Boolean(ends)
+  }
+  return holds.length > 0
 }
 
 async function ouroPrHold(ctx, state, relay, number, pr) {
   const incomplete = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
   if (!Number.isSafeInteger(pr.comments) || pr.comments < 0) return incomplete
-  let open = false
+  const marks = []
   let seen = 0
   for (let page = 1; ; page++) {
     const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
+    // A page saved before every hold counted kept only its newest, so read it again.
+    if (!state.cache[route]?.value?.marks) delete state.cache[route]
     const part = await cached(ctx, state, route, waitPage)
     if (part.incomplete) return incomplete
-    open = part.open ?? open
+    marks.push(...part.marks)
     seen += part.count
     if (!part.more) break
     if (!part.count || seen > pr.comments) return incomplete
   }
   if (seen !== pr.comments) return incomplete
-  return open ? "A gh ouro-pr wait is open. When it is resolved, post “No longer waiting” on this pull request." : null
+  return stillHeld(marks) ? "A gh ouro-pr hold hasn't ended. `gh ouro-pr merge <pull request>` lists each hold and how to end it, and merges when none is left." : null
 }
 
 const AI_TRAILER = /^[ \t]*Co-authored-by:[^\n]*(?:\[bot\]|copilot|claude|anthropic|openai|chatgpt|gemini)[^\n]*$/gimu
