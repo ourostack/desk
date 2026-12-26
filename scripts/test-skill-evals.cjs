@@ -2318,6 +2318,7 @@ isolation.unavailable = () => process.env.WALLS_REASON || null;
 isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
+isolation.reachableBySubject = () => {};
 isolation.confined = (command, { env }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2411,6 +2412,91 @@ isolation.confined = (command, { env }) => {
     const stale = parseOptions(["plugins-root", "--isolated", "--allow-stale-sources"], api);
     assert.equal(stale.allowStaleSources, true, "--allow-stale-sources is parsed");
     assert.equal(stale.noReceipt, true, "an --allow-stale-sources run writes no receipt");
+
+    // A receipt is earned when the plugins and the suite come from the SAME tree: this repo by default, or one named checkout for both.
+    // Reading them from different trees (plugins here, suite from a checkout, or two different checkouts) is a mix and earns none.
+    assert.equal(parseOptions(["plugins-root", "--isolated"], api).noReceipt, false,
+      "a normal run (plugins and suite both from this repo) earns a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second], api).noReceipt, false,
+      "plugins and suite from the same checkout earn a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--input-root", second], api).noReceipt, true,
+      "a suite from a checkout while the plugins stay in this repo is a mix: no receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second, "--case", "c1"], api).noReceipt, true,
+      "a partial run (--case) earns no receipt, even from a single checkout");
+  }
+
+  {
+    // #3489 follow-up: validation must resolve the plugins from the same root the subject loads them from. The subject loads them from
+    // options.pluginsRoot ?? this repo; with --input-root pointing at a second checkout that has its own plugins/, and no --plugins-root,
+    // validation must still read the plugin from THIS repo — not the input checkout — or the gate would fingerprint a different skill than
+    // the one that runs (the #3461 Arm A symptom: "set reviewedSourceFingerprint to <the candidate's hash>" on a run meant to use main).
+    // runCommand reaches validateSuite synchronously, before its first await, so the stub captures the plugin root it is handed.
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const seen = [];
+    const stopApi = {
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
+      validateRepo: () => { throw new Error("validateRepo must not run with --input-root"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    };
+    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
+    tempDirs.push(secondCheckout);
+    runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[0], path.resolve(process.cwd()),
+      "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
+    runCommand(["suite.json", "--input-root", secondCheckout, "--plugins-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[1], path.resolve(secondCheckout),
+      "--plugins-root points validation at the named checkout, matching where the subject then loads the plugins");
+  }
+
+  {
+    // #3489 follow-up: the subject execs the harness from a sandbox that denies /Users. harnessReadableDirs resolves the launcher on the
+    // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
+    // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
+    const { harnessReadableDirs } = require("./skill-evals-run.cjs");
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
+    tempDirs.push(base);
+    // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
+    const binDir = path.join(base, "bin");
+    const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const real = path.join(pkgDir, "launcher");
+    fs.writeFileSync(real, "#!/bin/sh\n");
+    const link = path.join(binDir, "copilot");
+    fs.symlinkSync(real, link);
+    const npmStyle = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${link}\n` }));
+    assert.ok(npmStyle.includes(binDir), "the bin directory holding the launcher (or its symlink) is exposed");
+    assert.ok(npmStyle.includes(path.join(base, "lib", "node_modules")),
+      "an npm install exposes the whole global node_modules tree the launcher loads from");
+    // A self-contained binary (no node_modules): only its own directory is exposed.
+    const caskDir = path.join(base, "cask");
+    fs.mkdirSync(caskDir, { recursive: true });
+    const binary = path.join(caskDir, "copilot");
+    fs.writeFileSync(binary, "");
+    const standalone = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${binary}\n` }));
+    assert.deepEqual(standalone, [caskDir], "a self-contained binary exposes only its own directory");
+    // An absolute harness path is used directly even when `command -v` does not resolve it.
+    assert.deepEqual(harnessReadableDirs([binary], () => ({ status: 1, stdout: "" })), [caskDir],
+      "an absolute harness path is used directly when command -v does not resolve it");
+    assert.deepEqual(harnessReadableDirs([], () => ({ status: 0, stdout: "" })), [], "an empty command exposes nothing");
+    assert.deepEqual(harnessReadableDirs(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), [],
+      "an unresolvable harness returns no directories rather than guessing");
+    assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
+      "a resolved path that no longer exists returns nothing");
+    // #3426/#3461 follow-up: the isolated subject's sandbox PATH is a fixed list a hosted runner's npm global bin is not on, so the
+    // subject must exec the harness by absolute path or execvp fails with ENOENT. harnessProgram resolves a bare name and keeps any
+    // extra arguments (a bundled .js harness), and leaves an unresolvable command unchanged for the usual --version error to report.
+    const { harnessProgram } = require("./skill-evals-run.cjs");
+    assert.deepEqual(harnessProgram(["copilot"], () => ({ status: 0, stdout: `${binary}\n` })), [binary],
+      "a bare harness name is replaced by its absolute path so the sandboxed subject needs no PATH entry");
+    assert.deepEqual(harnessProgram([process.execPath, "harness.js"], () => ({ status: 0, stdout: `${binary}\n` })), [binary, "harness.js"],
+      "a resolved program keeps the harness's own arguments");
+    assert.deepEqual(harnessProgram(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), ["does-not-exist-anywhere"],
+      "an unresolvable harness is left unchanged for the --version check to report");
   }
 
   {
