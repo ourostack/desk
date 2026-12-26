@@ -45,19 +45,9 @@
     "reason": "notCommitted's route sits under commit; desk_save's export leads its answer with withNext"
   },
   {
-    "file": "lesson.js",
-    "match": "...(opened ? {} : { route_around: notOpenedRoute(",
-    "reason": "the unopened card's route; addDesk leads its answer with withNext"
-  },
-  {
     "file": "shared-write.js",
     "match": "return { status: \"pr_open\", reason: state.mergeStateStatus",
     "reason": "pull request route; note (leave) and lesson_add's team write lead their answers with withNext"
-  },
-  {
-    "file": "task.js",
-    "match": "if (!staged.ok) return { status: \"failed\", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message",
-    "reason": "stageAndCommitCard's stage failure; task_create and task_update carry it under commit and lead with next"
   },
   {
     "file": "task.js",

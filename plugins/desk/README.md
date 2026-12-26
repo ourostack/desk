@@ -71,6 +71,8 @@ Keep the clone out of normal sessions, hooks and sync workers for its whole life
 
 Deferred sessions refuse to send notes and team lessons because each requires a pull request. System friction stays in the checkout: Desk files no public issue or kaizen card. Deferral does not disable remote reads.
 
+Deferring publication does not make Desk offline. On a machine that has opted in to the factory, finishing or cancelling a task still writes a request to the factory's state folder, which lives outside the clone, and a later ordinary session start can send that task's records. Deferral governs the clone's own Git publication, not this out-of-clone factory handoff.
+
 Read `desk_push` on a successful card or file commit, and `log.desk_push` for a log queued alongside a card. `pending` means Desk requested a background push, `deferred` means this launch left publication to the caller, `blocked` names a problem in `desk_push_blocked`, and `not_applicable` means there is no remote. A pending retry can still show the previous failure in `desk_push_blocked`. `published` confirms publication on the default branch; `pull_request` confirms the review branch only. A squash merge can give the default branch a different hash from `desk_commit`. `desk_pushed: false` alone says no push was confirmed.
 
 A log's `commit: "queued"` means the entry is written but its commit is still pending. Do not resend it. Read `committer` on that log to see whether this call started a `background_worker` or left the commit for `next_session_start`. If a card commit fails under deferred publication, follow only verified local recovery steps in the same isolated checkout.

@@ -241,7 +241,7 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
       : opened
       ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${target.owner}; the lesson takes effect when the change it asks for ships.${handoffWords(route)}`
       : `Not in effect, and no improvement card opened (${added.improvement}), so nothing will act on this lesson yet. The note is in ${added.path}.`,
-    ...(opened ? {} : { route_around: deferred ? localHold() : notOpenedRoute(added, target, topic, body) }),
+    ...(opened ? {} : withNext({ route_around: deferred ? localHold() : notOpenedRoute(added, target, topic, body) }, UNFINISHED.UNOPENED_CARD)),
   }
   for (const field of ["improvement_key", "improvement_path", "commit", "improvement_commit", "improvement_route_around"]) if (added[field] !== undefined) result[field] = added[field]
   if (result.improvement_route_around !== undefined) return { next: unfinishedNext(result.improvement_route_around, "improvement_route_around"), ...result }

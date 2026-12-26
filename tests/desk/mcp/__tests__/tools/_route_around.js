@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 // test can still compare the rest of it exactly.
 export function notCommitted(commit) {
   assert.ok(commit && typeof commit === "object", "a commit failure is an object")
-  const { route_around: route, ...rest } = commit
+  const { route_around: route, next: _next, ...rest } = commit
   assertRoute(route)
   return rest
 }
