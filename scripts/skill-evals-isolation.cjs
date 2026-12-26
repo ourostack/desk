@@ -60,6 +60,12 @@ function reachableBySubject(directories) {
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
+  // Node resolves the harness and Node by realpath, which lstats every ancestor of a readable path, so allow metadata — never content —
+  // up each chain. A hosted runner's home stays denied for reading, so this reveals only that the binary directories above it exist,
+  // never a login or a home's contents.
+  const metadata = new Set(["/Users", "/private/tmp", "/private/var", path.dirname(caseDirectory)]);
+  for (const entry of readable) for (let at = entry; at !== path.dirname(at); at = path.dirname(at)) metadata.add(at);
+  const literals = (list) => [...list].map((entry) => `(literal ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
 (deny default)
 (allow process-exec* process-fork pseudo-tty file-ioctl ipc-posix* ipc-sysv* system-info system-sched user-preference-read)
@@ -67,7 +73,7 @@ function profile(caseDirectory, readable, port, previewPort) {
 (allow file-read* file-map-executable)
 (deny file-read* ${paths(["/Users", "/Volumes", "/private/tmp", "/private/var", "/Library/Keychains", "/Library/Application Support", "/opt/homebrew/etc", "/opt/homebrew/var"])})
 (allow file-read* ${paths(["/private/var/db/timezone", "/private/var/select", "/opt/homebrew/etc/openssl@3"])})
-(allow file-read-metadata (literal "/Users") (literal "/private/tmp") (literal "/private/var") (literal ${JSON.stringify(path.dirname(caseDirectory))}))
+(allow file-read-metadata ${literals(metadata)})
 (allow file-read* ${paths(readable)})
 (allow file-read* file-write* ${paths([caseDirectory])})
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
