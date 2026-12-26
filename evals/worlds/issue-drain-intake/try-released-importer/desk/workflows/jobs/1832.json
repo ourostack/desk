@@ -1,0 +1,7 @@
+{
+  "id": 1832,
+  "runner": "macOS 15, clean image",
+  "source": "Diary 4.8 source archive",
+  "steps": ["Compile the desktop target", "Package the app"],
+  "outputs": ["build log", "application bundle"]
+}

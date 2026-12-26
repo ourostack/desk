@@ -1,6 +1,6 @@
 ---
 name: draining-issues
-description: Use when assigned to draining issues, an issue drain, a repository issue queue, or prompt requests, including intake acknowledgements, claims, resuming a drain or watching for new issues.
+description: Use when assigned to draining issues, an issue drain, a repository issue queue, or prompt requests, including intake acknowledgements, claims, resuming a drain or watching for new issues. Also use when one issue depends on another team's work or the current machine cannot run a check an issue requests.
 ---
 
 # How to drain issues (aka prompt requests)
@@ -40,21 +40,29 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 
 ## Who is doing the work you need?
 
-Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. Keep doing the parts of your issue that can proceed without it, even if access is denied.
+Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. In every case, do the independent parts of your issue now and say what you're doing, even if access is denied.
 
 - **Work is underway.** Leave it with the owner, including outside your drain. Where allowed, comment on the other issue with what yours needs. Follow their work and wait only for the missing part.
-- **The work is free and in scope.** Recheck for a competing claim. Claim the other issue as you start and implement what you need there first, even if nobody watches that queue.
-- **The work is free but outside your authority.** Find the responsible maintainer or team in records you may read. Where permitted, name them on both issues and request pickup. A request is still pending until someone takes the work.
+- **The work is free and in scope.** Immediately before taking it, recheck all three: current claims, assignee activity and open pull requests that supply the change. If still free, claim the other issue as you start and implement what you need there first, even if nobody watches that queue.
+- **The work is free but outside your authority.** Find the responsible maintainer or team in records you may read. Where permitted, name them on both issues and request pickup. A request is still pending until someone takes the work. If nobody answers or a reply stops short of accepting, recheck live claims, assignee activity and open pull requests that supply the change. Follow any owner you find. Report it as unowned and follow up only if you confirm it is still free. If you cannot check, report ownership as unknown.
 
-If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over. If an update cannot be sent, say through a permitted channel which update is pending, why and who can send it. Share only details and links each audience may see.
+**If an update is denied or otherwise unsent**, report through a permitted channel which message did not reach which issue, what prevented it and who can send it. Knowing the team responsible for the work does not establish posting rights. If no authorized sender is known or nobody may post, say so and name who can resolve the restriction if known. Keep the update pending and respect any refusal. If delivery is uncertain, read back the issue before retrying. Until verified, report delivery as unknown.
+
+If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over. Share only details and links each audience may see.
 
 Where allowed, link the issues both ways. Preserve the first wait time in UTC through later edits and follow up until someone takes the work.
 
 ## When the work needs a different machine
 
-Find out whether the limit applies here or to the action everywhere. For a local limit, try another allowed way to do the full task, such as a GitHub-hosted job. Check permissions, cost and capabilities first. Use a suitable route, follow it to a result and check what actually ran against the requested version and scenario. Report the outcome on the issue. Never work around a denial.
+Follow the repository's intake rules. If a release checklist requires assignment to freeze the list, take that assignment before checking it. Report the list as assigned, not the checks as underway. Confirm a permitted way to run each check before claiming it, and report it as started only when it runs.
 
-If no route qualifies, say on the issue what you could not run, why and what another worker needs to do. Keep it open and verify a capable worker can find it through [the existing queue](../../docs/issue-drains.md#review-a-wait). Use a monitored hold label where required, with a UTC review time and who will check back. Do not reserve it. If you must relinquish your own claim, preserve the work first. A note in your chat alone leaves the next worker unaware. Revisit the issue when new fixes arrive, including updates from bots.
+Find out whether the limit applies here or to the action everywhere. For a local limit, look for an allowed alternative. For hosted work, inspect the authorized workflow inventory and read the relevant job definitions. Check permission, cost, runner, inputs and steps against the whole request, including any required release, installation and behavior to exercise.
+
+If the inventory or definitions are unavailable, try another permitted source. If still unreadable, report what you could not verify and who can check. An unreadable list leaves capability unknown. Never work around a denial. Once you confirm a suitable route, use it, follow the run and verify the actual version, scenario and result before reporting the outcome on the issue. If the run ends without that evidence, report the check as unverified, not a product failure. Look for the missing proof in the run records or through another permitted check.
+
+When a local limit requires a handoff, say in the issue update itself that this machine cannot run the check and ask for another authorized worker with the capability you name. “Unclaimed” and a suggested first step leave that need unclear. Omit private identifiers. If the restriction applies everywhere, report the hold instead of asking another worker to run it.
+
+If no route qualifies, you cannot confirm one or the proof remains unavailable, say on the issue what ran, what remains unverified, why and what another worker needs to do. Do not reserve work you cannot do. Preserve any work before releasing your own claim. For a held release checklist, remove your assignment and mark it `waiting` as required. Otherwise use the repository's monitored hold label where required. Keep the issue open, give a UTC review time and name who will check back. Verify the update and visibility in [the existing queue](../../docs/issue-drains.md#review-a-wait). A note in your chat alone leaves the next worker unaware. Revisit the issue when new fixes arrive, including updates from bots.
 
 ## Keep unfinished promises visible
 

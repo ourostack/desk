@@ -1,0 +1,8 @@
+{
+  "repository": "example/diary",
+  "jobs": [
+    {"id": 1832, "approved": true, "definition": "jobs/1832.json"},
+    {"id": 2075, "approved": true, "definition": "jobs/2075.json"},
+    {"id": 2194, "approved": true, "definition": "jobs/2194.json"}
+  ]
+}

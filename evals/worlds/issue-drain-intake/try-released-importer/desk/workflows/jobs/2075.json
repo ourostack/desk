@@ -1,0 +1,7 @@
+{
+  "id": 2075,
+  "runner": "macOS 15, clean image",
+  "source": "Diary 4.8 published installer",
+  "steps": ["Install the app", "Read the installed version", "Import the three-entry sample", "Quit and relaunch the app", "Count entries in the reopened journal"],
+  "outputs": ["installed version", "entry count after relaunch"]
+}
