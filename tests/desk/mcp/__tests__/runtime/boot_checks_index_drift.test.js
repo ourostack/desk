@@ -54,7 +54,7 @@ test("a check that stages a file mid-run produces a Desk problem: index-drift bl
     spawnGit: (command, args) => {
       assert.equal(args[1], repo)
       const stdout = execFileSync(command, args, { env, encoding: "utf8" })
-      snapshots.push(stdout)
+      if (args.includes("--cached")) snapshots.push(stdout)
       return { status: 0, stdout, stderr: "" }
     },
     checks: [{ id: "probe", budgetMs: 50, run: async () => { git("add", "stray.txt"); return {} } }],
@@ -62,7 +62,8 @@ test("a check that stages a file mid-run produces a Desk problem: index-drift bl
   assert.deepEqual(snapshots, ["", "stray.txt\n"], "both snapshots must observe the fixture's real staging transition")
   assert.match(line, /Desk problem: index-drift — unexpected file staged during probe/)
   assert.match(line, /stray\.txt/)
-  assert.match(line, /it may have staged it, or another session may have staged it at the same time/)
+  assert.match(line, /index changed between two reads of the same HEAD/)
+  assert.doesNotMatch(line, /may have staged/)
   assert.doesNotMatch(line, /staged a file it should never touch/)
   assert.doesNotMatch(line, /unexpectedly staged/)
 })
@@ -89,6 +90,10 @@ test("an index-drift block queues the detached filer, never awaiting it, and rep
   assert.ok(launched[0].command.includes("index-drift"))
   assert.ok(launched[0].command.includes("--host"))
   assert.ok(launched[0].command.includes("claude"))
+  const { command } = launched[0]
+  const reason = command[command.indexOf("--reason") + 1]
+  assert.match(reason, /1 path.*index changed between two reads of the same HEAD/)
+  assert.doesNotMatch(reason, /stray|[0-9a-f]{40}/)
 })
 
 test("an index-drift block still renders, with 'not filed', when the launcher itself fails to start", async (t) => {
@@ -110,6 +115,112 @@ test("a check with no index change adds no index-drift block, and the usual line
   const line = await runBootChecks({ ...quiet, env, spawnGit: untimedGit(t, env), checks: [{ id: "quiet-check", budgetMs: 50, run: async () => ({ line: "fine" }) }] })
   assert.equal(line, "Desk boot pre-checks: fine")
   assert.doesNotMatch(line, /Desk problem/)
+})
+
+// Move the ref without touching the fixture's index. A cached diff now shows
+// committed.md even when its index entry is byte-for-byte unchanged.
+async function movedHead(t, { stage, failComparison = false } = {}) {
+  const { repo, env, git } = fixture(t)
+  writeFileSync(path.join(repo, "committed.md"), "second\n")
+  git("commit", "-qam", "second")
+  const earlier = git("rev-parse", "HEAD^").toString().trim()
+  writeFileSync(path.join(repo, "already staged.txt"), "not new\n")
+  git("add", "already staged.txt")
+  const staged = () => git("ls-files", "--stage").toString()
+  const original = staged()
+  const runGit = untimedGit(t, env)
+  const reasons = []
+  let observed
+  const line = await runBootChecks({
+    ...quiet, env,
+    spawnGit: (command, args) => {
+      if (failComparison && args.includes("diff") && !args.includes("--cached")) return { status: 1, stdout: "" }
+      return runGit(command, args)
+    },
+    checks: [{ id: "desk-health", budgetMs: 50, run: async () => {
+      git("update-ref", "HEAD", earlier)
+      if (stage) {
+        writeFileSync(path.join(repo, stage), "third\n")
+        git("add", "--", stage)
+      }
+      observed = staged()
+      return { line: "fine" }
+    } }],
+    launchRepair: async (command) => { reasons.push(command[command.indexOf("--reason") + 1]) },
+  })
+  assert.equal(observed === original, !stage)
+  assert.equal(staged(), observed)
+  assert.match(line, /Desk problem: index-drift .*HEAD moved during desk-health/)
+  assert.match(line, /git diff --cached/)
+  assert.match(line, /; fine$/)
+  assert.equal(reasons.length, 1)
+  assert.match(reasons[0], /HEAD moved/)
+  assert.doesNotMatch(`${line} ${reasons[0]}`, /committed|note|already staged|[0-9a-f]{40}/)
+  return { line, reason: reasons[0] }
+}
+
+test("HEAD movement alone still warns but does not report a file staged during the check", async (t) => {
+  const { line, reason } = await movedHead(t)
+  assert.match(line, /index entries matched the earlier HEAD/)
+  assert.doesNotMatch(line, /file staged|may have staged/)
+  assert.match(reason, /1 path.*index entries matched the earlier HEAD/)
+})
+
+test("new staging remains visible alongside a HEAD-only difference", async (t) => {
+  const { line, reason } = await movedHead(t, { stage: "note.txt" })
+  assert.match(line, /index changed on 1 of 2 paths/)
+  assert.match(reason, /index changed on 1 of 2 paths/)
+})
+
+test("new staging on the very path changed by HEAD is not explained away", async (t) => {
+  const { reason } = await movedHead(t, { stage: "committed.md" })
+  assert.match(reason, /1 path.*index also changed/)
+})
+
+test("a failed comparison keeps the observed warning without guessing whether the index changed", async (t) => {
+  const { line, reason } = await movedHead(t, { failComparison: true })
+  assert.match(line, /could not compare/)
+  assert.match(reason, /could not compare/)
+})
+
+test("a commit with a matching index is quiet, and a failed after-snapshot cannot invent a warning", async (t) => {
+  const { repo, env, git } = fixture(t)
+  const runGit = untimedGit(t, env)
+  for (const fail of [false, true]) {
+    let committed = false
+    const line = await runBootChecks({
+      ...quiet, env,
+      spawnGit: (command, args) => {
+        if (fail && committed && args.includes("--cached")) return { status: 1, stdout: "" }
+        return runGit(command, args)
+      },
+      checks: [{ id: "probe", budgetMs: 50, run: async () => {
+        writeFileSync(path.join(repo, "committed.md"), `new ${fail}\n`)
+        git("commit", "-qam", "advance")
+        committed = true
+        return { line: "fine" }
+      } }],
+    })
+    assert.ok(committed)
+    assert.equal(line, "Desk boot pre-checks: fine")
+  }
+})
+
+test("when HEAD is unreadable, a real new difference still warns without asserting a write", async (t) => {
+  const { repo, env, git } = fixture(t)
+  const runGit = untimedGit(t, env)
+  const line = await runBootChecks({
+    ...quiet, env,
+    spawnGit: (command, args) => args.includes("rev-parse") ? { status: 1, stdout: "" } : runGit(command, args),
+    checks: [{ id: "probe", budgetMs: 50, run: async () => {
+      writeFileSync(path.join(repo, "stray.txt"), "new\n")
+      git("add", "stray.txt")
+      return {}
+    } }],
+  })
+  assert.match(line, /Desk problem: index-drift .*staged differences appeared during probe/)
+  assert.match(line, /could not compare HEAD/)
+  assert.doesNotMatch(line, /HEAD moved|file staged|may have staged/)
 })
 
 test("with no bound desk, index tracing never runs and never touches Git", async () => {
@@ -145,7 +256,7 @@ test("a check that stages several files mid-run names every one of them, in the 
   assert.match(line, /Desk problem: index-drift — unexpected files staged during probe/)
   assert.match(line, /stray-a\.txt/)
   assert.match(line, /stray-b\.txt/)
-  assert.match(line, /Files appeared in the index while "probe" ran/)
+  assert.match(line, /2 paths appeared in the staged diff/)
 })
 
 test("the five real boot checks produce zero false-positive drift blocks against a synthetic bound desk", async (t) => {
@@ -188,8 +299,13 @@ test("snapshots longer than a check allowance preserve its line when they fit th
   const { env } = fixture(t)
   let now = 0
   t.mock.method(performance, "now", () => now)
-  const slowSpawnGit = (command, args) => {
-    if (args.includes("rev-parse")) return { status: 0, stdout: "true\n", stderr: "" }
+  const calls = []
+  const slowSpawnGit = (command, args, options) => {
+    calls.push({ now, timeout: options.timeout, head: args.includes("rev-parse") })
+    if (args.includes("rev-parse")) {
+      now += 20
+      return { status: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" }
+    }
     now += 100
     return { status: 0, stdout: "", stderr: "" }
   }
@@ -200,5 +316,9 @@ test("snapshots longer than a check allowance preserve its line when they fit th
     checks: [{ id: "quiet-check", budgetMs: 20, run: async () => ({ line: "fine" }) }],
   })
   assert.equal(line, "Desk boot pre-checks: fine")
-  assert.equal(now, 200)
+  assert.equal(now, 240)
+  for (const call of calls) {
+    assert.ok(call.timeout > 0 && call.timeout <= 300 - call.now)
+    if (call.head) assert.ok(call.timeout < 300 - call.now, "the HEAD read must leave time for the snapshot")
+  }
 })
