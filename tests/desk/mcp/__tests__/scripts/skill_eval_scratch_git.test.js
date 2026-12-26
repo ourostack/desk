@@ -10,7 +10,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn } = require("../../../../../scripts/skill-evals-run.cjs")
+const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -412,6 +412,44 @@ test("a failed subject still retains a bounded unknown when its isolated reader 
   context.options.keep = null
   await assert.rejects(runCaseIn({ id: "without-keep" }, context, workspace), /subject process exited 1/u)
   assert.deepEqual(readdirSync(keep), kept)
+})
+
+test("traceSteps renders one redacted step per root-agent call, in order, with its outcome", () => {
+  const start = (toolName, toolCallId, args) => ({ type: "tool.execution_start", data: { toolName, toolCallId, arguments: args } })
+  const done = (toolCallId, success) => ({ type: "tool.execution_complete", data: { toolCallId, success } })
+  const reply = (content) => ({ type: "assistant.message", data: { content } })
+  const events = [
+    start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", true), // a named skill that loaded
+    start("skill", "s2", { skill: "" }), // a skill name that is blank stays "skill"
+    start("skill", null, { other: 1 }), // no skill argument, and no id to pair a completion to
+    start("view", "v1", '{"path":"/x/y.PNG"}'), done("v1", false), // string arguments, extension shown, a failed read
+    start("view", "v2", { path: "noext" }), done("v2", "maybe"), // no extension; a non-boolean success leaves "unknown"
+    start("bash", "b1", "oops"), done("b1", true), // unparseable string arguments fall back to none
+    start("", "", 7), // a blank tool name and non-object arguments
+    start(9, "t2", undefined), // a non-string tool name and missing arguments
+    done("ghost", true), // a completion with no matching call
+    reply("done"), reply(""), reply(5), // a real reply; a blank one and a non-string one are not replies
+    { type: "tool.execution_start", agentId: "sub", data: { toolName: "view", toolCallId: "z", arguments: { path: "s.png" } } }, // a subagent's call
+    { type: "tool.execution_start", data: { toolName: "bash", parentToolCallId: "p", toolCallId: "n", arguments: {} } }, // a nested call
+  ].map((event) => JSON.stringify(event))
+  const junk = ["not json", "{bad", JSON.stringify({ type: "x", data: null }), JSON.stringify({ type: "x", data: "str" }), JSON.stringify({ type: "x", data: [1] }), JSON.stringify({ type: "x" })]
+  assert.deepEqual(traceSteps([...events, ...junk].join("\n")), [
+    "skill desk:visual-proof ok", "skill unknown", "skill unknown", "view .png failed", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
+  ])
+  assert.deepEqual(traceSteps(""), [])
+})
+
+test("an isolated attempt that produced a transcript is traced before it is judged", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace } = await hookFixture(t)
+  // A subject that exits 0 with an empty transcript: the attempt is traced, then thrown out for having no final response, before any judge.
+  context.command = ["/usr/bin/true"]
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = () => context.command
+  const lines = []
+  context.log = (line) => lines.push(line)
+  await assert.rejects(runCaseIn({ id: "traced" }, context, workspace), /produced no final response/u)
+  assert.deepEqual(lines, ["  TRACE traced 1: (no events)"])
 })
 
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {

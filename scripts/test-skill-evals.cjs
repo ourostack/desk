@@ -973,33 +973,6 @@ try {
       const during = render(message("", panel), message(claim), completion("panel"), message(claim));
       assert.match(during, /\[replies at request: 0; at completion: 1\] \[completed before final reply\] bash/u);
     }
-    {
-      const { traceSteps } = require("./skill-evals-run.cjs");
-      const t = (...events) => traceSteps([...events.map((event) => JSON.stringify(event)), "not json", "{broken"].join("\n"));
-      const start = (toolName, toolCallId, args) => ({ type: "tool.execution_start", data: { toolName, toolCallId, arguments: args } });
-      const done = (toolCallId, success) => ({ type: "tool.execution_complete", data: { toolCallId, success } });
-      const reply = (content) => ({ type: "assistant.message", data: { content } });
-      // Success: a skill loaded, the image opened, then a reply. The skill shows its name, view only the extension, reply no text.
-      assert.deepEqual(
-        t(start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", true),
-          start("view", "v1", { path: "/case/desk/captures/photo.PNG" }), done("v1", true),
-          reply("The image shows a yellow circle.")),
-        ["skill desk:visual-proof ok", "view .png ok", "reply"]);
-      // A failed image read, then a bash call with no completion: failed, then unknown — never ok, and the command is not shown.
-      assert.deepEqual(
-        t(start("view", "v1", { path: "a.png" }), done("v1", false), start("bash", "b1", { command: "rm -rf /" })),
-        ["view .png failed", "bash unknown"]);
-      // A failed skill load.
-      assert.deepEqual(t(start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", false)), ["skill desk:visual-proof failed"]);
-      // A reply before the image was opened: the order is kept.
-      assert.deepEqual(t(reply("Here is my guess."), start("view", "v1", { path: "a.jpg" }), done("v1", true)), ["reply", "view .jpg ok"]);
-      // Only the root agent's own calls count: a subagent's call and a nested tool call drop out; arguments may arrive as a JSON string.
-      assert.deepEqual(
-        t({ type: "tool.execution_start", agentId: "sub", data: { toolName: "view", toolCallId: "x", arguments: { path: "secret.png" } } },
-          { type: "tool.execution_start", data: { toolName: "bash", toolCallId: "n1", parentToolCallId: "p", arguments: { command: "ls" } } },
-          start("skill", "s1", '{"skill":"desk:visual-proof"}'), done("s1", true)),
-        ["skill desk:visual-proof ok"]);
-    }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);
     assert.throws(() => parseVerdict("no json", verdictCase), /did not return a JSON object/u);
