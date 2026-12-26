@@ -42,13 +42,17 @@ function sharedFolder() {
 // Let the subject traverse to each directory and the binaries in it. The harness and Node are execed by absolute path, and on a hosted
 // runner both sit under the runner's home, which is `drwxr-x---`: `nobody` cannot pass through it, whatever the sandbox profile allows.
 // Grant search down the ancestor chain, the same `chmod +a` `sharedFolder` uses. Search only, never read, so the profile stays the sole
-// gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Best effort: a chain already
-// world-searchable, or one whose root dirs the runner does not own, needs no grant and the ACL add is harmless.
+// gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Skip a directory others can
+// already search, so only the ones that block get a lasting entry; if a grant that is needed fails, stop and name the directory.
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function reachableBySubject(directories) {
   const ancestors = new Set();
   for (const directory of directories) for (let at = directory; at !== path.dirname(at); at = path.dirname(at)) ancestors.add(at);
-  for (const directory of ancestors) spawnSync("/bin/chmod", ["+a", `user:${account} allow search,readattr,readextattr,readsecurity`, directory], { encoding: "utf8" });
+  for (const directory of ancestors) {
+    if ((fs.statSync(directory).mode & 0o001) !== 0) continue; // others can already search it, so no lasting grant is needed
+    const added = spawnSync("/bin/chmod", ["+a", `user:${account} allow search,readattr,readextattr,readsecurity`, directory], { encoding: "utf8" });
+    if (added.status !== 0) throw new Error(`cannot grant the subject search on ${directory}: ${`${added.stderr || ""}`.trim()}`);
+  }
 }
 
 // Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd

@@ -217,6 +217,26 @@ async function harnessRunsInsideTheWalls() {
       }
       assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
     }
+    // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
+    // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
+    // can read it without the sandbox, so only the profile keeps it out.
+    const plantedDir = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
+    const plantedLogin = path.join(plantedDir, "login");
+    try {
+      fs.writeFileSync(plantedLogin, "planted");
+      fs.chmodSync(plantedDir, 0o755);
+      fs.chmodSync(plantedLogin, 0o644);
+      const control = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
+      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login without the sandbox, so DAC is not what hides it");
+      const readFile = run(["/bin/sh", "-c", `cat ${plantedLogin}`]);
+      assert.notEqual(readFile.status, 0, "the sandboxed subject cannot read the login under the now-searchable home");
+      assert.ok(!`${readFile.stdout}`.includes("planted"), "the login's contents never reach the sandboxed subject");
+      const listDir = run(["/bin/sh", "-c", `ls ${plantedDir}`]);
+      assert.notEqual(listDir.status, 0, "the sandboxed subject cannot list the folder under the now-searchable home");
+      assert.ok(!`${listDir.stdout}`.includes("login"), "the folder's entries never reach the sandboxed subject");
+    } finally {
+      fs.rmSync(plantedDir, { recursive: true, force: true });
+    }
   } finally {
     isolation.removeShared(folder);
   }
