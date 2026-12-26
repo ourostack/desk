@@ -255,6 +255,17 @@ function gitHead(root, env) {
   return result.status === 0 ? result.stdout.trim() : null
 }
 
+// Whether the real index holds `rel` at all, so task_archive won't refuse the committed log as an untracked companion. A deferred
+// local commit leaves the real index at the old HEAD, and the commit helper normally fast-forwards it; a cut-off parent read or a
+// late recovery confirmation can leave the log out of the index (committed at HEAD, yet `D`+`??` on disk). Reads index names only,
+// never the file's bytes, and literal paths. Git naming no index entry (no match, or an error that prints none) reads as not held,
+// so the run never claims the log is ready to archive on no evidence. A deliberate stage of another writer (its content, or a staged
+// deletion) is left untouched: this reads, it does not write.
+function indexHoldsPath(root, env, rel) {
+  const listed = spawnSync("git", ["--literal-pathspecs", "ls-files", "--cached", "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+  return (listed.stdout || "").trim() !== ""
+}
+
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
 function qualifyLog(root, rel) {
   try {
@@ -459,6 +470,7 @@ export async function runRecovery({
     report.effects.mutation = ["nothing_to_commit", "already_archived"].includes(result.status)
       ? "reported_complete" : "reported_applied"
     const logOnly = result.status === "logged"
+    let logIndexUnreconciled = false
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
       // A commit the tool could not confirm ("unknown") stays inconclusive: a working file that merely differs from HEAD does
@@ -471,6 +483,13 @@ export async function runRecovery({
         : logState === "committed" && headChanged ? "observed" : "unknown"
       // The entry's path and state are always recorded, so an uncertain or already-committed entry is tracked, not dropped.
       report.log = { path: queuedPath, state: logState }
+      // A confirmed commit is not the same as an index ready for archive. When the log is committed at the new HEAD but the real
+      // index does not hold it, task_archive would refuse it as an untracked companion, so the run reports partial with a no-resend
+      // instruction below — the commit is still observed, and any deliberate staging is left as it is.
+      if (report.effects.log === "observed" && !indexHoldsPath(root, env, queuedPath)) {
+        report.log.archivable = false
+        logIndexUnreconciled = true
+      }
       // Only a genuinely queued entry — still pending and waiting — records who commits it later; an unknown or committed entry names no future committer.
       if (report.effects.log === "queued") {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
@@ -503,18 +522,22 @@ export async function runRecovery({
         : "no background commit is scheduled. A later session can commit and push it, so keep this checkout isolated while publication is prohibited"
       report.readback = `Entry written to ${queuedPath}; ${who}. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
-    if (committedLog && report.effects.log === "observed") {
+    if (logIndexUnreconciled) {
+      // Committed at HEAD, but the index does not hold it, so archive would refuse it: name the path and how to make it archivable, and never resend.
+      report.readback = `The log entry at ${queuedPath} is committed locally, but the index does not hold it, so task_archive will refuse it as an untracked companion. Stage it with \`git add -- ${queuedPath}\` before archiving, keeping any deliberate staging. Do not resend it: that would duplicate the entry. ${report.readback}`
+    } else if (committedLog && report.effects.log === "observed") {
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
       report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
-        report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {
+        report.effects.log === "unknown" || logIndexUnreconciled || (commitExpected && report.effects.commit !== "observed")) {
       report.status = "partial"
       report.code = report.effects.commit === "failed" ? "commit_failed"
         : result.commit?.status === "unknown" ? "commit_unknown"
         : commitExpected && report.effects.commit !== "observed" ? "commit_not_observed"
         : logPending ? "commit_queued"
         : report.effects.log === "unknown" ? "log_evidence_unknown"
+        : logIndexUnreconciled ? "log_index_unreconciled"
         : report.effects.push === "blocked" ? "push_blocked" : "push_pending"
       exitCode = 2
     } else {

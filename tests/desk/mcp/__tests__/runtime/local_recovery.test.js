@@ -417,6 +417,77 @@ test("an uncertain commit then a later edit to the log stays unknown, not queued
   assert.doesNotMatch(result.report.readback, /later session can commit/u, "it is never reported as queued for a later committer")
 })
 
+// #3460: a confirmed commit is not the same as an index ready for archive. A deferred local commit moves HEAD but leaves the real
+// index behind; the commit helper normally fast-forwards it, but a cut-off parent read (or a late recovery confirmation) can leave
+// the log out of the index — committed at HEAD, yet `D`+`??` on disk — and task_archive then refuses it as an untracked companion.
+// Recovery used to report that observed/completed/exit 0. It now surfaces it as partial with the path and a no-resend instruction,
+// while the commit stays observed and the index is left untouched (deliberate staging, a staged deletion of the log included, preserved).
+function commitLogThenDropFromIndex(root) {
+  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+  git(root, "add", "work/one/log.md")
+  git(root, "commit", "-m", "log committed")
+  git(root, "rm", "--cached", "-q", "work/one/log.md") // the deferred commit left the real index at the old HEAD: committed, but absent from the index
+}
+async function recoverDeferred(root, result) {
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, { onDispatch: () => commitLogThenDropFromIndex(root), updateDelayMs: 0, result }),
+  })
+}
+function assertUnreconciled(result) {
+  assert.equal(result.report.effects.log, "observed", "the commit itself is confirmed at HEAD")
+  assert.equal(result.report.log.path, "work/one/log.md")
+  assert.equal(result.report.log.archivable, false, "the index does not hold the log, so it is not ready to archive")
+  assert.equal(result.report.queued, undefined, "a committed-but-unindexed entry names no future committer")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.report.code, "log_index_unreconciled")
+  assert.equal(result.exitCode, 2, "observed-but-unindexed does not exit 0 completed")
+  assert.match(result.report.readback, /task_archive will refuse it as an untracked companion/u)
+  assert.match(result.report.readback, /git add -- work\/one\/log\.md/u)
+  assert.match(result.report.readback, /Do not resend/u)
+}
+
+test("a confirmed deferred commit whose log the index lacks is partial, not completed (committed marker)", async () => {
+  const root = fixture()
+  const result = await recoverDeferred(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" })
+  assertUnreconciled(result)
+  assert.equal(git(root, "ls-files", "--cached", "--", "work/one/log.md"), "", "recovery left the index alone: the deliberate staged state is preserved")
+})
+
+test("a confirmed deferred commit whose log the index lacks is partial (uncertain marker, log alone)", async () => {
+  const root = fixture()
+  const result = await recoverDeferred(root, { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" })
+  assertUnreconciled(result)
+})
+
+test("a confirmed deferred commit whose log the index lacks is partial (uncertain marker, log with a card update)", async () => {
+  const root = fixture()
+  const result = await recoverDeferred(root, { status: "updated", commit: { status: "committed" }, log: { path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
+  assertUnreconciled(result)
+})
+
+test("the control: a confirmed deferred commit the index holds is completed, exit 0", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => { // the ordinary case: the commit lands and the index holds the log, so archive would accept it
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        git(root, "add", "work/one/log.md")
+        git(root, "commit", "-m", "log committed")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed")
+  assert.notEqual(result.report.log.archivable, false, "the index holds the log, so it is archivable")
+  assert.equal(result.report.status, "completed")
+  assert.equal(result.report.code, "tool_completed")
+  assert.equal(result.exitCode, 0)
+})
+
 // task_update used to write such a card and skip the commit, and the recovery reported `commit_not_observed`; it now commits the card
 // with the edit it already held, and its answer says so.
 test("an already edited card is committed with its earlier edit, and the answer says the commit includes it", async () => {
