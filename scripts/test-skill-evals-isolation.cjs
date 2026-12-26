@@ -193,21 +193,28 @@ async function harnessRunsInsideTheWalls() {
   assert.ok(copilot !== undefined && path.isAbsolute(copilot), "the walls test needs the Copilot CLI installed and on PATH");
   const dirs = [...new Set([...runner.harnessReadableDirs(["copilot"]), ...runner.harnessReadableDirs([process.execPath])])];
   const folder = isolation.sharedFolder();
+  const readable = path.join(folder, "readable");
   const caseDirectory = path.join(folder, "run");
-  fs.mkdirSync(caseDirectory);
+  for (const dir of [readable, caseDirectory]) fs.mkdirSync(dir);
+  const cache = path.join(readable, "copilot-cache");
   try {
     isolation.reachableBySubject(dirs);
-    const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
+    runner.warmCopilotCache([copilot], cache); // the subject reads an already-extracted runtime from its readable copy, as isolatedSuite warms it
+    const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
     const run = (command) => {
-      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: dirs, port: isolation.freeLoopbackPort(), env });
+      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env });
       return spawnSync(program, args, { cwd: caseDirectory, encoding: "utf8" });
     };
-    for (const [label, command] of [["the Copilot CLI", [copilot, "--no-auto-update", "--version"]], ["Node", [process.execPath, "--version"]]]) {
+    for (const [label, command] of [["Node", [process.execPath, "--version"]], ["the Copilot CLI", [copilot, "--no-auto-update", "--version"]]]) {
       const result = run(command);
-      if (result.status !== 0) for (const dir of dirs) for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
-        const mode = fs.lstatSync(at); console.error(`${(mode.mode & 0o777).toString(8).padStart(4, "0")} uid=${mode.uid} ${at}`);
+      if (result.status !== 0) {
+        console.error(`${label} inside the walls: status=${result.status} signal=${result.signal}`);
+        console.error(`${label} stderr: ${`${result.stderr || ""}`.trim().slice(-600)}`);
+        for (const dir of dirs) for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
+          const mode = fs.lstatSync(at); console.error(`${(mode.mode & 0o777).toString(8).padStart(4, "0")} uid=${mode.uid} ${at}`);
+        }
       }
-      assert.equal(result.status, 0, `an isolated subject execs ${label}: ${`${result.stderr || ""}`.trim().slice(-200)}`);
+      assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
     }
   } finally {
     isolation.removeShared(folder);
