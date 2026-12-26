@@ -636,12 +636,16 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   const view = originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}
   const parser = parserForReplay(loadParser)
   const attempt = () => replayOnce({ ...options, git, mergeHead, view, loadParser: parser })
-  let built = attempt()
+  const first = attempt()
   // Git may have staged changes or advanced HEAD before the timeout. Rebuild once from the pinned base in
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
-  const retried = originalObjects && built.pickFailure?.error?.code === "ETIMEDOUT"
-  if (retried) built = attempt()
-  if (built.pickFailure) return { code: built.code ?? "replay_failed", error: scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried }) }
+  const retried = originalObjects && first.pickFailure?.error?.code === "ETIMEDOUT"
+  const built = retried ? attempt() : first
+  if (built.pickFailure) {
+    const phase = retried && first.pickPhase !== built.pickPhase ? `${built.pickPhase} (first timeout: ${first.pickPhase})` : built.pickPhase
+    const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...readFailureOf(built.pickFailure), retried })
+    return { code: built.code ?? "replay_failed", error: `${phase}: ${detail}` }
+  }
   return built
 }
 
@@ -709,7 +713,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       archivedSlug = changed.archivedSlug
     }
     const picked = pick("--allow-empty-message", commit)
-    if (failedPick(picked)) return { pickFailure: picked }
+    if (failedPick(picked)) return { pickFailure: picked, pickPhase: "apply" }
     if (picked.status === 0) {
       replayed.push(commit)
       continue
@@ -728,7 +732,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       // A refused pick can leave no operation to skip or abort. Ask Git: reftable need not write a CHERRY_PICK_HEAD file.
       if (empty && conflicted.length === 0) {
         const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
-        if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked }
+        if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked, pickPhase: "apply" }
         if (active.status !== 0 || active.error || active.signal || active.stdout.trim() !== commit) {
           return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...readFailureOf(active) }) }
         }
@@ -737,7 +741,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
         unresolved = conflicted
       } else {
         const finished = pick(empty ? "--skip" : "--continue")
-        if (failedPick(finished)) return { pickFailure: finished }
+        if (failedPick(finished)) return { pickFailure: finished, pickPhase: empty ? "skip" : "continue" }
         if (finished.status === 0) {
           if (empty) noops.push(commit)
           replayed.push(commit)
@@ -746,7 +750,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       }
     }
     const aborted = wt(["cherry-pick", "--abort"])
-    if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted }
+    if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted, pickPhase: "abort" }
     skip(commit, unresolved, failure)
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
