@@ -8,8 +8,8 @@
 // `readSteps` says why, and `applyStep` refuses to write to it, so nothing else about the card is blocked.
 //
 // Only task_update and task_create write the table (tools/task.js); boot and desk_status read it
-// (desk/active-tasks.js). Callers set `pending`, `in progress`, `blocked` and `dropped`; Desk alone sets `in review`, `merged`
-// and `delivered`, from the step's PR or delegated card (desk/step-delivery.js), and `setDerived` writes those cells.
+// (desk/active-tasks.js), and replace_section can rewrite it. A caller may set any state. Where a step has a GitHub PR or a delegated card, Desk
+// reads `in review`, `merged` and `delivered` from it (desk/step-delivery.js), and `setDerived` writes what it read over what was set.
 
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
@@ -19,6 +19,7 @@ const STEP_STATES = ["pending", "in progress", "blocked", "in review", "merged",
 const DERIVED_STATES = ["in review", "merged", "delivered"]
 const STEP_FIELDS = ["id", "state", "depends_on", "repo", "evidence", "reason", "expect", "dependents_ok"]
 const NEEDS_REASON = ["blocked", "dropped"]
+const NO_REASON = "no reason given"
 export const SETTLED = ["delivered", "dropped"]
 const HEADING = "## Steps"
 const COLUMNS = ["Step", "Depends on", "Repo", "State", "Evidence"]
@@ -76,7 +77,7 @@ export function readSteps(body, { truncated = false } = {}) {
   while (end < lines.length && (fenced[end] || !/^## /u.test(lines[end]))) end += 1
   const unreadable = (reason) => ({ found: true, reason, lines, eol, fenced })
   const head = lines.findIndex((line, index) => index > heading && index < end && !fenced[index] && line.trim().startsWith("|"))
-  if (head === -1) return unreadable("there is no table under the heading")
+  if (head === -1) return { ...unreadable("there is no table under the heading"), sectionEnd: end }
   const names = splitCells(lines[head]).map((cell) => cell.toLowerCase())
   const col = Object.fromEntries(COLUMNS.map((name) => [name, names.indexOf(name.toLowerCase())]))
   const missing = COLUMNS.filter((name) => col[name] === -1)
@@ -99,7 +100,7 @@ export function readSteps(body, { truncated = false } = {}) {
   }
   if (truncated && lines.slice(line).every((text) => text.trim() === "")) return unreadable("the card was cut at the read limit inside the table")
   const reason = checkRows(rows)
-  return reason === null ? { found: true, rows, table: { head, end: line, col, width: names.length }, lines, eol, fenced } : unreadable(reason)
+  return reason === null ? { found: true, rows, table: { head, end: line, col, width: names.length, sectionEnd: end }, lines, eol, fenced } : unreadable(reason)
 }
 
 const byId = (rows) => new Map(rows.map((row) => [row.id, row]))
@@ -135,13 +136,39 @@ const rowLine = (row, cells, col, width) => {
   return `| ${out.map((cell) => cell.replaceAll("|", "\\|")).join(" | ")} |`
 }
 
-// A reason is written after the evidence the step already had, so a PR link survives a step being blocked or dropped: `reason (was: <evidence>)`.
 const TASK_REF = /^task:\S+$/u
-const WAS = /\(was: (.*)\)$/u
-const withReason = (reason, evidence) => (evidence === "" ? reason : `${reason} (was: ${evidence})`)
-// The evidence a step had before a reason was put in front of it: what follows `(was: ...)`, or nothing when the cell was only a reason.
-// A delegated step Desk derived as blocked keeps its `task:` reference as it is: that is evidence, not a reason.
-const evidenceBehind = (row) => (row === undefined ? "" : NEEDS_REASON.includes(row.state) ? (WAS.exec(row.evidence)?.[1] ?? (TASK_REF.test(row.evidence) ? row.evidence : "")) : row.evidence)
+// The body with `table` placed at the end of a section that has prose but no table yet.
+export const underProse = ({ lines, sectionEnd }, table) => {
+  const before = lines.slice(0, sectionEnd)
+  while (before.at(-1).trim() === "") before.pop()
+  const after = lines.slice(sectionEnd)
+  return [...before, "", ...table, ...(after.length > 0 ? ["", ...after] : [""])]
+}
+
+// A reason is written ahead of the step's evidence, so a PR link survives a step being blocked or dropped: `reason (was: <evidence>)`.
+const withReason = (reason, evidence) => (evidence === "" || evidence === reason ? reason : `${reason} (was: ${evidence})`)
+const isLink = (text) => /^(?:https?:\/\/|task:)\S+$/u.test(text)
+const HOLDS_LINK = /https?:\/\/\S/u
+
+// Where the last `(was: ...)` of a cell opens, or -1: the bracket its closing one belongs to, since a reason or the evidence can hold brackets of its own.
+function wasAt(text) {
+  if (!text.endsWith(")")) return -1
+  let depth = 0
+  for (let index = text.length - 1; index >= 0; index -= 1) {
+    if (text[index] === ")") depth += 1
+    else if (text[index] === "(" && (depth -= 1) === 0) return text.startsWith("(was: ", index) ? index : -1
+  }
+  return text.indexOf("(was: ")
+}
+
+// What a step's evidence cell says: why it is blocked or dropped, and the evidence it has. A cell that is only a link or a `task:` reference is evidence; a reason with a link in it is both.
+function cellOf(row) {
+  if (row === undefined || !NEEDS_REASON.includes(row.state)) return { why: "", proof: row?.evidence ?? "" }
+  const text = row.evidence
+  const at = wasAt(text)
+  if (at !== -1) return { why: text.slice(0, at).trim(), proof: text.slice(at + "(was: ".length, -1) }
+  return isLink(text) ? { why: "", proof: text } : { why: text, proof: HOLDS_LINK.test(text) ? text : "" }
+}
 
 function newTable(rows) {
   const head = `| ${COLUMNS.join(" | ")} |`
@@ -163,9 +190,9 @@ function withNewTable({ lines, fenced }, rows) {
 }
 
 /**
- * The body with one step row added or changed, and what it said: `{ body, row, blocked, ready, declared }`, where `declared` says the state was set by the caller on evidence Desk cannot read, and `blocked` lists the
+ * The body with one step row added or changed, and what it said: `{ body, row, blocked, ready, notes, reopened }`, where `notes` say what would make the row more use to its readers, `reopened` is the note for a settled step this call moved (or null), and `blocked` lists the
  * dependents a drop blocked and `ready` the steps this change made ready. `repos` is the card's repo names; `prVerdict(repo, prRepo)` says "match", "mismatch" or "unknown" for a PR's `owner/name` against a repo of the card. Refuses, naming the row
- * and changing nothing, for a step Desk cannot place (see the task_update schema for the rules).
+ * and changing nothing, only for a step Desk cannot place in a table it can read back, or one that isn't in the state the caller said it `expect`s.
  */
 export function applyStep(body, input, tool, repos, prVerdict) {
   const refuse = (message, { code }) => { throw Object.assign(new Error(`${tool}: ${message}; no step was changed.`), { code }) }
@@ -178,43 +205,60 @@ export function applyStep(body, input, tool, repos, prVerdict) {
   const id = typeof input.id === "string" ? input.id.trim() : ""
   const named = `step ${JSON.stringify(id)}`
   const read = readSteps(body)
-  if (read.found && read.rows === undefined) refuse(`Fix the \`## Steps\` table by hand, or leave steps out of this card: the table is left as prose because ${read.reason}, so ${named} cannot be written there`, { code: "steps_fix_the_steps_table_by" })
+  if (read.found && read.rows === undefined && read.sectionEnd === undefined) refuse(`Fix the \`## Steps\` table with \`replace_section\`, in this same call if you like: Desk can't read it because ${read.reason}, so ${named} has nowhere to go`, { code: "steps_fix_the_steps_table_by" })
   const rows = read.rows ?? []
   const existing = rows.find((row) => row.id === id)
   if (input.expect !== undefined && (existing === undefined || existing.state !== String(input.expect).trim().toLowerCase())) {
     refuse(`Read the card, then retry with the step's current state in \`expect\`: ${named} is not as you last saw it (expect ${JSON.stringify(input.expect)}); now ${existing === undefined ? "there is no such step" : describeRow(existing)}`, { code: "steps_read_the_card_then_retry" })
   }
-  if (existing === undefined && (input.repo === undefined || input.depends_on === undefined)) refuse(`Add \`repo\` (a repo of the card, or "—") and \`depends_on\` (a list of step names, empty for none): ${named} is new, so it needs both`, { code: "steps_add_repo_a_repo_of" })
+  const notes = []
   const state = input.state === undefined ? (existing?.state ?? "pending") : String(input.state).trim().toLowerCase()
   const changed = existing === undefined || state !== existing.state
-  if (existing !== undefined && existing.state !== "pending" && (input.depends_on !== undefined || input.repo !== undefined)) refuse(`Set ${named} to pending in one call, then rewire it in the next: it is ${existing.state}, and its \`depends_on\` and \`repo\` change only while it is pending`, { code: "steps_set_to_pending_in_one" })
-  if (existing !== undefined && SETTLED.includes(existing.state) && changed && input.expect === undefined) refuse(`Pass \`expect: "${existing.state}"\` with the call: ${named} is ${existing.state}; moving it out of ${existing.state} needs \`expect: "${existing.state}"\`, so a step another session settled is not reopened by accident`, { code: "steps_pass_expect_with_the_call" })
-  const reason = typeof input.reason === "string" ? input.reason.trim() : ""
-  if (NEEDS_REASON.includes(state) && changed && reason === "") refuse(`Add a \`reason\` for ${named}: it cannot become ${state} without a \`reason\``, { code: "steps_add_a_reason_for_it" })
-  const proof = reason === "" ? (typeof input.evidence === "string" ? input.evidence : "") : reason
-  // Desk derives in review, merged and delivered where it can read them (a GitHub pull request, a delegated card); elsewhere (an Azure DevOps pull request, a commit) the agent declares them, with evidence.
-  let declared = false
-  if (input.state !== undefined && DERIVED_STATES.includes(state) && changed) {
-    const shown = proof !== "" ? proof : evidenceBehind(existing)
-    if (isDerivable(shown)) refuse(`Leave the state to Desk; ${named} cannot be set to ${state}: Desk sets in review, merged and delivered from the step's GitHub PR or delegated card, and its evidence has one`, { code: "steps_leave_the_state_to_desk" })
-    if (shown === "") refuse(`Add \`evidence\` to set ${named} to ${state}; it cannot be set to ${state} without evidence: Desk derives the state from a GitHub PR URL (or \`task:<track>/<slug>\`) in \`evidence\`; for a PR or commit elsewhere, put it in \`evidence\` and the state is yours to declare`, { code: "steps_add_evidence_to_set_to" })
-    declared = true
+  // Said only if the step stays reopened: Desk may read it as delivered again in the same call.
+  const reopened = existing !== undefined && SETTLED.includes(existing.state) && changed && input.expect === undefined
+    ? { from: existing.state, note: `Set ${named} back to ${existing.state} if another session settled it: this call moved it from ${existing.state} to ${state}.${existing.evidence === "" ? "" : ` Its evidence said ${JSON.stringify(existing.evidence)}.`}` }
+    : null
+  const text = (field) => {
+    const value = Array.isArray(input[field]) && input[field].every((item) => typeof item === "string") ? input[field].join(", ") : input[field]
+    if (typeof value === "string") return oneLine(value)
+    if (value !== undefined && value !== null) notes.push(`Pass \`${field}\` as text: ${named} got something else, so it wasn't recorded.`)
+    return ""
   }
-  const depends = input.depends_on === undefined ? existing.depends_on : names(input.depends_on, "depends_on")
+  const [saidWhy, given] = [text("reason"), text("evidence")]
+  const waits = NEEDS_REASON.includes(state)
+  const cell = cellOf(existing)
+  // A line of text given as evidence says why; a link doesn't, so it is kept behind the reason.
+  const evidenceSaysWhy = waits && saidWhy === "" && given !== "" && !isLink(given) && (changed || [NO_REASON, ""].includes(cell.why))
+  const reason = evidenceSaysWhy ? given : saidWhy
+  const proof = evidenceSaysWhy || given === "" ? cell.proof : given
+  let evidence
+  if (waits) {
+    // A blocked step that is dropped, or the other way round, keeps the reason it has.
+    const why = reason || cell.why || (changed ? NO_REASON : "")
+    if (why === NO_REASON && changed) notes.push(`Say why with \`reason\`: ${named} is ${state} and the card doesn't say why, so the next reader can't tell what would move it.`)
+    evidence = why === "" ? proof : withReason(why, proof)
+  } else if (reason === "" || proof.includes(reason)) evidence = proof
+  else if (proof === "") evidence = reason
+  else if (TASK_REF.test(proof)) {
+    evidence = proof
+    notes.push(`Put the reason in \`note\` or \`log\`: ${named} follows its own card, and a \`task:\` reference has to stand alone in its evidence.`)
+  } else if (findPullRequests(reason).some((pr) => !proof.includes(pr.url))) {
+    evidence = proof
+    notes.push(`Put the reason in \`note\` or \`log\`: it names another pull request, and in the evidence of ${named} Desk would read that one's state as this step's.`)
+  } else evidence = `${proof}; ${reason}`
+  // Desk reads in review, merged and delivered where it can (a GitHub pull request, a delegated card); elsewhere (an Azure DevOps pull request, a commit) the agent's word stands.
+  if (input.state !== undefined && DERIVED_STATES.includes(state) && changed) {
+    if (evidence === "") notes.push(`Add \`evidence\` to ${named}, such as the pull request or commit: it is ${state} and the card doesn't show what proves it.`)
+    else if (!isDerivable(evidence)) notes.push(`Keep the state of ${named} current yourself: Desk can't read ${state} from this evidence, only from a GitHub pull request or a \`task:\` card.`)
+  }
+  const depends = input.depends_on === undefined ? existing?.depends_on ?? [] : names(input.depends_on, "depends_on")
   let repo = existing?.repo ?? null
   if (input.repo !== undefined) repo = NONE.test(String(input.repo).trim()) ? null : String(input.repo).trim()
-  if (repo !== null && !repos.includes(repo)) refuse(`Name one of the card's repos, or "—": ${named} names repo ${JSON.stringify(repo)}, which is not one of the card's repos (${repos.join(", ") || "none"})`, { code: "steps_name_one_of_the_card" })
-  // A GitHub PR given as a step's new evidence must be in the step's repo (the match `done-evidence.js` makes for done evidence: the repo's recorded name or its clone's remotes). A step with no repo on a card that has repos cannot take one.
-  // A repo with no GitHub identity Desk can match (a plain name that is only a label, no clone remote on GitHub) accepts any PR. Evidence that is not used (a reason on a blocked or dropped step) is not checked.
-  const pathBack = `set ${named} to pending (with \`expect\` when it is settled), then give \`repo\` and \`evidence\``
-  if (proof !== "" && !NEEDS_REASON.includes(state) && repos.length > 0) {
-    for (const pr of findPullRequests(proof)) {
-      if (repo === null) refuse(`Set ${named} to pending (with \`expect\` when it is settled), then give \`repo\` (one of ${repos.join(", ")}) and \`evidence\`: ${named} has no repo, so a GitHub PR (${pr.url}) cannot be its evidence`, { code: "steps_set_to_pending_with_expect" })
-      if (prVerdict(repo, pr.repo) === "mismatch") refuse(`Give the PR in ${repo}, or if the repo is wrong, ${pathBack}: ${named} is in repo ${JSON.stringify(repo)}, but its PR ${pr.url} is in ${pr.repo}`, { code: "steps_give_the_pr_in_or" })
-    }
+  if (repo !== null && repo !== existing?.repo && !repos.includes(repo)) notes.push(`Add ${JSON.stringify(repo)} to the card's \`frontmatter.repos\` if this work happens there: ${named} names it, and the card lists ${repos.join(", ") || "no repos"}.`)
+  // A PR outside the step's repo is usually a copied link (the match `done-evidence.js` makes for done evidence: the repo's recorded name or its clone's remotes). A repo with no GitHub identity Desk can match says nothing.
+  if (repo !== null && (given !== "" || repo !== existing?.repo) && !waits) {
+    for (const pr of findPullRequests(proof)) if (prVerdict(repo, pr.repo) === "mismatch") notes.push(`Check the link: ${named} is in repo ${JSON.stringify(repo)}, and its pull request ${pr.url} is in ${pr.repo}. Correct \`evidence\` or \`repo\` if one is wrong.`)
   }
-  // Evidence is kept unless the call gives new text; a blocked or dropped step keeps what it had behind its reason.
-  const evidence = NEEDS_REASON.includes(state) ? (proof === "" ? existing.evidence : withReason(proof, evidenceBehind(existing))) : proof !== "" ? proof : evidenceBehind(existing)
   const row = { line: existing?.line, id, depends_on: depends, repo, state, evidence }
   const next = existing === undefined ? [...rows, row] : rows.map((item) => (item === existing ? row : item))
   // Dropping a step blocks the live steps that depend on it, unless the call says they are still valid.
@@ -223,16 +267,17 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     const stillValid = input.dependents_ok === undefined ? [] : names(input.dependents_ok, "dependents_ok")
     for (const [index, item] of next.entries()) {
       if (!item.depends_on.includes(id) || !["pending", "in progress"].includes(item.state) || stillValid.includes(item.id)) continue
-      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, evidenceBehind(item)) }
+      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, item.evidence) }
       blocked.push(item.id)
     }
   }
   const invalid = checkRows(next)
   if (invalid !== null) refuse(invalid, { code: "steps_invalid_step_input" })
-  const lines = read.found ? [...read.lines] : null
   let out
-  if (lines === null) out = withNewTable(read, next)
+  if (!read.found) out = withNewTable(read, next)
+  else if (read.rows === undefined) out = underProse(read, newTable(next).slice(2))
   else {
+    const lines = [...read.lines]
     const { col, width, end } = read.table
     const touched = next.filter((item, index) => item.line !== undefined && item !== rows[index])
     for (const item of touched) lines[item.line] = rowLine(item, splitCells(lines[item.line]), col, width)
@@ -240,7 +285,9 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     out = lines
   }
   const before = readyOf(rows)
-  return { body: out.join(read.eol), row, blocked, declared, ready: readyOf(next).filter((item) => !before.includes(item)) }
+  // A code fence left open above the table hides it, so the step would be written where Desk can't read it.
+  if (readSteps(out.join(read.eol)).rows === undefined) refuse(`Close the code fence that is left open in the card's body, with \`replace_section\` on the section it starts in: everything below it reads as code, so ${named} would be lost there`, { code: "steps_close_the_code_fence" })
+  return { body: out.join(read.eol), row, blocked, notes, reopened, ready: readyOf(next).filter((item) => !before.includes(item)) }
 }
 
 /**

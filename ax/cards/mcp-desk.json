@@ -256,6 +256,11 @@
           "fix": "Act on the reason in the message, such as signing in, then call again; the retry adds a second friction entry."
         },
         {
+          "code": "friction-add-looks-like-a-credential",
+          "means": "The text looks like it holds a credential and would go on a public repository. Nothing was saved yet.",
+          "fix": "Take the credential out, or make the same call again to file the text as it is."
+        },
+        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."

@@ -107,7 +107,7 @@ test("a bad row in resources refuses the whole call and writes nothing", async (
   const root = await gitDesk()
   await card(root, {})
   const before = count(root)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: [{ identity: "branch:sample/widgets#ok" }, { identity: "nonsense" }] }, ...noPush }))
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: [{ identity: "branch:sample/widgets#ok" }, { identity: "" }] }, ...noPush }))
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: "x" }, ...noPush }), /array/u)
   assert.equal(count(root), before)
   assert.doesNotMatch(await fs.readFile(path.join(root, "t", "work", "task.md"), "utf8"), /sample\/widgets#ok/u)

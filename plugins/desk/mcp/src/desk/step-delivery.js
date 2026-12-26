@@ -9,7 +9,7 @@
 // DevOps pull request, a commit) is the agent's declaration and is left alone (desk/steps.js).
 //
 // Bounded: at most 4 pull requests are asked about at once, each request under prDelivery's own budget, and the whole refresh under a total budget
-// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered; the `close` mode
+// (10 seconds); steps not checked by then stay as they are, with one note. The ordinary refresh skips steps already delivered, except the ones this call wrote (`ask`); the `close` mode
 // (the done check) reads every step with a GitHub pull request again, delivered ones included: a delivered cell whose pull request is unreachable stays
 // delivered (fail open, as the gate does). Two unreadable HTTP 200 responses, a pull request that has not shipped or one closed without a merge block the close.
 // Boot and desk_status never call this. In a node:test run with no `fetchFn` no pull request is asked about.
@@ -22,15 +22,15 @@ const CONCURRENCY = 4
 const ADVANCE = ["in review", "merged", "delivered"]
 const TASK_EVIDENCE = /^task:([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/u
 
-/** Does this evidence say where Desk can read the step's state (a GitHub pull request or a `task:` reference)? Then callers cannot set it by hand. */
-export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 || /^task:/u.test(evidence.trim())
+/** Does this evidence say where Desk can read the step's state (a GitHub pull request or a `task:` reference)? */
+export const isDerivable = (evidence) => findPullRequests(evidence).length > 0 || TASK_EVIDENCE.test(evidence)
 
 /**
  * Derive each step's state. `rows` are the table's rows; `cardStatus(track, slug)` returns the status of a delegated card, or null when there is none (it may throw).
  * Returns `{ changes, notes, why, blocks }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
  * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a delivered step the close must not accept to why.
  */
-export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", totalBudgetMs = TOTAL_BUDGET_MS }) {
+export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", ask, totalBudgetMs = TOTAL_BUDGET_MS }) {
   const offline = fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)
   const changes = new Map()
   const notes = []
@@ -38,7 +38,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
   const blocks = new Map()
   const live = rows.filter((row) => row.state !== "dropped")
   const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
-  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered") ? [] : findPullRequests(row.evidence))
+  const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && !ask?.has(row.id)) ? [] : findPullRequests(row.evidence))
 
   const distinct = [...new Map(live.flatMap(prsOf).map((pr) => [pr.url, pr])).values()]
   const answers = new Map()

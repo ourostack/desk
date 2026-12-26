@@ -108,9 +108,9 @@ const STEP = {
   type: "object",
   properties: {
     id: text("The step's name: short kebab-case, unique on the card, never renamed. An unknown name adds a row."),
-    state: { type: "string", enum: ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"], description: "A new step starts pending. `blocked` and `dropped` need `reason`. Desk sets `in review`, `merged` and `delivered` itself from a GitHub PR URL or `task:<track>/<slug>` in `evidence`; a step that shipped without one (a commit pushed to a default branch, a run receipt, an Azure DevOps PR) is yours to set to `merged` or `delivered`, with that proof in `evidence`." },
-    depends_on: list("Steps that must be delivered or dropped first; empty for none. Needed for a new step; changes only while pending."),
-    repo: text("One of the card's repos, or \"—\" for none. Needed for a new step; changes only while pending."),
+    state: { type: "string", enum: ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"], description: "A new step starts pending. Give `reason` with `blocked` and `dropped`. Desk reads `in review`, `merged` and `delivered` itself from a GitHub PR URL or `task:<track>/<slug>` in `evidence`; for a step that shipped without one (a commit pushed to a default branch, a run receipt, an Azure DevOps PR), set `merged` or `delivered` with that proof in `evidence`." },
+    depends_on: list("Steps that must be delivered or dropped first; empty for none."),
+    repo: text("The repo it's in, best one of the card's repos, or \"—\" for none."),
     evidence: text("The PR URL that backs the step, `task:<track>/<slug>` for a step delegated to its own card, or a line on where it stands."),
     reason: text("Why the step is blocked or dropped. If a person must do it, say what you tried and where that stopped."),
     expect: text("The state you last saw; if the step is in another state, nothing is written."),
@@ -125,10 +125,10 @@ const STEP = {
 const RESOURCE = {
   type: "object",
   properties: {
-    identity: text("`worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps) that you created. A known identity updates its row."),
+    identity: text("What you created: `worktree:<absolute path>` or `branch:<owner/repo>#<name>` (`<org/project/repo>` for Azure DevOps), which Desk reminds you to clean up, or your own name for anything else. A known identity updates its row."),
     step: text("The step in the card's `## Steps` table that owns it; cleanup is due when that step is delivered or dropped."),
     intended: text("What you intend to do with it, in a few words."),
-    disposition: { type: "string", enum: ["removed-and-absent", "named transfer", "retained-with-trigger"], description: "Record once the resource is dealt with; needs `details`. Desk removes nothing." },
+    disposition: text("Record once the resource is dealt with: `removed-and-absent`, `named transfer`, `retained-with-trigger`, or your own words. Desk removes nothing."),
     details: text("With `disposition`: the readback that it is gone; who took it and acknowledged; or why it stays, who owns it and what triggers its cleanup."),
     migrate: { type: "object", additionalProperties: true, description: "Legacy Resources table recovery with this row write: map owner, writers, intended, evidence and terminal to existing column names (case-insensitive) or null; task-card-format has the rules. Live cards only." },
   },
@@ -253,7 +253,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
     predecessor: { type: "object", additionalProperties: true, description: "The task this one continues, such as { track, slug }." },
     initiated_by: { type: "string", enum: ["operator", "agent"], description: "Who started the task: the operator asked, or the agent recognized the work." },
     origin_note: text("When the agent started the task: one line on what it noticed."),
-    steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. A new step needs `id`, `repo` and `depends_on`." },
+    steps: { type: "array", items: STEP, description: "The outcome's steps, in order, written as the card's `## Steps` table. Each needs an `id`; give `repo` and `depends_on` where they apply." },
   }, ["track", "slug", "title"]),
   task_update: schema({ ...TASK_TARGET, status: text("Shorthand for `frontmatter.status`: one of drafting, processing, validating, collaborating, paused, blocked, done, cancelled. For `done`, give `evidence`."), ...CARD_UPDATE, ...TASK_PROGRESS, pause_reason: PAUSE_REASON, evidence: TASK_DONE_EVIDENCE, repos_removed_reason: REPOS_REMOVED_REASON, return_reason: RETURN_REASON, step: STEP, resource: RESOURCE, resources: { type: "array", items: RESOURCE, description: "Several `resource` rows in one call, written and committed once, in order after `resource` when both are given; use it for a cleanup of many worktrees or branches. Any bad row refuses the whole call." }, desk: SIBLING_DESK, display_label: DISPLAY_LABEL, correct: CORRECT, replace_section: REPLACE_SECTION, log: TASK_LOG, child_session: CHILD_SESSION, content_home: CONTENT_HOME, ...REVISION_GUARD, ...TASK_MOVE }, []),
   task_archive: schema({
@@ -299,7 +299,7 @@ const HAND_WRITTEN_INPUT_SCHEMAS = Object.freeze({
       description: "\"setup\" (default): this desk's own setup, kept on the desk. \"system\": a tool, Desk's own or one owned in ourostack; the answer carries the issue link on that tool's repo.",
     },
     title: text("Required when about is \"system\": the card's title, on one line."),
-    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. Home paths become `<home>` and email addresses `<email>` before filing, and `rewrote` says so; a credential is never filed. A failed filing is an error."),
+    plugin: text("For \"system\": the plugin the friction is in; defaults to \"desk\". desk, superpowers, m365crawl, shepherd, housesitter, hackamore and ouroboros file `title` and `body` as an issue on the tool's repo for its drain: put the evidence in `body`. Home paths become `<home>`, other machine paths `<path>` and email addresses `<email>` before filing, and `rewrote` says so; text that looks like it holds a credential is shown to you first. A failed filing is an error."),
     friction_class: {
       type: "string",
       // Mirrors FRICTION_CLASSES in src/factory/kaizen-file.js.

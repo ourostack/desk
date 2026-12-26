@@ -519,3 +519,14 @@ test("task_create refuses a slug that sits in the archive, names the fix and wri
   const made = await task_create({ deskRoot: root, input: { track: "t", slug: "brand-new", title: "New" } })
   assert.equal(made.status, "created")
 })
+
+test("task_create takes steps in any order, and names a dependency that isn't there", async () => {
+  const root = await mkTempDeskRoot()
+  const create = (slug, steps) => task_create({ deskRoot: root, input: { track: "t", slug, title: "T", steps } })
+  await create("any-order", [{ id: "a", depends_on: ["b"] }, { id: "b" }])
+  assert.match(await fs.readFile(path.join(root, "t", "any-order", "task.md"), "utf8"), /\| b \| — .*\n\| a \| b /u)
+  await assert.rejects(create("circle", [{ id: "a", depends_on: ["b"] }, { id: "b", depends_on: ["a"] }, { id: "c" }]), { code: "task_create_steps_in_a_circle", message: /: a, b wait on each other/u })
+  await assert.rejects(create("itself", [{ id: "a", depends_on: ["a"] }]), /in a circle: a -> a/u)
+  await create("none", [])
+  await create("spaced", [{ id: "a", depends_on: ["b "] }, { id: " b" }])
+})

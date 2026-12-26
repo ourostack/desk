@@ -80,8 +80,9 @@ const HIGHER_IS_BETTER = new Set(["flow_efficiency"])
 // departure spec.md's fingerprint design calls out is the fingerprint
 // itself (no machine secret), not this credential/path/email defense.
 // A Slack token, and a password or secret given with its value; "a password into chat" is prose, not a value.
+const SLACK_TOKEN = /\bxox[a-z]-[A-Za-z0-9-]{8,}/iu
 const SECRET_TEXT = [
-  /\bxox[a-z]-[A-Za-z0-9-]{8,}/iu,
+  SLACK_TOKEN,
   /\b(?:password|passwd|passphrase|pwd|secret|token|api[-_]?key)s?\s*[:=]\s*\S/iu,
   /\b(?:password|passwd|passphrase|pwd)s?\s+(?:is\s+)?["'`]?(?=[^\s"'`]*[0-9!#$%^&*+=@])[^\s"'`]{4,}/iu,
 ]
@@ -98,35 +99,62 @@ const PRIVATE_TEXT = [
   ...SECRET_TEXT,
 ]
 
-const holdsCredential = (text) => isCredentialLike(text) || text.split(/\s+/u).some(isCredentialLike) || SECRET_TEXT.some((pattern) => pattern.test(text))
+/** What in the text looks like a credential, in words that don't repeat it, or null. */
+export function credentialIn(text) {
+  if (SLACK_TOKEN.test(text)) return "a Slack token"
+  if (SECRET_TEXT.some((pattern) => pattern.test(text))) return "a password, secret, token or key written with its value"
+  return isCredentialLike(text) || text.split(/\s+/u).some(isCredentialLike) ? "a word shaped like a key or an IP address (a long commit ID or version number can look the same)" : null
+}
+const holdsCredential = (text) => credentialIn(text) !== null
 
 export const isGeneric = (text) => !holdsCredential(text) && !PRIVATE_TEXT.some((pattern) => pattern.test(text))
 
+// The parts of a path. A folder's name may hold spaces and an apostrophe, which show only when a separator follows; the last name in a path stops at the first space.
+const LAST_NAME = String.raw`(?:[^\\/\s"'\x60<>|]|(?<=\p{L})'(?=\p{L}))+`
+const USER_WORD = String.raw`(?:[^\\/\s"'\x60<>|:;,]|(?<=\p{L})'(?=\p{L}))+`
+const USER_NAME = String.raw`${USER_WORD}(?:(?: ${USER_WORD}){1,2}(?=[\\/]))?`
+const REST_OF_PATH = String.raw`(?:(?:[^\\/\n"\x60<>|:*?]*(?<!\s)[\\/]+)*(?:${LAST_NAME})?)`
+const DRIVE = String.raw`(?<![A-Za-z])[A-Za-z]:[\\/]+`
 // The home folders PRIVATE_TEXT finds, with the user's name, each rewritten as `<home>`; a Windows one first, so its
 // `\Users\` is not read as a POSIX one.
 const HOME_REWRITES = [
-  [/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`]+/giu, "<home>"],
-  [/\/(?:Users|home)\/[^/\s"'`]+/gu, "<home>"],
-  [/(?<=^|[\s("'`])~(?:[A-Za-z][A-Za-z0-9._-]*)?(?=[\\/])/gmu, "<home>"],
-  [/\$\{?(?:HOME|USERPROFILE)\}?(?=[\\/])/gu, "<home>"],
-  [/%(?:USERPROFILE|HOMEPATH)%/giu, "<home>"],
+  new RegExp(String.raw`${DRIVE}Users[\\/]+${USER_NAME}`, "giu"),
+  new RegExp(String.raw`\/(?:Users|home)\/${USER_NAME}`, "gu"),
+  /(?<![\w~/\\])~(?:[A-Za-z][A-Za-z0-9._-]*)?(?=[\\/])/gu,
+  /\$\{?(?:HOME|USERPROFILE)\}?(?=[\\/])/gu,
+  /%(?:USERPROFILE|HOMEPATH)%/giu,
+  /\$env:(?:USERPROFILE|HOMEPATH)\b/giu,
+]
+// Other machine paths, whole: `%APPDATA%\x`, `$env:APPDATA\x`, a drive path, a network share, a mounted volume, and a path written as one folder name (`-Users-ada-code`).
+const PATH_REWRITES = [
+  new RegExp(String.raw`(?:%(?:APPDATA|LOCALAPPDATA)%|\$env:(?:APPDATA|LOCALAPPDATA)\b)(?:[\\/]+${REST_OF_PATH})?`, "giu"),
+  new RegExp(DRIVE + REST_OF_PATH, "gu"),
+  new RegExp(String.raw`(?<![\w\\/:])\\\\(?=[^\s\\])${REST_OF_PATH}`, "gu"),
+  new RegExp(String.raw`(?<![\w.])\/Volumes\/${REST_OF_PATH}`, "gu"),
+  /(?<![A-Za-z0-9])-Users-[A-Za-z0-9._-]+/gu,
 ]
 // Just the address, so a path or a word around it stays.
-const EMAIL_ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/gu
+const EMAIL_ADDRESS = /(?:"[^"\n]+"|[\p{L}\p{M}\p{N}._%+-]+(?:'[\p{L}\p{M}\p{N}._%+-]+)*)@[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.\p{L}{2,}/gu
 
 /**
- * `rewritePrivate(text) -> { text, homePaths, emails }`: the text with each home folder (and the user's name in it) as
- * `<home>` and each email address as `<email>`, with how many of each it rewrote. Text that holds a credential comes back
- * unchanged, so `isGeneric` still refuses it: rewriting cannot make a leaked secret safe.
+ * `rewritePrivate(text) -> { text, homePaths, paths, emails }`: the text with each home folder (and the user's name in it) as
+ * `<home>`, each other machine path as `<path>`, and each email address as `<email>`, with how many of
+ * each it rewrote.
  */
 export function rewritePrivate(text) {
-  if (typeof text !== "string" || holdsCredential(text)) return { text, homePaths: 0, emails: 0 }
   let homePaths = 0
   let out = text
-  for (const [pattern, replacement] of HOME_REWRITES) {
+  for (const pattern of HOME_REWRITES) {
     out = out.replace(pattern, () => {
       homePaths += 1
-      return replacement
+      return "<home>"
+    })
+  }
+  let paths = 0
+  for (const pattern of PATH_REWRITES) {
+    out = out.replace(pattern, () => {
+      paths += 1
+      return "<path>"
     })
   }
   let emails = 0
@@ -134,7 +162,7 @@ export function rewritePrivate(text) {
     emails += 1
     return "<email>"
   })
-  return { text: out, homePaths, emails }
+  return { text: out, homePaths, paths, emails }
 }
 
 /** `normalizeTitle(title) -> string`: lower case, with runs of anything but letters and digits as one space; the fingerprint's form of a title. */

@@ -630,22 +630,11 @@ test("an error_code report files no issue", async () => {
   assert.equal(calls.length, 0)
 })
 
-// ── home paths and email addresses are rewritten before filing; a credential is not ──
-
-// Gates on the same scrub the real filer does, so a text it would refuse is refused here.
-function scrubbingFiler() {
-  const calls = []
-  return { calls, fileIssue: async (env, options) => {
-    calls.push(options)
-    return isGeneric(options.title) && isGeneric(options.body)
-      ? { result: "filed", repo: "ourostack/desk", url: ISSUE }
-      : { result: "not_filed", reason: "not_generic", repo: "ourostack/desk", body: `${options.title}\n\n${options.body}` }
-  } }
-}
+// ── machine paths and email addresses are rewritten before filing; a credential is shown first ──
 
 test("home paths and an email address are rewritten, the report files, and the result says what changed", async () => {
   const root = await mkTempDeskRoot()
-  const { calls, fileIssue } = scrubbingFiler()
+  const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
   const body = "Sessions under /Users/someone/.local/agency/plugins/sessions/a1 and /home/someone/x and C:\\Users\\someone\\app and ~/notes fail."
   const result = await fileFriction({ deskRoot: root, input: { about: "system", title: "Ask someone@example.com or other@example.org about it", body }, env: await stateEnv(), fileIssue })
   assert.equal(result.status, "filed")
@@ -656,20 +645,41 @@ test("home paths and an email address are rewritten, the report files, and the r
   assert.match(await readFriction(root), /\/Users\/someone\/\.local/u)
 })
 
-test("a credential is still refused, even inside an email address, and the note stays on the desk", async () => {
-  for (const [plugin, body] of [["desk", "Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks."], ["shepherd", "Sent ghp_abcdefghijklmnop1234567890@example.org along."]]) {
+test("text that looks like it holds a credential is shown once with nothing saved, and the same call again files it", async () => {
+  const looks = [
+    ["desk", "Under /Users/someone/x the token: ghp_abcdefghijklmnop1234 leaks.", /a password, secret, token or key written with its value.*ourostack\/desk, which is public/u],
+    ["shepherd", "Sent ghp_abcdefghijklmnop1234567890@example.org along.", /a word shaped like a key.*a long commit ID/u],
+    ["shepherd", "Slack said xoxb-made-up-1234 is wrong.", /a Slack token/u],
+  ]
+  for (const [plugin, body, says] of looks) {
     const root = await mkTempDeskRoot()
-    const { calls, fileIssue } = scrubbingFiler()
-    await assert.rejects(
-      fileFriction({ deskRoot: root, input: { about: "system", title: "Token leaks", body, plugin }, env: await stateEnv(), fileIssue }),
-      (error) => error.code === "friction_add_issue_not_filed" && /holds a credential/u.test(error.message) && !/home paths/u.test(error.message),
-    )
-    assert.equal(calls[0].body, body)
-    const note = await readFriction(root)
-    assert.match(note, /not filed \(not_generic\); the text holds a credential/u)
-    assert.doesNotMatch(note, /file it by hand/u)
-    assert.equal(note.split(body).length, 2, "the refused body is written to the desk once")
+    const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+    const env = await stateEnv()
+    const file = () => fileFriction({ deskRoot: root, input: { about: "system", title: "Token leaks", body, plugin }, env, fileIssue })
+    await assert.rejects(file(), (error) => {
+      assert.equal(error.code, "friction_add_looks_like_a_credential")
+      assert.match(error.message, says)
+      assert.match(error.message, /same call again.*Nothing was saved or filed yet/u)
+      assert.doesNotMatch(error.message, /ghp_|xoxb/u, "what matched is never repeated")
+      return true
+    })
+    assert.equal(calls.length, 0)
+    assert.equal(await fs.access(path.join(root, "_meta", "_friction")).then(() => true, () => false), false)
+    assert.equal((await file()).status, "filed")
+    assert.equal(calls.length, 1)
   }
+})
+
+test("drive, network and APPDATA paths are rewritten, and a setup note that stays on the desk is never held", async () => {
+  const root = await mkTempDeskRoot()
+  const { calls, fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const env = await stateEnv()
+  const result = await fileFriction({ deskRoot: root, input: { about: "system", title: "Copy fails", body: "From D:\\work\\app to \\\\server\\share\\app, %APPDATA%\\desk and ~/x, asked a@example.com." }, env, fileIssue })
+  assert.equal(calls[0].body, "From <path> to <path> <path> and <home>/x, asked <email>.")
+  assert.match(result.rewrote, /^Rewrote 1 home path as `<home>`, 3 other paths as `<path>` and 1 email address as `<email>` before filing/u)
+  const one = await fileFriction({ deskRoot: root, input: { about: "system", title: "Copy fails again", body: "From D:\\work" }, env, fileIssue })
+  assert.match(one.rewrote, /^Rewrote 1 other path as `<path>` before filing/u)
+  assert.equal((await fileFriction({ deskRoot: root, input: { body: "token: ghp_abcdefghijklmnop1234 expired" }, env, fileIssue })).status, "added")
 })
 
 test("file_card files the rewritten title and body", async () => {

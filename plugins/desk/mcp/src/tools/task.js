@@ -59,6 +59,7 @@ import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
+import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 import { recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
@@ -160,7 +161,7 @@ const DONE_EVIDENCE_REF_CHECKS = {
 // so each thing Desk can't confirm is a gap: `{ gap, fix }`, one clause each. Gaps never stop the move. They go on the card as `evidence_gaps`, in the
 // line the person reads, and first in the answer with what adds them.
 //
-// Only called on the transition into `done`, so saving an already-`done` card again, and moving to any other status, never reach it.
+// Called on the move to `done`, and for a card already done when it is given evidence or its steps change. No other status reaches it.
 //
 // `card` carries what the check needs of the task itself: its recorded `repos`, the card file(s) the task lives in (a `non_code` ref to the card
 // proves nothing, since any agent can write it) and the git seams. A card that records `repos` is checked in `./done-evidence.js`.
@@ -173,8 +174,9 @@ async function doneEvidence(given, deskRoot, card) {
   if (card.steps?.rows !== undefined) {
     const unsettled = unsettledSteps(card.steps.rows, card.steps.derived)
     if (unsettled.length > 0) gaps.push({ gap: `${unsettled.length} step${unsettled.length === 1 ? " isn't" : "s aren't"} delivered or dropped`, fix: `${unsettled.join("; ")}. If they are finished or not needed, set each step's state, then call task_update with \`status: "done"\` and \`evidence: {"kind":"steps"}\`.` })
-    const steps = { kind: "steps", ref: stepsRef(card.steps.rows) }
-    return { evidence: given === undefined || given.kind === "steps" ? steps : { ...steps, also: refOf(given) }, gaps, delivery: null }
+    // Evidence given beside the steps stays on the card when a later change to a step checks it again.
+    const also = given?.kind === "steps" ? given.also : refOf(given)
+    return { evidence: { kind: "steps", ref: stepsRef(card.steps.rows), ...(also ? { also } : {}) }, gaps, delivery: null }
   }
   const ref = refOf(given)
   if (ref === "") {
@@ -497,11 +499,25 @@ function stepsRef(rows) {
 const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map() })
 
 // A card's steps with their states derived from their pull requests and delegated cards (nothing derived when the body has no readable, non-empty table).
-// `mode` is "close" when the call moves the card to done (every step with a PR is read again).
-async function refreshSteps(body, { deskRoot, person, env, fetchFn, ghApi, mode }) {
+// `mode` is "close" when the call moves the card to done (every step with a PR is read again); `ask` is the set of steps whose PR is read even when they say delivered, because this call wrote them.
+async function refreshSteps(body, { deskRoot, person, env, fetchFn, ghApi, mode, ask }) {
   const read = readSteps(body)
   if (read.rows === undefined || read.rows.length === 0) return { derived: NO_DERIVATION }
-  return { derived: await deriveSteps(read.rows, { env, fetchFn, ghApi, mode, cardStatus: cardStatusIn(deskRoot, person) }) }
+  return { derived: await deriveSteps(read.rows, { env, fetchFn, ghApi, mode, ask, cardStatus: cardStatusIn(deskRoot, person) }) }
+}
+
+// The steps of a new card, each after the ones it depends on. What waits on itself or on something that isn't a step goes last, where `applyStep` says so.
+function inOrder(steps) {
+  const idOf = (step) => String(step.id).trim()
+  const waitsOn = (step, other) => other !== step && Array.isArray(step.depends_on) && step.depends_on.some((name) => typeof name === "string" && name.trim() === idOf(other))
+  const waiting = [...steps]
+  const out = []
+  while (waiting.length > 0) {
+    const next = waiting.findIndex((step) => !waiting.some((other) => waitsOn(step, other)))
+    if (next === -1) throw Object.assign(new Error(`task_create: Remove one \`depends_on\` so a step can start: ${waiting.map(idOf).join(", ")} wait on each other in a circle; nothing was created.`), { code: "task_create_steps_in_a_circle" })
+    out.push(...waiting.splice(next, 1))
+  }
+  return out
 }
 
 // The derived cells written into a card file in place, leaving its frontmatter bytes alone; true when a cell changed.
@@ -519,6 +535,18 @@ function stepsView(body, refresh) {
   if (!read.found) return null
   if (read.rows === undefined) return { unreadable: read.reason }
   return read.rows.length === 0 ? null : { rows: read.rows, derived: refresh.derived }
+}
+
+// The cells Desk reads of a card's steps, without where they stand in the file; why it can't read them; or null when there are none.
+const stepCells = (body) => {
+  const read = readSteps(body)
+  return read.rows === undefined ? read.reason ?? null : read.rows.map((row) => ({ ...row, line: undefined }))
+}
+
+// The steps this call wrote: every row whose state or evidence differs between two bodies.
+function writtenSteps(before, after) {
+  const was = new Map((readSteps(before).rows ?? []).map((row) => [row.id, `${row.state} ${row.evidence}`]))
+  return (readSteps(after).rows ?? []).filter((row) => was.get(row.id) !== `${row.state} ${row.evidence}`).map((row) => row.id)
 }
 
 // The derived cells written into a body, and what the answer says about it: the cells Desk changed, what it could not verify, the steps this made ready.
@@ -846,7 +874,7 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  *
  * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit? }
  */
-export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi }) {
   const values = input ?? {}
   const { track, slug, title } = values
   if (!Object.hasOwn(values, "track")) {
@@ -894,9 +922,21 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   // The steps are checked and placed before anything is written: a bad one refuses the whole create.
   let body = values.body ?? ""
+  const stepNotes = []
   if (values.steps !== undefined) {
     if (!Array.isArray(values.steps)) throw Object.assign(new Error("task_create: Pass `steps` as a list of step objects: `steps` must be a list of step objects; nothing was created"), { code: "task_create_steps_must_be_a_list" })
-    for (const step of values.steps) body = applyStep(body, objectInput(step, { ...STEP_INPUT, tool: "task_create" }), "task_create", recordedRepos(values.repos).map((repo) => repo.name), stepVerdict(values.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
+    for (const step of inOrder(values.steps.map((item) => objectInput(item, { ...STEP_INPUT, tool: "task_create" })))) {
+      const written = applyStep(body, step, "task_create", recordedRepos(values.repos).map((repo) => repo.name), stepVerdict(values.repos, { spawnGit, homeDir: env.HOME, deskRoot }))
+      body = written.body
+      stepNotes.push(...written.notes)
+    }
+    // Every other state is read at the card's next update; a step that says delivered isn't, unless the call wrote it.
+    const rows = readSteps(body).rows ?? []
+    if (rows.some((row) => row.state === "delivered")) {
+      const applied = applyRefresh(body, (await refreshSteps(body, { deskRoot, person, env, fetchFn, ghApi, mode: "ordinary", ask: new Set(rows.map((row) => row.id)) })).derived)
+      body = applied.body
+      stepNotes.push(...(applied.answer.steps_notes ?? []), ...(applied.answer.steps_refreshed ?? []).map((line) => `Read from GitHub: ${line}.`))
+    }
   }
   if (proposal) {
     const section = ["## Intake proposal", ...Object.entries(proposal).map(([key, value]) => `### ${PROPOSAL_LABELS[key]}\n\n${value}`)].join("\n\n")
@@ -962,6 +1002,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (nameNote !== undefined) result.name_note = nameNote
   if (proposalNote !== undefined) result.proposal_note = proposalNote
+  if (stepNotes.length > 0) result.steps_notes = stepNotes
   if (pause) result.pause_reason = shownPauseReason(pause)
   const missing = pauseGap ?? pauseStepGap(pause, body)
   if (missing !== undefined) result.pause_note = pauseNote(missing, { track, slug, resume: "processing" })
@@ -1245,6 +1286,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   if (!(await pathExists(filePath))) {
+    if (await pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))) {
+      throw Object.assign(new Error(`task_update: Make the same call with \`unarchive: true\` to bring the task back and change it: ${relPath(deskRoot, filePath)} is in the archive`), { code: "task_update_task_is_archived" })
+    }
     throw Object.assign(new Error(
       `task_update: Check the track and slug, then try again: task does not exist at ${relPath(deskRoot, filePath)}`), { code: "task_update_task_does_not_exist_at" })
   }
@@ -1271,13 +1315,25 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const { reason: pause, gap: pauseGap } = pausing && !keptPause ? pauseReason(values.pause_reason) : {}
   if (pause) frontmatter = { ...frontmatter, pause_reason: pause }
   const seenRepos = recordedRepos({ ...seen.data, ...(frontmatter ?? {}) }.repos).map((repo) => repo.name)
-  const refresh = await refreshSteps(step === undefined ? seen.content : applyStep(seen.content, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body, { deskRoot, person, env, fetchFn, ghApi, mode: frontmatter?.status === "done" ? "close" : "ordinary" })
+  // The card's own text is edited first, so a section or a correction and a step, resource or finish in the same call all see one table.
+  const editText = (content) => {
+    const corrected = corrections === undefined ? { body: content } : correctBody(content, corrections, localDate())
+    return { ...corrected, body: section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown) }
+  }
+  const tablesEdited = step !== undefined || section !== undefined || corrections !== undefined
+  const seenBody = editText(seen.content).body
+  const withStep = step === undefined ? seenBody : applyStep(seenBody, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
+  const refresh = await refreshSteps(withStep, {
+    deskRoot, person, env, fetchFn, ghApi,
+    mode: frontmatter?.status === "done" || (seen.data.status === "done" && tablesEdited) ? "close" : "ordinary",
+    ask: new Set([...writtenSteps(seen.content, withStep), ...(step?.state === undefined && step?.evidence === undefined ? [] : [String(step.id).trim()])]),
+  })
   // The delivery of a pull request given as done evidence is checked in this same phase, so nothing slow happens after the card is read again.
   const inFrontmatter = typeof frontmatter?.evidence === "string" ? evidenceInput(frontmatter.evidence, { tool: "task_update", field: "frontmatter.evidence" }) : frontmatter?.evidence
   const given = evidence ?? (isPlainObject(inFrontmatter) ? inFrontmatter : undefined)
   const closing = frontmatter?.status === "done" || (seen.data.status === "done" && doneByHand(seen.data, readCommittedCard(filePath, spawnGit)))
   const seenEvidence = (frontmatter?.status ?? seen.data.status) === "done" ? given ?? (closing ? ownEvidence(seen.data) : undefined) : undefined
-  const delivery = seenEvidence?.kind === "pr" && typeof seenEvidence.ref === "string" && !readSteps(seen.content).found ? await checkDelivery({ evidence: seenEvidence, env, fetchFn, ghApi }) : null
+  const delivery = seenEvidence?.kind === "pr" && typeof seenEvidence.ref === "string" && !readSteps(seenBody).found ? await checkDelivery({ evidence: seenEvidence, env, fetchFn, ghApi }) : null
   assertPublishedContentBase(deskRoot, contentAdmission, "task_update")
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (hasRevisionExpectation) {
@@ -1352,9 +1408,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The card as it is now (read after the refresh's network wait): this call's step, the refreshed cells and the done check all apply to it, so nothing another session wrote meanwhile is lost.
   let stepResult = null
   let resourceResults = null
-  let newBody = existing.content
+  const resourceNotes = []
+  const edited = editText(existing.content)
+  let newBody = edited.body
+  if (edited.log !== undefined) logText = [logText, edited.log].filter(Boolean).join("\n\n")
   // Due rows are counted on the card as it is now, before this call's step and refreshed cells, so a step Desk finds delivered makes its rows due once.
-  const dueBefore = dueResources(newBody, { status: recordBaseline.status }).map((item) => item.identity)
+  const dueBefore = dueResources(existing.content, { status: recordBaseline.status }).map((item) => item.identity)
   const repoNames = recordedRepos(merged.repos).map((repo) => repo.name)
   if (step !== undefined) {
     stepResult = applyStep(newBody, step, "task_update", repoNames, stepVerdict(merged.repos, { spawnGit, homeDir: env.HOME, deskRoot }))
@@ -1372,12 +1431,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       row: rowsAfter.find((row) => row.id === stepResult.row.id),
       ready: stepResult.ready.filter((id) => readyNow.includes(id)),
     }
+    if (stepResult.reopened !== null && stepResult.row.state !== stepResult.reopened.from) stepResult.notes.push(stepResult.reopened.note)
   }
   refreshed.ready = refreshed.ready.filter((id) => readyNow.includes(id))
   const stepsNow = stepsView(newBody, refresh)
   const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
-  // A card already done takes evidence too, which is how a gap is filled later.
-  if (movingToDone || (merged.status === "done" && given !== undefined)) {
+  // A card already done takes evidence too, which is how a gap is filled later, and its steps are looked at again when they change.
+  const stepsChanged = !isDeepStrictEqual(stepCells(existing.content), stepCells(newBody))
+  if (movingToDone || (merged.status === "done" && (given !== undefined || stepsChanged))) {
     const checked = await doneEvidence(given ?? ownEvidence(existing.data), deskRoot, {
       steps: stepsNow,
       reposUnexplained: reposUnexplained(merged),
@@ -1396,7 +1457,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     const packet = deliveryAnswer({ data: merged, slug, evidence: checked.evidence, gaps: doneGaps })
     if (movingToDone) delivered = packet
     // The delivery nobody has answered yet is shown again with the evidence it now has.
-    else if (merged.signoff?.state === "delivered_unsigned") amended = packet
+    else if (given !== undefined && merged.signoff?.state === "delivered_unsigned") amended = packet
     report = await factoryReportFor({ deskRoot, person, track, slug, env })
   } else if (Object.hasOwn(existing.data, "factory_report_unavailable")) {
     // A card that reached done without a link is asked again on every later update, so a link that can now be named is filled in.
@@ -1432,14 +1493,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
       const applied = applyResource(newBody, row, "task_update", `${track}/${slug}`)
       newBody = applied.body
       resourceResults.push(applied.row)
+      resourceNotes.push(...applied.notes)
     }
   }
-  if (corrections !== undefined) {
-    const corrected = correctBody(newBody, corrections, localDate())
-    newBody = corrected.body
-    logText = [logText, corrected.log].filter(Boolean).join("\n\n")
-  }
-  if (section !== undefined) newBody = replaceSection(newBody, section.heading, section.markdown)
+  const tablesNow = tableNotes(existing.content, newBody)
   if (nextStep !== undefined) newBody = replaceNextStep(newBody, nextStep)
   else if (delivered !== null) {
     // Finished cards kept saying they waited for someone, and an archived card can't be updated. The answer hands back the old step, in case it held a follow-up.
@@ -1472,8 +1529,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (appendLog) logged = appendLog()
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
-  // The per-machine index of cards with open resource rows follows each resource write; a state folder that cannot be written never fails the card write.
-  if (resourceRows !== undefined) {
+  // The per-machine index of cards with open resource rows follows each change to them; a state folder that cannot be written never fails the card write.
+  if (resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), openResources(newBody))) {
     try {
       recordCleanupCard(deskRoot, relPath(deskRoot, path.dirname(filePath)), openResources(newBody).length > 0, env)
     } catch {
@@ -1514,11 +1571,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
-  Object.assign(result, refreshedAnswer(refreshed, result.step_note))
+  Object.assign(result, refreshedAnswer(refreshed, result))
   if (resourceResults !== null) {
     if (resource !== undefined) result.resource = resourceResults[0]
     if (values.resources !== undefined) result.resources = resourceResults.slice(resource === undefined ? 0 : 1)
+    if (resourceNotes.length > 0) result.resource_notes = resourceNotes
   }
+  if (tablesNow.length > 0) result.table_notes = tablesNow
   // A call that makes something due lists the card's due rows and the safe action for each; Desk never performs it. A call that finishes the card lists all of them.
   const due = dueResources(newBody, { status: merged.status })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
@@ -1579,18 +1638,19 @@ export async function task_update({ deskRoot, input, person = null, search, stat
 }
 
 // The refresh's part of the answer, with the steps it made ready joined to any the call's own step made ready.
-function refreshedAnswer({ ready, ...rest }, stepNote) {
+function refreshedAnswer({ ready, ...rest }, { step_note: stepNote, steps_notes: said = [] }) {
   const note = ready.length === 0 ? stepNote : stepNote === undefined ? `now ready: ${ready.join(", ")}` : `${stepNote}, ${ready.join(", ")}`
-  return { ...rest, ...(note === undefined ? {} : { step_note: note }) }
+  const notes = [...said, ...(rest.steps_notes ?? [])]
+  return { ...rest, ...(notes.length === 0 ? {} : { steps_notes: notes }), ...(note === undefined ? {} : { step_note: note }) }
 }
 
 // What the answer says about a step write: the row as it now stands, the dependents a drop blocked, and the steps it made ready.
-function stepAnswer({ row, blocked, ready, declared }) {
+function stepAnswer({ row, blocked, ready, notes }) {
   const shown = { ...row }
   delete shown.line
   return {
     step: shown,
-    ...(declared ? { step_declared: `the state ${row.state} is agent-declared: Desk cannot read it from this evidence (it derives states only from a GitHub PR or a task: card)` } : {}),
+    ...(notes.length === 0 ? {} : { steps_notes: notes }),
     ...(blocked.length === 0 ? {} : { blocked_dependents: blocked }),
     ...(ready.length === 0 ? {} : { step_note: `now ready: ${ready.join(", ")}` }),
   }
