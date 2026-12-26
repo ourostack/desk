@@ -17,7 +17,7 @@ The drain above records what is already open without waking anyone. To start an 
 orca automations create --name "Issues: owner/name" --trigger '3,18,33,48 * * * *' \
   --workspace path:/absolute/path/to/checkout --provider claude --reuse-session \
   --precheck 'found=$(gh api -X GET search/issues -f advanced_search=true -f q="repo:owner/name is:issue is:open -label:waiting -label:blocked (no:assignee OR updated:<$(date -v-1d +%F))" --jq ".items[].title") || exit 2; [ -n "$found" ] && echo "$found"' \
-  --prompt 'You are the issue drain for owner/name. Use the desk:draining-issues skill, in a worktree of your own. Start with what hurts people most. Claim each issue as you start it, with `gh ouro-pr claim <number> --as name-drain`. Before you leave anything for a person to decide, look up what they have already said: desk_recall, the cards for this product, and the agent who talks with them. If they have asked for it, quote them on the issue and build it. If they do have to decide, ask them where they will see it, then label the issue `waiting`. Check the issues already labelled `waiting` the same way. Label anything held up elsewhere `blocked`, and say what it waits for. Keep going until every open issue has someone on it or one of those labels.'
+  --prompt 'You are the issue drain for owner/name. Use the desk:draining-issues skill, in a worktree of your own. Start with what hurts people most. Claim each issue as you start it, with `gh ouro-pr claim <number> --as name-drain`. Before you leave anything for a person to decide, look up what they have already said: desk_recall, the cards for this product, and the agent who talks with them. If they have asked for it, quote them on the issue and build it. If they do have to decide, ask them where they will see it, then label the issue `waiting`. Check the issues already labelled `waiting` the same way. For a dependency, respect read and comment limits. Take the work only if confirmed free and authorized. Continue the rest. For a local machine limit, try an authorized alternative or leave the exact need on the issue where a capable worker will see it. Keep going while work is available.'
 ```
 
 The search costs no model turn. The check exits 1 when it finds nothing and 2 when the search failed, so neither starts an agent, and the run's history shows GitHub's error. An assigned issue comes back after a day or two without activity. **Age never releases a claim.** Check the claim, existing work and writer before assigning anything. Carry on your own work and leave another drain's work with its owner. `date -v-1d` is the Mac form; on Linux use `date -d yesterday`. Orca keeps one session per repository, starts another if it closes, and skips a run while it is busy (`orca automations runs --id <id>` shows each one). Remove `waiting` to give the go.
@@ -179,6 +179,10 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 ### Review a wait
 
+Check [who owns the dependency](../skills/draining-issues/SKILL.md#who-is-doing-the-work-you-need) or [where the work can run](../skills/draining-issues/SKILL.md#when-the-work-needs-a-different-machine) before setting a reminder. The search above excludes `waiting` and `blocked`. If another team takes work from `waiting`, use that queue and check the issue appears there. Otherwise leave it visible to the normal pickup search. Respect any existing hold.
+
+For example: “The hosted runner refused the job before it started. No install ran. A worker with a clean Windows desktop can install version 5.2 and try printing a two-page invoice.” Say who will check back and what they will look for.
+
 Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. **The time calls for review, not permission to lift the hold.** Check the evidence and who can lift it. Remove the line when the wait ends, or edit it in place and explain why you chose a new time.
 
 Each distinct time on an open issue counts once. Multiple times due together share an event (`lookAgain` lists them); a later comment never hides an older live line. Quotes and code blocks do not count. `status` names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. Ordinary issue changes can still wake the drain independently.
@@ -188,6 +192,12 @@ The first inventory after upgrade reads existing waits, including older comments
 A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain without `claimAs` can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
 
 Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
+
+### Check pickup after rollout
+
+For [this dependency rollout check](https://github.com/ourostack/desk/issues/3549) only, observe a later, unprompted example outside the report. Compare the first wait with the first confirmed owner using UTC times and evidence the audience may see. Exactly 60 minutes qualifies. One second later is a miss, as is a request still unanswered after the hour with no work underway. If you cannot verify the times or ownership, report the gap.
+
+For [machine limits](https://github.com/ourostack/desk/issues/3581), observe the next addition to the reported list. Record whether a session actually takes it without prompting or manual assignment. Link the addition and the pickup, or report the gap. Neither synthetic cases nor a notification prove either outcome.
 
 ### Other issue changes
 
