@@ -46,6 +46,10 @@ const MERGE = {
 const run = (id, extra = {}) => ({ id, status: "completed", conclusion: "success", head_sha: `sha${id}`, head_branch: "main", html_url: `https://github.test/runs/${id}`, run_number: id, updated_at: new Date(NOW + id * SECOND).toISOString(), ...extra })
 const check = (name, conclusion = "success", status = "completed") => ({ name, status, conclusion: status === "completed" ? conclusion : null })
 const GREEN = [check("typecheck"), check("npm test (ubuntu-latest, 1/2)"), check("npm test (ubuntu-latest, 2/2)")]
+const comparison = /\/compare\/[0-9a-f]{40}\.\.\.([0-9a-f]{40})\?per_page=100&page=(\d+)$/u
+const commit = (sha, message = "Fix pages") => ({ sha, commit: { message } })
+const credit = "Private subject\n\n \tco-AUTHORED-BY: A contributor <CoPilot@example.test>"
+const waitComment = (body, author_association = "MEMBER") => ({ body, author_association })
 
 /** A GitHub that answers by pattern, keeps If-None-Match semantics and records every read and write. */
 function github() {
@@ -53,9 +57,10 @@ function github() {
   const world = {
     reads: [],
     writes: [],
+    thread: [],
     notModified: 0,
     on: (method, pattern, answer) => handlers.unshift({ method, pattern, answer }),
-    pull: (number, extra = {}) => world.on("GET", new RegExp(`/pulls/${number}$`, "u"), () => ({ state: "open", draft: false, mergeable: true, mergeable_state: "clean", labels: [{ name: "merge-when-green" }], title: "Fix pages", body: "Why.\r\n\r\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>\nCo-authored-by: Ana <ana@example.com>", head: { sha: SHA, ref: "feature/x", repo: { full_name: "o/pages" } }, base: { ref: "main", repo: { full_name: "o/pages" } }, ...extra })),
+    pull: (number, extra = {}) => world.on("GET", new RegExp(`/pulls/${number}$`, "u"), () => ({ state: "open", draft: false, mergeable: true, mergeable_state: "clean", commits: 1, comments: number === 7 ? world.thread.length : 0, labels: [{ name: "merge-when-green" }], title: "Fix pages", body: "Why.\r\n\r\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>\nCo-authored-by: Ana <ana@example.com>", head: { sha: SHA, ref: "feature/x", repo: { full_name: "o/pages" } }, base: { ref: "main", sha: HEAD_A, repo: { full_name: "o/pages" } }, ...extra })),
     connect: async () => ({
       login: "relay-bot",
       get: async (route, { etag } = {}) => {
@@ -99,17 +104,26 @@ const prWrites = (world) => world.writes.filter((write) => write.route.includes(
 const comments = (world) => world.writes.filter((write) => write.route.includes("/comments"))
 
 function mergeWorld(world, { checks = GREEN, statuses = [], main = [{ id: 9, conclusion: "success", html_url: "https://github.test/runs/9" }], pr = {} } = {}) {
+  world.thread = []
   world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [{ number: 7, pull_request: {} }, { number: 8 }])
   world.pull(7, pr)
+  world.on("GET", comparison, route => ({ total_commits: 1, commits: [commit(route.match(comparison)[1])] }))
+  world.on("GET", /\/issues\/\d+\/comments\?/u, () => [])
+  world.on("GET", /\/issues\/7\/comments\?/u, route => {
+    const page = Number(new URLSearchParams(route.split("?")[1]).get("page"))
+    return world.thread.slice((page - 1) * 100, page * 100)
+  })
   world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: checks.length, check_runs: checks }))
   // With no statuses GitHub still answers a combined state of pending, which says nothing.
   world.on("GET", /\/commits\/a+\/status/u, () => ({ state: statuses.length === 0 ? "pending" : "failure", total_count: statuses.length, statuses }))
   world.on("GET", /\/repos\/o\/pages$/u, () => ({ default_branch: "main" }))
   // As GitHub does, a runs list asked for with status=completed leaves out queued and in-progress runs.
   world.on("GET", /\/workflows\/ci\.yml\/runs\?branch=main/u, (route) => ({ workflow_runs: main.map((run) => ({ status: "completed", html_url: `https://github.test/runs/${run.id}`, ...run })).filter((run) => !route.includes("status=completed") || run.status === "completed") }))
-  world.on("GET", /\/issues\/7\/comments/u, () => [])
   world.on("PUT", /\/pulls\/7\/merge$/u, () => ({ ok: true, status: 200, body: { merged: true, sha: MERGED_SHA } }))
-  world.on("POST", /\/issues\/7\/comments$/u, () => ({ ok: true, status: 201, body: { id: 55 } }))
+  world.on("POST", /\/issues\/7\/comments$/u, (route, { body }) => {
+    world.thread.push({ id: 55, user: { login: "relay-bot" }, body })
+    return { ok: true, status: 201, body: { id: 55 } }
+  })
 }
 
 test("a relay config is validated: a bad entry is named, never dropped", () => {
@@ -554,6 +568,179 @@ test("merge-when-green: with every check green and main green it squash-merges a
   assert.equal(JSON.stringify(w.world.writes).match(/admin|bypass|auto_merge/iu), null, "no bypass of any kind is ever sent")
 })
 
+test("merge-when-green: prose about removing a Copilot trailer does not block a squash", async () => {
+  const { world, poll } = await setup([MERGE])
+  mergeWorld(world)
+  world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, "Remove Co-authored-by: Copilot\n\nCo-authored-by: Ana <ana@example.test>")] }))
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(prWrites(world).map(write => write.body.merge_method), ["squash"])
+})
+
+test("merge-when-green: a stale extra resolution on the final page cannot end a wait", async () => {
+  const { world, poll } = await setup([MERGE])
+  mergeWorld(world, { pr: { comments: 101 } })
+  world.thread = [...Array.from({ length: 100 }, () => waitComment("Discussion")), waitComment("Waiting on review"), waitComment("No longer waiting")]
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(world.writes.map(write => write.method), ["POST"])
+  assert.match(comments(world)[0].body.body, /every comment/u)
+})
+
+test("merge-when-green: a malformed wait comment does not hide a confirmed credit hold", async () => {
+  const { world, poll } = await setup([MERGE])
+  mergeWorld(world)
+  world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+  world.thread = [waitComment(null)]
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(world.writes.map(write => write.method), ["POST"])
+  assert.match(comments(world)[0].body.body, /Copilot.*issues\/749/u)
+  assert.match(comments(world)[0].body.body, /every comment/u)
+})
+
+test("merge-when-green: a green squash waits for Copilot credit beyond GitHub's 250-commit pull list, even after a trusted resolution", async t => {
+  const w = await mergeCacheWorld()
+  mergeWorld(w.world, { pr: { commits: 252 } })
+  const branch = Array.from({ length: 251 }, (_, i) => commit(i.toString(16).padStart(40, "0")))
+  branch[250] = commit(HEAD_B, credit)
+  branch.push(commit(SHA))
+  w.world.on("GET", comparison, route => {
+    const page = Number(route.match(comparison)[2])
+    return { total_commits: branch.length, commits: branch.slice((page - 1) * 100, page * 100) }
+  })
+  w.world.thread = [waitComment("Waiting on private decision"), waitComment("No longer waiting: approved", "OWNER")]
+  const result = await w.poll(NOW)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(w.world.writes.map(write => write.method), ["POST"])
+  const status = comments(w.world)[0].body.body
+  t.diagnostic(status)
+  assert.match(status, /squash.*Copilot/iu)
+  assert.ok(status.includes("https://github.com/ourostack/.github/issues/749"))
+  assert.doesNotMatch(JSON.stringify(w.state(MERGE.name)), /private subject|private decision|CoPilot@example|gh ouro-pr/iu)
+  assert.deepEqual(w.http.filter(call => comparison.test(call.route)).map(call => call.who), ["reader", "reader", "reader"])
+  await w.poll(NOW + 12 * MIN)
+  assert.equal(w.world.writes.length, 1, "an unchanged hold leaves one status")
+})
+
+test("merge-when-green: trusted waits hold every method, and resolution releases only the wait", async () => {
+  for (const method of ["merge", "rebase", "squash"]) {
+    const w = await setup([{ ...MERGE, method }])
+    mergeWorld(w.world)
+    w.world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+    w.world.thread = [
+      waitComment("No longer waiting"),
+      waitComment("  > _**WaItInG** on private approval  \r\nsecond line", "COLLABORATOR"),
+      waitComment("No longer waiting", "CONTRIBUTOR"),
+      waitComment("Other news\nNo longer waiting", "OWNER"),
+    ]
+    assert.deepEqual((await w.poll()).errors, [], method)
+    assert.deepEqual(w.world.writes.map(write => write.method), ["POST"], method)
+    assert.match(comments(w.world)[0].body.body, /gh ouro-pr/u)
+    assert.doesNotMatch(JSON.stringify(w.state(MERGE.name)), /private approval/iu)
+    w.world.thread.push(waitComment("**NO LONGER WAITING** on approval", "OWNER"), waitComment("Waiting on something", "NONE"))
+    assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
+    assert.doesNotMatch(comments(w.world).at(-1).body.body, /gh ouro-pr/u)
+    if (method === "squash") {
+      assert.deepEqual(prWrites(w.world), [])
+      assert.match(comments(w.world).at(-1).body.body, /Copilot/u)
+    } else {
+      assert.deepEqual(prWrites(w.world).map(write => write.body.merge_method), [method])
+      assert.equal(w.world.reads.some(read => comparison.test(read.route)), false)
+    }
+  }
+})
+
+test("merge-when-green: a later page can open and resolve a wait beyond the status lookup limit, even with an unchanged first page", async () => {
+  const w = await setup([MERGE])
+  mergeWorld(w.world)
+  w.world.thread = [...Array.from({ length: 500 }, () => waitComment("Waiting: previous review")), waitComment("Waiting on review", "OWNER")]
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(prWrites(w.world), [])
+  w.world.thread.push(waitComment("Waiting: done"), waitComment("Waiting on review again"), waitComment("Waiting   "))
+  assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+  assert.deepEqual(prWrites(w.world).map(write => write.body.sha), [SHA])
+})
+
+test("merge-when-green: incomplete, duplicated or stale evidence cannot clear a hold", async () => {
+  for (const [pr, commits, total = pr.commits ?? 1] of [
+    [{ commits: 2 }, [commit(SHA)]],
+    [{ commits: 2 }, [commit(SHA), commit(SHA)]],
+    [{}, [commit(SHA)], 2],
+    [{}, [commit(HEAD_B)]],
+    [{}, [commit(SHA, null)]],
+    [{}, [commit(null)]],
+    [{ commits: 0 }, []],
+    [{ commits: undefined }, [commit(SHA)]],
+    [{ comments: undefined }, [commit(SHA)]],
+    [{ comments: null }, [commit(SHA)]],
+    [{ comments: 1 }, [commit(SHA)]],
+    [{ base: { ref: "main" } }, [commit(SHA)]],
+    [{ head: { ref: "feature/x" } }, [commit(SHA)]],
+  ]) {
+    const w = await setup([MERGE])
+    mergeWorld(w.world, { pr })
+    w.world.on("GET", comparison, () => ({ total_commits: total, commits }))
+    await w.poll()
+    assert.deepEqual(prWrites(w.world), [], JSON.stringify({ pr, commits }))
+  }
+})
+
+test("merge-when-green: a changed head or comment count during checks invalidates the decision", async () => {
+  for (const moved of [{ head: { sha: HEAD_B } }, { comments: 1 }]) {
+    const w = await setup([MERGE])
+    mergeWorld(w.world)
+    w.world.on("GET", /\/check-runs/u, () => {
+      w.world.pull(7, moved)
+      return { total_count: GREEN.length, check_runs: GREEN }
+    })
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(w.world.writes, [])
+  }
+})
+
+test("merge-when-green: a broken comments page cannot turn a partial resolution into permission to merge", async () => {
+  for (const page of [[], [waitComment("No longer waiting")]]) {
+    const w = await setup([MERGE])
+    mergeWorld(w.world)
+    w.world.on("GET", /\/issues\/7\/comments/u, () => page)
+    w.world.more = route => route.includes("/comments")
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(prWrites(w.world), [])
+    assert.match(comments(w.world)[0].body.body, /every comment/u)
+  }
+})
+
+test("merge-when-green: neither a credit hold nor a wait can start a branch update or dispatch", async () => {
+  for (const heldBy of ["credit", "wait"]) {
+    for (const repair of ["update", "dispatch"]) {
+      const w = await setup([repair === "update" ? STRICT_RELAY : MERGE])
+      if (repair === "update") strictWorld(w.world, { compare: "behind" })
+      else {
+        mergeWorld(w.world, { main: [{ id: 9, conclusion: "failure" }] })
+        w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
+        w.world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: 1, jobs: [check("smoke", "failure")] }))
+      }
+      if (heldBy === "credit") w.world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+      else w.world.thread = [waitComment("Waiting on review")]
+      assert.deepEqual((await w.poll()).errors, [])
+      assert.deepEqual(w.world.writes.map(write => write.method), ["POST"])
+      assert.match(comments(w.world)[0].body.body, heldBy === "credit" ? /Copilot/u : /gh ouro-pr/u)
+    }
+  }
+})
+
+test("merge-when-green: a wait edited during shared admission prevents both merge and repair", async () => {
+  for (const relay of [MERGE, STRICT_RELAY]) {
+    const { world, poll, read } = await mergeQueueFixture({ relay, contend() {
+      world.thread = [waitComment("Waiting on private review")]
+    } })
+    if (relay === STRICT_RELAY) strictWorld(world, { compare: "behind" })
+    world.thread = [waitComment("Review")]
+    assert.deepEqual((await poll()).errors, [])
+    assert.deepEqual(prWrites(world), [])
+    assert.equal((await read()).pulls[7].pending, false)
+    assert.doesNotMatch(JSON.stringify(await read()), /private review/u)
+  }
+})
+
 test("merge-when-green: a labelled pull request the label-filtered issue list misses is found through the pull request list and noted once", async () => {
   const w = await setup([MERGE])
   mergeWorld(w.world)
@@ -630,7 +817,7 @@ test("merge-when-green: a red or missing main run, a draft, a conflict and branc
   }
   assert.equal(await why(NOW, { main: [{ id: 9, conclusion: "failure" }] }), "main's latest completed ci.yml run 9 (https://github.test/runs/9) is failure")
   assert.equal(await why(NOW, { main: [{ id: 9, conclusion: "cancelled" }] }), "main has no completed ci.yml run that was not cancelled yet")
-  assert.equal(await why(NOW, { main: [{ id: 9, conclusion: "failure" }], pr: { base: { ref: "stack", repo: { full_name: "o/pages" } } } }), "main's latest completed ci.yml run 9 (https://github.test/runs/9) is failure", "a pull request into another branch still waits on the default branch")
+  assert.equal(await why(NOW, { main: [{ id: 9, conclusion: "failure" }], pr: { base: { ref: "stack", sha: HEAD_A, repo: { full_name: "o/pages" } } } }), "main's latest completed ci.yml run 9 (https://github.test/runs/9) is failure", "a pull request into another branch still waits on the default branch")
   assert.equal(await why(NOW, { main: [] }), "main has no completed ci.yml run that was not cancelled yet")
   assert.equal(await why(NOW, { pr: { draft: true } }), "it is a draft")
   assert.equal(await why(NOW, { pr: { mergeable: false, mergeable_state: "dirty" } }), "it has merge conflicts")
@@ -833,7 +1020,6 @@ async function mergeObservers(relay = MERGE, login = "relay-bot") {
   const journal = createWorkJournal({ repo: path.join(first.dir, "observer"), card: `merge-when-green:github.com/${relay.repo.toLowerCase()}` })
   assert.equal(await journal.swap(null, { schema: "desk.merge-queue/1", pulls: {} }), true)
   mergeWorld(world, { main: [{ id: 9, conclusion: "failure" }] })
-  world.on("GET", /\/issues\/7\/comments/u, () => comments(world).length ? [{ id: 55, body: comments(world)[0].body.body, user: { login: "relay-bot" } }] : [])
   world.on("PATCH", /\/comments\/(\d+)$/u, (route) => ({ ok: true, status: 200, body: { id: Number(route.split("/").at(-1)) } }))
   world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
   world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: 1, jobs: [check("smoke", "failure")] }))
@@ -882,7 +1068,7 @@ test("every order of a queued, failed and later-starting older green attempt hol
 })
 
 test("a read throttle on the first head stops the queue and a cold observer until GitHub's deadline", async () => {
-  for (const when of ["list", "checks", "recheck", "comment"]) {
+  for (const when of ["list", "commits", "wait", "checks", "recheck", "comment"]) {
     const { world, poll, cold, read } = await mergeQueueFixture()
     let calls = 0
     const limited = () => { throw Object.assign(new Error("slow down"), { status: 429, retryAfterMs: 10 * MIN, receivedAt: NOW }) }
@@ -893,12 +1079,16 @@ test("a read throttle on the first head stops the queue and a cold observer unti
     })
     world.on("GET", /\/issues\/8\/comments/u, () => [])
     world.on("POST", /\/issues\/8\/comments/u, () => ({ ok: true, status: 201, body: { id: 56 } }))
+    world.on("GET", comparison, () => {
+      if (when === "commits" && !calls++) limited()
+      return { total_commits: 1, commits: [commit(SHA)] }
+    })
     world.on("GET", /\/check-runs/u, () => {
       if (["checks", "recheck"].includes(when) && ++calls === (when === "checks" ? 1 : 2)) limited()
       return { total_count: 3, check_runs: GREEN }
     })
     world.on("GET", /\/issues\/7\/comments/u, () => {
-      if (when === "comment" && !calls++) limited()
+      if ((when === "wait" || (when === "comment" && prWrites(world).length)) && !calls++) limited()
       return []
     })
     assert.equal((await poll()).errors[0]?.code, "relays_merge_throttled", when)
@@ -1008,7 +1198,7 @@ test("a new deadline or lost ownership between writes prevents branch deletion a
 test("a truncated or mismatched edit response cannot confirm final delivery", async () => {
   for (const body of [{}, { id: 91 }, { id: "55" }, { id: 55 }]) {
     const { world, poll, cold, read } = await mergeQueueFixture()
-    world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 55, user: { login: "relay-bot" }, body: "<!-- desk-relay-status:pages merge -->\nold" }])
+    world.thread = [{ id: 55, user: { login: "relay-bot" }, body: "<!-- desk-relay-status:pages merge -->\nold" }]
     world.on("PATCH", /\/comments\/55$/u, () => ({ ok: true, status: 200, body }))
     const result = await poll()
     const confirmed = body.id === 55
@@ -1072,7 +1262,7 @@ test("a label removed while admitting a waiting status fences both a new comment
   for (const edit of [false, true]) {
     const { world, poll, read } = await mergeQueueFixture({ contend() { world.pull(7, { labels: [] }) } })
     mergeWorld(world, { checks: [] })
-    if (edit) world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 55, user: { login: "relay-bot" }, body: "<!-- desk-relay-status:pages merge -->\nold" }])
+    if (edit) world.thread = [{ id: 55, user: { login: "relay-bot" }, body: "<!-- desk-relay-status:pages merge -->\nold" }]
     assert.deepEqual((await poll()).errors, [])
     assert.deepEqual(world.writes, [])
     assert.equal((await read()).pulls[7].pending, false)
@@ -1230,7 +1420,7 @@ test("an unconfirmed update holds the serial queue within the same poll and on a
 test("an unknown writer cannot adopt another author's marked comment", async () => {
   const { world, observers: [poll] } = await mergeObservers(MERGE, "")
   mergeWorld(world, { checks: [] })
-  world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 95, body: "<!-- desk-relay-status:pages merge -->", user: { login: "other" } }])
+  world.thread = [{ id: 95, body: "<!-- desk-relay-status:pages merge -->", user: { login: "other" } }]
   await poll()
   assert.deepEqual(comments(world), [])
 })
@@ -1240,11 +1430,11 @@ test("the first coordinated write finds the current writer's marker instead of e
   mergeWorld(world, { checks: [] })
   await legacy()
   const body = comments(world)[0].body.body
-  world.on("GET", /\/issues\/7\/comments/u, () => [
+  world.thread = [
     { id: 55, body, user: { login: "other" } },
     { id: 56, body: "unrelated", user: { login: "relay-bot" } },
     { id: 57, body, user: { login: "relay-bot" } },
-  ])
+  ]
   world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: 1, check_runs: [check("typecheck")] }))
   await poll(NOW + 12 * MIN)
   assert.deepEqual(comments(world).map((write) => write.route), ["/repos/o/pages/issues/7/comments", "/repos/o/pages/issues/comments/57"])
@@ -1285,14 +1475,14 @@ test("a reader that cannot find the recorded writer's marker never creates a sec
   mergeWorld(world, { checks: [] })
   await poll()
   mergeWorld(world, { checks: [check("typecheck", "failure")] })
-  world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 77, body: comments(world)[0].body.body, user: { login: "other" } }])
+  world.thread = [{ id: 77, body: comments(world)[0].body.body, user: { login: "other" } }]
   assert.equal((await poll(NOW + 12 * MIN)).errors[0]?.code, "relays_status_missing")
   assert.deepEqual(comments(world).map((write) => write.method), ["POST"])
 })
 
 test("an incomplete comment search cannot establish that a coordinated status is missing", async () => {
   const { world, poll } = await mergeQueueFixture()
-  mergeWorld(world, { checks: [] })
+  world.pull(7, { draft: true })
   world.more = () => true
   const { errors } = await poll()
   assert.equal(errors[0]?.code, "relays_status_missing")
@@ -1453,7 +1643,7 @@ test("relays poll: competing clones finish an unseen progress comment once after
   let visible = false
   let lookups = 0
   world.on("GET", /\/issues\/7\/comments/u, () => {
-    lookups++
+    if (prWrites(world).length) lookups++
     return visible ? [{ id: 55, user: { login: "relay-bot" }, body: progress }] : []
   })
   world.on("PATCH", /\/comments\/55$/u, () => ({ ok: true, status: 200, body: { id: 55 } }))
@@ -1494,7 +1684,13 @@ async function delayedFinal({ lookupError, patch } = {}) {
   await poll()
   const progress = { id: 55, user: { login: "relay-bot" }, body: comments(world)[0].body.body }
   mergeWorld(world)
-  if (lookupError) world.on("GET", /\/issues\/7\/comments/u, () => { throw lookupError })
+  if (lookupError) {
+    world.thread = [progress]
+    world.on("GET", /\/issues\/7\/comments/u, () => {
+      if (prWrites(world).length) throw lookupError
+      return world.thread
+    })
+  }
   await poll(NOW + MIN)
   const saved = await read()
   assert.equal(saved.pulls[7].finalPending, true)
@@ -1560,7 +1756,7 @@ test("a second marked comment cannot substitute for the hidden original at merge
   await poll()
   mergeWorld(world)
   const other = { id: 56, user: { login: "relay-bot" }, body: comments(world)[0].body.body }
-  world.on("GET", /\/issues\/7\/comments/u, () => [other])
+  world.thread = [other]
   assert.equal((await poll(NOW + MIN)).errors[0]?.code, "relays_status_missing")
   world.pull(7, { number: 7, state: "closed", merged: true, merge_commit_sha: MERGED_SHA })
   world.on("GET", /\/issues\/7\/comments/u, () => [other, { ...other, id: 55 }])
@@ -1583,15 +1779,14 @@ test("relays poll: a legacy comment receipt cannot identify the original by its 
   assert.equal(await journal.swap(current, legacy), true)
   const tip = git(originDir, "rev-parse", journal.ref)
   mergeWorld(world, { checks: [check("typecheck", "failure")] })
-  let visible = [copy]
-  world.on("GET", /\/issues\/7\/comments/u, () => visible)
+  world.thread = [copy]
   world.on("PATCH", /\/comments\/(\d+)$/u, (route, body) => {
     const id = Number(route.split("/").at(-1))
-    visible.find(comment => comment.id === id).body = body.body
+    world.thread.find(comment => comment.id === id).body = body.body
     return { ok: true, status: 200, body: { id } }
   })
   const progress = await cli(1, NOW + 12 * MIN)
-  visible = [copy, original]
+  world.thread = [copy, original]
   world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: GREEN.length, check_runs: GREEN }))
   const green = await cli(0, NOW + 24 * MIN)
   assert.deepEqual(world.writes.map(write => [write.method, write.route]), [["POST", "/repos/o/pages/issues/7/comments"]])
@@ -1617,12 +1812,12 @@ test("a progress update waits for its original comment even when the writer post
   const copy = { ...original, id: 56 }
   const saved = await read()
   mergeWorld(world, { checks: [check("typecheck", "failure")] })
-  world.on("GET", /\/issues\/7\/comments/u, () => [copy])
+  world.thread = [copy]
   world.on("PATCH", /\/comments\/(\d+)$/u, route => ({ ok: true, status: 200, body: { id: Number(route.split("/").at(-1)) } }))
   assert.equal((await cold(NOW + 12 * MIN)).errors[0]?.code, "relays_status_missing")
   assert.deepEqual(await read(), saved)
   assert.deepEqual(comments(world).map(write => write.method), ["POST"])
-  world.on("GET", /\/issues\/7\/comments/u, () => [copy, original])
+  world.thread = [copy, original]
   assert.deepEqual((await poll(NOW + 24 * MIN)).errors, [])
   assert.match(comments(world)[1].body.body, /typecheck failure/u)
   original.body = comments(world)[1].body.body
@@ -1738,7 +1933,7 @@ test("merge observers recheck the gates, then the live labelled pull, after admi
     let predicates = 0
     world.on("GET", /\/pulls\/7$/u, () => {
       const moved = ++pulls > 1
-      return { state: "open", labels: moved && changed === "label" ? [] : [{ name: MERGE.label }], mergeable: true, mergeable_state: "clean",
+      return { state: "open", labels: moved && changed === "label" ? [] : [{ name: MERGE.label }], mergeable: true, mergeable_state: "clean", comments: 0, commits: 1,
         head: { sha: moved && changed === "head" ? HEAD_B : SHA, ref: "topic" }, base: { ref: "main", sha: moved && changed === "base tip" ? HEAD_B : HEAD_A, repo: { full_name: MERGE.repo } } }
     })
     world.on("GET", /\/commits\/a+\/check-runs/u, () => ({ total_count: 3, check_runs: ++checks > 1 && changed === "checks" ? [check("typecheck", "failure")] : GREEN }))
@@ -1759,7 +1954,7 @@ test("merge-when-green: a red main does not hold a head that holds main and is g
   const run = async ({ compare = "ahead", jobs = mainJobs, checks = GREEN, pr = {} } = {}) => {
     const w = await setup([MERGE])
     mergeWorld(w.world, { checks, pr, main: [{ id: 9, conclusion: "failure" }] })
-    w.world.on("GET", /\/compare\/[^/]+\.\.\.a+/u, () => ({ status: compare }))
+    w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: compare }))
     w.world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: jobs.length, jobs }))
     await w.poll()
     return w
@@ -1773,7 +1968,7 @@ test("merge-when-green: a red main does not hold a head that holds main and is g
   for (const held of [
     await run({ compare: "behind" }),
     await run({ compare: "diverged" }),
-    await run({ pr: { base: { ref: "release" } } }),
+    await run({ pr: { base: { ref: "release", sha: HEAD_A } } }),
     await run({ jobs: [] }),
     await run({ jobs: [{ name: "e2e", status: "completed", conclusion: "failure" }] }),
   ]) {
@@ -1788,7 +1983,7 @@ test("merge-when-green: a job that failed on main and never ran on the head is d
   const run = async ({ checks = GREEN, dispatch = () => ({ ok: true, status: 204, body: {} }) } = {}) => {
     const w = await setup([MERGE])
     mergeWorld(w.world, { checks, main: [{ id: 9, conclusion: "failure" }] })
-    w.world.on("GET", /\/compare\/[^/]+\.\.\.a+/u, () => ({ status: "ahead" }))
+    w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
     w.world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: 1, jobs: mainJobs }))
     w.world.on("POST", /\/workflows\/ci\.yml\/dispatches$/u, dispatch)
     await w.poll()
@@ -1819,7 +2014,7 @@ test("merge-when-green: a job that failed on main and never ran on the head is d
 
   const fork = await setup([MERGE])
   mergeWorld(fork.world, { main: [{ id: 9, conclusion: "failure" }], pr: { head: { sha: SHA, ref: "x", repo: { full_name: "someone/pages" } } } })
-  fork.world.on("GET", /\/compare\/[^/]+\.\.\.a+/u, () => ({ status: "ahead" }))
+  fork.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
   fork.world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: 1, jobs: mainJobs }))
   await fork.poll()
   assert.equal(dispatches(fork).length, 0)
@@ -1838,7 +2033,7 @@ test("merge-when-green: Tandem's red main (push-only jobs failed, none on the PR
   const pushOnly = ["smoke, compose, new chat, setup (macos-latest)", "smoke, compose (windows-latest)", "npm test (macos-latest, 1/1)", "test (windows-latest)", "test (macos-latest)"]
   const w = await setup([MERGE])
   mergeWorld(w.world, { main: [{ id: 44509870089, conclusion: "failure" }] })
-  w.world.on("GET", /\/compare\/[^/]+\.\.\.a+/u, () => ({ status: "ahead" }))
+  w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
   w.world.on("GET", /\/actions\/runs\/44509870089\/jobs/u, () => ({ total_count: 6, jobs: [{ name: "engine", status: "completed", conclusion: "success" }, ...pushOnly.map((name) => ({ name, status: "completed", conclusion: "failure" }))] }))
   w.world.on("POST", /\/workflows\/ci\.yml\/dispatches$/u, () => ({ ok: true, status: 204, body: {} }))
   await w.poll()
@@ -2007,7 +2202,7 @@ test("merge-when-green: after a restart nothing merges twice, and a status comme
   await w.poll(NOW)
   assert.equal(comments(w.world).length, 1)
   writeFileSync(w.paths.state, "{}")
-  w.world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 55, body: `<!-- desk-relay-status:pages merge -->\nold`, user: { login: "Relay-Bot" } }, { id: 56, body: "<!-- desk-relay-status:other -->", user: { login: "relay-bot" } }])
+  w.world.thread = [{ id: 55, body: `<!-- desk-relay-status:pages merge -->\nold`, user: { login: "Relay-Bot" } }, { id: 56, body: "<!-- desk-relay-status:other -->", user: { login: "relay-bot" } }]
   await w.poll(NOW + 10 * MIN)
   assert.deepEqual(comments(w.world).map((write) => `${write.method} ${write.route.split("/").at(-1)}`), ["POST comments", "PATCH 55"], "the marked comment is edited, not duplicated")
 
@@ -2487,7 +2682,7 @@ test("relays poll: only the canonical repository can admit a pull after a rename
     const redirected = route => route.replace("/repos/o/new", "/repos/o/pages")
     return { ...api, get: (route, options) => api.get(redirected(route), options), send: (method, route, body) => api.send(method, redirected(route), body) }
   }
-  world.pull(7, { base: { ref: "main", repo: { full_name: "O/New" } } })
+  world.pull(7, { base: { ref: "main", sha: HEAD_A, repo: { full_name: "O/New" } } })
   const old = await cli(0)
   const current = await cli(1, NOW, [entry], { connect })
   assert.equal(old.result.errors[0]?.code, "relays_repository_mismatch")
@@ -2664,14 +2859,14 @@ test("the command line runs relays with flags, prints their status, and fails wi
 
 test("merge-when-green: its status comment is found on a later page of comments, and a search that finds none stops after five pages", async () => {
   const w = await setup([MERGE])
-  mergeWorld(w.world, { checks: [check("typecheck", null, "queued")] })
+  mergeWorld(w.world, { pr: { draft: true } })
   w.world.more = (route) => !route.includes("page=3")
   w.world.on("GET", /\/issues\/7\/comments\?per_page=100&page=2$/u, () => [{ id: 77, body: "<!-- desk-relay-status:pages merge -->\nold", user: { login: "relay-bot" } }])
   w.world.on("GET", /\/issues\/7\/comments\?per_page=100&page=1$/u, () => [])
   await w.poll(NOW)
   assert.deepEqual(comments(w.world).map((write) => `${write.method} ${write.route.split("/").at(-1)}`), ["PATCH 77"])
   const none = await setup([MERGE])
-  mergeWorld(none.world, { checks: [check("typecheck", null, "queued")] })
+  mergeWorld(none.world, { pr: { draft: true } })
   none.world.more = () => true
   none.world.on("GET", /\/issues\/7\/comments\?/u, () => [])
   await none.poll(NOW)
@@ -3411,7 +3606,7 @@ test("spend: a 304 is free and a fired write is one counted call, as before", as
 test("conditional cache: status-comment lookup reads through readAccount while matching comments authored by account", async () => {
   const c = await mergeCacheWorld()
   mergeWorld(c.world, { checks: [check("typecheck", null, "queued")] })
-  c.world.on("GET", /\/issues\/7\/comments/u, () => [{ id: 88, body: "<!-- desk-relay-status:pages merge -->\nold", user: { login: "writer" } }])
+  c.world.thread = [{ id: 88, body: "<!-- desk-relay-status:pages merge -->\nold", user: { login: "writer" } }]
   c.world.on("PATCH", /\/issues\/comments\/88$/u, () => ({ ok: true, status: 200, body: { id: 88 } }))
   const polled = await c.poll(NOW)
   assert.deepEqual(polled.errors, [])

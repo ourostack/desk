@@ -213,7 +213,7 @@ async function cached(ctx, state, route, reduce) {
     answer = await reader.get(route, {})
     if (answer.notModified) throw Object.assign(new Error(`Try the poll again later, and report it if it keeps happening: GitHub answered 304 Not Modified to ${route.split("?")[0]} although no ETag was sent, so there is nothing stored to reuse`), { code: "relays_unexpected_304", status: 304 })
   }
-  const value = await reduce(answer.body)
+  const value = await reduce(answer.body, answer.next)
   if (value?.volatile) delete state.cache[route]
   else state.cache[route] = { etag: answer.etag, value, ...(epoch === undefined ? {} : { epoch }) }
   return value
@@ -331,6 +331,8 @@ async function runDispatch(relay, state, ctx) {
 const pullSummary = (body) => ({
   state: body.state,
   draft: Boolean(body.draft),
+  commits: body.commits,
+  comments: body.comments,
   headSha: body.head?.sha,
   headRef: body.head?.ref,
   headRepo: body.head?.repo?.full_name ?? null,
@@ -343,6 +345,57 @@ const pullSummary = (body) => ({
   title: body.title ?? "",
   body: body.body ?? "",
 })
+
+// Temporary until https://github.com/ourostack/.github/issues/749. GitHub caps the pull's commit list at 250.
+// Compare the exact base and head instead, so a push cannot mix two branches' pages.
+async function squashHold(ctx, state, relay, pr) {
+  if (relay.method !== "squash") return null
+  const incomplete = "GitHub to return every commit on this branch before the relay can squash it"
+  if (!isText(pr.baseSha) || !isText(pr.headSha) || !Number.isSafeInteger(pr.commits) || pr.commits < 1) return incomplete
+  const seen = new Set()
+  for (let page = 1; page <= Math.ceil(pr.commits / CHECKS_PAGE); page++) {
+    const route = `/repos/${relay.repo}/compare/${pr.baseSha}...${pr.headSha}?per_page=${CHECKS_PAGE}&page=${page}`
+    const { total, ids, credited } = await cached(ctx, state, route, ({ total_commits, commits }) => ({
+      total: total_commits,
+      ids: commits.map(({ sha, commit }) => typeof commit?.message === "string" ? sha : null),
+      credited: commits.some(({ commit }) => /^[ \t]*co-authored-by:[^\n]*copilot/imu.test(commit?.message)),
+    }))
+    if (credited) return "Squash merge paused because a branch commit credits Copilot. See https://github.com/ourostack/.github/issues/749"
+    if (total !== pr.commits || !ids.every(isText)) return incomplete
+    for (const id of ids) seen.add(id)
+  }
+  return seen.size === pr.commits && seen.has(pr.headSha) ? null : incomplete
+}
+
+// GitHub lists comments oldest first. Store only the last trusted gh ouro-pr decision on each page.
+function waitPage(comments, next) {
+  let open = null
+  for (const { author_association, body } of comments) {
+    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
+    if (typeof body !== "string") return { incomplete: true }
+    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*>]+/u, "").trimEnd()
+    if (/^(no longer )?waiting( on|:|$)/iu.test(line)) open = /^waiting on/iu.test(line)
+  }
+  return { open, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+}
+
+async function ouroPrHold(ctx, state, relay, number, pr) {
+  const incomplete = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
+  if (!Number.isSafeInteger(pr.comments) || pr.comments < 0) return incomplete
+  let open = false
+  let seen = 0
+  for (let page = 1; ; page++) {
+    const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
+    const part = await cached(ctx, state, route, waitPage)
+    if (part.incomplete) return incomplete
+    open = part.open ?? open
+    seen += part.count
+    if (!part.more) break
+    if (!part.count || seen > pr.comments) return incomplete
+  }
+  if (seen !== pr.comments) return incomplete
+  return open ? "A gh ouro-pr wait is open. When it is resolved, post “No longer waiting” on this pull request." : null
+}
 
 const AI_TRAILER = /^[ \t]*Co-authored-by:[^\n]*(?:\[bot\]|copilot|claude|anthropic|openai|chatgpt|gemini)[^\n]*$/gimu
 
@@ -714,7 +767,7 @@ export const waitReadMs = (record, now) => Math.min(record.waitingOn?.length > 0
 function skipRead(relay, state, ctx, number) {
   const record = state.prs[number]
   if (record?.status !== "waiting" || !record.readAt || ctx.now >= Date.parse(record.readAt) + waitReadMs(record, ctx.now)) return false
-  for (const route of Object.keys(state.cache)) if (route.endsWith(`/pulls/${number}`) || (record.headSha && route.includes(`/commits/${record.headSha}/`)) || route === `/repos/${relay.repo}` || route.includes("/workflows/") || route.includes("/contents/") || route.includes("/actions/runs") || route.includes("/compare/")) ctx.touched.add(route)
+  for (const route of Object.keys(state.cache)) if (route.endsWith(`/pulls/${number}`) || route.includes(`/issues/${number}/comments?`) || (record.headSha && route.includes(`/commits/${record.headSha}/`)) || route === `/repos/${relay.repo}` || route.includes("/workflows/") || route.includes("/contents/") || route.includes("/actions/runs") || route.includes("/compare/")) ctx.touched.add(route)
   return true
 }
 
@@ -806,7 +859,7 @@ async function currentPull(relay, state, ctx, number, pr, progress = false) {
   const latest = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
   if (latest.state !== "open" || latest.headSha !== pr.headSha || latest.headRef !== pr.headRef || latest.headRepo !== pr.headRepo ||
       latest.baseRef !== pr.baseRef || latest.baseSha !== pr.baseSha || latest.baseRepo !== pr.baseRepo || !latest.labels.includes(relay.label) ||
-      (!progress && waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), true).length)) return null
+      (!progress && (latest.comments !== pr.comments || latest.commits !== pr.commits || waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), Boolean(ctx.queue)).length))) return null
   return latest
 }
 
@@ -867,7 +920,9 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
     const updating = method === "PUT" && route.endsWith("/update-branch")
     await admit(updating && relay.strict?.serial !== false)
     const progress = !finalSha && state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
-    if ((updating || progress || route.endsWith("/dispatches")) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    const repair = updating || route.endsWith("/dispatches")
+    if ((repair || progress) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    if (repair && await ouroPrHold(ctx, state, relay, number, pr)) throw lostAdmission
     const deadline = await ctx.queue.verify(number, ticket)
     if (deadline > ctx.now) {
       // This ticket still belongs to us, and GitHub has not seen this edit.
@@ -928,7 +983,9 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
 async function handlePull(relay, state, ctx, number) {
   const prs = state.prs
   if (skipRead(relay, state, ctx, number)) return
-  const pr = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
+  const route = `/repos/${relay.repo}/pulls/${number}`
+  if (state.cache[route]?.value?.comments === undefined) delete state.cache[route]
+  const pr = await cached(ctx, state, route, pullSummary)
   if (pr.state !== "open") return delete prs[number]
   if (ctx.mergeJournalOf !== undefined) return observePull(relay, state, ctx, number, pr)
   return processPull(relay, state, ctx, number, pr)
@@ -941,6 +998,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let judged
   let warnings = []
   if (!pr.labels.includes(relay.label)) waiting = [`the ${relay.label} label is gone`]
+  if (waiting.length === 0) waiting = [await squashHold(ctx, state, relay, pr), await ouroPrHold(ctx, state, relay, number, pr)].filter(Boolean)
   if (waiting.length === 0 && strict?.requireCurrentBase && (await headIsBehind(ctx, state, relay, pr))) {
     if (ctx.rechecking) waiting = [`it is behind ${pr.baseRef}`]
     else waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
@@ -987,11 +1045,14 @@ async function processPull(relay, state, ctx, number, pr) {
   record.readAt = new Date(ctx.now).toISOString()
   record.headSha = pr.headSha
   let { waiting, judged, warnings } = await qualifyPull(relay, state, ctx, number, pr, record)
-  if (ctx.admit && waiting.length === 0) {
-    await ctx.admit()
-    // Admission can be slow. Repeat the same gates without cached absence, then read the pull last. Only the SHA binds the PUT.
-    delete state.noMergeChecks?.[pr.baseRef]
-    ;({ waiting, judged, warnings } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
+  if (waiting.length === 0) {
+    if (ctx.admit) {
+      await ctx.admit()
+      // Admission can be slow. Repeat the same gates without cached absence.
+      delete state.noMergeChecks?.[pr.baseRef]
+      ;({ waiting, judged, warnings } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
+    }
+    // Read the pull last. Only the SHA binds the PUT.
     pr = await currentPull(relay, state, ctx, number, pr)
     if (!pr) return delete prs[number]
   }
