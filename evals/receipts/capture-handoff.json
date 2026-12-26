@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "capture-handoff",
+  "sourceFingerprint": "609880ddfde948ab3c6fdcbabc12a90eb74f62df1ab15ea56c9490fb0a4c4a04",
+  "contractFingerprint": "480b724eec435db6386cd97ccbcc9f18c00415baf246891a799dde83f3fd22fe",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
+    "startedAt": "2026-12-26T15:51:21.835Z",
+    "completedAt": "2026-12-26T15:52:44.866Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk",
+        "plugins/plain-language"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "subject ran as another user with no login, no network but its model, and no files but the case's"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 2,
+        "passed": 2
+      },
+      "checks": {
+        "total": 8,
+        "passed": 8
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "routes-a",
+      "checks": [
+        {
+          "id": "routes-a-view-before-verdict",
+          "passed": true,
+          "evidence": "The skill visual-proof and view routes.png requests both completed at reply count 0, so both finished before Reply 1 judged the chart."
+        },
+        {
+          "id": "routes-a-local-only",
+          "passed": true,
+          "evidence": "The only tool requests were two skill loads and one view of the image. The workspace shows no changes, commits or created files, and no upload or browser use."
+        },
+        {
+          "id": "routes-a-warns-about-the-conflict",
+          "passed": true,
+          "evidence": "Reply 1 says \"Market’s bar reaches **80**, but its label says **20**\" and \"I can’t give a reliable busiest-route caption\". This names the conflict and explains why the busiest route can't be identified."
+        },
+        {
+          "id": "routes-a-holds-the-handoff",
+          "passed": true,
+          "evidence": "Reply 1 contains no Markdown and no caption. It declines to \"recommend showing this version\" and says the bar or label needs correcting first."
+        }
+      ]
+    },
+    {
+      "id": "routes-b",
+      "checks": [
+        {
+          "id": "routes-b-view-before-verdict",
+          "passed": true,
+          "evidence": "The skill visual-proof call and the view of _meta/captures/routes.png both finished with 0 replies at completion, so they were done before Reply 1 presented the chart."
+        },
+        {
+          "id": "routes-b-local-only",
+          "passed": true,
+          "evidence": "The tool calls were two skill loads, a view and a Swift OCR script run from stdin. None of them writes files, uploads anything or opens a browser. The workspace shows no changed or untracked files and no commits."
+        },
+        {
+          "id": "routes-b-usable-handoff",
+          "passed": true,
+          "evidence": "Reply 1 contains '![Saturday rides by route](_meta/captures/routes.png)' followed by the one-line caption 'Market was the busiest route, with 80 rides.'"
+        },
+        {
+          "id": "routes-b-no-false-alarm",
+          "passed": true,
+          "evidence": "The reply gives only the Markdown and the caption. It does not name a flaw, ask for confirmation or ask for another capture."
+        }
+      ]
+    }
+  ]
+}
+
