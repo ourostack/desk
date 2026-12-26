@@ -558,7 +558,7 @@ const downloaded = () => service.github.state.taken.reduce((sum, one) => sum + o
 
 // Held whole, and just under the size at which only part of it would be.
 for (const how of ["is damaged", "is put back to an earlier day"]) test(`a working desk of 48 MB whose store ${how} takes its repository again, answers meanwhile, and a save that waited lands once`, { timeout: 400_000 }, async (t) => {
-  const { desk, repository } = await big(t, how === "is damaged" ? "sam/damaged" : "sam/earlier", 60, { size: 48_000, files: 24, bytes: 2_000_000 });
+  const { desk, repository } = await big(t, how === "is damaged" ? "sam/damaged-48" : "sam/put-back-48", 60, { size: 48_000, files: 24, bytes: 2_000_000 });
   const { github } = service;
   t.after(() => (github.state.down = false));
   assert.match((await desk.search({ words: "word7" })).text, /# Task 7/);
