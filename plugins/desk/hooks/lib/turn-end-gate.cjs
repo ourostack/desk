@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { classifyPauseIntent } = require("../../mcp/src/desk/pause-intent.cjs");
+const { EXACT, sameFile } = require("../../mcp/src/util/file-identity.js");
 const { MAX_WAIT_MS, UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
 const {
   NOT_A_PERSON,
@@ -559,8 +560,10 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
 // The gate runs in its own child. Scan in order: focus and proof can be arbitrarily far apart.
 // Bound a record before decoding it (readline would first accumulate the whole line).
 function readTranscript(log, stat, giveUpAt, visit) {
-  const unchanged = other => other.dev === stat.dev && other.ino === stat.ino && other.size === stat.size && other.mtimeMs === stat.mtimeMs;
-  const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_LINE + 1));
+  const unchanged = other => sameFile(stat, other) && other.size === stat.size && other.mtimeNs === stat.mtimeNs;
+  const size = Number(stat.size);
+  if (!Number.isSafeInteger(size)) return "transcript_limit";
+  const buffer = Buffer.allocUnsafe(Math.min(size, MAX_LINE + 1));
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const consume = bytes => {
     const line = decoder.decode(bytes);
@@ -568,8 +571,8 @@ function readTranscript(log, stat, giveUpAt, visit) {
   };
   const fd = fs.openSync(log, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
-    if (!unchanged(fs.fstatSync(fd))) return "transcript_unreadable";
-    let pending = 0, remaining = stat.size;
+    if (!unchanged(fs.fstatSync(fd, EXACT))) return "transcript_unreadable";
+    let pending = 0, remaining = size;
     while (remaining > 0) {
       if (Date.now() >= giveUpAt) return "deadline";
       const n = fs.readSync(fd, buffer, pending, Math.min(remaining, READ_BYTES, buffer.length - pending));
@@ -588,7 +591,7 @@ function readTranscript(log, stat, giveUpAt, visit) {
     }
     if (Date.now() >= giveUpAt) return "deadline";
     if (pending) consume(buffer.subarray(0, pending));
-    if (!unchanged(fs.lstatSync(log))) return "transcript_unreadable";
+    if (!unchanged(fs.lstatSync(log, EXACT))) return "transcript_unreadable";
     return Date.now() >= giveUpAt ? "deadline" : null;
   } finally {
     fs.closeSync(fd);
@@ -617,7 +620,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   try {
-    const stat = await fs.promises.lstat(log);
+    const stat = await fs.promises.lstat(log, EXACT);
     if (!stat.isFile()) return cannotJudge("transcript_unreadable");
     const actual = await fs.promises.realpath(log);
     if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");

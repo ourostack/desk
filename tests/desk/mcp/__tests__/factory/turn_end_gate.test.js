@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
+import { EXACT, sameFile } from "../../../../../plugins/desk/mcp/src/util/file-identity.js"
 import { scratch, ID, START, END } from "./_session_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 
@@ -471,15 +472,59 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
 test("replacing the transcript during a read invalidates even a complete ending", t => scratch(async ctx => {
   const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
   const log = f.payload.transcript_path
+  const original = await fs.lstat(log, EXACT)
+  let replaced = false
   const read = fsSync.readSync
-  t.mock.method(fsSync, "readSync", (...args) => {
-    const n = read(...args)
-    fsSync.renameSync(log, `${log}.old`)
-    fsSync.copyFileSync(`${log}.old`, log)
+  t.mock.method(fsSync, "readSync", (fd, ...args) => {
+    const n = read(fd, ...args)
+    if (!replaced && n > 0 && sameFile(original, fsSync.fstatSync(fd, EXACT))) {
+      fsSync.renameSync(log, `${log}.old`)
+      fsSync.copyFileSync(`${log}.old`, log)
+      replaced = true
+    }
     return n
-  }, { times: 1 })
-  assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+  })
+  const result = await checkTurnEnd(f)
+  assert.ok(replaced, "the transcript was replaced inside its own read")
+  const replacement = await fs.lstat(log, EXACT)
+  assert.equal(sameFile(original, replacement), false)
+  assert.deepEqual(result, { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" },
+    `file IDs ${original.ino} -> ${replacement.ino}, same mtime: ${original.mtimeNs === replacement.mtimeNs}`)
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
+  assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
+}))
+
+test("a replacement with the same size, timestamp and rounded Windows file ID cannot mark work done", t => scratch(async ctx => {
+  const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
+  const log = f.payload.transcript_path
+  const transcript = await fs.lstat(log, EXACT)
+  const original = 10414574139658612n, replacement = 10414574139658613n
+  assert.equal(Number(original), Number(replacement))
+  // Only the final path lookup sees the replacement. Keep Node's real stats except for the file ID.
+  const { lstat } = fs
+  const { fstatSync, lstatSync } = fsSync
+  const identify = (stat, id) => {
+    stat.ino = typeof stat.ino === "bigint" ? id : Number(id)
+    return stat
+  }
+  t.mock.method(fs, "lstat", async (file, options) => {
+    const stat = await lstat(file, options)
+    return file === log ? identify(stat, original) : stat
+  })
+  t.mock.method(fsSync, "fstatSync", (fd, options) => {
+    const stat = fstatSync(fd, options)
+    return sameFile(transcript, fstatSync(fd, EXACT)) ? identify(stat, original) : stat
+  })
+  let pathId = replacement
+  t.mock.method(fsSync, "lstatSync", (file, options) => {
+    const stat = lstatSync(file, options)
+    return file === log ? identify(stat, pathId) : stat
+  })
+
+  const result = await checkTurnEnd(f)
+  assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["unverified"])
+  assert.deepEqual(result, { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" })
+  pathId = original
   assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
 }))
 
