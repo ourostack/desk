@@ -10,7 +10,8 @@
 const PROGRESS_HEADING = "## Progress log"
 const NEXT_STEP_MARKER = "**Next step:**"
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/u
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/u
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/u
+const DATED_LIST_ITEM = new RegExp(`${LIST_ITEM.source}\\d{4}-\\d{2}-\\d{2}\\b`, "u")
 const HEADING = /^#{1,6}\s/u
 const LABEL_LINE = /^\*\*[^*\n]+:\*\*/u
 
@@ -43,10 +44,10 @@ function appendParagraph(body, paragraph, eol) {
   return `${trimmed === "" ? "" : `${trimmed}${eol}${eol}`}${paragraph}${eol}`
 }
 
-/** Where the paragraph that starts at `start` ends: at a blank line, a list item, a heading, a bold label or a fence. */
-function paragraphEnd(lines, fenced, start) {
+/** Replacing stops at any list. Finishing also clears a wait list, but never the dated notes appended below it. */
+function paragraphEnd(lines, fenced, start, listBoundary) {
   let end = start + 1
-  while (end < lines.length && lines[end].trim() !== "" && !LIST_ITEM.test(lines[end]) && !HEADING.test(lines[end]) && !LABEL_LINE.test(lines[end]) && !fenced[end]) end += 1
+  while (end < lines.length && lines[end].trim() !== "" && !listBoundary.test(lines[end]) && !HEADING.test(lines[end]) && !LABEL_LINE.test(lines[end]) && !fenced[end]) end += 1
   return end
 }
 
@@ -65,7 +66,7 @@ export function replaceNextStep(body, text) {
       index += 1
       continue
     }
-    const end = paragraphEnd(lines, fenced, index)
+    const end = paragraphEnd(lines, fenced, index, LIST_ITEM)
     if (!replaced) {
       out.push(paragraph)
       replaced = true
@@ -85,7 +86,7 @@ export const REOPENED_NEXT_STEP = "Sent back. Work out what is still wrong, then
 
 /**
  * A finishing card: a next step it still carries, such as a wait for someone's answer, gives way to `FINISHED_NEXT_STEP`,
- * with any list right under it. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
+ * with its wait list. Returns `{ body, replaced }`: `replaced` is the old step on one line, or null when nothing
  * changed. A card with no next step gets none.
  */
 export function finishNextStep(body) {
@@ -99,8 +100,7 @@ export function finishNextStep(body) {
       continue
     }
     const start = index
-    index += 1
-    while (index < lines.length && lines[index].trim() !== "" && !HEADING.test(lines[index]) && !LABEL_LINE.test(lines[index]) && !fenced[index]) index += 1
+    index = paragraphEnd(lines, fenced, start, DATED_LIST_ITEM)
     if (old.length === 0) kept.push(`${NEXT_STEP_MARKER} ${FINISHED_NEXT_STEP}`)
     old.push(lines.slice(start, index).join(" ").slice(NEXT_STEP_MARKER.length).trim())
   }
@@ -213,7 +213,7 @@ export function recentProgress(body, count, cap) {
   const entries = []
   for (let index = heading + 1; index < lines.length && (fenced[index] || !/^## /u.test(lines[index])); index += 1) {
     if (fenced[index] || !LIST_ITEM.test(lines[index])) continue
-    const entry = lines[index].replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "").trim()
+    const entry = lines[index].replace(LIST_ITEM, "").trim()
     if (entry !== "") entries.push(entry.length > cap ? `${entry.slice(0, cap - 1)}…` : entry)
   }
   return entries.slice(-count)

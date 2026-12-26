@@ -831,6 +831,52 @@ test("finishing a card replaces a next step that waited on someone, and the answ
   assert.match(await card(root, "_archive", "dropped"), /Waiting for Alex/u)
 })
 
+test("task_update finishing on steps keeps all 15 progress notes immediately after the next step", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const card = { track: "t", slug: "count-boxes" }
+  const history = Array.from({ length: 15 }, (_, i) => `- 2026-11-${10 + i}: Counted box ${i + 1}.`).join("\n")
+  const body = `## Progress log\n\n- 2026-11-01: Started.\n\n**Next step:** Count the boxes.\n${history}\n`
+  await task_create({ deskRoot, input: { ...card, title: "Count boxes", body, steps: [{ id: "count", depends_on: [], repo: "—" }] } })
+  const wait = "Confirm the total."
+  const step = { id: "count", state: "delivered", evidence: "All boxes accounted for." }
+  await task_update({ deskRoot, input: { ...card, next_step: wait, step } })
+  const file = path.join(deskRoot, "t", "count-boxes", "task.md")
+  const before = (await readFront(file)).content
+  assert.ok(before.endsWith(`**Next step:** ${wait}\n${history}\n`))
+
+  const result = await task_update({ deskRoot, input: { ...card, status: "done", evidence: { kind: "steps" } } })
+  const after = await readFront(file)
+  assert.equal(after.data.status, "done")
+  assert.equal(after.data.evidence.kind, "steps")
+  assert.equal(after.content, before.replace(wait, FINISHED_NEXT_STEP))
+  assert.equal(result.replaced_next_step, wait)
+})
+
+test("task_archive keeps a note that task_update appended directly below a new next step", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const card = { track: "t", slug: "check-order" }
+  await task_create({ deskRoot, input: { ...card, title: "Check order", body: "## Progress log\n\n- 2026-11-01: Ordered.\n" } })
+  const wait = "Wait for the parcel."
+  await task_update({ deskRoot, input: { ...card, next_step: wait, note: "Received the parcel." } })
+  const before = (await readFront(path.join(deskRoot, "t", "check-order", "task.md"))).content
+  assert.match(before, /\*\*Next step:\*\* Wait for the parcel\.\n- \d{4}-\d\d-\d\d: Received the parcel\./u)
+
+  const result = await task_archive({ deskRoot, input: { ...card, evidence: DONE_EVIDENCE } })
+  const after = await readFront(path.join(deskRoot, "t", "_archive", "check-order", "task.md"))
+  assert.equal(after.content, before.replace(wait, FINISHED_NEXT_STEP))
+  assert.equal(result.replaced_next_step, wait)
+})
+
+for (const marker of ["-", "*", "+", "1.", "1)"]) {
+  test(`finishing clears a multiline wait and its list up to the first dated ${marker} entry`, () => {
+    const wait = `Waiting for Alex\r\nto check:\r\n${marker} the count`
+    const history = `${marker} 2026-11-12: Checked it.\r\n  The counts match.\r\n- 2026-11-13: Confirmed.\r\n`
+    const finished = `**Next step:** ${FINISHED_NEXT_STEP}\r\n${history}`
+    assert.deepEqual(finishNextStep(`**Next step:** ${wait}\r\n${history}`), { body: finished, replaced: `Waiting for Alex to check: ${marker} the count` })
+    assert.deepEqual(finishNextStep(finished), { body: finished, replaced: null })
+  })
+}
+
 test("a finished card loses the list under its next step, keeps a fenced example and CRLF, and a card that was already done is archived unchanged", async () => {
   const body = "```\r\n**Next step:** an example\r\n```\r\n\r\n**Next step:** Waiting for Alex to:\r\n- accept the page\r\n- say so\r\n\r\nAfter"
   const { body: finished, replaced } = finishNextStep(body)
