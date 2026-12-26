@@ -420,6 +420,8 @@ test("traceSteps renders one redacted step per root-agent call, in order, with i
   const reply = (content) => ({ type: "assistant.message", data: { content } })
   const events = [
     start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", true), // a named skill that loaded
+    start("skill", "s4", { skill: "desk:plan" }), done("s4", false), // a named skill that failed to load
+    reply("thinking"), // a reply before the image is opened
     start("skill", "s2", { skill: "" }), // a skill name that is blank stays "skill"
     start("skill", null, { other: 1 }), // no skill argument, and no id to pair a completion to
     start("view", "v1", '{"path":"/x/y.PNG"}'), done("v1", false), // string arguments, extension shown, a failed read
@@ -435,7 +437,7 @@ test("traceSteps renders one redacted step per root-agent call, in order, with i
   ].map((event) => JSON.stringify(event))
   const junk = ["not json", "{bad", JSON.stringify({ type: "x", data: null }), JSON.stringify({ type: "x", data: "str" }), JSON.stringify({ type: "x", data: [1] }), JSON.stringify({ type: "x" })]
   assert.deepEqual(traceSteps([...events, ...junk].join("\n")), [
-    "skill desk:visual-proof ok", "skill unknown", "skill unknown", "view .png failed", "view unknown", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
+    "skill desk:visual-proof ok", "skill desk:plan failed", "reply", "skill unknown", "skill unknown", "view .png failed", "view unknown", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
   ])
   assert.deepEqual(traceSteps(""), [])
 })
