@@ -1,0 +1,1 @@
+- **Desk now tells agents to look in project folders when there's no card for the product you're discussing.** Before suggesting a change, agents should follow what each person already does and build on those steps.
