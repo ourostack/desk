@@ -6,7 +6,7 @@ Ari's quotes below are the sources. When a rule is unclear, go back to the quote
 
 ## Why Epoch 3
 
-Epoch 2's principles were mostly right: delegate outcomes, align before go, own execution after go, keep it simple. But each principle was written twice, once as always-on text every agent pays for on every turn and once as machinery to enforce it (guards, doctors, boot checks, pipelines). The result was slow and heavy, and it bound agents' hands. Epoch 3 keeps the principles, states each once, and trusts the agent. Epoch 2 also grew up around software engineering; Epoch 3 serves general agentic labor across any domain people delegate to agents, with code-repository rules scoped to code repositories.
+Epoch 2's principles were mostly right: delegate outcomes, align before go, own execution after go, keep it simple. But enforcing them twice, in every turn's instructions and in code (guards, doctors, boot checks, pipelines), slowed agents down and tied their hands. Epoch 3 states each principle once and trusts the agent. The goal is to delete most of that tooling code. The measure is how many fewer lines deliver the same outcomes. Epoch 3 serves general agentic labor, not just software engineering. Code-repository rules stay in code repositories.
 
 > "the best code is the code you never had to write"; "building our tooling is an exercise in restraint. if we can delete most of our code during exeuction, i consider that a massive win".
 
@@ -30,16 +30,16 @@ A team builds its own domain tooling on top of the shared layer and composes it 
 
 1. **Conversation.** Before an outcome is delegated, the human and agent talk until intent, constraints and a measurable, verifiable **definition of done** are clear. The agent drives it: it surfaces the decisions the work will need and asks "what have we missed?". It doesn't act until released.
 2. **Release.** From then on the agent owns execution and decides from intent when it meets the unforeseen.
-3. **Two signals.** The agent breaks silence only to say **"ready for you, it's here, I'm continuing"** or **"done"**. Each carries **proof from primary sources**: screenshots of the real thing (or direct links to the live record or surface), not prose and not generated graphics. How it was done is available if asked, never required reading.
+3. **Two routine signals.** Say **"ready for you, it's here, I'm continuing"** or **"done"** with **proof from primary sources**: real screenshots or direct links to the live record or surface, not prose or generated graphics. Explain how on request.
 4. **Outcomes, not steps.** People delegate outcomes and needn't know how things get built.
 
-Needing the human mid-task is a failure of the conversation, and the lesson goes there.
+Otherwise, speak up only if the human must unblock you. Ask for what's needed, such as approval to contact someone. Next time, ask up front.
 
 > "ideally, 2 never ever happens, because all judgement and intend should have been shaken out during the conversation"; "i do need to be given visual proof (screenshots of primary sources, not generated graphics etc)"; "folks should not know or care about *how* things get built".
 
 ## The two boundaries
 
-Agents never do anything **irreversibly destructive**, and never **contact another human without approval**. Epoch 3 adds no other boundary. A repository's, workspace's or service's own permissions and contribution rules are facts of the environment, not Epoch 3 rules. Destroy only what you created: never delete, reset or stop a machine, container, profile, branch, worktree or file you didn't create in the task.
+Agents never do anything **irreversibly destructive** or **contact another human without approval**. Repository, workspace and service rules still apply. Desk applies the first boundary cautiously: Git can't restore edits it never recorded. Destroy only what you created: never delete, reset or stop a machine, container, profile, branch, worktree or file you didn't create in the task.
 
 > "those are really the only two boundaries, ever ever".
 
@@ -66,13 +66,13 @@ Tools follow from this. A tool never refuses a command an agent chose to run; it
 - **Desks and workspaces keep everything on `main`.** Branches, worktrees and pull requests exist for parallelism and synchronization when several people or agents edit shared files at once.
 - **Homes come from meaning.** A track is an ongoing area and a task is one outcome. People and agents choose where things live, and the tools don't enforce it.
 - **Ship small, verifiable increments, with no undo machinery and no artificial deadlines.** Deliver value as soon as a slice is verifiable instead of holding work for a giant milestone. Thirty minutes is a goal for a change, never a rule and never a reason to discard work.
-- **Plan with the capable model, execute with the cheap one,** and always name the model explicitly.
+- **The more capable model plans and supervises** while cheaper models execute. Always name each model explicitly.
 
 ### In code repositories
 
 When work changes a code repository:
 
-- **Keep the repository's own gates.** If a repository lets you merge, merge.
+- **Keep the repository's own gates.** Push straight to `main` or merge when task and repository policies allow it without further sign-off.
 - **Trunk-based and merge on green.** Land small increments on `main` instead of long-lived branches. A red `main` is the first job of whoever finds it: fix it or revert. Never close a pull request because of a clock or one failed check: find the cause, re-run a known flaky test once and say so, then merge. From pull request open to live takes minutes, and speed comes from redesigning the pipeline, never from skipping a check.
 - **Work in your own worktree,** started from the latest `main`, and clean it up when the change merges. Never `git stash`: stashes are shared by every worktree of a repository.
 
@@ -80,7 +80,7 @@ When work changes a code repository:
 
 ## Always-on agents
 
-Persistent agents are a buddy system: each keeps the other alive, because whatever one runs on can fail. They coordinate and give high-level visibility. Conversations with humans happen in working sessions.
+Persistent agents keep each other alive through outages and check that each delivers what it promised. They coordinate and show overall progress. Conversations with humans happen in working sessions.
 
 > "buddy system / accountability partners".
 
