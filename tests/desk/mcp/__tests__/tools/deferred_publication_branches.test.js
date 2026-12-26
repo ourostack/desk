@@ -54,21 +54,52 @@ test("deskPushReceipt on a branch with a remote but no upstream reports a blocke
   assert.equal(result.desk_push_blocked, "no_upstream")
 })
 
-test("task_create omits desk_commit when git cannot read the short sha after the commit", async () => {
+test("deskPushReceipt for a queued log on a desk with no remote says the log was written locally", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  await fs.mkdir(path.join(root, "t"), { recursive: true })
-  await fs.writeFile(path.join(root, "t", "track.md"), "---\nschema_version: 1\ntitle: T\nstatus: active\n---\n\n## Tasks\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|------|-------|-------|--------------|-----------|\n")
-  git(root, "add", "-A")
-  git(root, "commit", "-q", "-m", "fixture")
-  // Fail only headSha's `rev-parse --short`; every other git call (including the real commit) runs normally.
-  const spawnGit = (cmd, args, opts) =>
-    (args.includes("rev-parse") && args.includes("--short")) ? { status: 1, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
-  const result = await task_create({ deskRoot: root, input: { track: "t", slug: "no-sha", title: "T", status: "processing", body: "b" }, spawnGit, schedulePush: () => "pending" })
-  assert.equal(result.status, "created")
-  assert.equal(result.commit, undefined, "the commit succeeded, so no commit-failure field is set")
-  assert.equal(result.desk_commit, undefined, "no hash is reported when rev-parse --short fails")
+  await fs.writeFile(path.join(root, "f.txt"), "x")
+  git(root, "add", "f.txt")
+  git(root, "commit", "-q", "-m", "c")
+  const result = deskPushReceipt({ root, env: PUBLISHING, schedulePush: () => "pending", logs: true })
+  assert.equal(result.desk_push, "not_applicable")
+  assert.match(result.desk_note, /wrote the log locally/iu)
 })
+
+test("deskPushReceipt with upstream config but no fetched refs does not report no_upstream", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "f.txt"), "x")
+  git(root, "add", "f.txt")
+  git(root, "commit", "-q", "-m", "c")
+  git(root, "remote", "add", "origin", "https://example.invalid/x.git")
+  const branch = spawnSync("git", ["-C", root, "symbolic-ref", "-q", "--short", "HEAD"], { encoding: "utf8" }).stdout.trim()
+  git(root, "config", `branch.${branch}.remote`, "origin")
+  git(root, "config", `branch.${branch}.merge`, `refs/heads/${branch}`)
+  const result = deskPushReceipt({ root, env: PUBLISHING, schedulePush: () => "pending" })
+  assert.notEqual(result.desk_push_blocked, "no_upstream", "a configured upstream is not reported as absent")
+})
+
+for (const [label, answer] of [
+  ["a nonzero exit", { status: 1, stdout: "", stderr: "" }],
+  ["an empty string", { status: 0, stdout: "", stderr: "" }],
+  ["a non-string value", { status: 0, stdout: 42, stderr: "" }],
+]) {
+  test(`task_create omits desk_commit when the short-sha read returns ${label}`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    await fs.mkdir(path.join(root, "t"), { recursive: true })
+    await fs.writeFile(path.join(root, "t", "track.md"), "---\nschema_version: 1\ntitle: T\nstatus: active\n---\n\n## Tasks\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|------|-------|-------|--------------|-----------|\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "fixture")
+    // Answer only headSha's `rev-parse --short`; every other git call (including the real commit) runs normally.
+    const spawnGit = (cmd, args, opts) =>
+      (args.includes("rev-parse") && args.includes("--short")) ? answer : spawnSync(cmd, args, opts)
+    const result = await task_create({ deskRoot: root, input: { track: "t", slug: "no-sha", title: "T", status: "processing", body: "b" }, spawnGit, schedulePush: () => "pending" })
+    assert.equal(result.status, "created")
+    assert.equal(result.commit, undefined, "the commit succeeded, so no commit-failure field is set")
+    assert.equal(result.desk_commit, undefined, "no hash is reported when the short sha is unreadable")
+  })
+}
 
 test("refilling an archived card's report link on a non-Git desk writes it without a commit receipt", async () => {
   // The card is already in _archive/ with a stale unavailable reason; on a desk with no Git the refill rewrites the reason but

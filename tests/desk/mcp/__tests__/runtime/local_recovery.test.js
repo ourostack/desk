@@ -1212,3 +1212,16 @@ test("deferred recovery neutralizes an older server's top-level route_around wit
   assert.match(report.result.route_around.argv_note, /Keep this checkout isolated/u)
   assert.match(report.result.next, /Keep this checkout isolated/u)
 })
+
+test("a recovery whose result reports a published push records a published effect", async () => {
+  const answer = { status: "updated", commit: { status: "committed" }, desk_push: "published", desk_pushed: true }
+  const { report } = await mixed(writeLog, answer, [])
+  assert.equal(report.effects.push, "published")
+})
+
+test("a recovery with an unrecognized push state falls back to the desk's sync view", async () => {
+  // The fake server reports sync "no remote configured", so the final fallback resolves to not_applicable.
+  const answer = { status: "updated", commit: { status: "committed" }, desk_push: "surprise" }
+  const { report } = await mixed(writeLog, answer, [])
+  assert.equal(report.effects.push, "not_applicable")
+})

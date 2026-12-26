@@ -415,3 +415,15 @@ test("taskSignoff called inside an active deferred store takes the direct run pa
     sign(root, "signed-store", { outcome: "accepted" }))
   assert.equal(result.status, "signed", "the live deferred store is honored without a second withPublicationMode")
 })
+
+test("a signoff on a Git desk whose short sha cannot be read reports the receipt without a hash", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await delivered(root, "no-sha-signoff")
+  // The commit succeeds, but headSha's `rev-parse --short` fails, so deskCommit is null while the receipt is still built.
+  const spawnGit = (cmd, args, opts) =>
+    (args.includes("rev-parse") && args.includes("--short")) ? { status: 1, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+  const result = await sign(root, "no-sha-signoff", { outcome: "accepted" }, { spawnGit })
+  assert.equal(result.status, "signed")
+  assert.equal(result.desk_commit, undefined, "no hash is reported when the short sha cannot be read")
+})
