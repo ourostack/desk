@@ -602,17 +602,32 @@ for (const how of ["is damaged", "is put back to an earlier day"]) test(`a worki
 
 test("a desk with a lot of notes answers with the first of them, takes saves meanwhile, and reads the rest with nobody asking", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/many-notes", 50, { size: 1000, files: 1 });
-  edit(t, repository, (copy) => { mkdirSync(join(copy, "long")); for (let n = 0; n < 40; n += 1) add(`long/${n}.md`, `# Long ${n}\n\nlong${n}\n${"some words more ".repeat(56_000)}\n`)(copy); });
+  edit(t, repository, (copy) => { mkdirSync(join(copy, "long")); for (let n = 0; n < 80; n += 1) add(`long/${n}.md`, `# Long ${n}\n\nlong${n}\n${"some words more ".repeat(56_000)}\n`)(copy); });
   const early = (await desk.search({ words: "everywhere" })).text;
   const left = Number(/Desk is still reading (\d+) of the notes on their desk, so/.exec(early)?.[1]);
-  assert.ok(left > 0 && left < 91, `${left} were left after the first answer`);
+  assert.ok(left > 0 && left < 131, `${left} were left after the first answer`);
   const { text } = await desk.save({ title: "Meanwhile", text: "A capybara." });
   assert.match(text, /^Saved\./);
   assert.equal((await desk.search({ words: "capybara" })).text.match(/# Meanwhile/g)?.length, 1, "what was just saved is found, once");
   await new Promise((done) => setTimeout(done, 15_000));
   assert.ok(!/still reading/.test((await desk.search({ words: "everywhere" })).text), "all of it was read with nobody asking");
-  for (const word of ["long0", "long39", "word7", "capybara"]) assert.ok(!/No note has/.test((await desk.search({ words: word })).text), `${word} is found`);
+  for (const word of ["long0", "long79", "word7", "capybara"]) assert.ok(!/No note has/.test((await desk.search({ words: word })).text), `${word} is found`);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Meanwhile/i.test(one)).length, 1);
+});
+
+test("a desk that is used all the time still gets the rest of its notes in search", { timeout: 200_000 }, async (t) => {
+  const { desk, repository } = await big(t, "sam/busy", 50, { size: 1000, files: 1 });
+  edit(t, repository, (copy) => { mkdirSync(join(copy, "long")); for (let n = 0; n < 80; n += 1) add(`long/${n}.md`, `# Long ${n}\n\nlong${n}\n${"some words more ".repeat(56_000)}\n`)(copy); });
+  const left = async () => Number(/still reading (\d+)/.exec((await desk.search({ words: "everywhere" })).text)?.[1] ?? 0);
+  assert.ok((await left()) > 0);
+  // Something of it waits its turn nearly always, for as long as it takes.
+  let saves = 0;
+  for (const until = Date.now() + 60_000; await left(); ) {
+    assert.ok(Date.now() < until, "still not all of it after a minute");
+    assert.match((await desk.save({ title: `Busy ${(saves += 1)}`, text: "A tapir." })).text, /^Saved\./);
+  }
+  for (const word of ["long0", "long79", "tapir"]) assert.ok(!/No note has/.test((await desk.search({ words: word })).text), `${word} is found`);
+  assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Busy/i.test(one)).length, saves);
 });
 
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {

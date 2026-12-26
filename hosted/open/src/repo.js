@@ -283,6 +283,9 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       await before;
       before = stored();
     }
+    // And none are left when it ends: an alarm that was set while a lot still waited had Cloudflare stop the desk every time (measured 2026-12-26).
+    await before;
+    await stored();
   }
 
   // The blob at `path` in `tree`, or null.
