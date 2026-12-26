@@ -1900,6 +1900,8 @@ test("commitFileContent keeps a deletion of a new log staged during the commit, 
     if (!raced && args.includes("update-ref")) { // the compare-and-swap moved the branch; a writer stages a deletion of the new log right after
       raced = true
       spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
+      // confirm the deletion really staged before the refresh runs: HEAD now has the new log, the index no longer does, so it reads as D
+      assert.match(spawnSync("git", ["-C", root, "diff", "--cached", "--name-status", "--", "log.md"], { encoding: "utf8" }).stdout, /^D\t/u, "the new log is staged for deletion (D) when the refresh is about to run")
     }
     return out
   }

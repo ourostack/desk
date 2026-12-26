@@ -43,6 +43,15 @@ const env = () => ({
   GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture",
   GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
 })
+// A log entry the way task-log.js writes it: a `## <stamp>` heading, then the entry text. Recovery's R4.1 count (#3460) reads only
+// whole entries of this shape, so fixtures that mean to be "observed" must commit the text as its own entry, not as loose log prose.
+const logEntry = (text) => `\n## 2026-12-26T12:00:00Z\n\n${text.trim()}\n`
+const logDoc = (...texts) => `# Log: work/one\n${texts.map(logEntry).join("")}`
+// Delete a loose Git object so a specific rev can no longer be read. Fresh fixtures keep objects loose (no gc), so this is the
+// deterministic way to make `git show`/`git ls-tree` fail at an otherwise valid rev (R4.1's unreadable-headBefore branch, #3460).
+function deleteLooseObject(root, sha) {
+  unlinkSync(path.join(root, ".git", "objects", sha.slice(0, 2), sha.slice(2)))
+}
 function args(root, operation = "task_update") {
   return ["--root", root, "--operation", operation]
 }
@@ -423,7 +432,7 @@ test("an uncertain commit then a later edit to the log stays unknown, not queued
 // Recovery used to report that observed/completed/exit 0. It now surfaces it as partial with the path and a no-resend instruction,
 // while the commit stays observed and the index is left untouched (deliberate staging, a staged deletion of the log included, preserved).
 function commitLogThenDropFromIndex(root) {
-  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
   git(root, "add", "work/one/log.md")
   git(root, "commit", "-m", "log committed")
   git(root, "rm", "--cached", "-q", "work/one/log.md") // the deferred commit left the real index at the old HEAD: committed, but absent from the index
@@ -475,7 +484,7 @@ test("the control: a confirmed deferred commit the index holds is completed, exi
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => { // the ordinary case: the commit lands and the index holds the log, so archive would accept it
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
         git(root, "add", "work/one/log.md")
         git(root, "commit", "-m", "log committed")
       },
@@ -498,9 +507,9 @@ test("a confirmed deferred commit whose tracked log the index holds out of date 
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n") // v0, tracked
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry")) // v0, tracked
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log v0")
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\nsecond entry\n") // the deferred commit lands v1
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry", "second entry")) // the deferred commit lands v1
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log v1")
         git(root, "reset", "-q", "HEAD~1", "--", "work/one/log.md") // refresh failed: index left at the v0 entry, worktree (v1) untouched
       },
@@ -517,14 +526,15 @@ test("a confirmed deferred commit whose tracked log the index holds out of date 
 
 // R4.1 (#3460): "observed" used to rest on disk==HEAD plus a moved HEAD. A card commit moves HEAD while the log stays unchanged, and an
 // editor re-saving the pre-append buffer makes disk equal that unchanged HEAD log, so both of those older tests pass though the entry is
-// nowhere. It must read unknown. The same gate guards the committed-marker branch and the uncertain/fall-through branch.
+// nowhere. It must read unknown. The run reports the real entry text (as the drain asked), yet the log holds no entry of it before or
+// after the card commit, so the count never rises. The same gate guards the committed-marker branch and the uncertain/fall-through branch.
 async function cardCommitMasksMissingEntry(root, result) {
-  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n") // an older log, committed before this call, without the reported entry
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("an earlier, unrelated entry")) // an older log, committed before this call, without the reported entry
   git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   return runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
-    input: input(update), timeoutMs: 15000,
+    input: input({ ...update, log: "the entry this run reported" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => { // only the card changes in Git; the log on disk and at HEAD both stay the seed
         writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
@@ -551,21 +561,20 @@ test("a card commit that moves HEAD while the log is unchanged is not read as ob
   assert.equal(result.exitCode, 2)
 })
 
-// R4.1 (#3460): a changed log at HEAD can hold another session's own entry, not ours. If our ref update is cut off (commit unknown), an
-// editor restores the pre-append buffer (our entry off disk), and another session appends and commits its own entry before recovery reads
-// headAfter, then disk equals HEAD and the log changed — yet our entry is nowhere. Recovery must read unknown: the sent entry text is the
-// proof. The same gate guards the committed-marker and the uncertain/fall-through branches. Red on e88d162d4, where "landed" rested on a
-// changed log alone and reported this observed/exit 0.
-async function anotherSessionEntryMasksOurs(root, result) {
-  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n") // the log as it stood before this call
+// R4.1 (#3460): our entry text is already a whole entry in the log, and the only entry that lands at HEAD is another session's own. The
+// count of whole entries holding our text does not rise (1 before, 1 after), so recovery must read unknown — the already-present copy is
+// not proof this run's entry reached HEAD. Red on e0f3d3343, where "landed" rested on the log changing at HEAD and still containing our
+// text, both true here, so it reported observed/exit 0. The same gate guards the committed-marker and the uncertain/fall-through branches.
+async function ourTextAlreadyPresentOnlyAnotherLands(root, result) {
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry, already in the log")) // our text is a whole entry before this call
   git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   return runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
-    input: input({ ...update, log: "our entry, cut off before the ref moved" }), timeoutMs: 15000,
+    input: input({ ...update, log: "our entry, already in the log" }), timeoutMs: 15000,
     launch: fakeServer(root, {
-      onDispatch: () => { // ours never lands; another session appends and commits its own, so HEAD's log changed but holds only theirs
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n\n## 2026-12-26\n\nanother session's entry\n")
+      onDispatch: () => { // ours never lands again; another session appends and commits its own entry, so the count of ours stays 1
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry, already in the log", "another session's own entry"))
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "another session log")
       },
       updateDelayMs: 0, result,
@@ -573,24 +582,112 @@ async function anotherSessionEntryMasksOurs(root, result) {
   })
 }
 
-test("a changed log at HEAD that holds another session's entry, not ours, is not observed (committed marker)", async () => {
+test("our text already in the log and only another writer's entry lands is not observed (committed marker)", async () => {
   const root = fixture()
-  const result = await anotherSessionEntryMasksOurs(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" })
-  assert.equal(result.report.effects.log, "unknown", "HEAD's log changed but never gained our entry, so it is not observed")
+  const result = await ourTextAlreadyPresentOnlyAnotherLands(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" })
+  assert.equal(result.report.effects.log, "unknown", "the count of our entry did not rise, so an already-present copy is not observed")
   assert.equal(result.report.status, "partial")
   assert.equal(result.exitCode, 2)
   assert.match(result.report.readback, /Do not resend/u)
 })
 
-test("a changed log at HEAD that holds another session's entry, not ours, is not observed (uncertain marker)", async () => {
+test("our text already in the log and only another writer's entry lands is not observed (uncertain marker)", async () => {
   const root = fixture()
-  const result = await anotherSessionEntryMasksOurs(root, { status: "updated", commit: { status: "committed" }, log: { path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
-  assert.equal(result.report.effects.log, "unknown", "the fall-through branch requires our entry text at HEAD too")
+  const result = await ourTextAlreadyPresentOnlyAnotherLands(root, { status: "updated", commit: { status: "committed" }, log: { path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
+  assert.equal(result.report.effects.log, "unknown", "the fall-through branch requires the count of our entry to rise too")
   assert.equal(result.exitCode, 2)
 })
 
-// R4.1 (#3460): with no sent entry text to confirm, a changed log at HEAD is not proof our entry landed. An empty text matches nothing,
-// so the entry stays unknown — "" is a substring of everything and must never read as present.
+// R4.1 (#3460): the control for the row above — our text is already a whole entry AND this run's copy lands too, so the count rises from
+// 1 to 2 and recovery reports observed/exit 0. Without counting whole entries, an already-present copy would mask a genuine second one.
+test("our text already in the log and our new copy lands too is observed, exit 0", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry")) // our text is already one whole entry
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "our entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => { // this run's copy lands as a second whole entry of the same text
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry", "our entry"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "our second copy")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", "the count of our entry rose from 1 to 2")
+  assert.equal(result.report.status, "completed")
+  assert.equal(result.exitCode, 0)
+})
+
+// R4.1 (#3460): the only entry that lands at HEAD is another session's, longer, whose body merely contains our text ("Checked locally."
+// inside "Checked locally. Still failing."). Only a whole entry equal to our text counts, so the count stays 0 and recovery reads unknown.
+// Red on e0f3d3343, where the substring check (`includes`) treated the longer entry as holding our text and reported observed/exit 0.
+test("another writer's longer entry that contains our text is not observed", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("an unrelated earlier entry"))
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "Checked locally." }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("an unrelated earlier entry", "Checked locally. Still failing."))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "another session, longer entry")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", "a longer entry that merely contains our text is not a whole entry of it")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+// R4.1 (#3460): the headBefore read fails though an old copy of our entry is present there. A failed read must not count as "the entry
+// was absent before" (0), which would let the copy already at HEAD pass as a fresh landing; the count is null and the rise is not claimed,
+// so recovery reads unknown. Two ways a read fails at an otherwise valid rev: the log blob is unreadable while the tree still lists it (so
+// `git ls-tree` prints the path), and the whole tree is unreadable (so `git ls-tree` itself fails). headAfter is committed first, then the
+// headBefore object is deleted, so only the headBefore read is affected.
+async function readAtHeadBeforeFails(root, result, which) {
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry")) // an old copy of our entry is present at headBefore
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "our entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        const sha = which === "blob" ? git(root, "rev-parse", "HEAD:work/one/log.md") : git(root, "rev-parse", "HEAD^{tree}")
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("our entry", "another session's own entry"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "headAfter")
+        deleteLooseObject(root, sha) // headBefore's log is now unreadable; headAfter is intact
+      },
+      updateDelayMs: 0, result,
+    }),
+  })
+}
+
+test("the headBefore read fails with the log blob unreadable but still listed is unknown, not observed", async () => {
+  const root = fixture()
+  const result = await readAtHeadBeforeFails(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" }, "blob")
+  assert.equal(result.report.effects.log, "unknown", "an unreadable headBefore is not read as 'absent before', so the old copy is not passed as fresh")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+test("the headBefore read fails with the whole tree unreadable is unknown, not observed", async () => {
+  const root = fixture()
+  const result = await readAtHeadBeforeFails(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" }, "tree")
+  assert.equal(result.report.effects.log, "unknown", "when ls-tree itself cannot read the rev, the count is null and no rise is claimed")
+  assert.equal(result.exitCode, 2)
+})
+
+// R4.1 (#3460): with no sent entry text to confirm, a changed log at HEAD is not proof our entry landed. Empty text is not a distinct
+// whole entry, so its count is 0 at every rev and never rises — the entry stays unknown rather than reading a moved HEAD as ours.
 test("a committed log whose sent entry text is empty is unknown, not observed", async () => {
   const root = fixture()
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
@@ -599,7 +696,7 @@ test("a committed log whose sent entry text is empty is unknown, not observed", 
     input: input({ ...update, log: "" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed")
       },
       updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
@@ -620,7 +717,7 @@ test("a committed log whose index Git cannot read is partial and unverified, wit
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed") // the entry lands at HEAD, so it is observed
         writeFileSync(path.join(root, ".git/index"), "not a valid git index\n") // the index can no longer be read; HEAD and blob reads are unaffected
       },
@@ -1017,7 +1114,8 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
+    // the sent entry is its own whole entry, and a separate later entry carries the fixture's marker, so counting whole entries still finds ours
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\n## note\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }

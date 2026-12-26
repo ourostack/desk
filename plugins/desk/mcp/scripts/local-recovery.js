@@ -268,29 +268,28 @@ function indexReadyToArchive(root, env, rel, head) {
   return diff.status === 0 ? "ready" : diff.status === 1 ? "differs" : "unreadable"
 }
 
-// R4.1 (#3460): whether HEAD's own copy of the log at `rel` changed between `headBefore` and `headAfter`. One of the two signals the
-// caller requires for "observed" (the other is that HEAD's log holds this run's entry text): a moved HEAD alone does not make an entry
-// observed — a card commit moves HEAD while the log stays byte-for-byte unchanged. Pairing a changed log with the text check rules out
-// both a bystander card commit (log unchanged) and another session's own entry (changed, but not our text). `git diff --quiet A B` over
-// the one path answers from the committed trees: exit 1 is "changed", exit 0 is "unchanged", any other exit (a null rev stringifies to a
-// bad revision, a timeout) is not "changed", so an unreadable comparison never claims the entry landed. Literal pathspec; reads trees.
-function logChangedAtHead(root, env, rel, headBefore, headAfter) {
-  const diff = spawnSync("git", ["--literal-pathspecs", "diff", "--quiet", String(headBefore), String(headAfter), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
-  return diff.status === 1
-}
-
-// R4.1 (#3460): whether HEAD's committed log at `rel` contains the entry text this run sent. A log that merely changed at HEAD is not
-// enough — another session can append and commit its own entry (disk then equals HEAD and the log changed) while ours never landed.
-// task_update writes the entry as `text.trim()` (task-log.js), so recovery requires HEAD's log at `headAfter` to hold that trimmed text,
-// line endings normalized. `git show <headAfter>:<rel>` reads the committed bytes; a read that fails (a bad rev, the path absent there,
-// a timeout) yields empty output that cannot contain the text, so the entry stays unconfirmed — never observed — without a dedicated
-// error branch. Empty sent text is rejected first, since "" is a substring of everything. Its one gap, an identical entry already in the
-// log before this run, the caller narrows by also requiring the log to have changed between headBefore and headAfter. Literal pathspec.
-function headContainsEntry(root, env, rel, headAfter, text) {
+// R4.1 (#3460): the number of whole log entries at `rev` whose body is exactly this run's sent entry text. A whole entry is one the way
+// task-log.js writes it — a `## <stamp>` heading, an optional `Child session: <id>` line, then the entry text (`text.trim()`) — so a
+// longer entry that merely contains the text is not counted, and neither is the text sitting under no heading. The caller takes
+// "observed" only from a rise in this count across the commit, so an entry already present before the run, or another session's own
+// entry, never passes as ours. `git show <rev>:<rel>` reads the committed bytes. When that read fails the path is either absent or
+// unreadable: `git ls-tree <rev> -- <rel>` exiting 0 with no output confirms it is absent there (0 entries); any other failure returns
+// null, so the caller never lets a read error pass an old copy off as new. Empty sent text counts 0 at every rev (it is not a distinct
+// entry), which the caller reads as no rise. Line endings normalized; literal pathspec.
+function ownEntriesAt(root, env, rel, rev, text) {
   const needle = String(text).replace(/\r\n/gu, "\n").trim()
-  if (needle === "") return false
-  const shown = spawnSync("git", ["--literal-pathspecs", "show", `${String(headAfter)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-  return String(shown.stdout).replace(/\r\n/gu, "\n").includes(needle)
+  if (needle === "") return 0
+  const shown = spawnSync("git", ["--literal-pathspecs", "show", `${String(rev)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+  if (shown.status !== 0) {
+    const listed = spawnSync("git", ["--literal-pathspecs", "ls-tree", String(rev), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
+    return listed.status === 0 && String(listed.stdout).trim() === "" ? 0 : null
+  }
+  let count = 0
+  for (const block of String(shown.stdout).replace(/\r\n/gu, "\n").split(/\n## /u).slice(1)) {
+    const body = block.replace(/^[^\n]*\n/u, "").replace(/^\n/u, "").replace(/^Child session: [^\n]*\n\n/u, "")
+    if (body.trim() === needle) count += 1
+  }
+  return count
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -505,15 +504,17 @@ export async function runRecovery({
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
       // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
       const uncertain = queuedLog.commit === "unknown"
-      // R4.1 (#3460): "observed" requires disk to equal HEAD, HEAD's log to have changed between headBefore and headAfter, AND HEAD's log
-      // to hold this run's sent entry text. The old "committed && headChanged" claimed observed whenever HEAD moved and disk matched, so
-      // another session's own entry (disk==HEAD, log changed, but not our text) or a bystander card commit (log unchanged) passed while
-      // ours was nowhere. The sent text is the proof; the changed-log signal narrows the one gap where an identical entry was already
-      // present. The same gate guards the committed-marker and the uncertain/fall-through branches, so neither claims observed on an
-      // entry that never landed.
+      // R4.1 (#3460): "observed" requires disk to equal HEAD and the count of whole log entries holding this run's sent text to have
+      // risen between headBefore and headAfter. A rise is the one proof that this run's entry — not a copy already there — reached HEAD,
+      // so every mask fails at once: a bystander card commit (count unchanged), another session's own entry (count unchanged), an
+      // identical entry already present before the run (count unchanged), and a longer entry that merely contains the text (never
+      // counted, since only a whole entry equal to the text counts). When the headBefore side cannot be read the count is null and the
+      // rise is never claimed, so a read error never passes an old copy off as new; a null headAfter count likewise cannot exceed a
+      // number. The same gate guards the committed-marker and the uncertain/fall-through branches.
+      const entriesBefore = ownEntriesAt(root, env, queuedPath, report.git.headBefore, payload.log)
       const landed = logState === "committed" &&
-        logChangedAtHead(root, env, queuedPath, report.git.headBefore, report.git.headAfter) &&
-        headContainsEntry(root, env, queuedPath, report.git.headAfter, payload.log)
+        entriesBefore !== null &&
+        ownEntriesAt(root, env, queuedPath, report.git.headAfter, payload.log) > entriesBefore
       report.effects.log = committedLog
         ? landed ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"
