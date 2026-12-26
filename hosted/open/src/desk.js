@@ -114,7 +114,7 @@ export class Desk extends DurableObject {
     });
     // Who changed each note last, and when, from the commits up to `credited`.
     this.sql.exec("CREATE TABLE IF NOT EXISTS saved (path TEXT PRIMARY KEY, name TEXT, at INTEGER NOT NULL)");
-    this.repo = openRepo(this.sql, async () => (this.#fact("part") ? this.#remote() : null));
+    this.repo = openRepo(this.sql, async () => (this.#fact("part") ? this.#remote() : null), () => this.ctx.storage.sync());
   }
 
   /** Saves, changes or removes one note. `known` is the last commit the account was told of, which shows a store that was put back to an earlier day. Answers `{ state, ... }`: saved, waiting (kept here, not yet in the repository), same, again (this small change was made a moment ago), stale, unclear (the piece to replace isn't there exactly once), missing, long, wordy (more than a search can say of how they like things) or full. `shared` says other people write there, so Desk puts who said it in the note. */

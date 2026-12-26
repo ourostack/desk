@@ -78,8 +78,8 @@ async function* upTo(most, body) {
 const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
 const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
-/** `away` gives where the rest is of a repository held in part, and null for any other. */
-export function openRepo(sql, away = async () => null) {
+/** `away` gives where the rest is of a repository held in part, and null for any other. `stored` waits until everything written so far is stored. */
+export function openRepo(sql, away = async () => null, stored = async () => {}) {
   const files = sqlFiles(sql);
   // What the last download brought, by path, and how much more fits.
   const fresh = new Map();
@@ -271,9 +271,14 @@ export function openRepo(sql, away = async () => null) {
   async function unpack(pack, each) {
     room = Math.min(room, BOTH - pack.byteLength);
     let done = 0;
-    for (const one of objectsIn(pack, Math.min(KEPT, BOTH - pack.byteLength) / 2)) {
+    let before;
+    for (const one of objectsIn(pack, KEPT / 2)) {
       await each(...one);
-      if ((done += 1) % 200 === 0) await written();
+      if ((done += 1) % 200) continue;
+      // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
+      await new Promise((next) => setTimeout(next));
+      await before;
+      before = stored();
     }
   }
 
@@ -541,9 +546,6 @@ export function openRepo(sql, away = async () => null) {
     },
   };
 }
-
-// Lets what was written be stored before going on. Cloudflare stops a desk whose writes have waited for half a minute, which taking 70 MB of notes apart in one go did.
-const written = () => new Promise((done) => setTimeout(done));
 
 // An object as Git keeps it in a file of its own.
 const loose = (type, object) => deflateSync(joined([text.encode(`${type} ${object.byteLength}\0`), object]));
