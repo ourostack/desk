@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 import { exists, fixture, spawnActor, actorMessage, send, finishActor, drainActors,
   persistNativeObservations, drainWithNativeObservations, newActorTiming, observeActorMessage, actorTimingReceipt,
-  readActorStart, sanitizeTeardownObservation, fixtureGitFailure } from "./archive_handoff_qualification_child.mjs"
+  readActorStart, sanitizeTeardownObservation, fixtureGitFailure, gitTimeout } from "./archive_handoff_qualification_child.mjs"
 
 const persistedActorChecks = []
 // Kept apart from the qualification observations; the Windows suite uploads this file, so a failing run keeps these receipts.
@@ -268,4 +268,10 @@ test("a fixture git killed or unspawned names its status, signal, error and time
   assert.equal(killed, 'fixture git add failed: status=null signal=SIGTERM error=ETIMEDOUT elapsed=5012ms stderr=""')
   const refused = fixtureGitFailure(["commit"], { status: 128, signal: null, stderr: "fatal: unable to write\n" }, 40)
   assert.equal(refused, 'fixture git commit failed: status=128 signal=none error=none elapsed=40ms stderr="fatal: unable to write"')
+})
+
+test("fixture Git gives Desk's own calls the time Desk gave them", () => {
+  assert.equal(gitTimeout({ timeout: 10_000 }), 10_000)
+  assert.equal(gitTimeout({ timeout: 60_000 }), 60_000)
+  assert.equal(gitTimeout({}), 30_000)
 })
