@@ -9,10 +9,32 @@ import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
-import { isGitRepository } from "../util/git-stage.js"
+import { isGitRepository, stagePaths, commitPaths } from "../util/git-stage.js"
+import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
-import { deskPushNote } from "../runtime/sync-worker.js"
+import { deskPushReceipt } from "../runtime/sync-worker.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
+
+const GIT_TIMEOUT_MS = 10_000
+
+// Deferred publication starts no push worker, so a batched log entry would never be committed and a same-session
+// task_archive would refuse `log.md` as changed or untracked. When Desk owns the file's current bytes (it was clean or
+// absent before this entry), commit only this one log locally — never a push, never another task's waiting log. A log
+// that was already changed or untracked is left for the operator and archive still refuses it, so nothing is lost.
+export function logAlreadyDirty(root, rel, spawnGit) {
+  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  return status.status !== 0 || status.stdout.trim() !== ""
+}
+
+// Commit through stagePaths/commitPaths, not raw git, so the detached-HEAD refusal, the index-lock waits and the
+// read-back of a commit that landed despite a timeout all apply, and recordToolCommit is called for us. Under deferred
+// publication defaultBranchForPublication returns null, so commitPaths commits locally and never pushes; wrap it in
+// withPublicationMode, as task-signoff does, so a direct call whose deferral is in env still stays local.
+export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
+  const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
+  const run = () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${scope}`, spawnGit).ok === true
+  return publicationDeferred() ? run() : withPublicationMode(env, run)
+}
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
@@ -43,22 +65,22 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
+    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
-    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
-    if (onGit) schedulePush({ root: deskRoot, logs: true })
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
-    return {
-      ...(scratch === undefined ? {} : { scratch_paths: scratch }),
-      status: "logged",
-      path: rel,
-      ...(onGit ? {
-        commit: "queued",
-        ...deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_LOG_NOTE, hasPendingLocal: true }),
-      } : {}),
+    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel }
+    // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
+    // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
+    // no `commit` to just its path), so task.js needs no change.
+    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
+      return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
+    const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
+    return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
   }
 }
 

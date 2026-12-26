@@ -16,6 +16,7 @@ import { TOOL_IMPLS, callTool } from "../../../../../plugins/desk/mcp/src/server
 import { deferredToolsHint } from "../../../../../plugins/desk/mcp/src/util/deferred-tools.js"
 import { toolKind } from "../../../../../plugins/desk/mcp/src/factory/tool-kinds.js"
 import { mkTempDeskRoot, readFront } from "./_helpers.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { osEnv } from "../_os_env.js"
 import { notCommitted } from "./_route_around.js"
 
@@ -393,4 +394,36 @@ test("repeating an acceptance changes nothing and says so", async () => {
   assert.equal(headOf(root), head)
   assert.equal(finalize.calls.length, 0)
   assert.equal(refresh.calls.length, 0)
+})
+
+test("a signoff committed on a local Git desk answers with the desk commit hash", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await delivered(root, "signed-commit") // creates and settles the done card on the Git desk, leaving a clean tree
+  const before = headOf(root)
+  const result = await sign(root, "signed-commit", { outcome: "accepted" })
+  assert.equal(result.status, "signed")
+  assert.notEqual(headOf(root), before, "the signoff is committed on the desk")
+  assert.ok(typeof result.desk_commit === "string" && result.desk_commit.length > 0, "the committed hash is reported")
+})
+
+test("taskSignoff called inside an active deferred store takes the direct run path", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await delivered(root, "signed-store")
+  const result = await withPublicationMode({ ...process.env, DESK_PUBLICATION: "deferred" }, () =>
+    sign(root, "signed-store", { outcome: "accepted" }))
+  assert.equal(result.status, "signed", "the live deferred store is honored without a second withPublicationMode")
+})
+
+test("a signoff on a Git desk whose short sha cannot be read reports the receipt without a hash", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await delivered(root, "no-sha-signoff")
+  // The commit succeeds, but headSha's `rev-parse --short` fails, so deskCommit is null while the receipt is still built.
+  const spawnGit = (cmd, args, opts) =>
+    (args.includes("rev-parse") && args.includes("--short")) ? { status: 1, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+  const result = await sign(root, "no-sha-signoff", { outcome: "accepted" }, { spawnGit })
+  assert.equal(result.status, "signed")
+  assert.equal(result.desk_commit, undefined, "no hash is reported when the short sha cannot be read")
 })

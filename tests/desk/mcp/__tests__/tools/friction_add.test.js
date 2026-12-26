@@ -6,6 +6,8 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { friction_add as fileFriction } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, exists, readFriction } from "./_helpers.js"
 import { osEnv } from "../_os_env.js"
@@ -589,6 +591,34 @@ function issueFiler(answer) {
 }
 const ISSUE = "https://github.com/ourostack/desk/issues/77"
 
+test("deferred system friction keeps the evidence and candidate without filing an issue or a kaizen card", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  initGit(deskRoot)
+  const env = { ...await stateEnv({ ready: false }), DESK_PUBLICATION: "deferred" }
+  const issue = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const card = cardFiler({ result: "filed", url: URL })
+  const workers = []
+  for (const plugin of ["desk", "m365crawl"]) {
+    const input = sysInput({ plugin, file_card: true })
+    const result = await fileFriction({ deskRoot, input, env, fileIssue: issue.fileIssue, fileCard: card.fileCard,
+      schedulePush: args => schedulePush({ ...args, spawnWorker: ({ root }) => workers.push(root) }) })
+    assert.equal(issue.calls.length, 0)
+    assert.equal(card.calls.length, 0)
+    assert.deepEqual(workers, [])
+    assert.equal(result.status, "added")
+    assert.equal(result.issue, "deferred")
+    assert.equal(result.issue_url, undefined)
+    assert.equal(result.url, undefined)
+    assert.equal(result.kaizen, plugin === "desk" ? "candidate" : undefined)
+    assert.equal(result.improvement, plugin === "desk" ? "factory_state_unavailable" : undefined)
+    assert.deepEqual(lastCommitFiles(deskRoot), [result.path])
+    const note = await fs.readFile(path.join(deskRoot, result.path), "utf8")
+    assert.ok(note.includes(input.body))
+    assert.ok(note.includes(plugin))
+    assert.match(note, /publication is deferred/iu)
+  }
+})
+
 test("system friction about Desk, by default or as a desk-* part, files an issue on ourostack/desk and keeps the card", async () => {
   for (const plugin of [undefined, "desk-web", "superpowers"]) {
     const root = await mkTempDeskRoot()
@@ -679,4 +709,27 @@ test("file_card files the rewritten title and body", async () => {
   assert.equal(calls[0].options.title, "Breaks for <email>")
   assert.equal(calls[0].options.body, "See <home>/app.")
   assert.match(result.rewrote, /1 home path as `<home>` and 1 email address/u)
+})
+
+test("friction_add called inside an active deferred store takes the direct run path, not a second withPublicationMode", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const env = await stateEnv({ ready: false }) // no DESK_PUBLICATION on the options env; the live store carries the deferral
+  const { fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const result = await withPublicationMode({ ...process.env, DESK_PUBLICATION: "deferred" }, () =>
+    fileFriction({ deskRoot: root, input: sysInput({ plugin: "desk" }), env, fileIssue }))
+  assert.equal(result.issue, "deferred", "the live deferred store is honored even when the options env does not say so")
+  const note = await fs.readFile(path.join(root, result.path), "utf8")
+  assert.match(note, /publication is deferred/iu)
+})
+
+test("a deferred file_card friction with no owned tool still records that nothing was filed outside the checkout", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const env = { ...await stateEnv({ ready: false }), DESK_PUBLICATION: "deferred" }
+  // friction_add here passes fileIssue: null, so there is no owned tool; file_card requests a kaizen card, which deferral holds.
+  const result = await friction_add({ deskRoot: root, input: sysInput({ plugin: "desk", file_card: true }), env })
+  assert.equal(result.status, "added")
+  const note = await fs.readFile(path.join(root, result.path), "utf8")
+  assert.match(note, /publication is deferred/iu)
 })

@@ -20,6 +20,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 
 const SYNC_PUSH_SCRIPT = fileURLToPath(new URL("../../scripts/sync-push.js", import.meta.url))
 const FINISH_SCRIPT = fileURLToPath(new URL("../../scripts/finish-commit.js", import.meta.url))
@@ -65,6 +66,26 @@ const tooLongForArgv = (capture) => capture.expected.reduce((total, line) => tot
 const READS_ONLY = "It changes nothing."
 const STOP = "On exit 4 (held) or 5 (unknown): stop, change nothing, and report its JSON reason together with the tool's failure; only a person can settle it."
 
+export function localHold() {
+  const summary = "Publication is deferred. Preserve the changes in this isolated checkout and report the failure. Do not retry in another session."
+  return { held: true, publication_deferred: true, summary, steps: [{ step: summary }] }
+}
+
+// Only the captured change can be finished without dispatching another write or starting a publisher.
+function localFinish(check, finish, proof, newer) {
+  return {
+    publication_deferred: true,
+    summary: "Keep the checkout isolated. Check the captured change and finish only its local commit.",
+    steps: [
+      { step: `Read back where the captured change stands. ${READS_ONLY} Exit 0: skip to step 3. Exit 3 (ready): go on. ${STOP}`, argv: check },
+      { step: "Only if step 1 exited 3 (ready): commit the captured change once in this checkout. On any failure, stop and report the result.", argv: finish },
+      { step: `Read whether these paths hold anything newer than the local commit. ${READS_ONLY} Preserve and report any differences.`, argv: newer },
+    ],
+    committed_locally_when: proof,
+    newer_unsaved_when: { argv: newer, expect: "exits 0 when nothing is newer; exit 1 means later edits remain on disk" },
+  }
+}
+
 function deskPaths(root, deskRoot, paths) {
   return paths.map((p) => path.relative(deskRoot, path.resolve(root, p)).split(path.sep).join("/"))
 }
@@ -82,7 +103,7 @@ function cardRoute({ root, paths, message, readback, card, capture }) {
       ? `Desk's commit of the card ${card} did not land, and no step here can commit a live card safely. Read where the captured change stands, change nothing, and report.`
       : `Desk cannot tell whether its commit of the card ${card} landed, and no step here can commit a live card safely. Read where the captured change stands, change nothing, and report.`,
     steps: [
-      { step: `Read back where the captured change stands. ${READS_ONLY} Exit 0: HEAD already holds exactly it, committed here, and Desk's next push of this desk carries it. Exit 3 (ready), 4 (held) or 5 (unknown): it is not committed, or Desk cannot tell.`, argv: check },
+      { step: `Read back where the captured change stands. ${READS_ONLY} Exit 0: HEAD already holds exactly it, committed here${publicationDeferred() ? "" : ", and Desk's next push of this desk carries it"}. Exit 3 (ready), 4 (held) or 5 (unknown): it is not committed, or Desk cannot tell.`, argv: check },
       { step: `Stop here: change nothing, and report step 1's JSON together with the tool's failure. Desk has no record of this change, so nothing shows these are the bytes its checks passed. A new task_update for ${card} appends a new note and commits whatever the card${paths.length > 1 ? ` and ${paths.slice(1).join(", ")}` : ""} hold by then, which may include another session's edit: that is a new write, not this captured change, so a person decides whether to make it.` },
     ],
     committed_locally_when: { argv: check, expect: "exits 0 and prints \"state\":\"committed\"; any other answer means this captured change is not proven committed, and nothing here commits it" },
@@ -99,6 +120,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
   const check = recordedArgv(root, paths, message, captureId)
   const finish = recordedArgv(root, paths, message, captureId, true)
   const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
+  if (publicationDeferred()) return localFinish(check, finish, recordedCommittedWhen(root, paths, message), newer)
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   return {
@@ -130,6 +152,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
+    if (publicationDeferred()) return localHold()
     const { head, branch, log, track, slug, paths: move } = archiveRetry
     // A tree comparison alone cannot distinguish two branches at the same commit. Check just the saved log so the read stays bounded.
     const checkLog = finishArgv(root, [log], message, { branch, before: head, expected: capture.expected.filter(line => line.endsWith(`\t${log}`)) })
@@ -152,6 +175,8 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const argvFor = (commit) => captureId === null ? finishArgv(root, paths, message, capture, commit) : recordedArgv(root, paths, message, captureId, commit)
     const check = argvFor(false)
     const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
+    const proof = captureId === null ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
+    if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
     const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. Git runs the repository's hooks on a private index. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. The shared index and working tree stay untouched. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
     return {
       summary: readback === "absent"
@@ -163,7 +188,7 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
         publish,
         { step: `Read whether these paths hold anything newer than the change just committed. ${READS_ONLY} Exit 0: nothing newer, and the save is complete. Exit 1: the working tree holds later bytes this route did not commit; they are not delivered. If they are this session's own edits, save them with a new desk_save of the same paths; if they may be another session's, leave them and report them. Never fold them into this captured change.`, argv: newer },
       ],
-      committed_locally_when: captureId === null ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message),
+      committed_locally_when: proof,
       published_when,
       newer_unsaved_when: { argv: newer, expect: "exits 0 when nothing is newer; exits 1 means the working tree holds edits newer than the committed change, which are not delivered" },
     }
@@ -216,6 +241,11 @@ function beforePushRoute({ root, paths, committed }) {
 
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
+  if (publicationDeferred() && (committed.beforePush || committed.publication)) {
+    return committed.beforePush
+      ? { status: "failed", reason: `Desk saved ${committed.beforePush.head} locally but stopped before pushing it: ${committed.stderr}`, route_around: localHold() }
+      : { status: "unknown", reason: `Desk can't tell whether ${committed.publication} reached the remote: ${committed.stderr}`, route_around: localHold() }
+  }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.publication) {
     const head = committed.publication
@@ -259,6 +289,7 @@ export const UNFINISHED = Object.freeze({ COMMIT: "commit", PULL_REQUEST: "pull_
 
 // `where` names the route's field in the result, so the sentence points at it.
 export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
+  if (route.publication_deferred) return route.held ? route.summary : `Follow ${where}.steps in this isolated checkout, then verify the local commit with ${where}.committed_locally_when. Keep publication deferred.`
   if (route.push_attempted === false) return `Desk stopped before pushing. Do not repeat the write. Follow ${where}.steps to check the remote and use the saved commit.`
   if (route.publication) return `The publication may have merged. Do not repeat the write. Follow ${where}.steps to check this checkout.`
   if (kind === UNFINISHED.PULL_REQUEST) return `The change is on a pull request that has not merged: run ${where}.steps now, in order, then read back that it merged.`
@@ -296,6 +327,7 @@ function recordCapture({ root, paths, message, capture }) {
  * shared-write.js): merge it by hand, then read it back. A queued pull request is read again later; any other state is reported.
  */
 export function pullRequestRoute(pr) {
+  if (publicationDeferred()) return localHold()
   return {
     summary: `Pull request ${pr} is open and has not merged, so the change is not on the default branch yet. Merge it by hand, then read it back.`,
     steps: [
@@ -313,6 +345,7 @@ export function pullRequestRoute(pr) {
  * read-back (`argv` and what `expect` says it proves).
  */
 export function retryRoute({ summary, landed, tool, arguments: args }) {
+  if (publicationDeferred()) return localHold()
   return {
     summary,
     steps: [
@@ -331,6 +364,7 @@ export function retryRoute({ summary, landed, tool, arguments: args }) {
  * `dir` is the folder the files are in, `names` the changed file names, `change` says in words what this call changed.
  */
 export function heldFileRouteFor({ dir, names, message, change, deskRoot = dir }) {
+  if (publicationDeferred()) return localHold()
   const files = names.join(" and ")
   return {
     summary: `${files} already held another session's uncommitted edit, so Desk did not commit. Nothing here changes that edit: read what the files hold, and commit this change through desk_save only once they hold nothing else; otherwise stop and report.`,
