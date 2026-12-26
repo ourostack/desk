@@ -1,0 +1,64 @@
+name: See desk#3593 working (throwaway, never merges)
+# Installs a released Desk as people do and runs two writers against one made-up card. Green whatever it finds: read the summary.
+on:
+  push:
+    branches: [probe/3632-two-writers]
+permissions: { contents: read }
+jobs:
+  trials:
+    name: ${{ matrix.release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { release: [newest, 3.2.1561] } }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - name: Install this release
+        id: install
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          npm install -g @anthropic-ai/claude-code >/dev/null
+          claude --version; node --version; git --version
+          if [ "${{ matrix.release }}" = newest ]; then
+            claude plugin marketplace add ourostack/desk
+          else
+            # Old releases aren't offered any more, so its own release commit becomes the marketplace.
+            git clone -q https://github.com/ourostack/desk.git "$RUNNER_TEMP/old"
+            git -C "$RUNNER_TEMP/old" checkout -q 835544acca896e06aae673a92c6f750f080b9f6b
+            cd "$RUNNER_TEMP/old"
+            jq '(.plugins[]|select(.name=="desk")|.source)="./plugins/desk"' .claude-plugin/marketplace.json > "$RUNNER_TEMP/m.json"
+            cp "$RUNNER_TEMP/m.json" .claude-plugin/marketplace.json
+            claude plugin marketplace add "$RUNNER_TEMP/old"
+          fi
+          claude plugin install desk@ourostack
+          claude plugin list
+          jq . ~/.claude/plugins/installed_plugins.json
+          ROOT=$(jq -r '.plugins["desk@ourostack"][0].installPath' ~/.claude/plugins/installed_plugins.json)
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          VERSION=$(jq -r .version "$ROOT/plugin.json")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # Which commit do these files belong to? Every tracked file must match it.
+          [ -d "$RUNNER_TEMP/old" ] || git clone -q https://github.com/ourostack/desk.git "$RUNNER_TEMP/old"
+          if [ "${{ matrix.release }}" = newest ]; then C=$(jq -r '.plugins["desk@ourostack"][0].gitCommitSha // empty' ~/.claude/plugins/installed_plugins.json); [ -n "$C" ] || C=$(git -C "$RUNNER_TEMP/old" rev-parse origin/release); else C=835544acca896e06aae673a92c6f750f080b9f6b; fi
+          same=0; other=0
+          while IFS=$'\t' read -r meta file; do
+            read -r mode _ sha <<<"$meta"; [ "$mode" = 120000 ] && continue
+            if [ -f "$ROOT/$file" ] && [ "$(git hash-object --no-filters "$ROOT/$file")" = "$sha" ]; then same=$((same+1)); else other=$((other+1)); echo "differs: $file"; fi
+          done < <(git -C "$RUNNER_TEMP/old" ls-tree -r "$C:plugins/desk")
+          echo "Desk $VERSION, commit $C: $same files match, $other differ" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the trials
+        if: steps.install.outputs.root != ''
+        continue-on-error: true
+        run: node .github/probe-3632/trials.mjs "${{ steps.install.outputs.root }}" "$RUNNER_TEMP/trials" "$RUNNER_TEMP/results.json"
+      - name: Count
+        if: always()
+        continue-on-error: true
+        run: |
+          jq -r 'group_by([.set,.kind])[] | "- \(.[0].set), \(.[0].kind): \(map(select(.pass))|length) of \(length) passed, \(map(select(.duplicate))|length) with a repeated row, \(map(select(.error))|length) could not run"' "$RUNNER_TEMP/results.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with: { name: "results-${{ matrix.release }}", path: "${{ runner.temp }}/results.json" }
