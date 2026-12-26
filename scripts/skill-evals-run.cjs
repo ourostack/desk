@@ -1615,7 +1615,8 @@ async function runCommand(args, api) {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     const file = path.resolve(inputRoot, options.target);
     const suite = api.readJson(file);
-    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), root, validation);
+    // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
+    const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];
   }
   if (entries.length === 0) {
