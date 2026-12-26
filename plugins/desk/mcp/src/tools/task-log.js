@@ -25,12 +25,12 @@ const COMMIT_TIMEOUT_MS = 60_000
 // absent before this entry), commit only this one log locally — never a push, never another task's waiting log — and
 // record it as a tool commit, so the worktree's own clean check accepts it. A log that was already changed or untracked
 // is left for the operator and archive still refuses it, so nothing is lost.
-function logAlreadyDirty(root, rel, spawnGit) {
+export function logAlreadyDirty(root, rel, spawnGit) {
   const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   return status.status !== 0 || status.stdout.trim() !== ""
 }
 
-function commitDeskLogLocally(root, rel, spawnGit) {
+export function commitDeskLogLocally(root, rel, spawnGit) {
   const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
   if (spawnGit("git", ["-C", root, "add", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS }).status !== 0) return false
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
@@ -73,29 +73,15 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
+    search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
+    const base = { ...(scratch === undefined ? {} : { scratch_paths: scratch }), status: "logged", path: rel }
+    // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit)) {
-      search?.noteChange(rel)
-      return {
-        ...(scratch === undefined ? {} : { scratch_paths: scratch }),
-        status: "logged",
-        path: rel,
-        committer: "this_session",
-        desk_push: "deferred",
-        desk_note: "Desk wrote the log and committed it locally. Publication is deferred: this session scheduled no push, so it can finish and archive the task. Do not resend it.",
-      }
+      return { ...base, committer: "this_session", desk_push: "deferred", desk_note: "Desk wrote the log and committed it locally. Publication is deferred: this session scheduled no push, so it can finish and archive the task. Do not resend it." }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
-    search?.noteChange(rel)
-    return {
-      ...(scratch === undefined ? {} : { scratch_paths: scratch }),
-      status: "logged",
-      path: rel,
-      ...(onGit ? {
-        commit: "queued",
-        ...receipt,
-      } : {}),
-    }
+    return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
   }
 }
 
