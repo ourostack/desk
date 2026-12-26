@@ -609,21 +609,22 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
   }
 
-  // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then fails the case for
-  // want of evidence — it is not silently judged on none, and the no-response retry below it is untouched.
+  // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then re-raises that same
+  // gathering error — the case fails for want of evidence rather than being silently judged on none, and the public lines never carry the
+  // error's own text. The no-response retry below it is untouched.
   {
     const { context, workspace } = await hookFixture(t)
     context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\"}}"']
     context.deadline = Date.now() + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = () => context.command
-    context.isolated.evidence = () => { throw new Error("private evidence details") }
+    context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
-    await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the subject's evidence/u)
+    await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
     assert.equal(lines.length, 2)
     assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
-    assert.ok(!lines.some((line) => line.includes("private evidence details")))
+    assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })
 

@@ -1572,18 +1572,19 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const subject = parseTranscript(subjectRun.stdout, testCase);
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
   // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
-  let evidence = null;
+  let evidence = null, evidenceError = null;
   if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
   else {
     try {
       evidence = context.isolated.evidence(workspace, baselines, held, env);
-    } catch {
-      evidence = null;
+    } catch (error) {
+      evidenceError = error;
     }
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied);
   }
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
-  if (evidence === null) throw harnessError(`case ${testCase.id}: could not gather the subject's evidence`);
+  // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
+  if (evidenceError !== null) throw evidenceError;
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
