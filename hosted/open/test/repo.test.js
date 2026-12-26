@@ -235,6 +235,87 @@ test("an undo deep in a desk held in part holds a save up for 15 seconds at most
   assert.ok((await desk.repo.restore(desk.remote)).whole);
 });
 
+for (const part of [true, false]) test(`a download that is cut off or damaged changes nothing on a desk held ${part ? "in part" : "whole"}`, async (t) => {
+  const desk = begin(t, part);
+  const first = desk.commit("Old", [], { "a/x.md": "# X\n", "a/y.md": "# Y\n" }, null);
+  desk.push(first);
+  const spoil = (how) => (globalThis.fetch = async (url, options) => {
+    const response = await answer(url, options);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const at = bytes.indexOf("PACK");
+    return new Response(at < 0 ? bytes : how(bytes, at));
+  });
+  const ways = [(bytes, at) => bytes.subarray(0, at + 40), (bytes) => bytes.subarray(0, -30), (bytes, at) => { bytes[at + 30] ^= 4; return bytes; }];
+  for (const way of ways) {
+    spoil(way);
+    await assert.rejects(desk.repo.restore(desk.remote), /can't read/);
+    assert.equal(await desk.repo.head(), null);
+  }
+  globalThis.fetch = answer;
+  await desk.look();
+  const notes = await desk.repo.files(first);
+  desk.push(desk.commit("Ann", [desk.commit("Ann", [first], { "a/x.md": "# Z\n" })], { "b/z.md": "# Z\n" }));
+  for (const way of ways) {
+    spoil(way);
+    await assert.rejects(desk.repo.restore(desk.remote, first), /can't read/);
+    assert.equal(await desk.repo.head(), first);
+    assert.deepEqual(await desk.repo.files(first), notes);
+  }
+  globalThis.fetch = answer;
+  assert.deepEqual((await desk.look()).names, { "a/x.md": "Ann", "b/z.md": "Ann" });
+});
+
+test("a folder that is damaged where it is kept isn't taken for what it was", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Old", [], { "a/x.md": "# X\n" }, null);
+  desk.push(first);
+  await desk.look();
+  const pathOf = (oid) => `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+  const [root, inside] = [desk.git("rev-parse", "main:"), desk.git("rev-parse", "main:a")];
+  desk.store.exec("UPDATE files SET data = (SELECT data FROM files WHERE path = ?) WHERE path = ?", pathOf(inside), pathOf(root));
+  await assert.rejects(desk.repo.files(first), /is damaged/);
+});
+
+test("a folder's names come as Git has them, and one that isn't safe on a computer is refused", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Old", [], { "a b/caf\u00e9 \u2615.md": "# X\n", ":x.md": "# Y\n", ".github/z.md": "# Z\n" }, null);
+  desk.push(first);
+  await desk.repo.restore(desk.remote).then(({ take }) => take());
+  assert.deepEqual([...(await desk.repo.files(first)).keys()].sort(), [".github/z.md", ":x.md", "a b/caf\u00e9 \u2615.md"]);
+  // Put together here, because Git makes no such folder itself.
+  const blob = desk.git("rev-parse", "main::x.md");
+  for (const name of ["..", ".git", ".GIT ", "git~1", "a\\b", ".g\u200cit"]) {
+    const tree = execFileSync("git", ["-C", desk.git("rev-parse", "--absolute-git-dir"), "hash-object", "-t", "tree", "-w", "--stdin", "--literally"], { input: Buffer.concat([Buffer.from(`100644 ${name}\0`), Buffer.from(blob, "hex")]) }).toString().trim();
+    const commit = desk.git("commit-tree", tree, "-m", "Save");
+    desk.push(commit);
+    await assert.rejects(desk.repo.restore(desk.remote).then(({ take }) => { take(); return desk.repo.files(commit); }), /isn't safe/, name);
+  }
+});
+
+test("everything a download brought is stored before the desk goes on", async (t) => {
+  const desk = begin(t);
+  desk.push(desk.commit("Ann", [], Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`${n}.md`, `# Note ${n}\n`])), null));
+  let [written, stored] = [0, 0];
+  const store = sql();
+  const repo = openRepo({ exec(query, ...values) { if (/^\s*INSERT/.test(query)) written += 1; return store.exec(query, ...values); } }, async () => null, async () => { stored = written; });
+  await repo.restore(desk.remote);
+  assert.ok(written >= 32);
+  assert.equal(stored, written);
+});
+
+test("a repository that unpacks to too much is taken in part instead, and what was written until then goes", async (t) => {
+  const desk = begin(t, false);
+  let last = desk.commit("Ann", [], { "x.md": "# X\n" }, null);
+  for (let n = 0; n < 20; n += 1) last = desk.commit("Ann", [last], { "log.txt": `${"some words more ".repeat(20_000)}${n}\n` });
+  desk.push(last);
+  let over = 0;
+  const { take, whole, part } = await desk.repo.restore({ ...desk.remote, most: 2_000_000, over: () => { over += 1; } });
+  assert.deepEqual([over, whole, part], [1, true, true]);
+  take();
+  assert.equal(desk.repo.count(), 2, "only the last commit and its folder stay");
+  assert.deepEqual([...(await desk.repo.files(last)).keys()], ["x.md"]);
+});
+
 test("a desk held whole that has lost something fails before it sends the rest", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "x.md": "# X\n" }, null);

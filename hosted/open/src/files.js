@@ -45,7 +45,7 @@ export function sqlFiles(sql) {
         return options === "utf8" || options?.encoding === "utf8" ? new TextDecoder().decode(bytes) : bytes;
       },
       async writeFile(path, data) {
-        put(path, typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data));
+        put(path, typeof data === "string" ? new TextEncoder().encode(data) : data);
       },
       async mkdir(path) {
         if (sql.exec("SELECT 1 FROM files WHERE path = ? LIMIT 1", path).toArray().length) throw fail("EEXIST", path);

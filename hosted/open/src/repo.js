@@ -1,26 +1,34 @@
 // One desk's Git repository, without a working tree: every save is one commit, written straight into the object's database and then pushed.
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
+import { EACH, objectsIn, sha1 } from "./pack.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
-// Where packs are downloaded, each in a folder of its own, away from the repository.
-const ASIDE = "/new";
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23). On GitHub a bigger one is held in part: the folders and the Markdown files as they are now, without its history and other files.
 export const FULL = 50_000_000;
+// Bytes of what a repository on GitHub unpacks to. Past this it is held in part too, however small it comes: many versions of one big file made 500 MB of 41, and Cloudflare stopped every try (measured 2026-12-26).
+export const UNPACKED = 100_000_000;
+const TOO_MUCH = new Error("That is too much to hold whole");
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
 // Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,150 commits, where both take as long (measured 2026-12-25): Desk doesn't say who made the ones it left out.
 const NEWS = 700_000;
 // Bytes. A pack with nothing in it is only its own name.
 const EMPTY = 32;
-// Bytes of what was just downloaded that stay in memory for the next step. Reading them back from storage took longer than the download. Each one takes about `EACH` more than its content, and one bigger than `MOST` isn't kept. A download is in memory too while it is taken apart, so with a big one less is kept: `BOTH` together.
+// The folder with nothing in it, which Git doesn't always send.
+const NOTHING = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+// Names that would be another folder, or Git's own, on someone's computer, and what doesn't show in a name. The same ones as isomorphic-git refuses.
+const UNSAFE = /[\\/]|^([. ]+|\.git[. ]*|\.?git~[1-9][. ]*)(:|$)/i;
+const UNSEEN = /[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g;
+// Bytes of what was just downloaded that stay in memory for the next step. Reading them back from storage took longer than the download. One bigger than `MOST` isn't kept. A download is in memory too while it is taken apart, so with a big one less is kept: `BOTH` together.
 const KEPT = 12_000_000;
 const BOTH = 30_000_000;
-const EACH = 900;
 const MOST = 1_000_000;
+// Bytes of a download that are written before waiting for what was written earlier.
+const LOT = 4_000_000;
 // How many commits are read to find who changed what.
 const FAR = 2000;
 // Milliseconds in all that GitHub gets to send what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
@@ -75,8 +83,8 @@ async function* upTo(most, body) {
 const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
 const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
-/** `away` gives where the rest is of a repository held in part, and null for any other. */
-export function openRepo(sql, away = async () => null) {
+/** `away` gives where the rest is of a repository held in part, and null for any other. `stored` waits until everything written so far is stored. */
+export function openRepo(sql, away = async () => null, stored = async () => {}) {
   const files = sqlFiles(sql);
   // What the last download brought, by path, and how much more fits.
   const fresh = new Map();
@@ -84,16 +92,15 @@ export function openRepo(sql, away = async () => null) {
   const at = { fs: { ...files, promises: { ...files.promises, readFile: async (path, options) => fresh.get(path) ?? files.promises.readFile(path, options) } }, gitdir };
   // Given the short name, isomorphic-git writes a commit to `main` beside the branch and reads that first, so every call uses the full one. Desks from before 2026-12-24 have theirs moved here.
   sql.exec("UPDATE OR REPLACE files SET path = ?, folder = ? WHERE path = ?", `${gitdir}/${MAIN}`, `${gitdir}/refs/heads`, `${gitdir}/${BRANCH}`);
-  const clear = (folder) => sql.exec("DELETE FROM files WHERE path = ?1 OR (path > ?1 || '/' AND path < ?1 || '0')", folder);
-  // What a download that was stopped left behind.
-  clear(ASIDE);
-  let downloads = 0;
+  // What a download that was stopped left behind, before 2026-12-26.
+  sql.exec("DELETE FROM files WHERE path > '/new/' AND path < '/new0'");
   const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
   const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
-  const keep = async (oid, type, object) => {
-    const path = `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
-    const data = loose(type, object);
+  const pathOf = (oid) => `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+  const keep = async (oid, type, object, packed) => {
+    const path = pathOf(oid);
+    const data = loose(type, object, packed);
     await at.fs.promises.writeFile(path, data);
     if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
     return path;
@@ -114,7 +121,7 @@ export function openRepo(sql, away = async () => null) {
       while (remote && oids.length) {
         if (time() <= 0) await late;
         const some = oids.splice(0, BATCH);
-        await unpack(() => packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }), keep);
+        await unpack(await packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }), keep);
       }
     } finally {
       clearTimeout(timer);
@@ -130,27 +137,42 @@ export function openRepo(sql, away = async () => null) {
       left = Infinity;
     }
   }
+  // What is in the folder `oid`. isomorphic-git takes twice as long, and a search can open thousands (measured 2026-12-25).
+  async function folder(oid) {
+    if (oid === NOTHING) return [];
+    const bytes = inflateSync(await at.fs.promises.readFile(pathOf(oid)).catch((error) => { throw Object.assign(error, { code: "NotFoundError" }); }));
+    if (sha1(bytes) !== oid || bytes.toString("latin1", 0, 5) !== "tree ") throw new Error(`The folder ${oid} is damaged`);
+    const found = [];
+    for (let start = bytes.indexOf(0) + 1; start < bytes.byteLength; ) {
+      const space = bytes.indexOf(32, start);
+      const end = bytes.indexOf(0, space);
+      const mode = bytes.toString("latin1", start, space).padStart(6, "0");
+      const path = bytes.toString("utf8", space + 1, end);
+      if (UNSAFE.test(path.replace(UNSEEN, ""))) throw new Error(`A name in that repository isn't safe on every computer: ${path}`);
+      found.push({ mode, path, oid: bytes.toString("hex", end + 1, start = end + 21), type: { "040000": "tree", 160000: "commit" }[mode] ?? "blob" });
+    }
+    return found;
+  }
   // What is in each of the folders `trees`, by its name. `known` has some of them already.
   async function lists(trees, known = new Map()) {
-    const read = async (oid) => (await git.readTree({ ...at, oid })).tree;
     const found = new Map([[null, []]]);
-    for (const oid of trees) if (!found.has(oid)) found.set(oid, known.get(oid) ?? (await read(oid).catch(missing)));
+    for (const oid of trees) if (!found.has(oid)) found.set(oid, known.get(oid) ?? (await folder(oid).catch(missing)));
     const gone = [...found.keys()].filter((oid) => !found.get(oid));
     if (gone.length) {
       const all = more;
       more = null;
       if (all) await all();
       const still = [];
-      for (const oid of gone) if (!(await read(oid).catch(missing))) still.push(oid);
+      for (const oid of gone) if (!(await folder(oid).catch(missing))) still.push(oid);
       await bring(still);
     }
-    for (const oid of gone) found.set(oid, await read(oid));
+    for (const oid of gone) found.set(oid, await folder(oid));
     return found;
   }
   // Brings those of `trees` that aren't here, together.
   async function here(trees) {
     const gone = [];
-    for (const oid of new Set(trees)) if (oid && !(await git.readTree({ ...at, oid }).catch(missing))) gone.push(oid);
+    for (const oid of new Set(trees)) if (oid && !(await folder(oid).catch(missing))) gone.push(oid);
     await bring(gone);
   }
   // Brings what `walk` would open for every one of `pairs` of trees, all of one level together. Only one pair is in memory at a time.
@@ -250,30 +272,23 @@ export function openRepo(sql, away = async () => null) {
   // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
   const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
 
-  // Calls `each(oid, type, object)` for every object in the pack that `get` downloads, which isn't held twice. Git sends one pack, which is taken apart here: reading a single object from a pack means loading all of it, every time.
-  async function unpack(get, each) {
-    const aside = { fs: at.fs, gitdir: `${ASIDE}/${(downloads += 1)}`, cache: {} };
-    const dir = `${aside.gitdir}/objects/pack`;
-    try {
-      await at.fs.promises.writeFile(`${dir}/new.pack`, await get());
-      await written();
-      const { size } = await at.fs.promises.stat(`${dir}/new.pack`);
-      if (size <= EMPTY) return;
-      room = Math.min(room, BOTH - size);
-      const { oids } = await git.indexPack({ ...aside, dir, filepath: "new.pack" });
-      // Nothing in there changes from here on, and isomorphic-git asks about the same few files again for every object.
-      const known = new Map();
-      const stat = (path) => known.get(path) ?? known.set(path, at.fs.promises.stat(path)).get(path);
-      const still = { ...aside, fs: { promises: { ...at.fs.promises, stat } } };
-      for (const [i, oid] of oids.entries()) {
-        const { type, object } = await git.readObject({ ...still, oid, format: "content" });
-        if (!i) await keepBases(aside.cache, Math.min(KEPT, BOTH - size) / 2);
-        await each(oid, type, object);
-        if (i % 200 === 0) await written();
-      }
-    } finally {
-      clear(aside.gitdir);
+  // Calls `each(oid, type, object, packed)` for every object in `pack`.
+  async function unpack(pack, each) {
+    room = Math.min(room, BOTH - pack.byteLength);
+    let size = 0;
+    let before;
+    for (const one of objectsIn(pack, KEPT / 2)) {
+      await each(...one);
+      if ((size += one[2].byteLength + EACH) < LOT) continue;
+      size = 0;
+      // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
+      await new Promise((next) => setTimeout(next));
+      await before;
+      before = stored();
     }
+    // And none are left when it ends: an alarm that was set while a lot still waited had Cloudflare stop the desk every time (measured 2026-12-26).
+    await before;
+    await stored();
   }
 
   // The blob at `path` in `tree`, or null.
@@ -507,30 +522,44 @@ export function openRepo(sql, away = async () => null) {
       while (away.length) {
         const found = [];
         const from = await remote();
-        await unpack(() => packOf(from, away.splice(0, BATCH)), (oid, _type, object) => { found.push([oid, plainText(object)]); });
+        await unpack(await packOf(from, away.splice(0, BATCH)), (oid, _type, object) => { found.push([oid, plainText(object)]); });
         yield* found;
       }
     },
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there. */
+     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`, once `remote.over` has noted that. The `part` it answers says which it was. */
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
-      const download = (from) => unpack(() => packOf(remote, [there], { part: remote.part, from }), async (...one) => { objects.add(await keep(...one)); });
+      let { part } = remote;
+      const download = async (from, most = Infinity) => {
+        let size = 0;
+        await unpack(await packOf(remote, [there], { part, from }), async (...one) => {
+          if ((size += one[2].byteLength) > most) throw TOO_MUCH;
+          objects.add(await keep(...one));
+        });
+      };
       // A repository that can't send only a part is asked for all of it.
       if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
       const whole = !(there && from && (await reaches(there, from)));
-      if (there && whole) {
+      const all = async (most) => {
         objects.clear();
         this.rest();
-        await download();
-      }
+        await download(null, most);
+      };
+      if (there && whole) await all(part ? Infinity : remote.most).catch(async (error) => {
+        if (error !== TOO_MUCH) throw error;
+        remote.over();
+        part = true;
+        await all();
+      });
       // The folders that an undo brings back, before anything changes: without them the desk couldn't open.
       else if (there && remote.part) await inTime(UNDO, () => differ(from, there));
       return {
         head: there,
         whole,
+        part,
         take() {
           if (!there) return;
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
@@ -541,26 +570,15 @@ export function openRepo(sql, away = async () => null) {
   };
 }
 
-// isomorphic-git 1.45.16 means to keep the objects that others in a pack are built on, but never starts the count that decides it, so it builds up to 50 again for each one it reads. Without its index here, that is all that happens.
-async function keepBases(cache, most) {
-  const packs = cache[Object.getOwnPropertySymbols(cache).find(({ description }) => description === "PackfileCache")];
-  for (const index of await Promise.all(packs?.values() ?? [])) {
-    let bytes = 0;
-    index.readDepth = 4;
-    index.offsetCache = new Proxy(new Map(), {
-      get: (kept, start) => kept.get(start),
-      set(kept, start, one) {
-        const size = one.object.byteLength + EACH;
-        if (size > Math.min(MOST, most)) return true;
-        if ((bytes += size) > most) kept.clear(bytes = size);
-        return Boolean(kept.set(start, one));
-      },
-    });
-  }
+// An object as Git keeps it in a file of its own. When it came compressed it stays so, because compressing a file of 45 MB again took more memory than there is: what goes before it is put into the same stream as a piece that isn't compressed, and the sum at the end made to cover both (RFC 1950 and 1951).
+function loose(type, object, packed) {
+  const before = text.encode(`${type} ${object.byteLength}\0`);
+  if (!packed) return deflateSync(joined([before, object]));
+  let [a, b] = [1, 0];
+  for (const byte of before) b += a += byte;
+  const sum = new DataView(new ArrayBuffer(4));
+  const old = new DataView(packed.buffer, packed.byteOffset + packed.byteLength - 4, 4);
+  sum.setUint16(0, (b + old.getUint16(0) + (a - 1) * object.byteLength) % 65_521);
+  sum.setUint16(2, (a - 1 + old.getUint16(2)) % 65_521);
+  return joined([packed.subarray(0, 2), Uint8Array.of(0, before.byteLength, 0, ~before.byteLength, 255), before, packed.subarray(2, -4), new Uint8Array(sum.buffer)]);
 }
-
-// Lets what was written be stored before going on. Cloudflare stops a desk whose writes have waited for half a minute, which taking 70 MB of notes apart in one go did.
-const written = () => new Promise((done) => setTimeout(done));
-
-// An object as Git keeps it in a file of its own.
-const loose = (type, object) => deflateSync(joined([text.encode(`${type} ${object.byteLength}\0`), object]));
