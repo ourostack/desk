@@ -368,24 +368,21 @@ async function deliveryOf({ repo, number, env = process.env, fetchFn, budgetMs =
 }
 
 /**
- * The done-gate's use of `prDelivery`: null when `evidence` is not a GitHub pull request URL (or a node:test run gave no fetch or ghApi), otherwise
- * the answer, thrown as a refusal naming the pull request when it is `undelivered` or `not_found`. The caller reports `not_verified`.
+ * `prDelivery` for done evidence: null when `evidence` is not a GitHub pull request URL (or a node:test run gave no fetch or ghApi), otherwise the
+ * answer. An `undelivered` or `not_found` answer also carries `gap` and `fix`, which the caller records and shows; it reports `not_verified` itself.
  */
-export async function checkDelivery({ toolName, evidence, env = process.env, fetchFn, budgetMs, ghRunner, ghApi, now, platform }) {
+export async function checkDelivery({ evidence, env = process.env, fetchFn, budgetMs, ghRunner, ghApi, now, platform }) {
   const match = evidence.kind === "pr" ? GITHUB_PR.exec(evidence.ref.trim()) : null
   if (match === null) return null
   if (fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)) return null
   const repo = `${match[1]}/${match[2]}`
   const number = Number(match[3])
   const answer = await prDelivery({ repo, number, env, fetchFn, budgetMs, ghRunner, ghApi, now, platform })
-  if (answer.status === "not_found") throw Object.assign(new Error(`${toolName}: Supply the URL of the pull request that did the work: ${evidence.ref.trim()} does not exist on GitHub, so nothing can carry it. Supply the URL of the pull request that did the work.`), { code: "delivery_gate_supply_the_url_of_the" })
+  if (answer.status === "not_found") return { ...answer, gap: `${evidence.ref.trim()} doesn't exist on GitHub`, fix: "Give the URL of the pull request that did the work." }
+  if (answer.status === "undelivered" && !answer.merged) return { ...answer, gap: `${repo}#${number} isn't merged`, fix: "If you are waiting for it to merge, move the task back to validating until it has." }
   if (answer.status === "undelivered") {
     const need = answer.unmet.map((entry) => entry.need).join(" and ")
-    if (!answer.merged) throw Object.assign(new Error(`${toolName}: Merge the pull request, and wait for the release that carries it, before closing the task: ${repo}#${number} is not delivered: the pull request is not merged. Merge it, and wait for the release that carries it, before closing the task.`), { code: "delivery_gate_merge_the_pull_request_and" })
-    throw Object.assign(new Error(
-      `${toolName}: Leave the task at \`validating\` and check the release run, then repeat this call: ${repo}#${number} is not delivered yet: ${repo} ships these changes through more than the merge, so the pull request must ${need}, and it does not. ` +
-        `The release has not carried it yet. ` +
-        "Leave the task at `validating`, check the release run (the \"Desk release needs attention\" issue lists a failed one) and repeat this call once that is true."), { code: "delivery_gate_leave_the_task_at_validating" })
+    return { ...answer, gap: `${repo}#${number} is merged but not released: ${repo} says it is delivered once the pull requests ${need}`.replace("pull requests carry", "pull request carries"), fix: "People don't have it yet. Check the release run, and move the task back to validating if you are waiting for it." }
   }
   return answer
 }

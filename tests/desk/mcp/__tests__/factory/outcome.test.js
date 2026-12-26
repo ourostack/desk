@@ -21,7 +21,10 @@ import {
   STATUSES,
   needsReturnReason,
   catchPoint,
+  explainReturn,
   formatReturn,
+  NO_RETURN_REASON,
+  returnUnexplained,
   parseReturn,
   move,
   refuse,
@@ -641,6 +644,26 @@ test("a reason off the list is refused and the record is unchanged", () => {
   const before = frozen(record)
   assert.equal(codeOf(() => move(record, { from: "validating", to: "processing", at: R1, returnReason: "because" })), "unknown_return_reason")
   assert.deepEqual(record, before)
+})
+
+test("a return recorded with no reason counts as unreadable until its reason is filled in", () => {
+  const record = move(flowAt("validating"), { from: "validating", to: "processing", at: R1, returnReason: NO_RETURN_REASON })
+  assert.equal(record.returns[0], `${R1} validating processing unknown at_review`)
+  assert.equal(returnUnexplained(record), true)
+  const open = outcomeSnapshot(record, { status: "processing", now: T3 })
+  assert.deepEqual([open.returns, open.returns_unreadable], [[], 1])
+  assert.equal(codeOf(() => explainReturn(record, "because")), "unknown_return_reason")
+  const before = frozen(record)
+  const named = explainReturn(record, "external")
+  assert.deepEqual(record, before)
+  assert.equal(named.returns[0], `${R1} validating processing external at_review`)
+  assert.equal(named.flow.rev, record.flow.rev + 1)
+  assert.equal(explainReturn({ returns: record.returns }, "external").flow.rev, 1, "a card with a return and no flow record")
+  const closed = outcomeSnapshot(named, { status: "processing", now: T3 })
+  assert.deepEqual([closed.returns.map((item) => item.reason), closed.returns_unreadable], [["external"], 0])
+  assert.equal(returnUnexplained(named), false)
+  assert.equal(returnUnexplained(EMPTY), false)
+  assert.equal(codeOf(() => explainReturn(named, "external")), "return_reason_not_needed")
 })
 
 test("a bad status or time throws and the input is never changed", () => {

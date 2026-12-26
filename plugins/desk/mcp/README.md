@@ -75,9 +75,9 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `friction_add`, `friction_rollup`, `lesson_add`
 - `desk_save` — commit files written directly with Write/Edit rather than through a structured Desk tool; each path must resolve inside this session's write prefix (`desks/<alias>/` in a shared workspace), or the call is refused
 
-**Pausing work.** To set `status: "paused"` in `task_create` or `task_update`, pass a fresh top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
+**Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
-Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself. A move cannot commit an unrecorded pause, even with `allow_dirty: true`.
+Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself.
 
 **Background pushes.** A card write commits only its own files. The background worker also pushes earlier local commits. When both branches have advanced and Desk can push every local commit directly, it merges the original histories. That lets Git recognize an earlier edit even when unfinished work keeps the checkout behind. Desk replays changes instead when it must omit a commit, Git has replacement objects or the workspace requires a pull request. If the remote rejects the merge because it requires linear history, Desk fetches again and retries with a linear replay.
 

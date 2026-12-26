@@ -8,7 +8,7 @@ import { readFront } from "./_helpers.js"
 export const SCOPE = "fixture track scope; not anything else"
 
 // A fixture card defaults to `status: drafting` -- non-terminal -- so
-// archiving one now needs evidence (task.js's `assertDoneEvidence`/the
+// archiving one now needs evidence (task.js's `doneEvidence`/the
 // archive evidence gate) to reach `done`, the status these move/rename
 // fixtures assume once archived.
 export const DONE_EVIDENCE = { kind: "pr", ref: "https://github.com/example-org/example-repo/pull/1" }

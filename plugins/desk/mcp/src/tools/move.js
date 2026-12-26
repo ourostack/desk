@@ -17,12 +17,9 @@ import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
-import { checkCommittedPause } from "../desk/pause-reason.js"
-import { readCommittedCard } from "./committed-card.js"
 import {
   nowIso,
   readMarkdown,
-  parseMarkdownText,
   writeMarkdown,
   assertFrontmatterPatchable,
   patchMarkdownFrontmatter,
@@ -35,9 +32,12 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
+import { resumeStatus } from "./task.js"
+import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
 import {
   validateName,
@@ -727,7 +727,6 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
-  if (srcCard.data.status === "paused") checkCommittedPause(srcCard.data, readCommittedCard(path.join(srcDir, "task.md"), spawnGit))
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
   else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   if (intoTask !== undefined) {
@@ -834,6 +833,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   }
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (commit) result.commit = commit
+  if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
+    result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: resumeStatus(srcCard.data, readCommittedCard(destFile, spawnGit)) })
   // The held focus follows the card it names (a merge follows into the card that keeps the job); with nothing
   // focused, a task tool call carries the no-focus hint until the session declares. A different focus is left alone.
   const focus = statusContext.focus
@@ -902,11 +903,6 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     } catch (error) {
       throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because a task card cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
     }
-    // A legacy card with unrelated malformed YAML may still be patchable, but has no readable status.
-    const raw = await fs.readFile(file, "utf8")
-    let card
-    try { card = parseMarkdownText(raw, file) } catch { continue }
-    if (card.data.status === "paused") checkCommittedPause(card.data, readCommittedCard(file, spawnGit))
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
