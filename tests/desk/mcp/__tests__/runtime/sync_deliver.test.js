@@ -16,6 +16,7 @@ import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, pro
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, dirtyOtherWork, intercept, mkDiverged, requireLinear, snapshot, write, card } from "./_sync_delivery.js"
 
@@ -871,6 +872,201 @@ test("blockedWords names each recorded reason in plain words, with the paths it 
   assert.equal(blockedWords("conflict", ["state.json"]), "a conflict Desk could not resolve on its own: state.json")
   assert.equal(blockedWords("odd_reason"), "the push failed (odd_reason)")
   assert.equal(blockedWords(null), "the push failed (reason unknown)")
+})
+
+const stepsHead = "## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|"
+const stepsCard = (hour, rows) => `---\ntitle: Ship\nstatus: processing\nupdated: 2026-12-21T${hour}:00:00Z\n---\n\n${stepsHead}\n${rows}\n\n## Progress log\n\n- Started.\n`
+const stepUnion = root => (b, o, t) => {
+  for (const [name, text] of Object.entries({ b, o, t })) writeFileSync(path.join(root, name), text)
+  return git(root, ["merge-file", "-p", "--union", "o", "b", "t"])
+}
+
+test("#3593: two successful step writes leave one writable row and keep the other edit in the log", async (t) => {
+  const base = stepsCard("08", "| build | — | — | pending | — |")
+  const root = await mkTempRoot("desk-step-merge-")
+  const file = "release/ship/task.md"
+  const update = (deskRoot, step) => task_update({
+    deskRoot, input: { track: "release", slug: "ship", step },
+    spawnGit: () => ({ status: 128, stdout: "", stderr: "not a git repository" }),
+  })
+  const edit = async (side, hour, evidence) => {
+    const desk = path.join(root, side)
+    await write(desk, file, base)
+    const result = await update(desk, { id: "build", state: "in progress", evidence, expect: "pending" })
+    assert.equal(result.status, "updated")
+    return (await fs.readFile(path.join(desk, file), "utf8")).replace(/^updated: .*$/mu, `updated: 2026-12-21T${hour}:00:00Z`)
+  }
+  const early = await edit("early", "09", "First check")
+  const late = await edit("late", "10", "Second check")
+  const union = stepUnion(root)
+  for (const [ours, theirs] of [[early, late], [late, early]]) {
+    const merged = mergeDeskText({ base, ours, theirs, oursIsNewer: ours === early, union })
+    const table = readSteps(merged)
+    assert.deepEqual(table.rows?.map(row => [row.id, row.evidence]), [["build", "Second check"]], table.reason ?? merged)
+    assert.match(merged, /## Progress log[\s\S]*First check/u)
+    await write(root, file, merged)
+    const next = await update(root, { id: "build", expect: "in progress", state: "blocked", reason: "Review needed" })
+    assert.equal(next.status, "updated")
+    assert.equal(next.step.evidence, "Review needed (was: Second check)")
+    t.diagnostic(`The newer edit was ${ours === late ? "ours" : "theirs"}. The log kept First check. Next write: ${next.status}, ${next.step.evidence}.`)
+  }
+})
+
+test("#3593: the first steps merge by name, and matching changes do not make a log entry", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-add-"))
+  const base = "---\ntitle: Ship\n---\n\n## Progress log\n\n- Started.\n"
+  const add = evidence => base.replace("## Progress log", `${stepsHead}\n| ship | — | — | pending | ${evidence} |\n\n## Progress log`)
+  const ours = add("ready")
+  const theirs = add("waiting")
+  assert.equal(mergeDeskText({ base, ours, theirs: base, union }), ours)
+  assert.equal(mergeDeskText({ base, ours, theirs: ours, union }), ours)
+  const merged = mergeDeskText({ base, ours, theirs, oursIsNewer: true, union })
+  assert.deepEqual(readSteps(merged).rows.map(row => row.evidence), ["ready"])
+  assert.match(merged, /## Progress log[\s\S]*waiting/u)
+  assert.equal(mergeDeskText({ base, ours, theirs, file: "report.md", union }), union(base, ours, theirs))
+  assert.equal(mergeDeskText({ base, ours, theirs, union: () => "lost the table" }), null)
+  const duplicateColumn = text => text.replace("| Step |", "| Step | Step |").replace("| ship |", "| ship | boat |")
+  assert.equal(mergeDeskText({ base, ours: duplicateColumn(ours), theirs: duplicateColumn(theirs), union }), null)
+})
+
+test("#3593: adjacent edits, additions and hand-written columns survive a concurrent step edit", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-columns-"))
+  const card = (hour, rows) => stepsCard(hour, rows).replace(stepsHead,
+    "## Steps\n\nKeep this note.\n\n| Owner | Evidence | Step | State | Depends on | Repo |\n|---|---|---|---|---|---|")
+  const first = "| Ann | — | ui | pending | — | — |"
+  const second = "| Ben | — | api | pending | — | — |"
+  const base = card("08", `${first}\n${second}`)
+  const ours = card("09", `${first.replace("pending", "in progress")}\n${second}\n| Jo | build \\| doc | doc | pending | — | — |`)
+  const theirs = card("10", `${first}\n${second.replace("pending", "in progress")}\n| Jo | latest | doc | pending | — | — |\n| Kim | — | test | pending | ui | — |`)
+  const merged = mergeDeskText({ base, ours: `${ours}- Older note.\n`, theirs: `${theirs}- Newer note.\n`, union })
+  assert.deepEqual(readSteps(merged).rows.map(row => [row.id, row.state]), [["ui", "in progress"], ["api", "in progress"], ["doc", "pending"], ["test", "pending"]])
+  assert.match(merged, /Keep this note\.[\s\S]*\| Jo \| latest \| doc/u)
+  assert.match(merged, /## Progress log[\s\S]*\| Jo \| build \\\| doc \| doc/u)
+  assert.match(merged, /Older note\./u)
+  assert.match(merged, /Newer note\./u)
+})
+
+test("#3593: a step merge refuses unreadable, ambiguous or cyclic tables and ignores fenced examples", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-invalid-"))
+  const first = "| ui | — | — | pending | — |"
+  const second = "| api | — | — | pending | — |"
+  const base = stepsCard("08", `${first}\n${second}`)
+  const ours = base.replace("ui | —", "ui | api")
+  for (const theirs of [
+    stepsCard("10", `${first}\n${first}`),
+    stepsCard("10", second),
+    base.replace("api | —", "api | ui"),
+    base.replace("State | Evidence", "State | Evidence | Owner"),
+    `${base}\n${stepsHead}\n${second}\n`,
+  ]) assert.equal(mergeDeskText({ base, ours, theirs, union }), null)
+  const fenced = base.replace("## Steps", "```\n## Steps").replace("## Progress", "```\n## Progress")
+  const edited = fenced.replace("pending", "in progress")
+  const other = fenced.replace("pending", "blocked")
+  assert.equal(mergeDeskText({ base: fenced, ours: edited, theirs: other, union }), union(fenced, edited, other))
+})
+
+async function divergentStepCards(t) {
+  const root = await mkTempRoot("desk-step-replay-")
+  const file = "release/ship/task.md"
+  const log = "release/ship/log.md"
+  const identity = { GIT_AUTHOR_NAME: "Test", GIT_COMMITTER_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.org", GIT_COMMITTER_EMAIL: "test@example.org" }
+  const spawnGit = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, env: { ...opts.env, ...identity } })
+  const run = runner(spawnGit, root)
+  const checked = (...args) => {
+    const result = run(args)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  checked("init", "-q")
+  const save = async (hour, evidence, parent) => {
+    const card = stepsCard(hour, `| build | — | — | in progress | ${evidence} |`)
+    await write(root, file, card)
+    await write(root, "release/other/task.md", card.replace(/^updated: .*\n/mu, ""))
+    await write(root, "release/solo/task.md", card)
+    await write(root, "release/extra/task.md", card.replace(/^updated: .*\n/mu, ""))
+    await write(root, "release/same/task.md", parent ? stepsCard("10", "| build | — | — | pending | Same |") : card)
+    checked("add", "--", "release")
+    return checked("commit-tree", checked("write-tree"), "-m", evidence, ...(parent ? ["-p", parent] : []))
+  }
+  await write(root, log, "# Log\n\nKeep me.\n")
+  await write(root, "release/other/log.md", "# Other\r\n\r\nNo final newline")
+  await write(root, "release/extra/log.md", "# Extra\n")
+  const base = await save("08", "Initial")
+  const onto = await save("10", "Current", base)
+  const local = await save("09", "Older proof", base)
+  await write(root, log, "Uncommitted log draft\n")
+  await write(root, file, "Uncommitted card draft\n")
+  const paths = deliveryPaths({ root, env: process.env })
+  t.after(() => removeWorktree(run, paths))
+  return { root, run, checked, spawnGit, paths, file, log, base, onto, local }
+}
+
+test("#3593: replay appends to the tracked log outside the sparse pick and leaves local drafts alone", async (t) => {
+  const { root, run, checked, spawnGit, paths, file, log, onto, local } = await divergentStepCards(t)
+  const build = spawnGit => replay({ git: run, spawnGit, paths, onto, commits: [local], prefix: "", unread: [] })
+  const result = build(spawnGit)
+  assert.deepEqual(result.replayed, [local], JSON.stringify(result))
+  const merged = checked("show", `${result.head}:${file}`)
+  assert.deepEqual(readSteps(merged).rows?.map(row => row.evidence), ["Current"])
+  assert.doesNotMatch(merged, /Older proof/u)
+  assert.match(checked("show", `${result.head}:${log}`), /^# Log\n\nKeep me\.\n\n## 2026-12-21 10:00\n\n.*Older proof/u)
+  assert.match(checked("show", `${result.head}:release/other/log.md`), /^# Other\r\n\r\nNo final newline\r\n\r\n## /u)
+  assert.match(checked("show", `${result.head}:release/solo/task.md`), /## Progress log[\s\S]*Older proof/u)
+  assert.equal(await fs.readFile(path.join(root, log), "utf8"), "Uncommitted log draft\n")
+  assert.equal(await fs.readFile(path.join(root, file), "utf8"), "Uncommitted card draft\n")
+  const logBlob = checked("rev-parse", `${onto}:${log}`)
+  const otherBlob = checked("rev-parse", `${onto}:release/other/log.md`)
+  const refused = build((cmd, args, opts) => {
+    if (args.includes("ls-files")) {
+      if (args.at(-1).endsWith(log)) return { status: 0, stdout: `120000 ${logBlob} 0\t${log}\0`, stderr: "" }
+      if (args.at(-1).endsWith("extra/log.md")) return { status: 0, stdout: `100644 ${logBlob} 2\trelease/extra/log.md\0`, stderr: "" }
+      if (args.at(-1).endsWith("solo/log.md")) return { status: 1, stdout: "", stderr: "read failed" }
+    }
+    if (args.includes("cat-file") && args.at(-1) === otherBlob) return { status: 0, stdout: "binary\0log", stderr: "" }
+    return spawnGit(cmd, args, opts)
+  })
+  assert.deepEqual(refused.skipped, [{ commit: local, paths: ["release/extra/task.md", "release/other/task.md", file, "release/solo/task.md"] }])
+  assert.equal(refused.head, onto)
+})
+
+test("#3593: a withheld card merges its step and log together without overwriting an independently held log", async (t) => {
+  const { root, checked, spawnGit, file, log, base, onto, local } = await divergentStepCards(t)
+  const solo = "release/solo/task.md"
+  const other = "release/other/task.md"
+  const otherLog = "release/other/log.md"
+  const extra = "release/extra/task.md"
+  const same = "release/same/task.md"
+  const paths = [file, solo, other, otherLog, extra, same].map(path => ({
+    path, onto_entry: { mode: "100644", type: "blob", sha: checked("rev-parse", `${base}:${path}`) },
+  }))
+  // Only the commit objects exist. Supply both tips and stop at the proposed tree, with no remote or checkout move.
+  let tree
+  const ok = stdout => ({ status: 0, stdout, stderr: "" })
+  const inspect = (cmd, args, opts) => {
+    if (args.includes("symbolic-ref")) return ok("main")
+    if (args.includes("branch.main.remote")) return ok("origin")
+    if (args.includes("branch.main.merge")) return ok("refs/heads/main")
+    if (args.includes("@{u}")) return ok("refs/remotes/origin/main")
+    if (args.includes("fetch")) return ok("")
+    if (args.includes("rev-parse") && args.at(-1) === "HEAD") return ok(local)
+    if (args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main") return ok(onto)
+    if (args.includes("hash-object") && opts.input.startsWith("# Extra")) return { status: 1, stdout: "", stderr: "cannot save log" }
+    if (args.includes("commit-tree") && args.includes("desk: publish reconciled workspace changes")) {
+      tree = args[args.indexOf("commit-tree") + 1]
+      return { status: 1, stdout: "", stderr: "stop at tree" }
+    }
+    assert.ok(!args.includes("push"))
+    return spawnGit(cmd, args, opts)
+  }
+  const result = deliver({
+    root, spawnGit: inspect,
+    quarantine: { base_head: local, remote_tip: base, withheld_commits: [local], skipped_commits: [], paths },
+  })
+  assert.ok(tree, JSON.stringify(result))
+  assert.deepEqual(readSteps(checked("show", `${tree}:${file}`)).rows.map(row => row.evidence), ["Current"])
+  assert.match(checked("show", `${tree}:${log}`), /Keep me\.[\s\S]*Older proof/u)
+  assert.match(checked("show", `${tree}:${solo}`), /## Progress log[\s\S]*Older proof/u)
+  for (const path of [other, otherLog, extra, "release/extra/log.md", same]) assert.equal(checked("show", `${tree}:${path}`), checked("show", `${onto}:${path}`))
 })
 
 test("mergeDeskText keeps both bodies' lines and merges frontmatter key by key, the newer side winning a key both changed", () => {

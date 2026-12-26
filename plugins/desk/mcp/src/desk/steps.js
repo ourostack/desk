@@ -104,6 +104,41 @@ export function readSteps(body, { truncated = false } = {}) {
 
 const byId = (rows) => new Map(rows.map((row) => [row.id, row]))
 
+// Git's line union can keep two versions of one step, or repeat an unchanged neighbour of an edit.
+// Merge the raw rows by name and let Git merge only the surrounding prose. Re-read the result because
+// two valid edits can together introduce a dependency cycle.
+export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
+  const bodies = [base, ours, theirs]
+  const sides = bodies.map(body => readSteps(body))
+  const tables = sides.filter(side => side.found)
+  if (!tables.length) return { body: union(base, ours, theirs), earlier: [] }
+  const ambiguous = side => side.lines.filter((line, index) => !side.fenced[index] && line.trim() === HEADING).length !== 1
+  if (tables.some(side => !side.rows || ambiguous(side))) return null
+  const header = side => side.lines[side.table.head]
+  const columns = splitCells(header(tables[0]).toLowerCase())
+  if (new Set(columns).size !== columns.length || tables.some(side => header(side) !== header(tables[0]))) return null
+  const [before, left, right] = sides.map(side => new Map((side.rows ?? []).map(row => [row.id, side.lines[row.line]])))
+  const [newer, older] = newerIsOurs ? [left, right] : [right, left]
+  // Step writes never remove a row. A missing row might mean a hand deletion or rename.
+  for (const id of before.keys()) if (!newer.has(id) || !older.has(id)) return null
+  const rows = new Map(newer)
+  const earlier = []
+  for (const [id, line] of older) {
+    if (!newer.has(id) || newer.get(id) === before.get(id)) rows.set(id, line)
+    else if (line !== before.get(id) && line !== newer.get(id)) earlier.push(line)
+  }
+  const prose = sides.map(({ lines, table, rows, eol }, index) => {
+    if (!table) return bodies[index]
+    lines.splice(table.head + 2, rows.length)
+    return lines.join(eol)
+  })
+  const merged = readSteps(union(...prose))
+  if (merged.rows?.length !== 0 || ambiguous(merged) || header(merged) !== header(tables[0])) return null
+  merged.lines.splice(merged.table.end, 0, ...rows.values())
+  const body = merged.lines.join(merged.eol)
+  return readSteps(body).rows ? { body, earlier } : null
+}
+
 /** The ids of the pending steps whose every dependency is delivered or dropped. */
 export function readyOf(rows) {
   const known = byId(rows)
