@@ -1,1 +1,0 @@
-Desk now [checks how a turn ended](docs/keep-the-work-moving.md) even when the session transcript exceeds 64 MiB. Large tool results no longer hide a change of card, so the next prompt can remind the agent about the right open card. The time limit hasn't changed.
