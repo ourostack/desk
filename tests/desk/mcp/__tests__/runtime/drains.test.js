@@ -4721,6 +4721,19 @@ async function editsWorld(issues, { limit = 5000 } = {}) {
 
 const ISSUE = () => issue(1, T(0), "Health", "health: 0")
 
+test("a direct poll without a deadline reads past the first page to find a human edit", async () => {
+  const w = await editsWorld([ISSUE()])
+  const states = {}
+  await pollDrain(DRAIN, states, { connect: w.connect, now: NOW })
+  w.hist[1] = history(100)
+  const changed = NOW + 60_000
+  w.change(1, changed, personEdit("human", iso(changed)))
+  await pollDrain(DRAIN, states, { connect: w.connect, now: changed })
+  assert.deepEqual(w.reads.map(page => page.cursor), [null, "c99"])
+  assert.deepEqual(states[DRAIN.repo].pending.map(event => [event.number, event.why]), [[1, "title or body edited"]])
+  assert.equal(states[DRAIN.repo].seen[1].updatedAt, iso(changed))
+})
+
 test("two slow edit histories wake the drain across polls without losing a completed verdict", async t => {
   const w = await editsWorld([issue(1, T(0)), issue(2, T(0))])
   await w.poll()
