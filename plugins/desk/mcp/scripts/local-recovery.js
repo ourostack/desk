@@ -268,16 +268,29 @@ function indexReadyToArchive(root, env, rel, head) {
   return diff.status === 0 ? "ready" : diff.status === 1 ? "differs" : "unreadable"
 }
 
-// R4.1 (#3460): whether HEAD's own copy of the log at `rel` actually changed between `headBefore` and `headAfter`. A moved HEAD alone
-// does not make an entry observed — a card commit moves HEAD while the log stays byte-for-byte unchanged, and an editor re-saving the
-// pre-append buffer makes disk equal that unchanged HEAD log again, so "disk equals HEAD plus HEAD moved" passes while the entry is
-// nowhere. The caller keeps the disk-equals-HEAD precondition, so a changed log at HEAD means this session's write reached it (another
-// writer's unrelated commit cannot pass while disk equals HEAD, since this session's own entry is on disk). `git diff --quiet A B` over
-// that one path answers from the committed trees: exit 1 is "changed", exit 0 is "unchanged", any other exit (a null rev stringifies to
-// a bad revision, a timeout) is not "changed", so an unreadable comparison never claims the entry landed. Literal pathspec; reads trees.
+// R4.1 (#3460): whether HEAD's own copy of the log at `rel` changed between `headBefore` and `headAfter`. One of the two signals the
+// caller requires for "observed" (the other is that HEAD's log holds this run's entry text): a moved HEAD alone does not make an entry
+// observed — a card commit moves HEAD while the log stays byte-for-byte unchanged. Pairing a changed log with the text check rules out
+// both a bystander card commit (log unchanged) and another session's own entry (changed, but not our text). `git diff --quiet A B` over
+// the one path answers from the committed trees: exit 1 is "changed", exit 0 is "unchanged", any other exit (a null rev stringifies to a
+// bad revision, a timeout) is not "changed", so an unreadable comparison never claims the entry landed. Literal pathspec; reads trees.
 function logChangedAtHead(root, env, rel, headBefore, headAfter) {
   const diff = spawnSync("git", ["--literal-pathspecs", "diff", "--quiet", String(headBefore), String(headAfter), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
   return diff.status === 1
+}
+
+// R4.1 (#3460): whether HEAD's committed log at `rel` contains the entry text this run sent. A log that merely changed at HEAD is not
+// enough — another session can append and commit its own entry (disk then equals HEAD and the log changed) while ours never landed.
+// task_update writes the entry as `text.trim()` (task-log.js), so recovery requires HEAD's log at `headAfter` to hold that trimmed text,
+// line endings normalized. `git show <headAfter>:<rel>` reads the committed bytes; a read that fails (a bad rev, the path absent there,
+// a timeout) yields empty output that cannot contain the text, so the entry stays unconfirmed — never observed — without a dedicated
+// error branch. Empty sent text is rejected first, since "" is a substring of everything. Its one gap, an identical entry already in the
+// log before this run, the caller narrows by also requiring the log to have changed between headBefore and headAfter. Literal pathspec.
+function headContainsEntry(root, env, rel, headAfter, text) {
+  const needle = String(text).replace(/\r\n/gu, "\n").trim()
+  if (needle === "") return false
+  const shown = spawnSync("git", ["--literal-pathspecs", "show", `${String(headAfter)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+  return String(shown.stdout).replace(/\r\n/gu, "\n").includes(needle)
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -492,11 +505,15 @@ export async function runRecovery({
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
       // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
       const uncertain = queuedLog.commit === "unknown"
-      // R4.1 (#3460): "observed" requires disk to equal HEAD AND HEAD's own copy of the log to have changed, not merely that HEAD moved
-      // — a card commit moves HEAD while the log stays unchanged, and an editor re-save makes disk equal that unchanged log, so the old
-      // "committed && headChanged" passed while the entry was nowhere. The same gate guards the committed-marker and the
-      // uncertain/fall-through branches, so neither can claim observed on an entry that never reached HEAD.
-      const landed = logState === "committed" && logChangedAtHead(root, env, queuedPath, report.git.headBefore, report.git.headAfter)
+      // R4.1 (#3460): "observed" requires disk to equal HEAD, HEAD's log to have changed between headBefore and headAfter, AND HEAD's log
+      // to hold this run's sent entry text. The old "committed && headChanged" claimed observed whenever HEAD moved and disk matched, so
+      // another session's own entry (disk==HEAD, log changed, but not our text) or a bystander card commit (log unchanged) passed while
+      // ours was nowhere. The sent text is the proof; the changed-log signal narrows the one gap where an identical entry was already
+      // present. The same gate guards the committed-marker and the uncertain/fall-through branches, so neither claims observed on an
+      // entry that never landed.
+      const landed = logState === "committed" &&
+        logChangedAtHead(root, env, queuedPath, report.git.headBefore, report.git.headAfter) &&
+        headContainsEntry(root, env, queuedPath, report.git.headAfter, payload.log)
       report.effects.log = committedLog
         ? landed ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"

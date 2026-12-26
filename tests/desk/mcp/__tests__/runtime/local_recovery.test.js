@@ -431,7 +431,7 @@ function commitLogThenDropFromIndex(root) {
 async function recoverDeferred(root, result) {
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   return runRecovery({
-    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, { onDispatch: () => commitLogThenDropFromIndex(root), updateDelayMs: 0, result }),
   })
 }
@@ -472,7 +472,7 @@ test("the control: a confirmed deferred commit the index holds is completed, exi
   const root = fixture()
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
-    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => { // the ordinary case: the commit lands and the index holds the log, so archive would accept it
         writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
@@ -495,7 +495,7 @@ test("a confirmed deferred commit whose tracked log the index holds out of date 
   const root = fixture()
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
-    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n") // v0, tracked
@@ -551,6 +551,64 @@ test("a card commit that moves HEAD while the log is unchanged is not read as ob
   assert.equal(result.exitCode, 2)
 })
 
+// R4.1 (#3460): a changed log at HEAD can hold another session's own entry, not ours. If our ref update is cut off (commit unknown), an
+// editor restores the pre-append buffer (our entry off disk), and another session appends and commits its own entry before recovery reads
+// headAfter, then disk equals HEAD and the log changed — yet our entry is nowhere. Recovery must read unknown: the sent entry text is the
+// proof. The same gate guards the committed-marker and the uncertain/fall-through branches. Red on e88d162d4, where "landed" rested on a
+// changed log alone and reported this observed/exit 0.
+async function anotherSessionEntryMasksOurs(root, result) {
+  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n") // the log as it stood before this call
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "our entry, cut off before the ref moved" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => { // ours never lands; another session appends and commits its own, so HEAD's log changed but holds only theirs
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n\n## 2026-12-26\n\nanother session's entry\n")
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "another session log")
+      },
+      updateDelayMs: 0, result,
+    }),
+  })
+}
+
+test("a changed log at HEAD that holds another session's entry, not ours, is not observed (committed marker)", async () => {
+  const root = fixture()
+  const result = await anotherSessionEntryMasksOurs(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" })
+  assert.equal(result.report.effects.log, "unknown", "HEAD's log changed but never gained our entry, so it is not observed")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+test("a changed log at HEAD that holds another session's entry, not ours, is not observed (uncertain marker)", async () => {
+  const root = fixture()
+  const result = await anotherSessionEntryMasksOurs(root, { status: "updated", commit: { status: "committed" }, log: { path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
+  assert.equal(result.report.effects.log, "unknown", "the fall-through branch requires our entry text at HEAD too")
+  assert.equal(result.exitCode, 2)
+})
+
+// R4.1 (#3460): with no sent entry text to confirm, a changed log at HEAD is not proof our entry landed. An empty text matches nothing,
+// so the entry stays unknown — "" is a substring of everything and must never read as present.
+test("a committed log whose sent entry text is empty is unknown, not observed", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", "no sent text to confirm means a changed log at HEAD is not our entry")
+  assert.equal(result.exitCode, 2)
+})
+
 // R4.3 (#3460): only exit 1 from `diff --cached --quiet` means "differs"; any other failure (a timeout, an unreadable index) means Git
 // could not read the index, so archivability is unverified — the run reports partial and no-resend but predicts no archive refusal and
 // advises no reset. A corrupt index forces that error. On 0608ebccf a non-zero exit was taken for "differs", so it was reported
@@ -559,7 +617,7 @@ test("a committed log whose index Git cannot read is partial and unverified, wit
   const root = fixture()
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
-    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
@@ -949,7 +1007,7 @@ async function mixed(during, answer = MIXED, extra = []) {
   })
   return { root, ...result }
 }
-const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
+const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`) // the committed log holds the sent entry text, so an observed read confirms it
 
 test("a retained push failure does not override this log's actual worker dispatch", async () => {
   const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
@@ -959,7 +1017,7 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -1063,7 +1121,7 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
 // The log lives in a directory literally named "[ab]"; an unrelated dirty file matches that name as a glob.
 const globFixture = (root) => {
   mkdirSync(path.join(root, "work/[ab]"), { recursive: true })
-  writeFileSync(path.join(root, "work/[ab]/log.md"), "# Log\n\n## entry\n")
+  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 }
 const globAnswer = { ...MIXED, log: { path: "work/[ab]/log.md", commit: "queued" } }
 const dirtyGlobMatch = (root) => {

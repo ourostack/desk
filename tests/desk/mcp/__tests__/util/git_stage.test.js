@@ -1880,27 +1880,32 @@ test("commitFileContent defaults the mode and options and commits the log at 100
   assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed log is refreshed out of the index, so archive sees it clean")
 })
 
-// R4.2 (#3460): a deletion of the log staged between the ref update and the index refresh must survive. refreshIndexEntry's two-way
-// merge re-adds it (index=nothing, base=has-log, commit=has-log resolves to "use the commit"), so the deletion is silently undone and
-// archive accepts a folder the writer meant to hold back. commitFileContent reads the log's index entry just before the ref moves and
-// again just before refreshing, and skips the refresh when it changed. Fails on 0608ebccf, where the refresh ran unconditionally.
-test("commitFileContent keeps a deletion of the log staged during the commit, instead of refreshing it back in", async () => {
+// R4.2 (#3460): a deletion of a *new* log staged between the ref update and the index refresh must survive. The drain's case is a log the
+// parent commit does not have: refreshIndexEntry's two-way merge then resolves (index=nothing, base=nothing, commit=has-log) to "use the
+// commit" and re-adds it, silently undoing the deletion so archive accepts a folder the writer meant to hold back. (A *tracked* log is a
+// different two-tree case — base and commit both have it but differ — which Git refuses, so the deletion already survives there without
+// the fix; that is why this test must use a new log to be red on 0608ebccf.) commitFileContent reads the log's index entry just before
+// the ref moves and again just before refreshing, and skips the refresh when it changed. Fails on 0608ebccf, where the refresh ran
+// unconditionally and the merge re-added the new log.
+test("commitFileContent keeps a deletion of a new log staged during the commit, instead of refreshing it back in", async () => {
   const root = await mkTempRepo()
-  writeFileSync(path.join(root, "log.md"), "v0\n")
-  git(root, ["add", "log.md"])
-  git(root, ["commit", "-qm", "c0"]) // the log is tracked in HEAD and the real index, so the commit's parent has it
+  writeFileSync(path.join(root, "other.md"), "x\n")
+  git(root, ["add", "other.md"])
+  git(root, ["commit", "-qm", "c0"]) // the commit's parent has no log.md: a new log, the drain's case
+  writeFileSync(path.join(root, "log.md"), "entry\n")
+  git(root, ["add", "log.md"]) // the new log is staged in the real index before the deferred commit
   let raced = false
   const stageDeletionAfterRef = (cmd, args, opts) => {
     const out = spawnSync(cmd, args, opts)
-    if (!raced && args.includes("update-ref")) { // the compare-and-swap moved the branch; a writer stages a deletion of the log right after
+    if (!raced && args.includes("update-ref")) { // the compare-and-swap moved the branch; a writer stages a deletion of the new log right after
       raced = true
       spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
     }
     return out
   }
-  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", stageDeletionAfterRef)
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", stageDeletionAfterRef)
   assert.equal(answer.ok, true, JSON.stringify(answer))
-  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the log back")
+  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the new log back")
   assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
 })
 

@@ -460,11 +460,12 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   // touches the real one, so this is the baseline the refresh below is safe to fast-forward from.
   const priorEntry = indexEntryOf(root, rel, spawnGit)
   const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  // R4.2 (#3460): only refresh the real index when the path's entry is unchanged since just before the ref moved. A deletion of the
-  // log staged in that window leaves the index looking exactly like a clean new log's, so the two-way merge in refreshIndexEntry
-  // would re-add it and undo the deletion; bailing when the entry changed (or either read failed) leaves that staged deletion to
-  // stand, while a clean new or tracked log — whose entry is unchanged — still refreshes and archives this session. A stage then
-  // unstage entirely between these two reads is still missed (an unavoidable TOCTOU; noted on #3460).
+  // R4.2 (#3460): only refresh the real index when the path's entry is unchanged since just before the ref moved. A deletion of a NEW
+  // log (one the commit's parent lacks) staged in that window leaves the index looking exactly like a clean new log's, so the two-way
+  // merge in refreshIndexEntry resolves "use the commit" and re-adds it, undoing the deletion. (A tracked log staged for deletion is a
+  // different two-tree case Git refuses, so it survives anyway.) Bailing when the entry changed (or either read failed) leaves that
+  // staged deletion to stand, while a clean new or tracked log — whose entry is unchanged — still refreshes and archives this session.
+  // A stage then unstage entirely between these two reads is still missed (an unavoidable TOCTOU; noted on #3460).
   if (answer.ok && priorEntry !== null) {
     const nowEntry = indexEntryOf(root, rel, spawnGit) // null (an unreadable index) is never === priorEntry, so the refresh is skipped then too
     if (nowEntry === priorEntry) refreshIndexEntry(root, answer.commit, spawnGit)
