@@ -1,6 +1,6 @@
 ---
 name: visual-proof
-description: Use before you open, view, send, show, attach, caption or draw any conclusion from a screenshot, capture, image, chart, diagram, mockup, recording or rendered page — yours or someone else's, in chat, a pull request, a report or an update — even when the image looks fine, the request is quick, or you have already glanced at it. Use it whenever work changes something a person sees, and before checking how output looks (alignment, spacing, clipping, contrast, counts, or what a chart or caption actually says). Viewing an image to answer about it is itself a use: load this first, do not just describe what you see.
+description: "Use before you open, view, send, show, attach, caption or draw any conclusion from a screenshot, capture, image, chart, diagram, mockup, recording or rendered page — yours or someone else's, in chat, a pull request, a report or an update — even when the image looks fine, the request is quick, or you have already glanced at it. Use it whenever work changes something a person sees, and before checking how output looks (alignment, spacing, clipping, contrast, counts, or what a chart or caption actually says). Viewing an image to answer about it is itself a use: load this first, do not just describe what you see."
 ---
 
 # Visual proof
