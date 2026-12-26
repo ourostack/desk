@@ -155,8 +155,12 @@ jobs:
           done
           # Print every receipt this run wrote (from this repo or the named checkout) so it can be committed to its branch; the public
           # repo commits receipts anyway, and a receipt holds only fingerprints, counts and model/runtime names — no paths or transcripts.
+          # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
+          # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file.
           wrote=0
-          for dir in "$PWD/evals/receipts" "$second/evals/receipts"; do
+          verify_failed=0
+          for root in "$PWD" "$second"; do
+            dir="$root/evals/receipts"
             [ -d "$dir" ] || continue
             while IFS= read -r receipt; do
               [ -n "$receipt" ] || continue
@@ -164,18 +168,27 @@ jobs:
               echo "::group::receipt written this run: ${receipt#"$PWD"/} — commit it to the run's branch at evals/receipts/"
               cat "$receipt"
               echo
+              if [ "$VERIFY_RECEIPTS" = "true" ]; then
+                if node scripts/skill-evals.cjs verify "$receipt" "$root"; then
+                  echo "verified against ${root#"$PWD"}"
+                else
+                  verify_failed=1
+                  echo "::error title=Receipt failed verify::${receipt#"$PWD"/} did not verify against the checkout it was written for."
+                fi
+              fi
               echo "::endgroup::"
             done < <(find "$dir" -name '*.json' -newer "$marker" 2>/dev/null)
           done
-          [ "$wrote" = 0 ] && echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
-          if [ "$VERIFY_RECEIPTS" = "true" ]; then
-            echo "::group::verify receipts"
-            for suite in $SUITES; do
-              echo "verify $suite:"
-              node scripts/skill-evals.cjs verify "$suite" || echo "  (no current receipt to verify, or it did not match — see above)"
-            done
-            echo "::endgroup::"
+          if [ "$wrote" = 0 ]; then
+            echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
+            # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
+            # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
+            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ]; then
+              echo "::error title=No receipt to verify::verify_receipts was requested and the runs passed, but no receipt was written — nothing can certify this branch."
+              verify_failed=1
+            fi
           fi
-          # A suite that produced no result (validation or setup stopped it) is a red too: the job must not look green when nothing ran.
-          { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ]; } && exit 1
+          # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
+          # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
+          { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0

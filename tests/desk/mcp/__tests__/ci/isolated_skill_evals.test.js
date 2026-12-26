@@ -32,6 +32,10 @@ test("hosted comparisons are marked Partial: and run from main", () => {
 })
 
 function runArguments(t, { main, candidate }, suites, plugins) {
+  const sameCommit = suites === plugins
+  const root = suites === "main" ? main : candidate
+  const receipt = path.join(root, "evals/receipts/comparison.json")
+
   // Windows may have no Bash or only the WSL launcher. Still exercise the real CLI and both source roots there.
   if (process.platform === "win32") {
     t.diagnostic("Testing the CLI directly on Windows; the hosted shell runs on macOS.")
@@ -41,8 +45,10 @@ function runArguments(t, { main, candidate }, suites, plugins) {
     return args
   }
 
-  // Run the shipped shell, capturing both invocations instead of starting models or verifying real receipts.
-  const capture = `node() { command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
+  // Run the shipped shell, capturing each invocation instead of starting models or verifying real receipts. A same-commit run writes a
+  // receipt (noReceipt is false), so plant one on the `run` call for the find/verify step to pick up; a mixed run writes none.
+  const plant = sameCommit ? `mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"` : "true"
+  const capture = `node() { if [ "\${2:-}" = run ]; then ${plant}; fi; command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
   const result = spawnSync("bash", ["-c", `${capture}\n${step.run}`], {
     cwd: main, encoding: "utf8", timeout: 10000,
     env: {
@@ -56,12 +62,72 @@ function runArguments(t, { main, candidate }, suites, plugins) {
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
   const calls = result.stdout.split("\n").filter(line => line.startsWith("[")).map(line => JSON.parse(line))
-  assert.equal(calls.length, 2, result.stdout)
   const [run, verify] = calls
   assert.deepEqual(run.slice(0, 4), [main, "scripts/skill-evals.cjs", "run", file])
-  assert.deepEqual(verify, [main, "scripts/skill-evals.cjs", "verify", file])
+  if (sameCommit) {
+    // The receipt is verified with the receipt file (never the suite file) and the checkout root it was written for.
+    assert.equal(calls.length, 2, result.stdout)
+    assert.deepEqual(verify, [main, "scripts/skill-evals.cjs", "verify", receipt, root])
+  } else {
+    // A comparison writes no receipt, so there is nothing to verify and the suite file is never passed to verify.
+    assert.equal(calls.length, 1, result.stdout)
+  }
   return run.slice(3)
 }
+
+// Run the shipped shell with a custom node stub and settings, for the receipt-gating behaviors (not the model runs).
+function stepResult(main, { stub, env = {} }) {
+  const result = spawnSync("bash", ["-c", `${stub}\n${step.run}`], {
+    cwd: main, encoding: "utf8", timeout: 10000,
+    env: {
+      PATH: process.env.PATH, HOME: main, RUNNER_TEMP: main, COPILOT_GITHUB_TOKEN: "synthetic",
+      REF: "example", SUITES: file, SUITES_FROM: "main", PLUGINS_FROM: "main",
+      SUBJECT_MODEL: "subject", JUDGE_MODEL: "judge", REASONING_EFFORT: "medium",
+      CONCURRENCY: "1", ROUNDS: "1", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "30",
+      ALLOW_STALE: "false", VERIFY_RECEIPTS: "true", ...env,
+    },
+  })
+  assert.ifError(result.error)
+  return result
+}
+
+const skipOffShell = { skip: process.platform === "win32" ? "the shipped shell runs on macOS/Linux" : false }
+
+test("verify_receipts reds the job when a receipt fails to verify", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-bad-"))
+  try {
+    const receipt = path.join(main, "evals/receipts/comparison.json")
+    const stub = `node() { if [ "\${2:-}" = run ]; then mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"; fi; if [ "\${2:-}" = verify ]; then return 1; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const result = stepResult(main, { stub })
+    assert.equal(result.status, 1, `a failing verify must red the job:\n${result.stdout}\n${result.stderr}`)
+    assert.match(result.stdout, /did not verify/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
+test("verify_receipts reds a passing same-commit run that writes no receipt", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-missing-"))
+  try {
+    const stub = `node() { command node -e 'process.stdout.write("")' "$@"; }`
+    const result = stepResult(main, { stub })
+    assert.equal(result.status, 1, `a passing run that certifies nothing must red:\n${result.stdout}\n${result.stderr}`)
+    assert.match(result.stdout, /[Nn]o receipt was written/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
+test("verify_receipts stays green for a comparison run that writes no receipt", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-mixed-"))
+  try {
+    const stub = `node() { command node -e 'process.stdout.write("")' "$@"; }`
+    const result = stepResult(main, { stub, env: { PLUGINS_FROM: "candidate" } })
+    assert.equal(result.status, 0, `a mixed comparison legitimately writes no receipt:\n${result.stdout}\n${result.stderr}`)
+  } finally {
+    removeTreeSync(main)
+  }
+})
 
 function plantSources(dir, suites, plugins) {
   for (const tree of choices) {
