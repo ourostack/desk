@@ -1,5 +1,23 @@
 # desk plugin — changelog
 
+## 3.2.1554 — 2026-12-26
+
+One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.
+
+Busy personal desks now publish older saves in small batches so a new commit on the remote no longer sends the whole backlog back to the start.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1553 — 2026-12-26
+
+**Agents fix the line, and know why.** When something you asked for is late or broken, an agent used to go round the app itself, write the list of fixes and push them through. The always-on foundation now tells it to first change what should have caught the problem without anyone, and to count the real case turning green as the proof. Someone being harmed still gets help first, by hand, and a typo, or a review or bug hunt you asked for, is just done. It also says why: when anyone wishes something existed, it should, done well, and that takes a system that can make it.
+
+What a model keeps finding becomes a check in code. A tool made for agents shows what matters and lets them choose, instead of stopping them; decisions that belong to a person still do. The foundation is no longer than before.
+
+**"Where are we on X" is answered about X.** [`session-start`](skills/session-start/SKILL.md) now tells an agent to answer first about the last thing you asked it for on that subject, an open conversation or decision included, before any card of the same name. "Status" still gives the whole list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1552 — 2026-12-26
 
 Session sync now delivers a waiting task archive after the last reader clears. If Desk cannot load its card parser, it reports the missing dependency instead of a reader conflict and keeps the archive local.
