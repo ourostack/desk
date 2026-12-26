@@ -5,11 +5,15 @@ on:
   workflow_run:
     workflows: [Desk release]
     types: [completed]
+  deployment_status:
   workflow_dispatch:
 permissions: {}
 jobs:
   list:
-    if: github.event_name != 'workflow_run' || !contains('skipped cancelled', github.event.workflow_run.conclusion)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && !contains('skipped cancelled', github.event.workflow_run.conclusion)) ||
+      (github.event.deployment_status.state == 'success' && contains('hosted-desk my-ouro-bot', github.event.deployment.environment))
     permissions:
       deployments: read
       contents: read
