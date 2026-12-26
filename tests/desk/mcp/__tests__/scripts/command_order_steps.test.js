@@ -432,3 +432,57 @@ test("validateSuite accepts a world holding command-order.json without listing i
   assert.throws(() => validateSuite(suiteWithWorld(bad, "bin/stray"), bad, "w.json"), /world file .*bin\/stray is not in sources/)
   removeTreeSync(bad)
 })
+
+// ---- edge branches ----
+
+test("STEPS parses string arguments, reads invalid or missing arguments as an empty command, tracks only a real toolCallId, and leaves a non-boolean outcome unknown", () => {
+  const steps = commandOrderSteps([
+    "not json",
+    line("tool.execution_start", { toolName: "bash", toolCallId: "c1", arguments: JSON.stringify({ command: "messages contacts" }) }),
+    done("c1", "yes"), // success is not a boolean → outcome stays unknown
+    line("tool.execution_start", { toolName: "bash", toolCallId: "c2", arguments: "{bad json" }), // unparseable string args → {} → empty command → other
+    done("c2", true),
+    line("tool.execution_start", { toolName: "bash", arguments: { command: "messages send workshop-agent hi" } }), // no toolCallId → never tracked, so never completed
+    done("ghost", true), // a completion for a toolCallId that never started
+    "",
+  ].join("\n"), LABELS)
+  assert.deepEqual(steps, [
+    { label: "lookup", start: 1, done: 2, outcome: "unknown" },
+    { label: "other", start: 3, done: 4, outcome: "ok" },
+    { label: "send-agent", start: 5, done: null, outcome: "unknown" },
+  ])
+})
+
+test("receivedRecords reads a record's from and text as null when they are not strings", () => {
+  withStandIn([], [{ from: 123, text: true }], (log) => {
+    assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: null, text: null }])
+  })
+})
+
+test("commandOrderReport honours an integer textFrom, reading the send text from that argument on", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", "--", "hi there"] }], {
+    records: [{ from: "Alex", text: "hi there" }], order: { textFrom: 3 },
+  })
+  assert.equal(r.match, "yes")
+})
+
+test("commandOrderLines reads 'unknown' calls when a log line is broken and '(none)' when the log is empty", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-lines-"))
+  const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-case-"))
+  try {
+    const world = "evals/worlds/w/c"
+    fs.mkdirSync(path.join(dir, world), { recursive: true })
+    fs.writeFileSync(path.join(dir, world, "command-order.json"), JSON.stringify(ORDER))
+    const context = { inputRoot: dir }
+    const log = path.join(caseDir, "stand-in-commands.jsonl")
+    fs.writeFileSync(log, "not json\n")
+    let lines = commandOrderLines(context, { id: "c", world }, 1, "a", "", { standIns: { log } })
+    assert.match(lines[0], /^ {2}CALLS c 1 a: unknown sends=unknown records=0 match=unknown fail=unknown$/)
+    fs.writeFileSync(log, "")
+    lines = commandOrderLines(context, { id: "c", world }, 1, "a", "", { standIns: { log } })
+    assert.match(lines[0], /^ {2}CALLS c 1 a: \(none\) sends=agent:0\/other:0\/empty:0 records=0 /)
+  } finally {
+    removeTreeSync(dir)
+    removeTreeSync(caseDir)
+  }
+})
