@@ -196,7 +196,7 @@ async function harnessRunsInsideTheWalls() {
   const caseDirectory = path.join(folder, "run");
   fs.mkdirSync(caseDirectory);
   try {
-    if (typeof isolation.reachableBySubject === "function") isolation.reachableBySubject(dirs);
+    isolation.reachableBySubject(dirs);
     const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
     const run = (command) => {
       const [program, ...args] = isolation.confined(command, { caseDirectory, readable: dirs, port: isolation.freeLoopbackPort(), env });
