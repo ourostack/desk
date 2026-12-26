@@ -205,16 +205,6 @@ test("session start commits a task log entry an earlier server left uncommitted,
   assert.deepEqual(scheduled.map((options) => options.root), [cloneA])
 })
 
-test("session sync reports delivery only when scheduling accepted the pending commits", async () => {
-  const { cloneA: root } = await mkOriginWithClone()
-  await writeAndCommit(root, "local.md", "local\n", "local save")
-  for (const state of ["skipped", "blocked", "deferred", "pending"]) {
-    const result = await syncWorkspace({ root, env, scheduleDelivery: () => state })
-    assert.equal(result.unpushed.count, 1)
-    assert.equal(result.unpushed.delivering, state === "pending", state)
-  }
-})
-
 test("session sync without an explicit environment keeps a deferred save local (#3498)", async (t) => {
   const { cloneA: root } = await mkOriginWithClone()
   await writeAndCommit(root, "local.md", "local\n", "local save")

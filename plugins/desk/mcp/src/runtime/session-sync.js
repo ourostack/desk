@@ -18,7 +18,7 @@ import { isLinkedCheckout } from "../util/paths.js"
 import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
-import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
+import { applyPublicationMode, publicationDeferred } from "./publication-mode.js"
 import { commitWaitingLogs } from "./append-lane.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
@@ -106,26 +106,25 @@ const OFFLINE = new Set(["unreachable", "auth_failed"])
 // Each cause's failure: what probably happened, how to look further, how to keep working and the fix. `git status` reads clean when the remote could not be asked.
 function syncFailure({ cause, root, remote, reason, paths, checkout }) {
   const git = (...args) => `\`git -C ${commandArgument(root)} ${args.join(" ")}\``
-  const deferred = publicationDeferred() ? "publication is deferred, so this session will not push local changes" : null
-  const delivery = deferred ?? "Desk's own writes still publish from a clean copy of the remote, so keep working, and never stash, rebase or reset the shared checkout for this"
+  const delivery = "Desk's own writes still publish from a clean copy of the remote, so keep working, and never stash, rebase or reset the shared checkout for this"
   const bug = "if it keeps happening, file a bug with desk_problem"
   const causes = {
     auth_failed: {
       probably: `the remote refused this host's credentials, probably because no GitHub account signed in to gh can reach ${remote ?? "the desk's remote"}`,
       look: `run ${git("ls-remote", "origin")} to see git's own answer`,
-      keepWorking: deferred ?? "the remote cannot be used from this machine right now, so nothing was fetched or pushed and `git status` will read clean; local work continues and Desk retries with every write",
+      keepWorking: "the remote cannot be used from this machine right now, so nothing was fetched or pushed and `git status` will read clean; local work continues and Desk retries with every write",
       fix: "gh auth login --hostname github.com",
     },
     unreachable: {
       probably: "the remote could not be reached, probably because this machine is offline or the host is down",
       look: `run ${git("ls-remote", "origin")} to see whether it answers`,
-      keepWorking: deferred ?? "the remote cannot be used from this machine right now, so `git status` will read clean; work continues on local state, and Desk delivers its local commits once it can",
+      keepWorking: "the remote cannot be used from this machine right now, so `git status` will read clean; work continues on local state, and Desk delivers its local commits once it can",
       fix: null,
     },
     deadline: {
       probably: "sync ran out of time before it finished, probably because the remote or the network was slow",
       look: "call desk_status and read its sync section",
-      keepWorking: deferred ?? "retry sync before pushing; local work is untouched",
+      keepWorking: "retry sync before pushing; local work is untouched",
       fix: null,
     },
     local_changes: {
@@ -181,11 +180,7 @@ const logsChecked = new Set()
  * copy (runtime/deliver.js), and the result says so in `unpushed: { count, delivering, reason, paths }`, `reason` being
  * the last recorded push failure, if any. `scheduleDelivery` is a test seam.
  */
-export function syncWorkspace(options) {
-  return withPublicationMode(options.env ?? process.env, () => syncCheckout(options))
-}
-
-async function syncCheckout(options) {
+export async function syncWorkspace(options) {
   if (isLinkedCheckout(options.root)) return { state: "synced", nothingToSync: "worktree" }
   // Task log entries a server wrote and never committed (one that ended before its push worker committed them, or an older
   // Desk that committed them in-process) are committed first, so the pull carries them and the delivery below pushes them.
@@ -215,8 +210,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const recorded = readSyncStatus({ root, env })
   // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
   const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
-  const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
-    ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
+  if (canDeliver && (left === null || left.length > 0 || waiting())) scheduleDelivery({ root, env, debounceMs: 0 })
   if (left === null || left.length === 0) return result
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
   const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
@@ -225,7 +219,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   return {
     ...result,
     unpushed: {
-      count: left.length, delivering: !["skipped", "blocked", "deferred"].includes(scheduled), reason, paths,
+      count: left.length, delivering: canDeliver, reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },

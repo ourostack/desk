@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { promises as fs, mkdirSync } from "node:fs"
 import { EventEmitter } from "node:events"
 import * as os from "node:os"
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { defaultSpawnWorker, deskPushNote, readSyncStatus, runPushWorker, schedulePush, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -110,7 +110,6 @@ test("a push that could not even be scheduled is in the next reply, and an earli
 
   const reply = await update(shared.root, { note: "Scheduling fails." }, { schedulePush: failing })
   assert.equal(reply.desk_pushed, false)
-  assert.equal(reply.desk_push, "blocked")
   assert.equal(reply.desk_push_blocked, "push_not_started")
   assert.equal(reply.desk_unpushed, 1)
   assert.match(reply.desk_note, /could not start/u)
@@ -125,25 +124,6 @@ test("deferred publication and a desk with no upstream are not scheduling failur
   const deferred = (args) => schedulePush({ ...args, env: { ...process.env, DESK_PUBLICATION: "deferred" }, spawnWorker() { throw new Error("must not run") } })
   const reply = await update(shared.root, { note: "Deferred." }, { schedulePush: deferred })
   assert.notEqual(reply.desk_push_blocked, "push_not_started")
-})
-
-test("a new background push is pending even when the last push failed", async () => {
-  const { root } = await fixture()
-  updateSyncStatus(root, process.env, { blocked: true, reason: "auth_failed", paths: [] })
-  const retry = { schedulePush: args => schedulePush({ ...args, spawnWorker() {} }) }
-  const reply = await update(root, { note: "Retry.", log: "Retry the worker." }, retry)
-  assert.equal(reply.desk_push, "pending")
-  assert.equal(reply.desk_pushed, false)
-  assert.equal(reply.desk_push_blocked, "auth_failed")
-  assert.equal(reply.desk_unpushed, 1)
-  assert.equal(reply.log.desk_push, "pending")
-  assert.equal(reply.log.desk_push_blocked, "auth_failed")
-  assert.equal(reply.log.committer, "background_worker")
-  const log = await update(root, { log: "Keep the failed attempt." }, retry)
-  assert.equal(log.desk_push, "pending")
-  assert.equal(log.desk_push_blocked, "auth_failed")
-  assert.equal(log.commit, "queued")
-  assert.doesNotMatch(log.desk_note, /Desk committed this/u)
 })
 
 test("a delivery that happens clears a block nobody read", async () => {
@@ -242,39 +222,9 @@ test("an unreadable pending list keeps the recorded cause, paths and error, and 
   assert.equal(status.error, "could not resolve host")
 })
 
-test("a worker with no PID leaves the log for session start and records the async error", async () => {
-  const { root } = await fixture()
-  let failed
-  const spawnImpl = () => {
-    const child = spawn(path.join(root, "missing-worker"), [], { stdio: "ignore" })
-    failed = new Promise(resolve => child.once("error", resolve))
-    return child
-  }
-  const reply = await update(root, { log: "Waiting." }, {
-    schedulePush: args => schedulePush({ ...args, spawnWorker: worker => defaultSpawnWorker({ ...worker, spawnImpl }) }),
-  })
-  assert.equal((await failed).code, "ENOENT")
-  assert.equal(readSyncStatus({ root, env: process.env }).reason, "push_not_started")
-  assert.equal(reply.desk_push, "blocked")
-  assert.equal(reply.desk_push_blocked, "push_not_started")
-  assert.equal(reply.committer, "next_session_start")
-})
-
-test("a spawn without a PID property leaves the log for session start before the EMFILE event", async () => {
-  const { root } = await fixture()
-  const child = Object.assign(new EventEmitter(), { unref() {} })
-  const reply = await update(root, { log: "Waiting." }, {
-    schedulePush: args => schedulePush({ ...args, spawnWorker: worker => defaultSpawnWorker({ ...worker, spawnImpl: () => child }) }),
-  })
-  child.emit("error", new Error("spawn EMFILE"))
-  assert.equal(readSyncStatus({ root, env: process.env }).reason, "push_not_started")
-  assert.equal(reply.desk_push, "blocked")
-  assert.equal(reply.committer, "next_session_start")
-})
-
 test("a spawn that fails after scheduling is in the next reply, with the recovery command", async () => {
   const shared = await fixture()
-  const child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {} })
+  const child = Object.assign(new EventEmitter(), { unref() {} })
   const asynchronous = (args) => schedulePush({ ...args, spawnWorker: (worker) => defaultSpawnWorker({ ...worker, spawnImpl: () => child }) })
 
   const reply = await update(shared.root, { note: "Spawn will fail." }, { schedulePush: asynchronous })
@@ -360,11 +310,6 @@ test("#2187: log-only task_update surfaces retained push blocks, failed scheduli
   const unstartedLog = await update(failedStart.root, { log: "Entry whose worker failed to start." }, { schedulePush: failing })
   assert.equal(unstartedLog.status, "logged")
   assert.equal(unstartedLog.desk_push_blocked, "push_not_started")
-  assert.equal(unstartedLog.committer, "next_session_start")
-  const retry = await update(failedStart.root, { log: "Retry the worker." }, { schedulePush: args => schedulePush({ ...args, spawnWorker() {} }) })
-  assert.equal(retry.desk_push_blocked, "push_not_started")
-  assert.equal(retry.desk_push, "pending")
-  assert.equal(retry.committer, "background_worker")
   assert.equal("desk_unpushed" in unstartedLog, false, "0 committed unpushed commits is not reported as a misleading zero")
   assert.match(unstartedLog.desk_note, /local Desk changes are only on this machine/u)
   assert.match(unstartedLog.desk_note, /Fix: run node .*sync-push\.js/u)

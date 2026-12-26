@@ -74,26 +74,6 @@ test("automatic boots stay off when the operator, a headless evaluator or a test
   assert.equal(autoBootEnabled({}), false, "this process is a node:test run")
 })
 
-test("only a server launched with deferred publication passes that restriction to its startup sync", async () => {
-  for (const launch of [undefined, { cwd: ROOT }]) {
-    const { spawn, calls } = fakeSpawn()
-    const env = { DESK_PUBLICATION: "deferred" }
-    startBoot({ key: "s:deferred", stateDir: stateDir(), launch, env, spawn })
-    const [{ args, options }] = calls
-    let mode
-    const code = await runBootCli({ argv: args.slice(1), env: options.env, bootFn: async ({ env }) => {
-      mode = env.DESK_PUBLICATION
-      return { boot_complete: true, status: "ready", degraded: [], pending: [], instructions: [], root: null, host: null }
-    } })
-    assert.equal(code, 0)
-    assert.equal(mode, launch ? "deferred" : undefined)
-    let taskArgs
-    await defaultTaskBoot({ env, launch, track: "ops", slug: "draft", script: "other/session-boot.js",
-      exec: (_command, args, _options, done) => { taskArgs = args; done(null, "checked") } })
-    assert.equal(taskArgs.includes("--publication"), Boolean(launch))
-  }
-})
-
 test("starting a boot claims it once, runs the plugin's own script in the session folder, and says nothing for a second starter", () => {
   const dir = stateDir()
   const folder = fresh("folder")

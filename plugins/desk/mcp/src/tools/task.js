@@ -32,7 +32,7 @@ import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } f
 import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
 import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
-import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { validateName, describeNameRejection } from "../desk/naming.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"
 import { jobId } from "../factory/binding.js"
@@ -66,6 +66,7 @@ import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { prepareCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
+import { defaultBranchForPublication } from "../util/main-publish.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
@@ -80,13 +81,12 @@ const DESK_COMMIT_HASH_NOTE = "desk_commit is the local commit; if the push reba
 const DESK_PUBLISHED_NOTE = "Desk card only: Desk published this card to the remote's default branch from this worktree, so it is already on the remote. Run no git for it. Desk did not push your project's code; say code was pushed only if your own git push succeeded."
 // A hosted desk's push is the only durable copy and may rebase the commit, so the answer carries no hash at all: a hash quoted from it can name a commit origin never had.
 const DESK_COMMIT_PENDING_NOTE = "desk_commit is left out: this desk is hosted, its push can rebase the commit, and the hash origin will hold is not known yet. Say the change is saved and its push is pending, quote no commit hash, and call desk_status to see when it has been pushed."
-// A published receipt identifies the captured change. A squash can give the remote branch a different commit.
-function commitHashAnswer({ env, hash, receipt }) {
-  if (receipt.desk_push === "published") return { desk_commit: hash, desk_commit_note: DESK_PUBLISHED_HASH_NOTE }
-  if (isHosted(env)) return receipt.desk_push === "pending" ? { desk_commit_pending: DESK_COMMIT_PENDING_NOTE } : {}
-  return { desk_commit: hash, desk_commit_note: receipt.desk_push === "deferred" ? "desk_commit identifies the local commit." : DESK_COMMIT_HASH_NOTE }
+// `hash` as the answer's `desk_commit` fields: the local sha on a machine, a pending note on a hosted desk, and always the remote tip once the card was published.
+function commitHashAnswer({ env, hash, published = false }) {
+  if (!published && isHosted(env)) return { desk_commit_pending: DESK_COMMIT_PENDING_NOTE }
+  return { desk_commit: hash, desk_commit_note: published ? DESK_PUBLISHED_HASH_NOTE : DESK_COMMIT_HASH_NOTE }
 }
-const DESK_PUBLISHED_HASH_NOTE = "desk_commit identifies the commit containing the saved changes. A squash merge or a later change can give the remote default branch a different hash."
+const DESK_PUBLISHED_HASH_NOTE = "desk_commit is the remote default branch's tip after Desk published this card; the card is in it or in a commit before it."
 
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const DONE_EVIDENCE_KINDS = new Set(["pr", "commit", "ci_run", "non_code", "steps"])
@@ -622,23 +622,14 @@ function stagingAllowed(filePath, spawnGit) {
 // A failure carries `route_around` (#561, #623); `card` names a live card (`<track>/<slug>`), whose route only reads and stops:
 // the card guard refuses a hand commit of it, and a new task_update is a new write, not this change. A commit that timed out but
 // landed is `undefined`.
-function stageAndCommitCard(...args) {
-  return commitCard(...args).commit
-}
-
-function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), cardBase) {
+function stageAndCommitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), cardBase) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage()
   const staged = stagePaths(dir, paths, spawnGit)
-  if (!staged.ok) return { commit: { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) } }
+  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot }) }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { cardBase })
-  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
-    : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
-}
-
-function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
-  return deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published, note: DESK_COMMIT_NOTE, publishedNote: DESK_PUBLISHED_NOTE })
+  return committed.ok ? undefined : commitFailure({ root: dir, paths, message, committed, card, deskRoot })
 }
 
 // The next step as `report_as` shows it: credential-like text redacted (the card's text is the agent's own, and the sentence
@@ -816,7 +807,7 @@ function splitAbsolutePath(candidate) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "created", path: "<track>/<slug>/task.md", commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * Returns: { status: "created", path: "<track>/<slug>/task.md", commit? }
  */
 export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -924,21 +915,18 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   if (data.repos !== undefined) data.repos = withLocalOnlyRecorded(data.repos, { spawnGit, homeDir: env.HOME, deskRoot })
 
   await writeMarkdown(filePath, data, body)
-  const result = { status: "created", path: relPath(deskRoot, filePath) }
+  let commit
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
-    if (commit) result.commit = commit
-    else {
-      const hash = headSha(path.dirname(filePath), spawnGit, ref)
-      Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
-      if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
-    }
+    commit = stageAndCommitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+    if (!commit) schedulePush({ root: deskRoot })
   }
   search?.noteChange(relPath(deskRoot, filePath))
+  const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (pause) result.pause_reason = shownPauseReason(pause)
   const scratch = scratchPathWarning([body, values.title], "This card")
   if (scratch !== undefined) result.scratch_paths = scratch
   result.work_context = { status: data.status, planning_complete: data.planning_complete === true }
+  if (commit) result.commit = commit
   if (data.status === "drafting" && values.focus === true && data.planning_complete !== true) {
     if (proposal) {
       result.alignment_packet = { kind: "intake_proposal", boundary: "awaiting_intake", authority: "unknown", task: `${track}/${slug}`, parts: proposal }
@@ -1086,7 +1074,7 @@ function patchedCardText(raw, existing, fields) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
+ * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, report_as?, report_note?, desk_commit?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`: it says no git is needed and not to add, commit or push the card; `desk_commit` is the short sha of that commit, `desk_pushed` false because the push is scheduled, not yet done; `next_step` and
  * `next_step_note` when the call added a note or changed the status without passing `next_step`: the card's current next
  * step, or null, and a reminder; `report_as` and `report_note` whenever the status is not terminal: the sentence to
  * report the task with, and a line against calling it done)
@@ -1225,7 +1213,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (await pathExists(archived)) {
       assertCleanContentTarget(deskRoot, relPath(deskRoot, archived), contentAdmission, "task_update")
       const archivedValues = Object.fromEntries(Object.entries(values).filter(([key]) => key !== "content_home"))
-      const result = await recordArchivedDisposition({ deskRoot, file: archived, track, slug, values: archivedValues, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
+      const result = await recordArchivedDisposition({ deskRoot, file: archived, track, slug, values: archivedValues, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, stageAndCommitCard, schedulePush } })
       if (contentAdmission !== null) result.content_admission = contentAdmission
       return result
     }
@@ -1470,12 +1458,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const trackRow = statusChanged ? await updateTrackRow({ filePath, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow === null ? [] : ["../track.md"]
   if (lane && logged) companions.push("log.md")
-  const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision)
-    : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
+  const commit = stage ? stageAndCommitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot, committed.revision) : conflicted ? { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } : undefined
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
-  // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
-  const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
-  const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
+  // A worktree on a feature branch publishes the card to the remote's default branch itself, so there is nothing left to push and its commit is that branch's tip.
+  const published = stage && !commit && defaultBranchForPublication(path.dirname(filePath), spawnGit) !== null
+  const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, published ? "refs/remotes/origin/HEAD" : "HEAD") : null
+  if (stage && !commit && !published) schedulePush({ root: deskRoot })
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
   if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit })
@@ -1485,11 +1473,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const result = { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", path: relPath(deskRoot, filePath) }
   if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
   if (contentAdmission !== null) result.content_admission = contentAdmission
-  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
-  if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
-    result.log.desk_note = logged.desk_note
-    if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked
-  }
+  if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit }
   const scratch = scratchPathWarning([note, nextStep, body_append, section?.markdown, values.log], "This update")
   if (scratch !== undefined) result.scratch_paths = scratch
   if (commit) result.commit = commit
@@ -1512,13 +1496,18 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     const line = parseReturn(merged.returns.at(-1))
     result.return_recorded = `${line.from} to ${line.to}, ${line.reason}, caught ${line.caught}`
   }
+  // Said outright so no agent makes a redundant `git commit` of the card: Desk committed it, and its push is scheduled
+  // in the background (so `desk_pushed` is false at this moment, not a failure).
   // What the delivery check found, in the answer: a pull request GitHub could not vouch for is not refused (a desk offline must still close its tasks), and the answer says so.
   if (deliveryCheck?.status === "delivered") result.delivery_check = `delivered: ${deliveryCheck.basis}`
   if (deliveryCheck?.status === "not_verified") result.delivery_check = `not verified: ${deliveryCheck.reason}. The pull request's delivery was not checked; confirm it is delivered (see the repo's .desk/delivery.json) before telling the operator it shipped.`
   if (deskCommit !== null) {
-    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
+    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published }))
+    result.desk_pushed = published
+    if (published) result.desk_note = DESK_PUBLISHED_NOTE
+    else Object.assign(result, deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_COMMIT_NOTE }))
     if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
-  } else if (receipt) result.desk_push = receipt.desk_push
+  }
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
   // is already done (a run finished the step, logged it, and reported "Done" over a card still pointing at it): show
   // the step the card still carries and say it was not touched. A terminal status leaves no next step to keep current.
@@ -1627,8 +1616,8 @@ async function refillArchivedReport({ deskRoot, person, track, slug, env, archiv
   } catch (error) {
     commit = { status: "failed", reason: error.message }
   }
-  if (commit === undefined) return { ...reportResult(report, true), ...(publication.git === null ? {} :
-    cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publication.git.published !== undefined })) }
+  if (commit === undefined && publication.git !== null && publication.git.published === undefined) schedulePush({ root: deskRoot })
+  if (commit === undefined) return reportResult(report, true)
   const actual = await publication.retainedTarget()
   return {
     ...(patched ? reportResult(report, true) : {}),
@@ -1996,15 +1985,17 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     published = prepared.git !== null && commit === undefined
     const publishedToDefault = published && prepared.git.published !== undefined
     const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : null
-    const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
+    if (published && !publishedToDefault) schedulePush({ root: deskRoot })
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
     const result = commit
       ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {
-      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
-      Object.assign(result, receipt)
+      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published: true }))
+      result.desk_pushed = publishedToDefault
+      if (publishedToDefault) result.desk_note = DESK_PUBLISHED_NOTE
+      else Object.assign(result, deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_COMMIT_NOTE }))
       if (prepared.git.published?.checkout !== undefined) {
         result.checkout = prepared.git.published.checkout
         result.checkout_note = prepared.git.published.checkout_note
@@ -2035,4 +2026,4 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 }
 
 // The write, stage, commit and finalize helpers `task_signoff` uses, so a sign-off goes through the same path as `task_update`.
-export { DESK_COMMIT_NOTE, DESK_COMMIT_HASH_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, commitCard, cardReceipt, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize }
+export { DESK_COMMIT_NOTE, DESK_COMMIT_HASH_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize }

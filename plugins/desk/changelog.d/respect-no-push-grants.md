@@ -1,3 +1,0 @@
-When a no-push limit includes the desk, [start an isolated checkout with publication deferred](README.md#keep-authorized-desk-writes-local). Desk commits on the current branch without publishing to the default branch or starting a background push. It refuses to send notes and team lessons and keeps system friction local. Deferral applies to that launch only. Other sessions and independent startup hooks can still sync the checkout.
-
-Card, log and file replies now report `desk_push` so agents can distinguish a pending push from a deferred or blocked one, a checkout without a remote, and confirmed publication. `desk_pushed: false` alone never guarantees the change stays local.

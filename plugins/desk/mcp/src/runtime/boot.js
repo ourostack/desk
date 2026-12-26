@@ -1856,11 +1856,10 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
     flags: {
       task: { type: "string", placeholder: "<name>", description: "The task to open; a blank name is no task." },
       "task-only": { type: "boolean", description: "Check only the named task." },
-      publication: { type: "string", description: "How commits reach the remote; `deferred` leaves the push for later." },
       deliver: { type: "string", placeholder: "<file>", description: "Write the text to this file, renamed into place, and print nothing." },
     },
     run: async (input) => {
-      applyPublicationMode({ publication: input.publication }, env)
+      applyPublicationMode({}, env)
       const taskQuery = typeof input.task === "string" && input.task.trim() !== "" ? input.task : null
       const taskOnly = input["task-only"] === true
       const deliverTo = typeof input.deliver === "string" && input.deliver !== "" ? input.deliver : null

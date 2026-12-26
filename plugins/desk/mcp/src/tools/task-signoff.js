@@ -14,14 +14,13 @@ import { readMarkdown, patchMarkdownFrontmatter, writeFileAtomic } from "../util
 import { validateWriteSegment } from "../util/paths.js"
 import { readRecord, toFrontmatter, sign, refuse, STATUSES, REFUSAL_REASONS, RETURN_REASONS } from "../factory/outcome.js"
 import { deskFailure } from "../runtime/desk-failure.js"
-import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
-import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { findCard } from "./task-focus.js"
 import { readSteps } from "../desk/steps.js"
 import { refreshSignoffStatus } from "../desk/unsigned-deliveries.js"
 import { moveTask } from "./move.js"
 import { reopenNextStep } from "./task-body.js"
-import { cardReceipt, commitCard, commitHashAnswer, relPath, stagingAllowed, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize } from "./task.js"
+import { DESK_COMMIT_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize } from "./task.js"
 
 export const TASK_SIGNOFF_FIELDS = ["track", "slug", "outcome", "reason", "return_reason", "desk"]
 
@@ -71,17 +70,10 @@ function sentence({ slug, outcome, reason, changed }) {
  * `reason` (the operator's, one of REFUSAL_REASONS) and `return_reason` (the agent's own reading, one of RETURN_REASONS) are required for a refusal and refused for an acceptance.
  * `now` (milliseconds), `finalize` and `refreshSignoff` are injected in tests; `refreshSignoff(env, deskRoot, { now })` refreshes `status.json.signoff`; the default is the session-start scan's own `refreshSignoffStatus`.
  *
- * Returns: { status: "signed" | "unchanged", path, signoff, say, report_as?, report_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
- * or { status: "commit_failed" | "commit_unknown", from, to, path, commit, next, say } for an incomplete unarchive.
- * `say` is the sentence the agent includes in its reply. An incomplete unarchive returns the move's `commit_failed`
- * or `commit_unknown` result and recovery steps without recording a sign-off.
+ * Returns: { status: "signed" | "unchanged", path, signoff, say, report_as?, report_note?, commit?, desk_commit?, desk_pushed?, desk_note? }.
+ * `say` is the sentence the agent includes in its reply. Every refusal of the call writes nothing.
  */
-export function taskSignoff(options) {
-  const run = () => recordSignoff(options)
-  return publicationDeferred() ? run() : withPublicationMode(options.env ?? process.env, run)
-}
-
-async function recordSignoff({
+export async function taskSignoff({
   deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync,
   schedulePush = schedulePushDefault, now = Date.now, finalize = requestTaskFinalize, refreshSignoff = refreshSignoffStatus,
 }) {
@@ -135,17 +127,7 @@ async function recordSignoff({
   }
   if (refused && found.archived) {
     try {
-      const moved = await moveTask({ deskRoot, input: { track, slug, unarchive: true }, person, search, statusContext, spawnGit, schedulePush, env })
-      if (moved.status === "commit_failed" || moved.status === "commit_unknown") {
-        const why = moved.status === "commit_failed" ? "the commit failed" : "Desk could not confirm the commit"
-        if (moved.status === "commit_unknown") {
-          const route = moved.commit.route_around
-          const recovery = route.publication_deferred || route.publication || route.push_attempted === false
-            ? moved.next : "Follow commit.route_around.steps in order."
-          moved.next = `Verify whether Desk committed the move before retrying anything. ${recovery}`
-        }
-        return { ...moved, path: `${moved.to}/task.md`, say: `Desk moved ${slug} out of the archive on disk, but ${why}. The sign-off was not recorded.` }
-      }
+      await moveTask({ deskRoot, input: { track, slug, unarchive: true }, person, search, statusContext, spawnGit, schedulePush })
     } catch (error) {
       throw Object.assign(new Error(`task_signoff: Use task_update (unarchive: true) to bring it back, then try again: the archived task could not be brought back (${error.message}); nothing was recorded. Bring it back with task_update (unarchive: true), then call task_signoff again.`), { code: "task_signoff_true_to_bring_it_back" })
     }
@@ -161,9 +143,9 @@ async function recordSignoff({
     if (reopened !== text) await writeFileAtomic(file, reopened)
   }
   const trackRow = refused ? await updateTrackRow({ filePath: file, slug, status: "processing", spawnGit }) : null
-  const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
-  const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit, ref) : null
-  const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
+  const commit = stage ? stageAndCommitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : undefined
+  if (stage && !commit) schedulePush({ root: deskRoot })
+  const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit) : null
   search?.noteChange(relPath(deskRoot, file))
   await finalize({ deskRoot, env, identity: await taskJobOrNull({ deskRoot, person, track, slug }) })
   try {
@@ -178,7 +160,8 @@ async function recordSignoff({
     result.report_as = `Task ${slug} is back at processing (not done).`
     result.report_note = "Do not tell the operator this task is done; it is at processing."
   }
-  if (receipt === null) return result
-  if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
-  return { status: result.status, desk_note: receipt.desk_note, ...result, ...receipt }
+  if (deskCommit === null) return result
+  // Said outright, and first, so no agent runs git for a card Desk has committed and is pushing.
+  const pushNote = deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_COMMIT_NOTE })
+  return { status: result.status, desk_note: pushNote.desk_note, ...result, ...pushNote, ...commitHashAnswer({ env, hash: deskCommit }), desk_pushed: false }
 }

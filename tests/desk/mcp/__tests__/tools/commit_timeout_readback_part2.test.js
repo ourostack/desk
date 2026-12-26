@@ -17,7 +17,6 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { writeCardCommitted } from "../../../../../plugins/desk/mcp/src/tools/_card-commit.js"
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
-import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { AGENTS_MD_CAP_BYTES } from "../../../../../plugins/desk/mcp/src/runtime/agents-md.js"
@@ -316,25 +315,6 @@ test("the route of a task move that did not land, run by hand, commits the move 
   for (const ran of runArgv(route.published_when.argv)) assert.equal(ran.status, 0, `published: ${ran.stdout}${ran.stderr}`)
   assert.notEqual(remoteShow(origin, "trip/old-name/task.md").status, 0, "the remote holds no copy at the old name")
   assert.equal(remoteShow(origin, "trip/new-name/notes.md").stdout, "notes\n")
-})
-
-test("deferred recovery finishes a recorded card and a captured file locally without publishing", async () => {
-  const deferred = { DESK_PUBLICATION: "deferred" }
-  const { root, origin, route, result } = await withPublicationMode(deferred, () => cardTimedOut())
-  const remote = () => git(root, ["--git-dir", origin, "show-ref"])
-  const before = remote()
-  for (const answer of [result, await withPublicationMode(deferred, () => desk_save({
-    deskRoot: root, input: { files: [{ path: "report.md", content: "Local report" }], message: "Save report" },
-    spawnGit: timedOutBeforeCommit, schedulePush: () => assert.fail("failed commit"),
-  }))]) {
-    assert.doesNotMatch(JSON.stringify(answer), /sync-push|published_when|read back the remote|go straight to publishing/u)
-    assert.match(answer.next, /local/iu)
-    assert.equal((await followRoute(answer.commit.route_around)).code, 3)
-    assert.equal(remote(), before)
-  }
-  assert.match(git(root, ["show", "HEAD:t/book-flights/task.md"]), /status: processing/u)
-  assert.match(git(root, ["show", "HEAD:report.md"]), /Local report/u)
-  assert.equal(route.steps.length, 3)
 })
 
 test("the route of a live card finishes Desk's recorded change: it reads, commits once, publishes, and removes the record", async () => {

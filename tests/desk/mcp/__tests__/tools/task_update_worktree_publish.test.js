@@ -57,7 +57,6 @@ test("a task_update from a worktree is published, leaves nothing staged, and doe
 
   assert.equal(first.status, "updated")
   assert.equal(first.desk_pushed, true, "the card is already on the remote")
-  assert.equal(first.desk_push, "published")
   assert.match(first.desk_note, /already on the remote/u)
   assert.equal(first.desk_commit, git(worktree, ["rev-parse", "--short", "origin/main"]))
   assert.equal(first.commit, undefined)

@@ -258,7 +258,6 @@ test("task_update schedules a push exactly once, keyed on the plain deskRoot, af
   })
 
   assert.equal(result.to, path.posix.join("main-track", "new-name"))
-  assert.equal(result.desk_push, "not_applicable")
   assert.deepEqual(calls, [{ root }])
 })
 

@@ -472,9 +472,11 @@ for (const blocked of [false, true]) test(`a newer publication record survives t
   assert.deepEqual(readSyncStatus({ root, env }).publication, newer)
 })
 
-test("the save reply counts only the waiting Crew saves, including the one just committed (#3287)", async () => {
+test("the save reply counts only the waiting Crew saves, including the one just committed (#3287)", async t => {
   const { root, env, local, remote } = await publishedCrew()
-  env.DESK_PUBLICATION = "deferred"
+  const previous = process.env.DESK_PUBLICATION
+  process.env.DESK_PUBLICATION = "deferred"
+  t.after(() => { if (previous === undefined) delete process.env.DESK_PUBLICATION; else process.env.DESK_PUBLICATION = previous })
   updateSyncStatus(root, env, { blocked: true, reason: "publication_unverified", error: "The publication receipt ends before the last local save" })
   local(other, "Waiting")
   const before = remote("rev-parse", "main")
