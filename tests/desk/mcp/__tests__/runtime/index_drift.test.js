@@ -97,14 +97,13 @@ test("formatDeskProblem renders the six fields in order, the header carrying sym
   )
 })
 
-test("formatIndexDriftProblem names one file in the singular, without accusing the check or migration of staging it", async () => {
-  const block = await formatIndexDriftProblem({ kind: "boot check", label: "probe", drift: ["stray.txt"] })
+test("formatIndexDriftProblem names one file locally when the snapshots share a base, without guessing a writer", async () => {
+  const block = await formatIndexDriftProblem({ kind: "boot check", label: "probe", drift: ["stray.txt"], headMoved: false })
   assert.match(block, /^Desk problem: index-drift — unexpected file staged during probe\n/)
-  assert.match(block, /\n {2}broke: probe: unexpected staged path\(s\) appeared during this boot check: stray\.txt\n/)
-  assert.match(block, /\n {2}means: stray\.txt appeared in the index while boot check "probe" ran — it may have staged it, or another session may have staged it at the same time\n/)
-  assert.match(block, /\n {2}tell: A file appeared in the index while "probe" ran \(stray\.txt\); it may have staged it, or another session may have staged it at the same time\. Left as-is so you can inspect it\.$/)
-  assert.doesNotMatch(block, /\bstaged a file it should never touch\b/)
-  assert.doesNotMatch(block, /unexpectedly staged/)
+  assert.match(block, /\n {2}broke: 1 path appeared in the staged diff: stray\.txt\n/)
+  assert.match(block, /\n {2}means: The index changed between two reads of the same HEAD\n/)
+  assert.match(block, /\n {2}tell: .*git diff --cached/)
+  assert.doesNotMatch(block, /may have staged|unexpectedly staged/)
 })
 
 test("formatIndexDriftProblem names several files in the plural", async () => {
@@ -121,7 +120,7 @@ test("formatIndexDriftProblem renders 'not filed: filer_unavailable' by default,
   assert.match(block, /\n {2}file: not filed: filer_unavailable\n/)
 })
 
-test("formatIndexDriftProblem reports whatever the injected fileProblem returns, and passes it the drift's own reason", async () => {
+test("without HEAD evidence, the filer gets an inconclusive count, not a staging claim or filename", async () => {
   const calls = []
   const block = await formatIndexDriftProblem({
     kind: "boot check", label: "probe", drift: ["stray.txt"], env: { X: "1" }, host: "claude",
@@ -131,5 +130,6 @@ test("formatIndexDriftProblem reports whatever the injected fileProblem returns,
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].env, { X: "1" })
   assert.equal(calls[0].host, "claude")
-  assert.match(calls[0].reason, /probe: unexpected staged path\(s\) appeared during this boot check: stray\.txt/)
+  assert.match(calls[0].reason, /probe: staged differences appeared during this boot check.*1 path.*could not compare HEAD/)
+  assert.doesNotMatch(calls[0].reason, /stray|file staged/)
 })

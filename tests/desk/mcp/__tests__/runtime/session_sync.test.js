@@ -16,7 +16,8 @@ import { promises as fs, existsSync, mkdirSync, mkdtempSync, writeFileSync } fro
 import * as path from "node:path"
 import * as os from "node:os"
 import { execFileSync, spawnSync } from "node:child_process"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import {
@@ -24,9 +25,13 @@ import {
   spawnGitAsync,
   syncWorkspace,
 } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
-import { updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
+import { ensureBootDependencies } from "../../../../../plugins/desk/mcp/src/runtime/boot-dependencies.js"
+import { deliveryPaths, protectedArchivePaths, removeWorktree, replay, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { loadGrayMatter } from "../../../../../plugins/desk/mcp/src/desk/organization.js"
 
-// These tests are about the sync; the detached delivery it may start is covered in sync_deliver.test.js.
+// Only the installed-plugin regression below needs the real detached worker.
 const noDelivery = () => {}
 
 
@@ -356,6 +361,155 @@ test("scripts/session-sync.js runs the command line for real, as a subprocess", 
   await writeAndCommit(root, "seed.md", "seed\n", "seed")
   const stdout = execFileSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8", env: process.env })
   assert.equal(stdout, "")
+})
+
+test("installed session sync publishes an archive once the last upstream reader clears (#3571)", async () => {
+  const home = await mkTempRoot("desk-archive-session-")
+  const mcpRoot = path.join(home, "plugin", "mcp")
+  const source = fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url))
+  for (const entry of ["index.js", "src", "scripts", "package.json", "package-lock.json", "artifacts"]) {
+    await fs.cp(path.join(source, entry), path.join(mcpRoot, entry), { recursive: true })
+  }
+  // Session sync returns before its detached worker. Wait for that worker's exit, not a stale status or the launcher.
+  const observe = path.join(home, "observe.mjs")
+  await fs.writeFile(observe, `
+    import { renameSync, writeFileSync } from "node:fs"
+    import { basename } from "node:path"
+    if (basename(process.argv[1]) === "file-desk-problem.js") process.exit(0)
+    if (basename(process.argv[1]) === "sync-push.js") {
+      const receipt = process.env.WORKER_EXIT
+      process.on("exit", code => {
+        writeFileSync(receipt + ".tmp", String(code))
+        renameSync(receipt + ".tmp", receipt)
+      })
+    }
+  `)
+  const installed = {
+    ...env, HOME: home, XDG_STATE_HOME: path.join(home, "state"), DESK_RUNTIME_CACHE_DIR: path.join(home, "runtime"),
+    DESK_NEWEST_RELEASE: "0", NODE_PATH: "", NODE_OPTIONS: `--no-global-search-paths --import=${pathToFileURL(observe).href}`,
+  }
+  prepareRuntime({ mcpRoot, env: installed })
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const card = "work/case/task.md"
+  const archive = "work/_archive/case/task.md"
+  const text = readers => `---\ntitle: Example\nstatus: done\nlive_readers: ${readers}\n---\n`
+  await fs.mkdir(path.dirname(path.join(root, card)), { recursive: true })
+  await writeAndCommit(root, card, text("[]"), "seed task")
+  git(root, ["push", "-q"])
+  const peer = await mkClone(origin, "peer", { trackMain: true })
+  const upstream = (...args) => git(origin, [`--git-dir=${origin}`, ...args])
+  const tip = () => upstream("rev-parse", "main").trim()
+  const readers = async value => {
+    await writeAndCommit(peer, card, text(value), "update readers")
+    git(peer, ["push", "-q", "origin", "main"])
+    return tip()
+  }
+  const active = await readers("[importer]")
+  await fs.mkdir(path.dirname(path.join(root, archive)), { recursive: true })
+  git(root, ["mv", card, archive])
+  git(root, ["commit", "-qm", "archive task"])
+
+  async function run(name, entry, options = {}) {
+    const receipt = path.join(home, name)
+    const script = path.join(mcpRoot, "scripts", entry)
+    const args = entry === "session-sync.js" ? [] : ["--debounce-ms", "0"]
+    const result = spawnSync(process.execPath, [script, "--root", root, ...args], {
+      env: { ...installed, ...options, WORKER_EXIT: receipt }, encoding: "utf8", timeout: 30_000,
+    })
+    assert.ifError(result.error)
+    if (entry === "session-sync.js") assert.equal(result.status, 0, result.stderr)
+    const deadline = Date.now() + 30_000
+    while (!existsSync(receipt) && Date.now() < deadline) await sleep(25)
+    const exit = await fs.readFile(receipt, "utf8")
+    const status = readSyncStatus({ root, env: installed })
+    assert.equal(exit, status.blocked ? "1" : "0", result.stderr)
+    return status
+  }
+  function held(status, expected) {
+    assert.equal(tip(), expected)
+    assert.equal(status.blocked, true)
+    assert.equal(status.unpushed, 1)
+    assert.equal(status.last_delivered_count, 0)
+  }
+  const waiting = await run("active", "session-sync.js")
+  held(waiting, active)
+  assert.equal(waiting.reason, "conflict")
+  assert.deepEqual(waiting.paths, [card])
+  const broken = await readers("[broken")
+  await runPushWorker({ root, env: installed, debounceMs: 0, fileProblem: () => assert.fail("invalid YAML is not a Desk defect") })
+  const unreadable = readSyncStatus({ root, env: installed })
+  held(unreadable, broken)
+  assert.equal(unreadable.reason, "task_archive_unreadable_card")
+  assert.match(unreadable.error, /invalid YAML/u)
+  const cleared = await readers("[]")
+  const missing = await run("unavailable", "sync-push.js", { DESK_RUNTIME_CACHE_DIR: path.join(observe, "unwritable") })
+  held(missing, cleared)
+  assert.equal(missing.reason, "parser_unavailable")
+  assert.match(missing.error, /gray-matter/u)
+  const delivered = await run("released", "session-sync.js")
+  assert.equal(upstream("ls-tree", "-r", "--name-only", "main", "work").trim(), archive)
+  assert.equal(upstream("show", `main:${archive}`), text("[]"))
+  assert.equal(delivered.unpushed, 0)
+  assert.equal(delivered.last_delivered_count, 1)
+  assert.equal(upstream("rev-list", "--first-parent", "--count", `${cleared}..main`).trim(), "1")
+  const published = tip()
+  const repeat = await run("repeat", "sync-push.js")
+  assert.equal(tip(), published)
+  assert.equal(repeat.last_push_at, delivered.last_push_at)
+  assert.equal(repeat.unpushed, 0)
+})
+
+test("archive replay distinguishes a failed card read from a failed parser load", () => {
+  const card = "work/case/task.md"
+  const entry = { status: 0, stdout: `100644 blob ${"a".repeat(40)}\t${card}\0` }
+  const check = result => protectedArchivePaths(args => args[0] === "ls-tree" ? entry : result, "HEAD", [card, "work/_archive/case/task.md"], "", [], () => null)[0].code
+  assert.equal(check({ status: 0, stdout: "", error: { code: "ETIMEDOUT" } }), "task_archive_unreadable_card")
+  assert.equal(check({ status: 0, stdout: "---\nlive_readers: []\n---\n" }), "parser_unavailable")
+})
+
+test("a mixed replay tries the parser once and can recover on the next replay (#3571)", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const text = title => `---\ntitle: ${title}\nlive_readers: []\n---\n`
+  const cards = ["work/a/task.md", "work/b/task.md"]
+  for (const card of cards) {
+    await fs.mkdir(path.dirname(path.join(root, card)), { recursive: true })
+    await writeAndCommit(root, card, text("done"), "seed task")
+  }
+  await writeAndCommit(root, "note.md", text("base"), "seed note")
+  git(root, ["push", "-q"])
+  const peer = await mkClone(origin, "peer", { trackMain: true })
+  await writeAndCommit(peer, "note.md", text("upstream"), "change note upstream")
+  git(peer, ["push", "-q", "origin", "main"])
+  git(root, ["fetch", "-q"])
+  await fs.mkdir(path.join(root, "work/_archive"))
+  for (const folder of ["a", "b"]) {
+    git(root, ["mv", `work/${folder}`, `work/_archive/${folder}`])
+    git(root, ["commit", "-qm", `archive ${folder}`])
+  }
+  await writeAndCommit(root, "note.md", text("local"), "change note locally")
+  const commits = git(root, ["rev-list", "--reverse", "origin/main..HEAD"]).trim().split("\n")
+  const run = runner(spawnSync, root)
+  const paths = deliveryPaths({ root, env })
+  let attempts = 0
+  const loadParser = () => {
+    if (++attempts === 1) throw new Error("no runtime pack")
+    ensureBootDependencies({ mcpRoot: fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url)), env })
+    return loadGrayMatter()
+  }
+  const build = () => replay({ git: run, spawnGit: spawnSync, paths, onto: "origin/main", commits, prefix: "", unread: [], loadParser })
+  try {
+    const blocked = build()
+    assert.equal(attempts, 1)
+    assert.deepEqual(blocked.replayed, [])
+    assert.deepEqual(blocked.skipped.map(skip => skip.paths), [[cards[0]], [cards[1]], ["note.md"]])
+    for (const skip of blocked.skipped) assert.equal(skip.reason, "parser_unavailable")
+    const recovered = build()
+    assert.equal(attempts, 2)
+    assert.deepEqual(recovered.replayed, commits)
+    assert.deepEqual(recovered.skipped, [])
+  } finally {
+    removeWorktree(run, paths)
+  }
 })
 
 // Boot starts its network checks before the sync and times them with timers. A pull that blocked the event loop held
