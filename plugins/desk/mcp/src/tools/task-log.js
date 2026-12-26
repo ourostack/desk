@@ -10,9 +10,34 @@ import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
+import { recordToolCommit } from "../util/tool-commits.js"
+import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
+
+const GIT_TIMEOUT_MS = 10_000
+const COMMIT_TIMEOUT_MS = 60_000
+
+// Deferred publication starts no push worker, so a batched log entry would never be committed and a same-session
+// task_archive would refuse `log.md` as changed or untracked. When Desk owns the file's current bytes (it was clean or
+// absent before this entry), commit only this one log locally — never a push, never another task's waiting log — and
+// record it as a tool commit, so the worktree's own clean check accepts it. A log that was already changed or untracked
+// is left for the operator and archive still refuses it, so nothing is lost.
+function logAlreadyDirty(root, rel, spawnGit) {
+  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  return status.status !== 0 || status.stdout.trim() !== ""
+}
+
+function commitDeskLogLocally(root, rel, spawnGit) {
+  const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
+  if (spawnGit("git", ["-C", root, "add", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS }).status !== 0) return false
+  const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
+  if (spawnGit("git", ["-C", root, "commit", "-m", `task_update: log ${scope}`, "--", rel], { encoding: "utf8", windowsHide: true, timeout: COMMIT_TIMEOUT_MS, env }).status !== 0) return false
+  recordToolCommit(root)
+  return true
+}
 
 const LOG_FILE = "log.md"
 const DESK_LOG_NOTE = "Desk wrote the entry to the log and commits it with the entries that follow within a few seconds as one commit, then pushes once, so run no git for it. Say 'logged', not 'pushed'."
@@ -43,13 +68,25 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
+    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
-    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    const scratch = scratchPathWarning(text, "This entry")
+    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit)) {
+      search?.noteChange(rel)
+      return {
+        ...(scratch === undefined ? {} : { scratch_paths: scratch }),
+        status: "logged",
+        path: rel,
+        committer: "this_session",
+        desk_push: "deferred",
+        desk_note: "Desk wrote the log and committed it locally. Publication is deferred: this session scheduled no push, so it can finish and archive the task. Do not resend it.",
+      }
+    }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     search?.noteChange(rel)
-    const scratch = scratchPathWarning(text, "This entry")
     return {
       ...(scratch === undefined ? {} : { scratch_paths: scratch }),
       status: "logged",
