@@ -1317,10 +1317,12 @@ function hookEvents({ directory, cwd, authority }, readable) {
           row.skillSuccess = null;
           if (result?.resultType === "failure") row.skillSuccess = false;
           // Copilot confirms a load with the skill's bare name, without the owner prefix the call used: a `desk:visual-proof`
-          // call is answered `Skill "visual-proof" loaded successfully…`. Match on the name after the last `:` so a real load is
-          // read as success; a reply that names anything else, or no success reply at all, still leaves the load unconfirmed.
-          const loadedName = args.skill.slice(args.skill.lastIndexOf(":") + 1);
-          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${loadedName}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+          // call is answered `Skill "visual-proof" loaded successfully…`. Count the exact name the call asked for OR its bare
+          // suffix (the part after the last `:`) as success, so the real reply is read as a load; a different prefix with the
+          // same suffix, any other name, or no success reply at all still leaves the load unconfirmed.
+          const confirms = (name) => result?.resultType === "success"
+            && result.textResultForLlm === `Skill "${name}" loaded successfully. Follow the instructions in the skill context.`;
+          if (confirms(args.skill) || confirms(args.skill.slice(args.skill.lastIndexOf(":") + 1))) row.skillSuccess = true;
           if (call) {
             if (call.hookResult !== undefined && call.hookResult !== row.skillSuccess) return ambiguous("conflicting_skill_for_call");
             call.hookResult = row.skillSuccess;

@@ -243,8 +243,11 @@ test("hook evidence preserves bare and qualified spellings only for the copied p
   assert.deepEqual(record("desk:start-task"), { ...bare, skill: "desk:start-task" })
   assert.deepEqual(record("superpowers:brainstorming"), { ...bare, skill: "superpowers:brainstorming" })
   assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task" })
-  // A success reply that names anything but the bare skill leaves the load unconfirmed, so a wrong or missing name never reads as ok.
-  assert.deepEqual(record("desk:start-task", "desk:start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  // The exact name the call asked for is a real confirmation too, so a call answered with its own name reads success.
+  assert.deepEqual(record("desk:start-task", "desk:start-task"), { ...bare, skill: "desk:start-task" })
+  // A success reply with a different prefix but the same suffix, or any unrelated name, leaves the load unconfirmed.
+  assert.deepEqual(record("desk:start-task", "superpowers:start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  assert.deepEqual(record("desk:start-task", "nonsense"), { ...bare, skill: "desk:start-task", skillSuccess: null })
   for (const name of ["desk:brainstorming", "superpowers:start-task", "unknown:start-task", "desk:missing", "desk:empty",
     "bad.name:start-task", "desk:bad.name", "desk:desk:start-task", "desk:../start-task", " desk:start-task", "arbitrary text"]) {
     assert.deepEqual(record(name), { ...bare, skill: null }, name)
