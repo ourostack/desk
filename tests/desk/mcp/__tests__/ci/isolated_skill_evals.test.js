@@ -129,20 +129,27 @@ test("verify_receipts stays green for a comparison run that writes no receipt", 
   }
 })
 
-test("a failed suite's receipt is disqualified while a sibling suite that passed every round keeps its commit wording", skipOffShell, () => {
-  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-per-suite-"))
-  try {
-    // One run, two suites: a.json fails a round (plant its receipt and a keep artifact so it's a failed case, not an empty setup stop),
-    // b.json passes every round (plant its receipt, exit 0). Each prints, but only a.json is disqualified.
-    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3"); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a.json ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
-    const result = stepResult(main, { stub, env: { SUITES: "evals/a.json evals/b.json" } })
-    assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
-    assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)
-    assert.match(result.stdout, /receipt written this run: evals\/receipts\/b\.json — commit it to the run's branch/u)
-  } finally {
-    removeTreeSync(main)
-  }
-})
+// The suites input takes a file (evals/a.json) or a bare id (a); either way a receipt is evals/receipts/<id>.json. The per-suite note
+// must disqualify only the failed suite's receipt in both forms, so the stub names receipts by id and the failing suite is found by id.
+for (const { label, suites } of [
+  { label: "file form", suites: "evals/a.json evals/b.json" },
+  { label: "id form", suites: "a b" },
+]) {
+  test(`a failed suite's receipt is disqualified while a passing sibling keeps its commit wording (${label})`, skipOffShell, () => {
+    const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-per-suite-"))
+    try {
+      // One run, two suites: suite a fails a round (plant its receipt and a keep artifact so it's a failed case, not an empty setup stop),
+      // suite b passes every round (plant its receipt, exit 0). Each prints, but only a is disqualified.
+      const stub = `node() { if [ "\${2:-}" = run ]; then id=$(basename "$3" .json); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$id.json"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$id" = a ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
+      const result = stepResult(main, { stub, env: { SUITES: suites } })
+      assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
+      assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)
+      assert.match(result.stdout, /receipt written this run: evals\/receipts\/b\.json — commit it to the run's branch/u)
+    } finally {
+      removeTreeSync(main)
+    }
+  })
+}
 
 function plantSources(dir, suites, plugins) {
   for (const tree of choices) {

@@ -134,9 +134,10 @@ jobs:
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
           setup_failed=0
-          # Suites with a failed or setup-stopped round in this run (one run can cover several), by receipt basename, so the message below
-          # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
-          # and every real suite's id is its file's basename, so basename matches basename. Space-padded for whole-word match in bash 3.2.
+          # Suites with a failed or setup-stopped round in this run (one run can cover several), so the message below disqualifies only the
+          # suite it belongs to, never a sibling that passed every round. The `suites` input takes a file or a bare id, and a receipt is
+          # evals/receipts/<suite id>.json, so `basename <x> .json` strips both the folder and the extension and all three forms match.
+          # Space-padded for whole-word match in bash 3.2.
           failed_suites=" "
           for round in $(seq 1 "$ROUNDS"); do
             for suite in $SUITES; do
@@ -149,11 +150,11 @@ jobs:
               elif [ -z "$(ls -A "$keep" 2>/dev/null)" ]; then
                 # An empty keep means the runner stopped before any case started (validation or setup). The line above says why.
                 setup_failed=1
-                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
+                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
               else
                 failed=1
-                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
+                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: one or more cases failed (detail above)"
               fi
               echo "::endgroup::"
@@ -175,7 +176,7 @@ jobs:
               wrote=1
               # The receipt is named for its suite (evals/receipts/<name>.json ↔ evals/<name>.json), so disqualify only a failed suite's.
               case "$failed_suites" in
-                *" $(basename "$receipt") "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
+                *" $(basename "$receipt" .json) "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
                 *) note="commit it to the run's branch at evals/receipts/" ;;
               esac
               echo "::group::receipt written this run: ${receipt#"$PWD"/} — $note"
