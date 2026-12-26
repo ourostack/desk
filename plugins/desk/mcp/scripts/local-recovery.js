@@ -255,16 +255,29 @@ function gitHead(root, env) {
   return result.status === 0 ? result.stdout.trim() : null
 }
 
-// Whether the real index matches the committed log at `rel` (same blob and mode), so task_archive's folder diffs accept it. A deferred
-// local commit moves HEAD but leaves the real index at the old HEAD; the commit helper normally fast-forwards it, but a cut-off parent
-// read or a late recovery confirmation can leave the index without the log, or holding an out-of-date entry — committed at HEAD, yet a
-// staged difference task_archive refuses (missing reads as `D`+`??`; a stale tracked entry shows a staged diff). Compares the index to
-// `head` at that one path with `diff --cached --quiet`: 0 is a match, non-zero a difference or a Git error, both read as not ready, so
-// the run never claims archivability on no evidence. Reads only — any deliberate staging there (another writer's content, or a staged
-// deletion) is left exactly as it is for the caller to resolve.
+// How the real index stands against the committed log at `rel`, so task_archive's folder diffs are predicted from evidence, not assumed.
+// A deferred local commit moves HEAD but leaves the real index at the old HEAD; the commit helper normally fast-forwards it, but a
+// cut-off parent read or a late recovery confirmation can leave the index without the log, or holding an out-of-date entry. Compares
+// the index to `head` at that one path with `diff --cached --quiet`: exit 0 is "ready" (the index matches the commit, archive accepts
+// it); exit 1 is "differs" (a staged difference archive refuses — a missing entry reads as `D`+`??`, a stale tracked entry as a staged
+// diff); any other exit, a timeout included, is "unreadable" (Git could not read the index, so archivability is unverified and the run
+// predicts nothing and advises no reset). Reads only — any deliberate staging there (another writer's content, or a staged deletion) is
+// left exactly as it is for the caller to resolve.
 function indexReadyToArchive(root, env, rel, head) {
   const diff = spawnSync("git", ["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
-  return diff.status === 0
+  return diff.status === 0 ? "ready" : diff.status === 1 ? "differs" : "unreadable"
+}
+
+// R4.1 (#3460): whether HEAD's own copy of the log at `rel` actually changed between `headBefore` and `headAfter`. A moved HEAD alone
+// does not make an entry observed — a card commit moves HEAD while the log stays byte-for-byte unchanged, and an editor re-saving the
+// pre-append buffer makes disk equal that unchanged HEAD log again, so "disk equals HEAD plus HEAD moved" passes while the entry is
+// nowhere. The caller keeps the disk-equals-HEAD precondition, so a changed log at HEAD means this session's write reached it (another
+// writer's unrelated commit cannot pass while disk equals HEAD, since this session's own entry is on disk). `git diff --quiet A B` over
+// that one path answers from the committed trees: exit 1 is "changed", exit 0 is "unchanged", any other exit (a null rev stringifies to
+// a bad revision, a timeout) is not "changed", so an unreadable comparison never claims the entry landed. Literal pathspec; reads trees.
+function logChangedAtHead(root, env, rel, headBefore, headAfter) {
+  const diff = spawnSync("git", ["--literal-pathspecs", "diff", "--quiet", String(headBefore), String(headAfter), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
+  return diff.status === 1
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -472,24 +485,32 @@ export async function runRecovery({
       ? "reported_complete" : "reported_applied"
     const logOnly = result.status === "logged"
     let logIndexUnreconciled = false
+    let logIndexUnreadable = false
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
       // A commit the tool could not confirm ("unknown") stays inconclusive: a working file that merely differs from HEAD does
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
       // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
       const uncertain = queuedLog.commit === "unknown"
+      // R4.1 (#3460): "observed" requires disk to equal HEAD AND HEAD's own copy of the log to have changed, not merely that HEAD moved
+      // — a card commit moves HEAD while the log stays unchanged, and an editor re-save makes disk equal that unchanged log, so the old
+      // "committed && headChanged" passed while the entry was nowhere. The same gate guards the committed-marker and the
+      // uncertain/fall-through branches, so neither can claim observed on an entry that never reached HEAD.
+      const landed = logState === "committed" && logChangedAtHead(root, env, queuedPath, report.git.headBefore, report.git.headAfter)
       report.effects.log = committedLog
-        ? logState === "committed" && headChanged ? "observed" : "unknown"
+        ? landed ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"
-        : logState === "committed" && headChanged ? "observed" : "unknown"
+        : landed ? "observed" : "unknown"
       // The entry's path and state are always recorded, so an uncertain or already-committed entry is tracked, not dropped.
       report.log = { path: queuedPath, state: logState }
-      // A confirmed commit is not the same as an index ready for archive. When the log is committed at the new HEAD but the real
-      // index does not hold it, task_archive would refuse it as an untracked companion, so the run reports partial with a no-resend
-      // instruction below — the commit is still observed, and any deliberate staging is left as it is.
-      if (report.effects.log === "observed" && !indexReadyToArchive(root, env, queuedPath, report.git.headAfter)) {
-        report.log.archivable = false
-        logIndexUnreconciled = true
+      // A confirmed commit is not the same as an index ready for archive. When the log is committed at the new HEAD but the real index
+      // does not match that commit, task_archive would refuse the folder (a missing entry as an untracked companion, a stale tracked
+      // entry as a staged diff), so the run reports partial below with a no-resend instruction; when Git could not even read the index,
+      // it reports partial too but predicts nothing and advises no reset. The commit stays observed and deliberate staging is untouched.
+      if (report.effects.log === "observed") {
+        const readiness = indexReadyToArchive(root, env, queuedPath, report.git.headAfter)
+        if (readiness === "differs") { report.log.archivable = false; logIndexUnreconciled = true }
+        else if (readiness === "unreadable") { report.log.archivable = false; logIndexUnreadable = true }
       }
       // Only a genuinely queued entry — still pending and waiting — records who commits it later; an unknown or committed entry names no future committer.
       if (report.effects.log === "queued") {
@@ -528,12 +549,16 @@ export async function runRecovery({
       // archivable without clobbering a deliberate stage (`git add` would stage a later writer's line or reverse a staged deletion),
       // and never resend. `git reset -q -- <path>` restores the committed version to the index and leaves the file on disk as it is.
       report.readback = `The log entry at ${queuedPath} is committed locally, but the index does not match that commit, so task_archive will refuse the task folder. If nothing was staged there on purpose, run \`git reset -q -- ${queuedPath}\` to set the index to the committed version (it leaves the file on disk as it is), then archive; if a staged change there is deliberate, resolve it first. Do not resend it: that would duplicate the entry. ${report.readback}`
+    } else if (logIndexUnreadable) {
+      // Committed at HEAD, but Git could not read the index to compare it: whether archive accepts the folder is unverified, so predict
+      // nothing and advise no reset (a reset here could clobber a deliberate stage we never saw). Name the path, say what to check, never resend.
+      report.readback = `The log entry at ${queuedPath} is committed locally, but Git could not read the index to confirm task_archive will accept the task folder, so its archivability is unverified. Read that path and the index there before archiving. Do not resend it: that would duplicate the entry. ${report.readback}`
     } else if (committedLog && report.effects.log === "observed") {
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
       report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
-        report.effects.log === "unknown" || logIndexUnreconciled || (commitExpected && report.effects.commit !== "observed")) {
+        report.effects.log === "unknown" || logIndexUnreconciled || logIndexUnreadable || (commitExpected && report.effects.commit !== "observed")) {
       report.status = "partial"
       report.code = report.effects.commit === "failed" ? "commit_failed"
         : result.commit?.status === "unknown" ? "commit_unknown"
@@ -541,6 +566,7 @@ export async function runRecovery({
         : logPending ? "commit_queued"
         : report.effects.log === "unknown" ? "log_evidence_unknown"
         : logIndexUnreconciled ? "log_index_unreconciled"
+        : logIndexUnreadable ? "log_index_unreadable"
         : report.effects.push === "blocked" ? "push_blocked" : "push_pending"
       exitCode = 2
     } else {

@@ -406,6 +406,15 @@ function emptyTree(root, spawnGit) {
 }
 
 /**
+ * The real index's staged entry for one path (`<mode> <sha> <stage>\t<path>`, or `""` when the index holds no entry there), or
+ * `null` when Git could not read the index. A read; literal pathspec, index only, never the file's bytes.
+ */
+function indexEntryOf(root, rel, spawnGit) {
+  const listed = run(spawnGit, root, ["--literal-pathspecs", "ls-files", "-s", "--", rel])
+  return listed?.status === 0 ? String(listed.stdout) : null
+}
+
+/**
  * Move the real index for the one path `newCommit` changed from its parent up to `newCommit`'s version, so the committed file
  * does not keep reading as a staged change and block a same-session archive — `commitIndexPaths` commits through a private index
  * and leaves the real index untouched. `read-tree -m <parent> <newCommit>` is a two-way merge Git refuses if the index diverged
@@ -447,8 +456,19 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   const sha = blob?.status === 0 ? String(blob.stdout).trim() : ""
   if (sha === "") return { ok: false, stderr: `git hash-object could not write the log blob: ${blob?.stderr ?? "no output"}`, readback: "absent" }
   const entries = [{ mode, sha, stage: "0", path: rel }]
+  // The path's real-index entry just before the compare-and-swap moves the branch. commitIndexPaths uses a private index and never
+  // touches the real one, so this is the baseline the refresh below is safe to fast-forward from.
+  const priorEntry = indexEntryOf(root, rel, spawnGit)
   const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  if (answer.ok) refreshIndexEntry(root, answer.commit, spawnGit)
+  // R4.2 (#3460): only refresh the real index when the path's entry is unchanged since just before the ref moved. A deletion of the
+  // log staged in that window leaves the index looking exactly like a clean new log's, so the two-way merge in refreshIndexEntry
+  // would re-add it and undo the deletion; bailing when the entry changed (or either read failed) leaves that staged deletion to
+  // stand, while a clean new or tracked log — whose entry is unchanged — still refreshes and archives this session. A stage then
+  // unstage entirely between these two reads is still missed (an unavoidable TOCTOU; noted on #3460).
+  if (answer.ok && priorEntry !== null) {
+    const nowEntry = indexEntryOf(root, rel, spawnGit) // null (an unreadable index) is never === priorEntry, so the refresh is skipped then too
+    if (nowEntry === priorEntry) refreshIndexEntry(root, answer.commit, spawnGit)
+  }
   const { commit, ...result } = answer // the commit id was only for the index refresh; callers see the same `{ ok, ... }` as before
   return result
 }

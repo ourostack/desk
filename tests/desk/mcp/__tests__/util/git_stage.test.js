@@ -1880,6 +1880,46 @@ test("commitFileContent defaults the mode and options and commits the log at 100
   assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed log is refreshed out of the index, so archive sees it clean")
 })
 
+// R4.2 (#3460): a deletion of the log staged between the ref update and the index refresh must survive. refreshIndexEntry's two-way
+// merge re-adds it (index=nothing, base=has-log, commit=has-log resolves to "use the commit"), so the deletion is silently undone and
+// archive accepts a folder the writer meant to hold back. commitFileContent reads the log's index entry just before the ref moves and
+// again just before refreshing, and skips the refresh when it changed. Fails on 0608ebccf, where the refresh ran unconditionally.
+test("commitFileContent keeps a deletion of the log staged during the commit, instead of refreshing it back in", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"]) // the log is tracked in HEAD and the real index, so the commit's parent has it
+  let raced = false
+  const stageDeletionAfterRef = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (!raced && args.includes("update-ref")) { // the compare-and-swap moved the branch; a writer stages a deletion of the log right after
+      raced = true
+      spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
+    }
+    return out
+  }
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", stageDeletionAfterRef)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the log back")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
+})
+
+// R4.2 (#3460): when Git cannot read the log's index entry to compare it across the commit, commitFileContent skips the refresh rather
+// than fast-forwarding from an unknown baseline (which could undo a stage it never saw). Only its own index-entry read is failed here,
+// not the commit's. Fails on 0608ebccf, where the refresh ran whenever the commit landed.
+test("commitFileContent skips the index refresh when it cannot read the log's index entry", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  const unreadableEntry = (cmd, args, opts) => (args.includes("--literal-pathspecs") && args.includes("ls-files"))
+    ? { status: 128, stdout: "", stderr: "index unreadable" } // commitFileContent's own entry read fails; the commit's own reads are left to run
+    : spawnSync(cmd, args, opts)
+  const answer = commitFileContent(root, "log.md", "v0\nentry\n", "task_update: log", unreadableEntry)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the index was left unrefreshed, not fast-forwarded from an unreadable baseline")
+})
+
 test("commitFileContent reports a clean failure when Git cannot write the log blob", () => {
   const failHash = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "", stderr: "disk full" } : assert.fail("no commit after the blob failed"))
   const withStderr = commitFileContent("/r", "log.md", "x\n", "task_update: log", failHash)

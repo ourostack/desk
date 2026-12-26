@@ -515,6 +515,70 @@ test("a confirmed deferred commit whose tracked log the index holds out of date 
   assert.notEqual(git(root, "ls-files", "--cached", "--", "work/one/log.md"), "", "the log is tracked in the index (presence alone would have passed it)")
 })
 
+// R4.1 (#3460): "observed" used to rest on disk==HEAD plus a moved HEAD. A card commit moves HEAD while the log stays unchanged, and an
+// editor re-saving the pre-append buffer makes disk equal that unchanged HEAD log, so both of those older tests pass though the entry is
+// nowhere. It must read unknown. The same gate guards the committed-marker branch and the uncertain/fall-through branch.
+async function cardCommitMasksMissingEntry(root, result) {
+  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nseed entry\n") // an older log, committed before this call, without the reported entry
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => { // only the card changes in Git; the log on disk and at HEAD both stay the seed
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+      },
+      updateDelayMs: 0, result,
+    }),
+  })
+}
+
+test("a card commit that moves HEAD while the log is unchanged is not read as an observed entry (committed marker)", async () => {
+  const root = fixture()
+  const result = await cardCommitMasksMissingEntry(root, { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" })
+  assert.equal(result.report.effects.log, "unknown", "HEAD's log never gained the entry, so a moved HEAD does not make it observed")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.exitCode, 2, "a moved HEAD with an unchanged log does not complete")
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+test("a card commit that moves HEAD while the log is unchanged is not read as observed (uncertain marker, log with a card change)", async () => {
+  const root = fixture()
+  const result = await cardCommitMasksMissingEntry(root, { status: "updated", commit: { status: "committed" }, log: { path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
+  assert.equal(result.report.effects.log, "unknown", "the fall-through branch is gated on the entry landing too")
+  assert.equal(result.exitCode, 2)
+})
+
+// R4.3 (#3460): only exit 1 from `diff --cached --quiet` means "differs"; any other failure (a timeout, an unreadable index) means Git
+// could not read the index, so archivability is unverified — the run reports partial and no-resend but predicts no archive refusal and
+// advises no reset. A corrupt index forces that error. On 0608ebccf a non-zero exit was taken for "differs", so it was reported
+// log_index_unreconciled with reset advice.
+test("a committed log whose index Git cannot read is partial and unverified, without a reset prediction", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log committed") // the entry lands at HEAD, so it is observed
+        writeFileSync(path.join(root, ".git/index"), "not a valid git index\n") // the index can no longer be read; HEAD and blob reads are unaffected
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", "the entry is confirmed at HEAD")
+  assert.equal(result.report.log.archivable, false, "an index Git cannot read is not confirmed archive-ready")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.report.code, "log_index_unreadable")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /could not read the index/u)
+  assert.doesNotMatch(result.report.readback, /git reset/u, "an unreadable index gets no reset advice, which could clobber an unseen stage")
+  assert.doesNotMatch(result.report.readback, /will refuse the task folder/u, "and no prediction that archive will refuse")
+})
+
 // task_update used to write such a card and skip the commit, and the recovery reported `commit_not_observed`; it now commits the card
 // with the edit it already held, and its answer says so.
 test("an already edited card is committed with its earlier edit, and the answer says the commit includes it", async () => {
