@@ -1081,6 +1081,241 @@ test("saves the seen revision and the event before it hands out the wake", async
   assert.deepEqual(onDisk.pending, out.wakes[0].events)
 })
 
+test("a repository that never answers still lets the runner wake both neighbours before its two-minute cutoff", async t => {
+  const { paths } = await world([])
+  const drains = ["first", "stuck", "last"].map(name => ({ repo: `example/${name}`, session: name }))
+  writeFileSync(paths.config, JSON.stringify({ drains }))
+  await pollDrains({ paths, now: NOW, connect: async () => ({ login: "reader", openIssues: async () => [] }) })
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + 60_000 })
+  let checkpoint, request
+  const connect = async (_, options) => ({
+    login: "reader",
+    openIssues: async repo => {
+      if (repo !== "example/stuck") return [issue(7, T(1), "Fix the handle")]
+      checkpoint = readDrainStates(paths.state)
+      request = options.signal
+      return new Promise(() => {})
+    },
+  })
+  let printed
+  const run = cli(["poll", "--config", paths.config, "--state", paths.state], {
+    connect, now: Date.now, env: { XDG_STATE_HOME: path.dirname(paths.state) },
+  }).then(value => { printed = value })
+  await new Promise(setImmediate)
+  t.mock.timers.tick(45_000)
+  await new Promise(setImmediate)
+  assert.equal(printed?.code, 0, "the runner needs a complete poll result before it stops the command")
+  await run
+  const result = JSON.parse(printed.out)
+  assert.deepEqual(result.wakes.map(wake => [wake.session, wake.events[0].number]), [["first", 7], ["last", 7]])
+  assert.equal(request.aborted, true)
+  assert.equal(result.errors[0].repo, "example/stuck")
+  const [first] = result.wakes
+  assert.deepEqual(checkpoint["example/first"].pending, first.events)
+  assert.equal(checkpoint["example/first"].seen[7].updatedAt, T(1))
+  assert.equal(checkpoint["example/first"].lastWakeAt, undefined)
+  // Restart from the exact file a killed runner would have left behind, without its stdout.
+  writeFileSync(paths.state, JSON.stringify(checkpoint))
+  const restarted = await pollDrains({ paths, now: Date.now() + 60_000, ackCommand: [process.execPath, SCRIPT], connect: async () => ({
+    login: "reader", openIssues: async repo => repo === "example/stuck" ? [] : [issue(7, T(1), "Fix the handle")],
+  }) })
+  assert.deepEqual(restarted.wakes[0], first)
+  assert.equal(readDrainStates(paths.state)["example/first"].history.length, 1)
+  t.diagnostic(`${result.wakes.map(wake => wake.message).join(" ")} ${result.errors[0].error}`)
+})
+
+test("a delivery recorded between repository checkpoints cannot be undone by a later save", async () => {
+  const { paths } = await world([])
+  const other = { repo: "example/other", session: "other" }
+  writeFileSync(paths.config, JSON.stringify({ drains: [DRAIN, other] }))
+  const connect = async () => ({ login: "reader", openIssues: async () => [] })
+  await pollDrains({ paths, now: NOW, connect })
+  const { wakes } = await pollDrains({ paths, now: NOW + 60_000, ackCommand: [], connect: async () => ({
+    login: "reader", openIssues: async repo => {
+      if (repo === other.repo) {
+        const { pending } = readDrainStates(paths.state)[DRAIN.repo]
+        ackWake({ paths, repo: DRAIN.repo, wake: wakeId(DRAIN.repo, pending), now: NOW + 61_000 })
+      }
+      return [issue(7, T(1))]
+    },
+  }) })
+  assert.deepEqual(wakes.map(wake => wake.session), ["other"])
+  assert.equal(readDrainStates(paths.state)[DRAIN.repo].lastWakeCount, 1)
+})
+
+test("a crash on the next read keeps the first inventory without counting its wake as offered", async () => {
+  const w = await world([], { drain: tracked })
+  const other = { repo: "example/other", session: "other", account: "other" }
+  const drains = [tracked, other]
+  writeFileSync(w.paths.config, JSON.stringify({ drains }))
+  const args = { paths: w.paths, now: NOW, ackCommand: [] }
+  await pollDrains({ ...args, connect: w.connect })
+  w.issues.push(issue(9, T(1)))
+  const crashed = () => { throw new Error("runner stopped") }
+  await assert.rejects(pollDrains({ ...args, now: NOW + 60_000,
+    connect: async account => account === "other" ? { ...w.api, calls: crashed } : w.api,
+  }), /runner stopped/u)
+  const saved = readDrainStates(w.paths.state)
+  const report = drainReport(w.paths, drains, saved, NOW + 62_000)
+  assert.equal(saved[DRAIN.repo].pending[0].number, 9)
+  assert.equal(report.causeState[DRAIN.repo].causes[0]?.firstOfferDeadline, null)
+  const retry = await pollDrains({ ...args, now: NOW + 120_000, connect: w.connect })
+  assert.equal(retry.wakes[0].events[0].number, 9)
+  assert.equal(retry.causeState[DRAIN.repo].causes[0].firstOfferDeadline, new Date(NOW + 240_000).toISOString())
+})
+
+test("a late checkpoint cannot restore a drain another poll removed", async () => {
+  const w = await world([])
+  await w.poll()
+  w.api.openIssues = async () => {
+    writeFileSync(w.paths.config, JSON.stringify({ drains: [] }))
+    await pollDrains({ paths: w.paths, now: NOW + 61_000, connect: w.connect })
+    return [issue(2, T(1))]
+  }
+  const late = await pollDrains({ paths: w.paths, now: NOW + 60_000, connect: w.connect, ackCommand: [] })
+  assert.deepEqual(late.wakes, [])
+  assert.deepEqual(readDrainStates(w.paths.state), {})
+})
+
+test("partial polls start with the longest wait, counting failed and timed-out attempts but not skipped repositories", async t => {
+  const { paths } = await world([])
+  const drains = ["fails", "stuck", "older", "oldest", "tail"].map(name => ({ repo: `example/${name}`, session: name }))
+  writeFileSync(paths.config, JSON.stringify({ drains }))
+  const before = Object.fromEntries(drains.map(({ repo }, i) => [repo, {
+    seeded: true, seen: {}, pending: [], lastPollAt: new Date(NOW - [5, 4, 2, 3, 1][i] * 60_000).toISOString(),
+    calls: { total: 5, notModified: 3 },
+  }]))
+  writeFileSync(paths.state, JSON.stringify(before))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW })
+  const order = []
+  const connect = async () => ({ login: "reader", calls: () => ({ total: 1, notModified: 0 }),
+    quota: () => ({ remaining: 900, limit: 5000, reset: (NOW + HOUR) / 1000, at: new Date(NOW).toISOString() }),
+    openIssues: async repo => {
+      order.push(repo)
+      if (repo === "example/fails") throw new Error("offline")
+      if (repo === "example/stuck") return new Promise(() => {})
+      return [issue(1, T(1))]
+    },
+  })
+  const run = async () => {
+    order.length = 0
+    let result
+    const started = Date.now()
+    const poll = pollDrains({ paths, connect, now: started, clock: Date.now, ackCommand: [],
+      env: { DESK_DRAINS_POLL_STARTED_AT: String(started - 60_000) } }).then(value => { result = value })
+    await new Promise(setImmediate)
+    t.mock.timers.tick(30_000)
+    await new Promise(setImmediate)
+    assert.ok(result, "return before the runner times out, including time the launcher already used")
+    await poll
+    return result
+  }
+  const first = await run()
+  assert.deepEqual(order, ["example/fails", "example/stuck"])
+  assert.deepEqual(first.errors.map(entry => entry.repo), ["example/fails", "example/stuck"])
+  const checkpoint = readDrainStates(paths.state)
+  assert.equal(first.calls, 2)
+  assert.match(first.status[0], /used 2 calls, 0 of them not modified/u)
+  assert.match(quotaLines(drains, checkpoint, Date.now())[0], /used 2 calls, 0 of them not modified/u)
+  assert.deepEqual(checkpoint["example/oldest"], before["example/oldest"])
+  assert.equal(checkpoint["example/stuck"].lastOkAt, undefined)
+  const second = await run()
+  assert.deepEqual(order.slice(0, 3), ["example/oldest", "example/older", "example/tail"])
+  assert.deepEqual(second.wakes.map(wake => wake.session), ["older", "oldest", "tail"])
+  assert.ok(second.errors.some(entry => entry.repo === "example/stuck"))
+  await run()
+  await run()
+  assert.ok(order.includes("example/tail"), "repeated hangs do not keep a healthy drain out")
+})
+
+test("a short tail cannot keep giving the last repository too little time to finish", async t => {
+  const { paths } = await world([])
+  const drains = ["slow-a", "slow-b", "fresh"].map(name => ({ repo: `example/${name}`, session: name, causeOfferSeconds: 120 }))
+  writeFileSync(paths.config, JSON.stringify({ drains }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW })
+  const order = []
+  const connect = async () => ({ login: "reader", openIssues: async repo => {
+    order.push(repo)
+    if (repo !== "example/fresh") return new Promise(() => {})
+    return []
+  } })
+  const run = () => pollDrains({ paths, now: Date.now(), clock: Date.now, connect, ackCommand: [] })
+  const first = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  const partial = await first
+  assert.deepEqual(order, ["example/slow-a", "example/slow-b"])
+  assert.equal(partial.causeState["example/fresh"].freshness, "unknown")
+  assert.equal(readDrainStates(paths.state)["example/fresh"], undefined)
+  order.length = 0
+  const next = run()
+  await new Promise(setImmediate)
+  assert.equal(order[0], "example/fresh")
+  t.mock.timers.tick(40_000)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.equal((await next).causeState["example/fresh"].freshness, "fresh")
+})
+
+test("a slow session recovery uses its repository’s turn, leaving the next drain time to wake", async t => {
+  const { paths } = await world([])
+  const other = { repo: "example/other", session: "other" }
+  const empty = { seeded: true, seen: {}, pending: [] }
+  writeFileSync(paths.config, JSON.stringify({ drains: [DRAIN, other] }))
+  writeFileSync(paths.state, JSON.stringify({
+    [DRAIN.repo]: { ...empty, targetGone: { session: DRAIN.session } }, [other.repo]: empty,
+  }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW })
+  const read = []
+  const out = await pollDrains({ paths, now: NOW, clock: Date.now, ackCommand: [],
+    recover: ({ timeout }) => t.mock.timers.tick(timeout),
+    connect: async () => ({ login: "reader", openIssues: async repo => { read.push(repo); return [issue(4, T(2))] } }),
+  })
+  assert.deepEqual(read, [other.repo])
+  assert.equal(out.errors[0].repo, DRAIN.repo)
+  assert.equal(out.wakes[0].session, other.session)
+})
+
+test("a timeout cancels the GitHub read, keeps its quota and cannot replay an unverified assignment", async t => {
+  const w = await world([], { drain: owner })
+  await w.poll()
+  w.issues.push(issue(12, T(1)))
+  const args = { paths: w.paths, now: NOW + 60_000, ackCommand: [] }
+  const [first] = (await pollDrains({ ...args, connect: w.connect })).wakes
+  assert.equal(first.events[0].why, "new issue")
+  const before = w.state()
+  const late = Promise.withResolvers()
+  let request
+  const connect = (account, options) => connectGithub(account, {
+    ...options, env: {}, spawn: () => ({ status: 0, stdout: "fixture" }),
+    fetchImpl: async (url, { signal }) => {
+      if (url.endsWith("/user")) return response({ login: account })
+      request = signal
+      return response(late.promise, { headers: {
+        "x-ratelimit-remaining": "15", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String((NOW + HOUR) / 1000),
+      } })
+    },
+  })
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const pending = pollDrains({ ...args, connect, now: NOW + 120_000 })
+  await new Promise(setImmediate)
+  t.mock.timers.tick(45_000)
+  const result = await pending
+  assert.equal(request?.aborted, true)
+  assert.deepEqual(result.wakes, [])
+  const after = w.state()
+  assert.equal(after.quota.remaining, 15)
+  assert.equal(after.pending[0].waitForRead, true)
+  assert.deepEqual(after.seen, before.seen)
+  assert.equal(after.lastOkAt, before.lastOkAt)
+  late.resolve([])
+  await new Promise(setImmediate)
+  assert.deepEqual(w.state(), after)
+  assert.deepEqual((await pollDrains({ ...args, connect: w.connect, now: NOW + 180_000 })).wakes, [])
+})
+
 test("an ack for an older batch does not clear a newer one, and an ack with nothing waiting changes nothing", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()
@@ -4486,6 +4721,79 @@ async function editsWorld(issues, { limit = 5000 } = {}) {
 
 const ISSUE = () => issue(1, T(0), "Health", "health: 0")
 
+test("a direct poll without a deadline reads past the first page to find a human edit", async () => {
+  const w = await editsWorld([ISSUE()])
+  const states = {}
+  await pollDrain(DRAIN, states, { connect: w.connect, now: NOW })
+  w.hist[1] = history(100)
+  const changed = NOW + 60_000
+  w.change(1, changed, personEdit("human", iso(changed)))
+  await pollDrain(DRAIN, states, { connect: w.connect, now: changed })
+  assert.deepEqual(w.reads.map(page => page.cursor), [null, "c99"])
+  assert.deepEqual(states[DRAIN.repo].pending.map(event => [event.number, event.why]), [[1, "title or body edited"]])
+  assert.equal(states[DRAIN.repo].seen[1].updatedAt, iso(changed))
+})
+
+test("two slow edit histories wake the drain across polls without losing a completed verdict", async t => {
+  const w = await editsWorld([issue(1, T(0)), issue(2, T(0))])
+  await w.poll()
+  const changed = NOW + 60_000
+  for (const number of [1, 2]) {
+    w.hist[number] = history(number === 1 ? 0 : 100)
+    w.change(number, changed, personEdit(`human${number}`, iso(changed)))
+  }
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: changed })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(22_000)
+    return read(...args)
+  }
+  const run = () => pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  const first = await run()
+  assert.deepEqual(first.wakes[0]?.events.map(event => event.number), [1])
+  assert.equal(w.state().seen[1].updatedAt, iso(changed))
+  assert.equal(w.state().seen[2].updatedAt, T(0))
+  assert.equal(w.state().etag, undefined)
+  const second = await run()
+  assert.deepEqual(second.wakes, first.wakes)
+  assert.equal(w.state().seen[2].updatedAt, T(0))
+  const third = await run()
+  assert.deepEqual(third.wakes[0].events.map(event => event.number), [1, 2], "the first wake is still pending delivery")
+  assert.deepEqual(w.reads.map(page => [page.number, page.cursor]), [[1, null], [2, null], [2, "c99"]])
+  assert.deepEqual(third.errors, [])
+})
+
+test("a timed-out edit scan resumes at the last complete page without advancing the issue", async t => {
+  const w = await editsWorld([ISSUE()])
+  await w.poll()
+  const before = w.state()
+  w.hist[1] = history(200)
+  w.change(1, NOW + 60_000, personEdit("human", iso(NOW + 60_000)))
+  const read = w.api.editPage
+  const late = Promise.withResolvers()
+  w.api.editPage = async (...args) => args[2].cursor ? late.promise : read(...args)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const run = w.poll(NOW + 60_000)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  const failed = await run
+  assert.equal(failed.errors[0].code, "drains_poll_timeout")
+  assert.deepEqual(failed.wakes, [])
+  const checkpoint = w.state()
+  assert.deepEqual(checkpoint.seen, before.seen)
+  assert.equal(checkpoint.cursor, before.cursor)
+  assert.equal(checkpoint.lastOkAt, before.lastOkAt)
+  assert.equal(checkpoint.scans?.[1]?.fwd.cursor, "c99")
+  late.resolve(null)
+  await new Promise(setImmediate)
+  assert.deepEqual(w.state(), checkpoint)
+  w.api.editPage = read
+  const retry = await w.poll(NOW + 120_000)
+  assert.deepEqual(w.reads.map(page => page.cursor), [null, "c99", "c199"])
+  assert.equal(retry.wakes[0].events[0].why, "title or body edited")
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+})
+
 test("a history of 5,001 pages (500,100 edits) is read across quota windows from where it stopped, while a bot rewrites the body every six minutes: no restart, no wake, and the next change costs a page or two", async () => {
   for (const order of ["asc", "desc"]) {
     const w = await editsWorld([ISSUE()])
@@ -5238,9 +5546,13 @@ test("a drain with everySeconds is polled no more often than that, and a bad val
   writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo: "o/r", account: "maintainer", session: "s", everySeconds: 180 }] }))
   let opened = 0
   w.api.openIssues = async () => { opened += 1; return w.issues }
+  w.api.quota = () => ({ remaining: 900, limit: 5000, reset: (NOW + HOUR) / 1000, at: new Date(NOW).toISOString() })
+  w.api.calls = () => ({ total: 1, notModified: 0 })
   await w.poll(NOW)
   assert.equal(opened, 1)
-  assert.equal((await w.poll(NOW + 60_000)).calls, 0)
+  const skipped = await w.poll(NOW + 60_000)
+  assert.equal(skipped.calls, 0)
+  assert.match(skipped.status[0], /used 0 calls/u)
   assert.equal((await w.poll(NOW + 125_000)).calls, 0)
   assert.equal(opened, 1)
   await w.poll(NOW + 175_000)

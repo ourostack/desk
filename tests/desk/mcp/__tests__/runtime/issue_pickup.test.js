@@ -130,6 +130,70 @@ const repeated = { ok: true, changed: false, reason: "already_saved" }
 const stale = { ok: false, changed: false, reason: "stale_or_wrong_observer" }
 const held = { ok: false, changed: false, reason: "unverified" }
 
+test("a timed-out pickup verification leaves the first offer available to the next poll", async t => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const verifying = Promise.withResolvers()
+  let opened = 0
+  const open = async () => {
+    if (++opened === 1) return w.openPickup()
+    verifying.resolve()
+    return new Promise(() => {})
+  }
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const result = w.poll(1, { open })
+  await verifying.promise
+  const checkpoint = JSON.parse(readFileSync(w.paths.state))[repo]
+  assert.equal(checkpoint.seen[7]?.updatedAt, at(1))
+  assert.equal(checkpoint.pickupAttempts[7].offered, undefined)
+  t.mock.timers.tick(45_000)
+  assert.deepEqual((await result).pickups, [])
+  const retry = await w.poll(2)
+  assert.equal(retry.pickups[0].number, 7)
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
+test("two stalled repositories cannot use the time needed to verify a shared pickup", async t => {
+  const w = await localQueue()
+  w.configure(repo, w.binding, ["one", "two"].map(session => ({ session, repo: `example/${session}`, account: "other" })))
+  w.other = { login: "other", openIssues: async () => [] }
+  await w.poll(0, receipts)
+  w.set(1)
+  const [offer] = (await w.poll(1, receipts)).pickups
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(2)) })
+  const delay = () => new Promise(resolve => setTimeout(resolve, 6_000))
+  const list = w.api.openIssues
+  w.api.openIssues = async () => { await delay(); return list() }
+  w.other.openIssues = async () => new Promise(() => {})
+  let opened = 0
+  let result
+  const run = pollDrains({ paths: w.paths, now: Date.now(), clock: Date.now, ...receipts,
+    openPickup: async () => { if (++opened === 2) await delay(); return w.openPickup() },
+    connect: async account => account === "other" ? w.other : w.api,
+  }).then(value => { result = value })
+  for (let elapsed = 0; elapsed <= 90_000 && !result; elapsed += 2_000) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(2_000)
+  }
+  await run
+  assert.deepEqual(result.pickups, [offer])
+  assert.ok(result.errors.some(error => error.repo === "example/one" && error.code === "drains_poll_timeout"))
+})
+
+test("a named checkpoint cannot replace a damaged shared observer while another repository waits", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.configure(repo, w.binding, [{ repo: "example/other", session: "named", account: "other" }])
+  w.other = { login: "other", openIssues: async () => {
+    writeFileSync(w.paths.state, "{")
+    return []
+  } }
+  const result = await w.poll(1, receipts)
+  assert.equal(readFileSync(w.paths.state, "utf8"), "{")
+  assert.deepEqual(result.pickups, [])
+})
+
 async function pendingPickup() {
   const w = await localQueue()
   await w.poll(0, receipts)
@@ -560,6 +624,31 @@ test("a targeted pickup check reads only its issue and never drains or mutates m
   w.api.get = get
   w.issues[0].title = "Same second edit"
   assert.equal((await run()).resumed, undefined)
+})
+
+test("a targeted receipt recheck cancels a stalled read within the time left by the launcher", async t => {
+  const { w, offer } = await pendingPickup()
+  const before = readFileSync(w.paths.state)
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(2)) })
+  let journalSignal, request, result
+  const run = pollDrains({ paths: w.paths, now: Date.now(), clock: Date.now, ...check,
+    env: { ...process.env, DESK_DRAINS_POLL_STARTED_AT: String(Date.now() - 85_000) },
+    openPickup: async (...args) => { journalSignal = args[4]; return w.openPickup() },
+    connect: async (_, options) => ({ ...w.api, get: async () => {
+      request = options.signal
+      return new Promise(() => {})
+    } }),
+  }).then(value => { result = value })
+  await new Promise(setImmediate)
+  t.mock.timers.tick(5_000)
+  await new Promise(setImmediate)
+  assert.equal(result?.errors[0]?.code, "drains_poll_timeout")
+  await run
+  assert.equal(result.resumed, undefined)
+  assert.equal(request.aborted, true)
+  assert.equal(journalSignal.aborted, true)
+  assert.deepEqual(readFileSync(w.paths.state), before)
+  assert.deepEqual((await w.poll(3, check)).resumed, offer)
 })
 
 test("a newer same-second edit fences the old receipt, even before the old observer polls", async () => {
@@ -1136,17 +1225,128 @@ test("an edit inside a multi-page observation interval is not proven later by th
   assert.equal(w.current.seeded, false)
 })
 
-test("a failed membership recheck keeps the first observation through restart", async () => {
+test("a changed pickup after two slow unchanged reads gets time for its second snapshot", async t => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  await w.poll(0, receipts)
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(3)) })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(11_000)
+    return read(...args)
+  }
+  const run = () => pollDrains({ ...receipts, paths: w.paths, connect: async () => w.api,
+    openPickup: w.openPickup, now: Date.now(), clock: Date.now })
+  Object.assign(w.issues[2], { updated_at: at(2), title: "Changed" })
+  assert.deepEqual((await run()).pickups, [])
+  assert.deepEqual((await run()).pickups.map(item => item.number), [3])
+})
+
+test("a deferred pickup already first in the list is checked after a slow listing", async () => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const list = w.api.openIssues
+  let elapsed = 0
+  w.api.openIssues = async () => { elapsed += 36_000; return list() }
+  const paused = await pollDrains({ paths: w.paths, connect: async () => w.api,
+    openPickup: w.openPickup, now: Date.parse(at(1)), clock: () => elapsed })
+  assert.equal(paused.errors[0]?.code, "drains_issues_deferred")
+  assert.deepEqual(paused.pickups, [])
+  assert.deepEqual(w.current.seen, {})
+  w.api.openIssues = list
+  assert.deepEqual((await w.poll(2)).pickups.map(item => [item.number, item.why]), [[7, "new issue"]])
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
+test("slow shared setup saves verified members for the next observer and rechecks changes before offering them", async t => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(3)) })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(11_000)
+    return read(...args)
+  }
+  const run = peer => pollDrains({ ...receipts, paths: peer ? { ...w.paths, state: `${w.paths.state}.peer` } : w.paths,
+    connect: async () => w.api, openPickup: w.openPickup, now: Date.now(), clock: Date.now })
+  const first = await run()
+  assert.deepEqual(first.pickups, [])
+  assert.deepEqual(Object.keys(w.current.seen), ["1"])
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2", "3"])
+  assert.equal(w.current.seeded, false)
+  Object.assign(w.issues[1], { updated_at: at(1), title: "First change" })
+  assert.deepEqual((await run(true)).pickups, [])
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["3"])
+  Object.assign(w.issues[1], { updated_at: at(2), title: "Latest change" })
+  assert.deepEqual((await run()).pickups, [])
+  assert.equal(w.current.seeded, true)
+  assert.equal(w.current.seen[2].updatedAt, at(1))
+  const next = await run(true)
+  assert.deepEqual(next.pickups.map(item => [item.number, item.title]), [[2, "Latest change"]])
+  Object.assign(w.issues[2], { updated_at: at(3), title: "Changed at the end of the list" })
+  const tail = await run(true)
+  assert.deepEqual(tail.pickups.map(item => item.number), [3], "resume at the deferred issue without replaying an unchecked receipt")
+})
+
+test("a rebind during the first listing prevents a write to the old journal", async () => {
   const w = await localQueue()
   w.set(0)
+  const list = w.api.seedListing
+  w.api.seedListing = async (...args) => {
+    const page = await list(...args)
+    w.configure(repo, { ...w.binding, clone: `${w.binding.clone}-other` })
+    return page
+  }
+  const held = await w.poll(0)
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.deepEqual(held.pickups, [])
+  assert.deepEqual(w.current, seed())
+})
+
+test("a failed first checkpoint preserves a journal history warning and leaves the inventory untouched", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.beforePush = () => { throw Object.assign(new Error("Journal rolled back"), { code: "work_journal_history_mismatch" }) }
+  const held = await w.poll(0)
+  assert.equal(held.errors[0]?.code, "work_journal_history_mismatch")
+  assert.deepEqual(held.pickups, [])
+  assert.deepEqual(w.current, seed())
+})
+
+test("a lost first checkpoint reply hides transport details and the next observer detects a later edit", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.afterPush = () => { throw new Error("Git transport details") }
+  const held = await w.poll(0)
+  assert.equal(held.errors[0]?.code, "drains_pickup_journal_invalid")
+  assert.doesNotMatch(JSON.stringify(held), /Git transport details/u)
+  assert.deepEqual(held.pickups, [])
+  assert.equal(w.current.seedRemaining[7].updatedAt, at(0))
+  delete w.afterPush
+  w.set(1)
+  w.issues[0].title = "Changed after the checkpoint"
+  const retry = await w.poll(1, { peer: true })
+  assert.deepEqual(retry.pickups.map(item => [item.number, item.why]), [[7, "title or body edited"]])
+})
+
+for (const failure of ["failed", "timed-out"]) test(`a ${failure} membership recheck keeps the first observation through restart`, async t => {
+  const w = await localQueue()
+  w.set(0)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   const read = w.api.seedListing
   w.api.seedListing = async (repo, start) => {
+    if (start && failure === "timed-out") return new Promise(() => {})
     if (start) throw new Error("Page two failed")
     return read(repo)
   }
-  const first = await w.poll(0)
+  const run = w.poll(0)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  const first = await run
   assert.equal(first.errors.length, 1)
   assert.equal(w.current.seeded, false)
+  assert.equal(w.current.seedRemaining?.[7].updatedAt, at(0))
   w.api.seedListing = read
   w.set(1)
   w.issues[0].title = "Changed while waiting"
@@ -1495,21 +1695,29 @@ test("an unread reply with missing creation time cannot displace an original com
   assert.equal((await w.poll(62)).pickups[0]?.why, "comment 21 by reader")
 })
 
-test("a poll that loses to a partial checkpoint cannot report its own complete inventory", async () => {
+for (const stage of ["first listing", "complete inventory"]) test(`a poll that loses the ${stage} write to a partial checkpoint cannot report success`, async () => {
   const w = await localQueue()
   w.issues = [1, 2].map(number => ({ number, title: "Existing", updated_at: at(0) }))
-  w.beforePush = async () => {
+  let peer
+  w.beforePush = async next => {
+    if (stage === "complete inventory" && !next.seeded) return
     delete w.beforePush
     meterWindow(w, 37, 60)
-    await w.poll(0, { peer: true })
+    peer = await w.poll(0, { peer: true })
   }
   const lost = await w.poll(0)
   const saved = JSON.parse(readFileSync(w.paths.state))[repo]
+  assert.equal(peer.errors[0]?.code, "drains_rate_limited")
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2"])
   assert.equal(lost.errors[0]?.code, "drains_issues_deferred")
   assert.deepEqual(lost.pickups, [])
   assert.equal(saved.seeded, false)
   assert.equal(saved.lastOkAt, undefined)
   assert.equal(saved.syncedAt, undefined)
+  if (stage === "complete inventory") {
+    assert.deepEqual(saved.seen, w.current.seen)
+    assert.deepEqual(saved.seedRemaining, w.current.seedRemaining)
+  }
   meterWindow(w, 5000, 121)
   assert.deepEqual((await w.poll(61)).pickups, [])
   assert.equal(w.current.seeded, true)
