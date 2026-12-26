@@ -215,6 +215,46 @@ function parseTranscript(stdout, testCase) {
   return { response, messages, tools };
 }
 
+// One ordered line of what the subject did, from its own event stream, so a hosted run (whose kept transcript is never uploaded from a
+// public repo) still shows whether an image was opened or a skill loaded. Redacted to tool name and outcome only: a skill's name, a
+// view's file extension, nothing else — no commands, paths, file contents or reply text. Outcome comes from the matching completion's
+// success; a call with no completion stays "unknown", never "ok". Only the root agent's own calls count, not a subagent's or a nested one.
+function traceSteps(stdout) {
+  const steps = [];
+  const byCall = new Map();
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    if (type === "tool.execution_start") {
+      let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
+      if (!args || typeof args !== "object") args = {};
+      let label = typeof data.toolName === "string" && data.toolName !== "" ? data.toolName : "tool";
+      if (label === "skill" && typeof args.skill === "string" && args.skill.trim() !== "") label = `skill ${args.skill}`;
+      else if (label === "view") {
+        const ext = path.extname(String(args.path ?? "")).toLowerCase();
+        if (ext) label = `view ${ext}`;
+      }
+      const step = { label, outcome: "unknown" };
+      steps.push(step);
+      if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") byCall.set(data.toolCallId, step);
+    } else if (type === "tool.execution_complete") {
+      const step = byCall.get(data.toolCallId);
+      if (step && typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed";
+    } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "") {
+      steps.push({ label: "reply", outcome: null });
+    }
+  }
+  return steps.map((step) => (step.outcome === null ? step.label : `${step.label} ${step.outcome}`));
+}
+
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
 function pluginDirectories(suite, root) {
   const names = new Set();
@@ -1216,12 +1256,12 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
   }, null, 2)}\n`);
 }
 
-async function runCaseOnce(testCase, context) {
+async function runCaseOnce(testCase, context, attempt = 1) {
   let workspace;
   try {
     budget(context, testCase, 1);
     workspace = cloneTemplate(context.template, testCase.id);
-    return await runCaseIn(testCase, context, workspace);
+    return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
     context.completedAt = Date.now();
@@ -1241,7 +1281,7 @@ async function runCase(testCase, context) {
   } catch (error) {
     if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
-    return runCaseOnce(testCase, context);
+    return runCaseOnce(testCase, context, 2);
   }
 }
 
@@ -1347,7 +1387,7 @@ function runtimeCommand(command, env, runtime) {
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
-async function runCaseIn(testCase, context, workspace) {
+async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
   // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
@@ -1369,6 +1409,8 @@ async function runCaseIn(testCase, context, workspace) {
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  // One trace line per isolated attempt, pass or fail, so the hosted log shows the ordered steps the kept transcript can't.
+  if (context.isolated) context.log(`  TRACE ${testCase.id} ${attempt}: ${traceSteps(subjectRun.stdout).join(", ") || "(no events)"}`);
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
@@ -1700,7 +1742,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
