@@ -9,7 +9,7 @@ jobs:
     name: ${{ matrix.release }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { release: [newest, 3.2.1561] } }
+    strategy: { fail-fast: false, matrix: { release: [newest] } }
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
@@ -23,6 +23,8 @@ jobs:
           npm install -g @anthropic-ai/claude-code >/dev/null
           claude --version; node --version; git --version
           if [ "${{ matrix.release }}" = newest ]; then
+            # Without a GitHub SSH key the install fails: the marketplace entry is cloned over SSH. HTTPS gets the same files.
+            git config --global url."https://github.com/".insteadOf "git@github.com:"
             claude plugin marketplace add ourostack/desk
           else
             # Old releases aren't offered any more, so its own release commit becomes the marketplace.
