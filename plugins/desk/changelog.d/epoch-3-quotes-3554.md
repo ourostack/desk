@@ -1,0 +1,1 @@
+The [Epoch 3 RFC](docs/agentic-engineering-v3-rfc.md) clarifies when to ask for help, why Desk protects other people's work, who supervises execution, what deleting tooling saves, when to push straight to `main` and how persistent agents hold each other accountable.
