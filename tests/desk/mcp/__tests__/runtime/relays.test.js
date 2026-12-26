@@ -662,6 +662,7 @@ test("merge-when-green: every gh ouro-pr hold counts until it ends, on whichever
     ["an end that names no standing hold", [a, ended(999)], false],
     ["a quoted end", [a, waitComment("> No longer waiting: done")], false],
     ["a quoted hold", [waitComment("> Waiting on the runs")], true],
+    ["a note that the wait goes on", [a, waitComment("Waiting: the runs are still going"), waitComment("Waiting")], false],
     ["holds on two pages, the later ended", [a, ...chat, b, ended(102)], false],
     ["holds on two pages, both ended", [a, ...chat, b, ended(101), ended(102)], true],
   ]) {
@@ -677,7 +678,9 @@ test("merge-when-green: a comments page saved before every hold counted is read 
   const w = await setup([MERGE])
   mergeWorld(w.world)
   w.world.thread = [{ ...waitComment("Waiting on review"), id: 101 }]
+  // The first poll adds the relay's status comment, so only the second one's page stays unchanged.
   await w.poll()
+  await w.poll(NOW + 12 * MIN)
   let old = 0
   writeFileSync(w.paths.state, JSON.stringify(JSON.parse(readFileSync(w.paths.state, "utf8")), (route, entry) => {
     if (!route.includes("/issues/7/comments") || !entry?.value) return entry
@@ -685,7 +688,7 @@ test("merge-when-green: a comments page saved before every hold counted is read 
     return { ...entry, value: { open: false, count: 1, more: false } }
   }))
   assert.equal(old, 1)
-  assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
+  assert.deepEqual((await w.poll(NOW + 40 * MIN)).errors, [])
   assert.deepEqual(prWrites(w.world), [])
 })
 
@@ -695,7 +698,7 @@ test("merge-when-green: a later page can open and resolve a wait beyond the stat
   w.world.thread = [...Array.from({ length: 500 }, () => waitComment("Waiting: previous review")), waitComment("Waiting on review", "OWNER")]
   assert.deepEqual((await w.poll()).errors, [])
   assert.deepEqual(prWrites(w.world), [])
-  w.world.thread.push(waitComment("Waiting: done"), waitComment("Waiting on review again"), waitComment("Waiting   "))
+  w.world.thread.push(waitComment("No longer waiting: done"), waitComment("Waiting on review again"), waitComment("No longer waiting   "))
   assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
   assert.deepEqual(prWrites(w.world).map(write => write.body.sha), [SHA])
 })

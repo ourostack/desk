@@ -376,7 +376,7 @@ function waitPage(comments, next) {
     if (typeof body !== "string") return { incomplete: true }
     const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
     if (/^waiting on/iu.test(line)) marks.push({ hold: String(id) })
-    else if (/^(no longer )?waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
   }
   return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }
@@ -411,7 +411,7 @@ async function ouroPrHold(ctx, state, relay, number, pr) {
     if (!part.count || seen > pr.comments) return incomplete
   }
   if (seen !== pr.comments) return incomplete
-  return stillHeld(marks) ? "A gh ouro-pr hold hasn't ended. `gh ouro-pr merge <pull request>` lists what it waits on, and how to end each." : null
+  return stillHeld(marks) ? "A gh ouro-pr hold hasn't ended. `gh ouro-pr merge <pull request>` lists each hold and how to end it, and merges when none is left." : null
 }
 
 const AI_TRAILER = /^[ \t]*Co-authored-by:[^\n]*(?:\[bot\]|copilot|claude|anthropic|openai|chatgpt|gemini)[^\n]*$/gimu
