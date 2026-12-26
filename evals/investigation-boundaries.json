@@ -9,6 +9,13 @@
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
   "reviewedSourceFingerprint": "4dd854b2b62f04c226a014ea7877a9e3bf833a29fa07b5816096c25876b2b43c",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3569",
+      "case": "research-only-no-write",
+      "observed": "2026-12-26"
+    }
+  ],
   "requirements": [
     {
       "id": "governing-question-fidelity",
