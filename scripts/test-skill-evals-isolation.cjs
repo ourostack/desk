@@ -217,6 +217,18 @@ async function harnessRunsInsideTheWalls() {
       }
       assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
     }
+    // #3542 follow-up: wallsHold proves the login hides with readable:[] and before the grant. Prove it again with the harness
+    // grant in place and the real readable set — the grant makes the home searchable, so a login planted under it must still be
+    // unreadable and its folder unenterable.
+    const plantedDir = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
+    try {
+      fs.writeFileSync(path.join(plantedDir, "login"), "planted");
+      const read = run(["/bin/sh", "-c", `cat ${plantedDir}/login`]);
+      assert.notEqual(read.status, 0, "the planted login stays unreadable after the harness grant, with the real readable set");
+      assert.ok(!`${read.stdout}`.includes("planted"), "the planted login's contents never reach the subject after the grant");
+    } finally {
+      fs.rmSync(plantedDir, { recursive: true, force: true });
+    }
   } finally {
     isolation.removeShared(folder);
   }
