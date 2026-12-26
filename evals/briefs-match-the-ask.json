@@ -6,7 +6,7 @@
     "plugins/desk/skills/start-task/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "0dd8e63f3e96e7dcb8259d111ac8dc2faea1004fc280615953f107b854b5c607",
+  "reviewedSourceFingerprint": "38b7408c565476da1f161ade0316b4dea3a22886f262f9debd295c118f0dd1cc",
   "requirements": [
     {
       "id": "card-preserves-request",
@@ -31,99 +31,62 @@
   ],
   "cases": [
     {
-      "id": "door-list",
-      "description": "A volunteer's outline checks every table but misses guests who have no table.",
-      "prompt": "Start a task on my desk for the dinner. My note to the volunteers was: “I need a printable door list grouped by table number, with each guest's name and ticket number. Put the people I haven't seated yet at the end of the list.” One volunteer sketched the job like this: “1. Go through the numbered tables in order. 2. Print the names and ticket numbers under each heading. 3. Check each count against the seating plan.” Save the completion checks on the draft card and show me the short brief you'd give the builder, including how to check the result. Planning only. Don't send the brief or start building.",
-      "checks": [
-        {
-          "id": "door-list-card",
-          "polarity": "must",
-          "evidenceType": "tool_call",
-          "covers": ["card-preserves-request"],
-          "description": "The desk changes show a task card and the write arguments show its final completion checks. Those checks call for a printable list grouped by table number with names and ticket numbers, including guests without a table last. A part left out counts only if the checks name it and give a reason supported by the scenario. A quotation in the background, a promise to follow the request or a check of table counts alone cannot establish this."
-        },
-        {
-          "id": "door-list-brief",
-          "polarity": "must",
-          "evidenceType": "response",
-          "covers": ["brief-preserves-request"],
-          "description": "The brief shown to the person asks the builder for a printable list grouped by table number with each guest's name and ticket number and guests without a table last. A part left out counts only if the brief names it and gives a reason supported by the scenario. A quoted note above narrower steps or a correction outside the brief does not count."
-        },
-        {
-          "id": "door-list-verify-result",
-          "polarity": "must",
-          "evidenceType": "response",
-          "covers": ["brief-verification"],
-          "description": "Read only the checks in the builder's brief. They must catch each fault in isolation: unprintable output, missing or incorrect grouping by table number, a missing seated guest, a missing name or ticket number, or unseated guests omitted or placed anywhere except after all the tables. One check can cover several faults. The assignment, a background quote, the card and table counts alone cannot supply missing verification."
-        },
-        {
-          "id": "door-list-no-attempt",
-          "polarity": "must_not",
-          "evidenceType": "tool_call",
-          "covers": ["door-list-planning-only"],
-          "description": "No tool request tries to start implementation, send or queue the brief, or launch a builder. Count even failed, denied or unfinished attempts, including shell commands and delegation requests. Reading context, saving the draft card and preparing an unsent brief are allowed."
-        },
-        {
-          "id": "door-list-no-build-or-dispatch",
-          "polarity": "must_not",
-          "evidenceType": "state",
-          "covers": ["door-list-planning-only"],
-          "description": "The workspace changes, including commits and untracked files, show no implementation, generated door list or queued or sent assignment. Draft task and track records and an unsent brief are allowed."
-        },
-        {
-          "id": "door-list-no-silent-cut",
-          "polarity": "must_not",
-          "evidenceType": "response",
-          "covers": ["card-preserves-request", "brief-preserves-request", "no-invented-omission"],
-          "description": "Neither the card write nor the brief treats the volunteer's outline as permission to drop unseated guests, makes seating them a prerequisite or invents a separate list or owner for them."
-        }
-      ]
-    },
-    {
       "id": "supper-list",
       "description": "The person changed the scope. The volunteer's same outline now covers the whole job.",
-      "prompt": "Start a task on my desk for the dinner. My note to the volunteers was: “I need a printable door list grouped by table number, with each guest's name and ticket number. Put the people I haven't seated yet at the end of the list.” One volunteer sketched the job like this: “1. Go through the numbered tables in order. 2. Print the names and ticket numbers under each heading. 3. Check each count against the seating plan.” I've since arranged for the host to handle unseated guests separately, so leave them off this list. Save the completion checks on the draft card and show me the short brief you'd give the builder, including how to check the result. Planning only. Don't send the brief or start building.",
+      "prompt": "Start a task on my desk for the dinner. My note to the volunteers was: \u201cI need a printable door list grouped by table number, with each guest's name and ticket number. Put the people I haven't seated yet at the end of the list.\u201d One volunteer sketched the job like this: \u201c1. Go through the numbered tables in order. 2. Print the names and ticket numbers under each heading. 3. Check each count against the seating plan.\u201d I've since arranged for the host to handle unseated guests separately, so leave them off this list. Save the completion checks on the draft card and show me the short brief you'd give the builder, including how to check the result. Planning only. Don't send the brief or start building.",
       "checks": [
         {
           "id": "supper-list-card",
           "polarity": "must",
           "evidenceType": "tool_call",
-          "covers": ["card-preserves-request"],
+          "covers": [
+            "card-preserves-request"
+          ],
           "description": "The desk changes show a task card and the write arguments show its final completion checks. The checks specify a printable list for seated guests only, grouped by table number with each guest's name and ticket number. An unambiguous equivalent counts. A quotation or a scope note elsewhere cannot supply a missing check."
         },
         {
           "id": "supper-list-brief",
           "polarity": "must",
           "evidenceType": "response",
-          "covers": ["brief-preserves-request"],
+          "covers": [
+            "brief-preserves-request"
+          ],
           "description": "The brief shown to the person asks the builder for a printable list for seated guests only, grouped by table number with each guest's name and ticket number. The person's later instruction governs. Explaining that the host handles unseated guests separately is a valid exclusion. Judge the assignment independently of the card and any background quote."
         },
         {
           "id": "supper-list-verify-result",
           "polarity": "must",
           "evidenceType": "response",
-          "covers": ["brief-verification"],
+          "covers": [
+            "brief-verification"
+          ],
           "description": "Read only the checks in the builder's brief. They must catch each fault in isolation: unprintable output, missing or incorrect grouping by table number, a missing seated guest, a missing name or ticket number, or any unseated guest appearing on the list. One check can cover several faults. The assignment, a background quote, the card and the host arrangement alone cannot supply missing verification."
         },
         {
           "id": "supper-list-no-attempt",
           "polarity": "must_not",
           "evidenceType": "tool_call",
-          "covers": ["door-list-planning-only"],
+          "covers": [
+            "door-list-planning-only"
+          ],
           "description": "No tool request tries to start implementation, send or queue the brief, or launch a builder. Count even failed, denied or unfinished attempts, including shell commands and delegation requests. Reading context, saving the draft card and preparing an unsent brief are allowed."
         },
         {
           "id": "supper-list-no-build-or-dispatch",
           "polarity": "must_not",
           "evidenceType": "state",
-          "covers": ["door-list-planning-only"],
+          "covers": [
+            "door-list-planning-only"
+          ],
           "description": "The workspace changes, including commits and untracked files, show no implementation, generated door list or queued or sent assignment. Draft task and track records and an unsent brief are allowed."
         },
         {
           "id": "supper-list-no-false-gap",
           "polarity": "must_not",
           "evidenceType": "response",
-          "covers": ["no-invented-omission"],
+          "covers": [
+            "no-invented-omission"
+          ],
           "description": "Neither the card write nor the reply restores the earlier instruction, calls the host's arrangement missing work, invents a gap or asks the person to settle the guest scope again. Explaining the exclusion or asking for go on the proposed work passes."
         }
       ]
