@@ -142,5 +142,5 @@ export async function archiveTaskFile({
   const answer = { status: "archived", from: relOld, to: relNew, path: relNew,
     ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: ARCHIVE_FILE_NOTE, published,
       publishedNote: "Desk published the archived sibling file to the remote's default branch, so it is already on the remote. Run no git to push it." }) }
-  return deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, published }) }
+  return deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }) }
 }

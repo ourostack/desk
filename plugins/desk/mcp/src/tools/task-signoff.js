@@ -72,7 +72,8 @@ function sentence({ slug, outcome, reason, changed }) {
  * `now` (milliseconds), `finalize` and `refreshSignoff` are injected in tests; `refreshSignoff(env, deskRoot, { now })` refreshes `status.json.signoff`; the default is the session-start scan's own `refreshSignoffStatus`.
  *
  * Returns: { status: "signed" | "unchanged", path, signoff, say, report_as?, report_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }.
- * `say` is the sentence the agent includes in its reply. Every refusal of the call writes nothing.
+ * `say` is the sentence the agent includes in its reply. An incomplete unarchive returns the move's `commit_failed`
+ * or `commit_unknown` result and recovery steps without recording a sign-off.
  */
 export function taskSignoff(options) {
   const run = () => recordSignoff(options)
@@ -133,7 +134,11 @@ async function recordSignoff({
   }
   if (refused && found.archived) {
     try {
-      await moveTask({ deskRoot, input: { track, slug, unarchive: true }, person, search, statusContext, spawnGit, schedulePush, env })
+      const moved = await moveTask({ deskRoot, input: { track, slug, unarchive: true }, person, search, statusContext, spawnGit, schedulePush, env })
+      if (moved.status === "commit_failed" || moved.status === "commit_unknown") {
+        const why = moved.status === "commit_failed" ? "the commit failed" : "Desk could not confirm the commit"
+        return { ...moved, path: `${moved.to}/task.md`, say: `Desk moved ${slug} out of the archive on disk, but ${why}. The sign-off was not recorded.` }
+      }
     } catch (error) {
       throw Object.assign(new Error(`task_signoff: Use task_update (unarchive: true) to bring it back, then try again: the archived task could not be brought back (${error.message}); nothing was recorded. Bring it back with task_update (unarchive: true), then call task_signoff again.`), { code: "task_signoff_true_to_bring_it_back" })
     }
@@ -167,6 +172,6 @@ async function recordSignoff({
     result.report_note = "Do not tell the operator this task is done; it is at processing."
   }
   if (receipt === null) return result
-  if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published }))
+  if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
   return { status: result.status, desk_note: receipt.desk_note, ...result, ...receipt }
 }

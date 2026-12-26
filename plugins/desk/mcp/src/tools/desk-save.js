@@ -450,7 +450,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
   if (contentAdmission !== null) answer.content_admission = contentAdmission
   return deskCommit === null ? answer : {
-    ...answer, ...commitHashAnswer({ env, hash: deskCommit, published }),
+    ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
     ...(published ? { desk_commit_note: "desk_commit identifies the published commit containing these saved paths, not this checkout's HEAD." } : {}),
   }
 }

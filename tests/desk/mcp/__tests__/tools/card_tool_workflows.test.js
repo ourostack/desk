@@ -139,11 +139,30 @@ test("task_signoff at validating names the exact task_update call, for a card wi
   await assert.rejects(taskSignoff({ deskRoot: root, input: { track: "t", slug: "stepped", outcome: "accepted" }, ...noPush }), /"evidence":\{"kind":"steps"\}/u)
 })
 
-test("a hosted desk's answers carry no commit hash, only that the push is pending; a local desk's still do", async () => {
+test("hosted commits without a remote do not claim a pending push or give a speculative hash", async () => {
+  const deskRoot = await gitDesk()
+  const env = { ...process.env, DESK_HOSTED: "1" }
+  const result = await task_create({ deskRoot, env, input: { track: "t", slug: "work", title: "Work" }, ...noPush })
+  assert.equal(result.desk_push, "not_applicable")
+  assert.equal(result.desk_commit, undefined)
+  assert.equal(result.desk_commit_pending, undefined)
+  assert.match(result.desk_note, /no remote/u)
+})
+
+test("a hosted desk's answers carry no speculative hash and only call a scheduled push pending", async () => {
   const root = await gitDesk()
   await card(root, {})
   const hosted = { ...process.env, DESK_HOSTED: "1" }
+  const remote = await mkTempDeskRoot()
+  git(remote, "init", "--bare", "-q", "-b", "main")
+  git(root, "remote", "add", "origin", remote)
+  git(root, "push", "-qu", "origin", "main")
+  const blocked = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "blocked" }, env: hosted, schedulePush: () => "blocked" })
+  assert.equal(blocked.desk_push, "blocked")
+  assert.equal(blocked.desk_commit, undefined)
+  assert.equal(blocked.desk_commit_pending, undefined)
   const updated = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "hosted" }, env: hosted, ...noPush })
+  assert.equal(updated.desk_push, "pending")
   assert.equal(updated.desk_commit, undefined)
   assert.equal(updated.desk_commit_note, undefined)
   assert.match(updated.desk_commit_pending, /push is pending/u)
@@ -152,6 +171,11 @@ test("a hosted desk's answers carry no commit hash, only that the push is pendin
   assert.equal(saved.status, "committed")
   assert.equal(saved.desk_commit, undefined)
   assert.match(saved.desk_commit_pending, /push is pending/u)
+  await fs.writeFile(path.join(root, "notes.md"), "local\n")
+  const held = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save locally" }, env: { ...hosted, DESK_PUBLICATION: "deferred" }, ...noPush })
+  assert.equal(held.desk_push, "deferred")
+  assert.equal(held.desk_commit, undefined)
+  assert.equal(held.desk_commit_pending, undefined)
   const local = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "local" }, env: { ...process.env, DESK_HOSTED: "" }, ...noPush })
   assert.match(local.desk_commit, /^[0-9a-f]{7,}$/u)
 })

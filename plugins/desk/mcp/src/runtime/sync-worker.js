@@ -1199,8 +1199,8 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
   // Node exposes a missing PID before it emits the error with the cause.
-  if ("pid" in child && !child.pid) return "blocked"
-  if (target !== null && child.pid) {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return "blocked"
+  if (target !== null) {
     debouncing.set(root, { target, env, spawnImpl, started, child })
     const clear = () => { if (debouncing.get(root)?.child === child) debouncing.delete(root) }
     child.once("exit", clear)

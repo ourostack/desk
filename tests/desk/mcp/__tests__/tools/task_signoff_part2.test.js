@@ -293,6 +293,37 @@ for (const deferred of [false, true]) {
   })
 }
 
+for (const state of ["failed", "unknown"]) {
+  test(`${state === "failed" ? "a failed" : "an unknown"} unarchive commit stops the sign-off after the on-disk move`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    const file = await legacyDone(root, "restore")
+    await fs.mkdir(path.join(root, "t", "_archive"))
+    await fs.rename(path.dirname(file), path.join(root, "t", "_archive", "restore"))
+    settle(root)
+    const before = headOf(root)
+    const finalize = spy()
+    const spawnGit = (cmd, args, options) => {
+      if (state === "failed" && args.includes("commit-tree")) return { status: 1, stdout: "", stderr: "commit refused" }
+      if (state === "unknown" && args.includes("update-ref")) return { status: null, signal: "SIGTERM", stdout: "", stderr: "timeout" }
+      return spawnSync(cmd, args, options)
+    }
+    const result = await sign(root, "restore", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { spawnGit, finalize: finalize.fn })
+    assert.equal(result.status, `commit_${state}`)
+    assert.equal(result.commit.status, state)
+    assert.ok(result.commit.route_around)
+    assert.equal(result.from, "t/_archive/restore")
+    assert.equal(result.to, "t/restore")
+    assert.match(result.say, /moved.*sign-off was not recorded/iu)
+    assert.equal(result.signoff, undefined)
+    assert.equal(finalize.calls.length, 0)
+    assert.equal(headOf(root), before)
+    const { data } = await readFront(file)
+    assert.equal(data.status, "done")
+    assert.equal(data.signoff, undefined)
+  })
+}
+
 test("a commit that fails is reported and the sign-off stays written", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)

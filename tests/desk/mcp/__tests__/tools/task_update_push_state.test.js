@@ -260,9 +260,21 @@ test("a worker with no PID leaves the log for session start and records the asyn
   assert.equal(reply.committer, "next_session_start")
 })
 
+test("a spawn without a PID property leaves the log for session start before the EMFILE event", async () => {
+  const { root } = await fixture()
+  const child = Object.assign(new EventEmitter(), { unref() {} })
+  const reply = await update(root, { log: "Waiting." }, {
+    schedulePush: args => schedulePush({ ...args, spawnWorker: worker => defaultSpawnWorker({ ...worker, spawnImpl: () => child }) }),
+  })
+  child.emit("error", new Error("spawn EMFILE"))
+  assert.equal(readSyncStatus({ root, env: process.env }).reason, "push_not_started")
+  assert.equal(reply.desk_push, "blocked")
+  assert.equal(reply.committer, "next_session_start")
+})
+
 test("a spawn that fails after scheduling is in the next reply, with the recovery command", async () => {
   const shared = await fixture()
-  const child = Object.assign(new EventEmitter(), { unref() {} })
+  const child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {} })
   const asynchronous = (args) => schedulePush({ ...args, spawnWorker: (worker) => defaultSpawnWorker({ ...worker, spawnImpl: () => child }) })
 
   const reply = await update(shared.root, { note: "Spawn will fail." }, { schedulePush: asynchronous })

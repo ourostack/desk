@@ -67,7 +67,6 @@ import { admitContent, assertCleanContentTarget, assertPublishedContentBase } fr
 import { prepareCardLog } from "./task-log.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
-import { publicationDeferred } from "../runtime/publication-mode.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 
@@ -82,10 +81,10 @@ const DESK_PUBLISHED_NOTE = "Desk card only: Desk published this card to the rem
 // A hosted desk's push is the only durable copy and may rebase the commit, so the answer carries no hash at all: a hash quoted from it can name a commit origin never had.
 const DESK_COMMIT_PENDING_NOTE = "desk_commit is left out: this desk is hosted, its push can rebase the commit, and the hash origin will hold is not known yet. Say the change is saved and its push is pending, quote no commit hash, and call desk_status to see when it has been pushed."
 // A published receipt identifies the captured change. A squash can give the remote branch a different commit.
-function commitHashAnswer({ env, hash, published = false }) {
-  if (!published && publicationDeferred(env)) return { desk_commit: hash, desk_commit_note: "desk_commit identifies the local commit." }
-  if (!published && isHosted(env)) return { desk_commit_pending: DESK_COMMIT_PENDING_NOTE }
-  return { desk_commit: hash, desk_commit_note: published ? DESK_PUBLISHED_HASH_NOTE : DESK_COMMIT_HASH_NOTE }
+function commitHashAnswer({ env, hash, receipt }) {
+  if (receipt.desk_push === "published") return { desk_commit: hash, desk_commit_note: DESK_PUBLISHED_HASH_NOTE }
+  if (isHosted(env)) return receipt.desk_push === "pending" ? { desk_commit_pending: DESK_COMMIT_PENDING_NOTE } : {}
+  return { desk_commit: hash, desk_commit_note: receipt.desk_push === "deferred" ? "desk_commit identifies the local commit." : DESK_COMMIT_HASH_NOTE }
 }
 const DESK_PUBLISHED_HASH_NOTE = "desk_commit identifies the commit containing the saved changes. A squash merge or a later change can give the remote default branch a different hash."
 
@@ -932,7 +931,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     else {
       const hash = headSha(path.dirname(filePath), spawnGit, ref)
       Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
-      if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, published }))
+      if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
@@ -1517,7 +1516,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (deliveryCheck?.status === "delivered") result.delivery_check = `delivered: ${deliveryCheck.basis}`
   if (deliveryCheck?.status === "not_verified") result.delivery_check = `not verified: ${deliveryCheck.reason}. The pull request's delivery was not checked; confirm it is delivered (see the repo's .desk/delivery.json) before telling the operator it shipped.`
   if (deskCommit !== null) {
-    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published }), receipt)
+    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
     if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
   } else if (receipt) result.desk_push = receipt.desk_push
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
@@ -2004,7 +2003,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {
-      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, published: true }))
+      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
       Object.assign(result, receipt)
       if (prepared.git.published?.checkout !== undefined) {
         result.checkout = prepared.git.published.checkout
