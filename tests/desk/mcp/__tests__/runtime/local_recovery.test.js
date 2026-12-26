@@ -1202,3 +1202,13 @@ for (const [name, when] of [["linked before the readback", null], ["relocated be
     assert.ok(sibling)
   })
 }
+
+test("deferred recovery neutralizes an older server's top-level route_around with an isolation hold", async () => {
+  // An older installation may still hand back a top-level route that would publish the captured commit; under deferral the
+  // recovery drops it rather than return a runnable publication command.
+  const answer = { status: "commit_failed", route_around: { steps: [{ step: "git push origin HEAD" }], committed_locally_when: {} }, commit: { status: "failed", reason: "fixture card failure" } }
+  const { report } = await mixed(writeLog, answer, ["--publication", "deferred"])
+  assert.equal(report.result.route_around.argv_usable, false)
+  assert.match(report.result.route_around.argv_note, /Keep this checkout isolated/u)
+  assert.match(report.result.next, /Keep this checkout isolated/u)
+})

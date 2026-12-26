@@ -6,6 +6,7 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { friction_add as fileFriction } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { today } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { mkTempDeskRoot, exists, readFriction } from "./_helpers.js"
@@ -708,4 +709,27 @@ test("file_card files the rewritten title and body", async () => {
   assert.equal(calls[0].options.title, "Breaks for <email>")
   assert.equal(calls[0].options.body, "See <home>/app.")
   assert.match(result.rewrote, /1 home path as `<home>` and 1 email address/u)
+})
+
+test("friction_add called inside an active deferred store takes the direct run path, not a second withPublicationMode", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const env = await stateEnv({ ready: false }) // no DESK_PUBLICATION on the options env; the live store carries the deferral
+  const { fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  const result = await withPublicationMode({ ...process.env, DESK_PUBLICATION: "deferred" }, () =>
+    fileFriction({ deskRoot: root, input: sysInput({ plugin: "desk" }), env, fileIssue }))
+  assert.equal(result.issue, "deferred", "the live deferred store is honored even when the options env does not say so")
+  const note = await fs.readFile(path.join(root, result.path), "utf8")
+  assert.match(note, /publication is deferred/iu)
+})
+
+test("a deferred file_card friction with no owned tool still records that nothing was filed outside the checkout", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const env = { ...await stateEnv({ ready: false }), DESK_PUBLICATION: "deferred" }
+  // friction_add here passes fileIssue: null, so there is no owned tool; file_card requests a kaizen card, which deferral holds.
+  const result = await friction_add({ deskRoot: root, input: sysInput({ plugin: "desk", file_card: true }), env })
+  assert.equal(result.status, "added")
+  const note = await fs.readFile(path.join(root, result.path), "utf8")
+  assert.match(note, /publication is deferred/iu)
 })

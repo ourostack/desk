@@ -1,0 +1,89 @@
+// Branch coverage for the deferred-publication and no-remote paths of the no-push feature: the "next push" clause a card route
+// drops under deferral, the scheduler env a deferred receipt forwards, the no-upstream receipt, and the null short-sha guard.
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import * as path from "node:path"
+import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
+import { deskPushReceipt } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { task_create, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { mkTempDeskRoot } from "./_helpers.js"
+import { osEnv } from "../_os_env.js"
+
+const DEFERRED = { ...process.env, DESK_PUBLICATION: "deferred" }
+const PUBLISHING = { ...process.env, DESK_PUBLICATION: "" }
+const git = (root, ...args) => {
+  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`)
+  return r.stdout
+}
+function initGit(root) {
+  for (const a of [["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]]) git(root, ...a)
+}
+
+test("a card route built while publication is deferred drops the 'next push' clause from its read-back step", () => {
+  const route = withPublicationMode(DEFERRED, () =>
+    commitRoute({ root: "/tmp/does-not-exist", paths: ["t/s/log.md"], message: "task_update: t/s", card: "t/s", readback: "unknown" }))
+  const step1 = route.steps[0].step
+  assert.doesNotMatch(step1, /Desk's next push/u, "a deferred route promises no push")
+  assert.match(step1, /committed here/u)
+})
+
+test("deskPushReceipt under deferred publication forwards the env to the scheduler and reports deferred", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  const calls = []
+  const result = deskPushReceipt({ root, env: DEFERRED, schedulePush: (args) => { calls.push(args); return "deferred" } })
+  assert.equal(result.desk_push, "deferred")
+  assert.ok(calls[0] && "env" in calls[0], "the deferred env is handed to the scheduler")
+})
+
+test("deskPushReceipt on a branch with a remote but no upstream reports a blocked push", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "f.txt"), "x")
+  git(root, "add", "f.txt")
+  git(root, "commit", "-q", "-m", "c")
+  git(root, "remote", "add", "origin", "https://example.invalid/x.git")
+  const result = deskPushReceipt({ root, env: PUBLISHING, schedulePush: () => "pending" })
+  assert.equal(result.desk_push, "blocked")
+  assert.equal(result.desk_push_blocked, "no_upstream")
+})
+
+test("task_create omits desk_commit when git cannot read the short sha after the commit", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.mkdir(path.join(root, "t"), { recursive: true })
+  await fs.writeFile(path.join(root, "t", "track.md"), "---\nschema_version: 1\ntitle: T\nstatus: active\n---\n\n## Tasks\n\n| Slug | State | Repos | Tracker link | Doing doc |\n|------|-------|-------|--------------|-----------|\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "fixture")
+  // Fail only headSha's `rev-parse --short`; every other git call (including the real commit) runs normally.
+  const spawnGit = (cmd, args, opts) =>
+    (args.includes("rev-parse") && args.includes("--short")) ? { status: 1, stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+  const result = await task_create({ deskRoot: root, input: { track: "t", slug: "no-sha", title: "T", status: "processing", body: "b" }, spawnGit, schedulePush: () => "pending" })
+  assert.equal(result.status, "created")
+  assert.equal(result.commit, undefined, "the commit succeeded, so no commit-failure field is set")
+  assert.equal(result.desk_commit, undefined, "no hash is reported when rev-parse --short fails")
+})
+
+test("refilling an archived card's report link on a non-Git desk writes it without a commit receipt", async () => {
+  // The card is already in _archive/ with a stale unavailable reason; on a desk with no Git the refill rewrites the reason but
+  // commits nothing (publication.git === null), so no commit or desk_commit is reported.
+  const root = await mkTempDeskRoot()
+  const env = osEnv({ HOME: root, XDG_STATE_HOME: path.join(root, "state") })
+  const dir = path.join(root, "trk", "_archive", "arch")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "task.md"),
+    "---\nschema_version: 1\ntitle: Archived work\nstatus: done\ncreated: 2020-01-01T00:00:00.000Z\nupdated: 2020-01-01T00:00:00.000Z\n" +
+    "evidence:\n  kind: pr\n  ref: https://github.com/example-org/example-repo/pull/1\n  recorded_at: 2020-01-01T00:00:00.000Z\n" +
+    "factory_report_unavailable: stale_placeholder\n---\n\nBody.\n")
+  const result = await task_archive({ deskRoot: root, env, input: { track: "trk", slug: "arch" } })
+  assert.equal(result.status, "already_archived")
+  assert.equal(result.factory_report_unavailable, "job_identity_unavailable", "the refill rewrote the stale reason")
+  assert.equal(result.commit, undefined, "a non-Git desk reports no commit")
+  assert.equal(result.desk_commit, undefined)
+  const card = await fs.readFile(path.join(dir, "task.md"), "utf8")
+  assert.match(card, /job_identity_unavailable/u)
+})

@@ -122,7 +122,8 @@ test("commitDeskLogLocally commits only the one log locally; an active deferred 
   const shared = await fixture()
   await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nentry\n")
   // publicationDeferred() reads the live store with no argument, so set it: this takes the direct run() branch.
-  const ok = withPublicationMode(deferredEnv, () => commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync, process.env))
+  // Omit env so the `env = process.env` default is exercised (the run() branch ignores env anyway).
+  const ok = withPublicationMode(deferredEnv, () => commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync))
   assert.equal(ok, true)
   assert.equal(dirty(shared.root, "track/existing/log.md"), "", "the log is committed")
   assert.equal(git(shared.root, ["rev-parse", "HEAD:track/existing/log.md"]).length, 40, "the log blob is at HEAD")
