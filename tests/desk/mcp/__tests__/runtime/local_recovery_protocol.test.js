@@ -765,3 +765,23 @@ test("a desk_save whose message looks card-generated stays redacted", async () =
     assert.notDeepEqual(shown.steps[0].argv, route.steps[0].argv)
   }
 })
+
+test("deferred recovery refuses a recorded card route whose root escapes the isolated desk", async () => {
+  // A well-formed route, but its root is outside the recovery's --root, so the relative-path guard refuses it.
+  const escaped = withPublicationMode({ DESK_PUBLICATION: "deferred" }, () => commitRoute({
+    root: path.join(root, "..", "escaped-greenhouse/watering-api"), paths: ["task.md"], message: CARD_MESSAGE, card: "greenhouse/watering-api",
+    capture: { before: "a".repeat(40), branch: "main", expected: [] }, captureId: "77f47d62-db74-4900-bb68-48cb02a1b0d5",
+  }))
+  const { report } = await runRoute(escaped, [...base, "--publication", "deferred"])
+  assert.equal(report.result.commit.route_around.argv_usable, false)
+})
+
+test("a recovery with an unrecognized push state on a desk with a remote falls back to pending", async () => {
+  // The desk reports a remote (sync is not "no remote configured"), so the final push fallback resolves to pending.
+  const transport = mockTransport(
+    () => ({ status: "updated", commit: { status: "committed" }, desk_push: "surprise" }),
+    () => ({ ...status(), sync: "1 commit ahead of origin/main" }),
+  )
+  const { report } = await recovery({ launch: transport.launch })
+  assert.equal(report.effects.push, "pending")
+})

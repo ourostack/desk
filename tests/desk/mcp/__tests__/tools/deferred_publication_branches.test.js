@@ -79,10 +79,28 @@ test("deskPushReceipt with upstream config but no fetched refs does not report n
   assert.notEqual(result.desk_push_blocked, "no_upstream", "a configured upstream is not reported as absent")
 })
 
+test("deskPushReceipt falls back to process.env when no env is passed", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "f.txt"), "x")
+  git(root, "add", "f.txt")
+  git(root, "commit", "-q", "-m", "c")
+  // No env argument, so the default `env = process.env` parameter is exercised.
+  const result = deskPushReceipt({ root, schedulePush: () => "pending", logs: true })
+  assert.equal(result.desk_push, "not_applicable")
+})
+
+test("deskPushReceipt for an already-published write reports the published receipt", () => {
+  const result = deskPushReceipt({ root: path.join("/", "nonexistent"), published: true, publishedNote: "Published." })
+  assert.equal(result.desk_push, "published")
+  assert.equal(result.desk_pushed, true)
+})
+
 for (const [label, answer] of [
   ["a nonzero exit", { status: 1, stdout: "", stderr: "" }],
   ["an empty string", { status: 0, stdout: "", stderr: "" }],
   ["a non-string value", { status: 0, stdout: 42, stderr: "" }],
+  ["a null result", null],
 ]) {
   test(`task_create omits desk_commit when the short-sha read returns ${label}`, async () => {
     const root = await mkTempDeskRoot()
