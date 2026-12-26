@@ -1535,3 +1535,39 @@ test("a committed entry's move is one commit, and a move that fails is reported"
   await fs.mkdir(path.join(deskRoot, stuck.added.path.replace("_friction/", "_friction/_archive/")))
   await assert.rejects(stuck.run(), { code: "EISDIR" })
 })
+
+test("status lines written as list items, with the colon inside bold, or as fixed/superseded/applied close the entry, and archiving rewrites that line in place", async () => {
+  const notes = [
+    "## 2026-10-01 — Bullet bold\n- **Status:** resolved (2026-09-27).",
+    "## 2026-10-01 — Bullet plain\n- Status: resolved by ourostack/desk#136.",
+    "## 2026-10-01 — Fixed\nStatus: fixed for this task.",
+    "## 2026-10-01 — Superseded\n**Status**: Superseded, checked on 3.2.1491.",
+    "## 2026-10-01 — Applied\n- Status: applied 2026-10-25 (#468 merged).",
+    "## 2026-10-01 — Bold word\nStatus: **resolved**",
+    "## 2026-10-01 — Still open bullet\n- **Status:** open",
+    "## 2026-10-01 — In flight\nStatus: fix in flight",
+    "## 2026-10-01 — Mentions it\nThe word Status: resolved appears mid-line only.",
+  ]
+  const parsed = parseFrictionMarkdown(notes.join("\n\n---\n\n"), { filePath: "_meta/friction.md" })
+  assert.deepEqual(
+    parsed.entries.map((entry) => [entry.title, entry.closed]),
+    [
+      ["Bullet bold", true],
+      ["Bullet plain", true],
+      ["Fixed", true],
+      ["Superseded", true],
+      ["Applied", true],
+      ["Bold word", true],
+      ["Still open bullet", false],
+      ["In flight", false],
+      ["Mentions it", false],
+    ],
+  )
+
+  const deskRoot = await mkTempRoot("desk-rollup-status-forms-")
+  await olderLog(deskRoot, ["## 2026-10-01 — Still open bullet\n- **Status:** open"])
+  const [target] = await openTargets(deskRoot, "Still open bullet")
+  const archived = await archiveFrictionEntries({ deskRoot, targets: [target], statusTextFor: () => "resolved by PR.", now: NOW, commit: false })
+  assert.equal(archived.archived_count, 1)
+  assert.equal(await archivedText(deskRoot), "## 2026-10-01 — Still open bullet\n- **Status:** resolved by PR.\n")
+})
