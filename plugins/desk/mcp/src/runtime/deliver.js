@@ -448,6 +448,8 @@ function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) 
   return chosen === null ? body : replaceNextStep(body, chosen)
 }
 
+const EARLIER_STEP = "Earlier edit to the same step: "
+
 /**
  * Merges a conflicted Desk text file, or returns `null` when it cannot be merged safely (the caller leaves the conflict
  * unresolved). `union(base, ours, theirs)` is a line merge that keeps both sides' lines; it is used for text with no header
@@ -489,7 +491,7 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
     body: merged.body,
   })
   if (merged.earlier.length) {
-    const note = merged.earlier.map(line => `Earlier edit to the same step: ${line}`).join("\n")
+    const note = merged.earlier.map(line => `${EARLIER_STEP}${line}`).join("\n")
     const at = updatedAt(newer[1])
     const saved = saveStepLog?.(note, at)
     if (saved === false) return null
@@ -1830,8 +1832,25 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   return { ok: true, overrides }
 }
 
-function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree, unread }) {
+// A quarantine retry rebuilds from the original saves. They do not contain a log entry created
+// during replay, so withholding either file would lose that entry or credit a save without it.
+function separatesStepHistory(git, head, candidateHead, quarantinedPaths) {
+  const paths = new Set()
+  for (const file of quarantinedPaths) {
+    if (!["task.md", "log.md"].includes(path.posix.basename(file))) continue
+    const folder = path.posix.dirname(file)
+    for (const name of ["task.md", "log.md"]) paths.add(`:(literal)${path.posix.join(folder, name)}`)
+  }
+  if (!paths.size || head === candidateHead) return false
+  const diff = git(["diff-tree", "-r", "--no-relative", "--no-renames", "--text", "--name-only", "-z", `-G${EARLIER_STEP}`, head, candidateHead, "--", ...paths])
+  return diff.status !== 0 || diff.error || diff.signal || diff.stdout !== ""
+}
+
+function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHead, quarantinedMap, fullChangedSet, expectedEntries, ontoTree, unread }) {
   const quarantinedPaths = [...quarantinedMap.keys()]
+  if (separatesStepHistory(topGit, head, candidateHead, quarantinedPaths)) {
+    return { state: "error", extra: "Retry the step edit and its log together. Nothing was published" }
+  }
   const overrides = []
   if (expectedEntries === null || !OBJECT_ID.test(ontoTree)) return { state: "error", extra: "could not build isolated publication tree safely" }
   for (const filePath of quarantinedPaths) {
@@ -2380,7 +2399,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           const quarantinedPaths = [...quarantinedMap.keys()]
           const builtIso = buildIsolatedCommit({
             unread,
-            topGit, gitDir, effectiveOnto, candidateHead: built.head, quarantinedMap, fullChangedSet, expectedEntries, ontoTree,
+            topGit, gitDir, effectiveOnto, head, candidateHead: built.head, quarantinedMap, fullChangedSet, expectedEntries, ontoTree,
           })
           if (builtIso.state !== "ok") {
             cleanup()

@@ -103,6 +103,15 @@ export function readSteps(body, { truncated = false } = {}) {
 }
 
 const byId = (rows) => new Map(rows.map((row) => [row.id, row]))
+const droppedDependency = id => `depends on ${id}, which was dropped`
+
+function stepsText({ lines, fenced }) {
+  let inside = false
+  return lines.filter((line, index) => {
+    if (!fenced[index] && (line.trim() === HEADING || /^## /u.test(line))) inside = line.trim() === HEADING
+    return inside
+  }).join("\n").trimEnd()
+}
 
 // Git's line union can keep two versions of one step, or repeat an unchanged neighbour of an edit.
 // Merge the raw rows by name and let Git merge only the surrounding prose. Re-read the result because
@@ -111,9 +120,12 @@ export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
   const bodies = [base, ours, theirs]
   const sides = bodies.map(body => readSteps(body))
   const tables = sides.filter(side => side.found)
-  if (!tables.length) return { body: union(base, ours, theirs), earlier: [] }
   const ambiguous = side => side.lines.filter((line, index) => !side.fenced[index] && line.trim() === HEADING).length !== 1
-  if (tables.some(side => !side.rows || ambiguous(side))) return null
+  // An unreadable table is ordinary prose when the edits are elsewhere on the card.
+  if (!tables.length || tables.some(side => !side.rows || ambiguous(side))) {
+    if (new Set(sides.map(stepsText)).size !== 1) return null
+    return { body: union(base, ours, theirs), earlier: [] }
+  }
   const header = side => side.lines[side.table.head]
   const columns = splitCells(header(tables[0]).toLowerCase())
   if (new Set(columns).size !== columns.length || tables.some(side => header(side) !== header(tables[0]))) return null
@@ -136,7 +148,17 @@ export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
   if (merged.rows?.length !== 0 || ambiguous(merged) || header(merged) !== header(tables[0])) return null
   merged.lines.splice(merged.table.end, 0, ...rows.values())
   const body = merged.lines.join(merged.eol)
-  return readSteps(body).rows ? { body, earlier } : null
+  const result = readSteps(body).rows
+  if (!result) return null
+  // A drop can also block its dependents. Never take that block alone when a different edit won the dependency.
+  const final = byId(result)
+  const earlierSide = newerIsOurs ? sides[2] : sides[1]
+  for (const { id, state } of earlierSide.rows ?? []) {
+    if (state !== "dropped" || final.get(id).state === "dropped") continue
+    if (result.some(row => row.state === "blocked" && row.depends_on.includes(id) && rows.get(row.id) !== before.get(row.id)
+      && row.evidence === withReason(droppedDependency(id), evidenceBehind(row)))) return null
+  }
+  return { body, earlier }
 }
 
 /** The ids of the pending steps whose every dependency is delivered or dropped. */
@@ -258,7 +280,7 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     const stillValid = input.dependents_ok === undefined ? [] : names(input.dependents_ok, "dependents_ok")
     for (const [index, item] of next.entries()) {
       if (!item.depends_on.includes(id) || !["pending", "in progress"].includes(item.state) || stillValid.includes(item.id)) continue
-      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, evidenceBehind(item)) }
+      next[index] = { ...item, state: "blocked", evidence: withReason(droppedDependency(id), evidenceBehind(item)) }
       blocked.push(item.id)
     }
   }

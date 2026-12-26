@@ -16,7 +16,7 @@ import { blockedWords, catchUpBehind, deliver, deliveryPaths, mergeDeskText, pro
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
+import { applyStep, readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, dirtyOtherWork, intercept, mkDiverged, requireLinear, snapshot, write, card } from "./_sync_delivery.js"
 
@@ -919,6 +919,7 @@ test("#3593: the first steps merge by name, and matching changes do not make a l
   const ours = add("ready")
   const theirs = add("waiting")
   assert.equal(mergeDeskText({ base, ours, theirs: base, union }), ours)
+  assert.equal(mergeDeskText({ base, ours, theirs: base, oursIsNewer: true, union }), ours)
   assert.equal(mergeDeskText({ base, ours, theirs: ours, union }), ours)
   const merged = mergeDeskText({ base, ours, theirs, oursIsNewer: true, union })
   assert.deepEqual(readSteps(merged).rows.map(row => row.evidence), ["ready"])
@@ -965,7 +966,39 @@ test("#3593: a step merge refuses unreadable, ambiguous or cyclic tables and ign
   assert.equal(mergeDeskText({ base: fenced, ours: edited, theirs: other, union }), union(fenced, edited, other))
 })
 
-async function divergentStepCards(t) {
+test("#3593: unrelated notes merge around an untouched unreadable table, but two attempts to edit it conflict", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-prose-"))
+  const row = "| ui | — | — | pending | — |"
+  const base = stepsCard("08", `${row}\n${row}`)
+  const ours = `${base}- One note.\n`
+  const theirs = `${base}- Another note.\n`
+  const merged = mergeDeskText({ base, ours, theirs, union })
+  assert.equal(merged, `${ours}- Another note.\n`)
+  assert.match(readSteps(merged).reason, /appears twice/u)
+  for (const heading of ["## Steps", "## Steps\n\n  ## An indented note"]) {
+    const malformed = base.replace("## Steps", heading)
+    assert.equal(mergeDeskText({ base: malformed, ours: malformed.replace("pending", "blocked"), theirs: malformed.replace("pending", "in progress"), union }), null)
+  }
+})
+
+test("#3593: a superseded drop cannot leave its automatic block on a dependent", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-drop-"))
+  const base = stepsCard("08", "| api | — | — | pending | — |\n| ui | api | — | in progress | Initial proof |")
+  const edit = (source, step) => applyStep(source, step, "task_update", []).body
+  const earlier = edit(base, { id: "api", state: "dropped", reason: "Out of scope" }).replace("T08:", "T09:")
+  const later = edit(base, { id: "api", state: "delivered", evidence: "Shipped" }).replace("T08:", "T10:")
+  assert.match(earlier, /depends on api, which was dropped \(was: Initial proof\)/u)
+  for (const [ours, theirs] of [[earlier, later], [later, earlier]]) assert.equal(mergeDeskText({ base, ours, theirs, union }), null)
+  const independent = edit(earlier, { id: "ui", state: "blocked", reason: "Waiting for feedback" })
+  const merged = mergeDeskText({ base, ours: independent, theirs: later, union })
+  assert.deepEqual(readSteps(merged).rows.map(row => [row.state, row.evidence]), [
+    ["delivered", "Shipped"], ["blocked", "Waiting for feedback (was: Initial proof)"],
+  ])
+  const dropWins = mergeDeskText({ base, ours: earlier.replace("T09:", "T11:"), theirs: later, union })
+  assert.deepEqual(readSteps(dropWins).rows.map(row => row.state), ["dropped", "blocked"])
+})
+
+async function divergentStepCards(t, localFiles = {}) {
   const root = await mkTempRoot("desk-step-replay-")
   const file = "release/ship/task.md"
   const log = "release/ship/log.md"
@@ -993,6 +1026,7 @@ async function divergentStepCards(t) {
   await write(root, "release/extra/log.md", "# Extra\n")
   const base = await save("08", "Initial")
   const onto = await save("10", "Current", base)
+  for (const [name, text] of Object.entries(localFiles)) await write(root, name, text)
   const local = await save("09", "Older proof", base)
   await write(root, log, "Uncommitted log draft\n")
   await write(root, file, "Uncommitted card draft\n")
@@ -1000,6 +1034,63 @@ async function divergentStepCards(t) {
   t.after(() => removeWorktree(run, paths))
   return { root, run, checked, spawnGit, paths, file, log, base, onto, local }
 }
+
+function syntheticTips({ root, spawnGit, local, onto }, inspect) {
+  const ok = stdout => ({ status: 0, stdout, stderr: "" })
+  return (cmd, args, opts) => {
+    if (args.includes("symbolic-ref")) return ok("main")
+    if (args.includes("branch.main.remote")) return ok("origin")
+    if (args.includes("branch.main.merge")) return ok("refs/heads/main")
+    if (args.includes("@{u}")) return ok("refs/remotes/origin/main")
+    if (args.includes("fetch")) return ok("")
+    if (args.includes("update-ref")) return ok("")
+    if (args[1] === root && args.includes("rev-parse") && args.at(-1) === "HEAD") return ok(local)
+    if (args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main") return ok(onto)
+    const result = inspect(args, opts)
+    if (result) return result
+    assert.ok(!args.includes("push"))
+    return spawnGit(cmd, args, opts)
+  }
+}
+
+test("#3593: refusal of a generated step log cannot publish or credit its source card separately", async (t) => {
+  const unrelated = "release/readme.md"
+  const fixture = await divergentStepCards(t, { [unrelated]: "Independent change\n" })
+  const { root, checked, file, log, local } = fixture
+  const candidates = []
+  const spawnGit = syntheticTips(fixture, args => {
+    if (!args.includes("push")) return
+    const candidate = args.at(-1).split(":")[0]
+    candidates.push(candidate)
+    if (checked("show", `${candidate}:${log}`).includes("Older proof")) {
+      return { status: 1, stdout: "", stderr: `cit.context-guard.tree/1\n::error::${log}: refused log\n` }
+    }
+    return { status: 0, stdout: "", stderr: "" }
+  })
+  const result = deliver({ root, spawnGit })
+  assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
+  assert.equal(result.delivered.includes(local), false)
+  assert.equal(candidates.length, 1, "a second candidate would lose the generated earlier row")
+  assert.match(checked("show", `${candidates[0]}:${file}`), /Current/u)
+  assert.match(checked("show", `${candidates[0]}:${log}`), /Older proof/u)
+  assert.equal(result.quarantine, undefined, "retry must replay the original card edit")
+
+  // Retrying the original save rebuilds both files. An unrelated refusal can still be isolated.
+  let accepted
+  const retry = deliver({ root, spawnGit: syntheticTips(fixture, args => {
+    if (!args.includes("push")) return
+    const candidate = args.at(-1).split(":")[0]
+    if (checked("ls-tree", candidate, "--", unrelated)) {
+      return { status: 1, stdout: "", stderr: `cit.context-guard.tree/1\n::error::${unrelated}: refused note\n` }
+    }
+    accepted = candidate
+    return { status: 0, stdout: "", stderr: "" }
+  }) })
+  assert.equal(retry.state, "partial", JSON.stringify(retry))
+  assert.deepEqual(retry.paths, [unrelated])
+  assert.match(checked("show", `${accepted}:${file}`), /Current/u)
+  assert.match(checked("show", `${accepted}:${log}`), /Older proof/u)
+})
 
 test("#3593: replay appends to the tracked log outside the sparse pick and leaves local drafts alone", async (t) => {
   const { root, run, checked, spawnGit, paths, file, log, onto, local } = await divergentStepCards(t)
@@ -1030,7 +1121,8 @@ test("#3593: replay appends to the tracked log outside the sparse pick and leave
 })
 
 test("#3593: a withheld card merges its step and log together without overwriting an independently held log", async (t) => {
-  const { root, checked, spawnGit, file, log, base, onto, local } = await divergentStepCards(t)
+  const fixture = await divergentStepCards(t)
+  const { root, checked, file, log, base, onto, local } = fixture
   const solo = "release/solo/task.md"
   const other = "release/other/task.md"
   const otherLog = "release/other/log.md"
@@ -1041,23 +1133,13 @@ test("#3593: a withheld card merges its step and log together without overwritin
   }))
   // Only the commit objects exist. Supply both tips and stop at the proposed tree, with no remote or checkout move.
   let tree
-  const ok = stdout => ({ status: 0, stdout, stderr: "" })
-  const inspect = (cmd, args, opts) => {
-    if (args.includes("symbolic-ref")) return ok("main")
-    if (args.includes("branch.main.remote")) return ok("origin")
-    if (args.includes("branch.main.merge")) return ok("refs/heads/main")
-    if (args.includes("@{u}")) return ok("refs/remotes/origin/main")
-    if (args.includes("fetch")) return ok("")
-    if (args.includes("rev-parse") && args.at(-1) === "HEAD") return ok(local)
-    if (args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main") return ok(onto)
+  const inspect = syntheticTips(fixture, (args, opts) => {
     if (args.includes("hash-object") && opts.input.startsWith("# Extra")) return { status: 1, stdout: "", stderr: "cannot save log" }
     if (args.includes("commit-tree") && args.includes("desk: publish reconciled workspace changes")) {
       tree = args[args.indexOf("commit-tree") + 1]
       return { status: 1, stdout: "", stderr: "stop at tree" }
     }
-    assert.ok(!args.includes("push"))
-    return spawnGit(cmd, args, opts)
-  }
+  })
   const result = deliver({
     root, spawnGit: inspect,
     quarantine: { base_head: local, remote_tip: base, withheld_commits: [local], skipped_commits: [], paths },
