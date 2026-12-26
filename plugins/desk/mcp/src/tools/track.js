@@ -6,6 +6,7 @@
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import {
+  serializeMarkdown,
   nowIso,
   readMarkdown,
   writeMarkdown,
@@ -220,6 +221,8 @@ export async function track_update({ deskRoot, input, person = null, search, spa
     newBody = `${newBody}${sep}${body_append}`
   }
 
+  // In a linked worktree, refuses here when the card already holds a change this call didn't make, before it is written over.
+  worktreePublication()?.capture(filePath, serializeMarkdown(merged, newBody))
   const stage = stagingAllowed(filePath, spawnGit)
   await writeMarkdown(filePath, merged, newBody)
   const commit = stage ? stageAndCommitTrackCard(filePath, `track_update: ${slug}`, spawnGit, deskRoot) : undefined

@@ -89,11 +89,11 @@ export function hostedInstructions({ root, pluginRoot, person }) {
   const list = (entries) => Object.entries(entries).map(([name, reason]) => `- \`${name}\`: ${reason}`).join("\n")
   sections.push([
     "# Hosted Desk",
-    "This Desk runs as a hosted service: there is no shell, git or plugin script here, so the session-start hook has not run. These instructions carry the startup the foundation above asks for. Skip session-start (session boot) and the skills listed below, call desk_status first, and work through the Desk tools.",
+    "This Desk runs as a hosted service: there is no shell, git or plugin script here, so the session-start hook has not run. These instructions carry the startup the foundation above asks for. Skip the session boot, call desk_status first, and work through the Desk tools.",
     CLIENT_MEMORY,
     SKILLS,
     `Tools Desk refuses here:\n${list(HOSTED_UNAVAILABLE)}`,
-    `Skills to skip, because they need a shell:\n${list(HOSTED_SHELL_SKILLS)}`,
+    `Skills with steps that need a shell (read them with desk_skill and leave those steps out):\n${list(HOSTED_SHELL_SKILLS)}`,
     ...leftOutNote(root),
     ...rescuedNote(root),
     ...(person && withoutGitHub(root, person) ? [PRIVATE_LINK] : []),

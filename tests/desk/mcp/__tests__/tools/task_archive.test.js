@@ -486,24 +486,6 @@ test("task_archive records evidence given for a card already at done, and leaves
   assert.deepEqual([data.evidence.ref, data.evidence_gaps, data.flow.deliveries, data.signoff.state], [ref, undefined, 1, "accepted"])
 })
 
-test("task_archive refuses `evidence` and `outcome` together, moving nothing", async () => {
-  const root = await mkTempDeskRoot()
-  await task_create({
-    deskRoot: root,
-    input: { track: "t", slug: "book-flights", title: "T", status: "processing" },
-  })
-
-  await assert.rejects(
-    task_archive({
-      deskRoot: root,
-      input: { track: "t", slug: "book-flights", evidence: DONE_EVIDENCE, outcome: "cancelled" },
-    }),
-    /task_archive: pass either `evidence`.*or `outcome: "cancelled"`.*not both/,
-  )
-
-  assert.equal(await exists(path.join(root, "t", "book-flights")), true, "the source directory is untouched")
-})
-
 test("task_archive refuses an `outcome` other than \"cancelled\", naming the bad value", async () => {
   const root = await mkTempDeskRoot()
   await task_create({

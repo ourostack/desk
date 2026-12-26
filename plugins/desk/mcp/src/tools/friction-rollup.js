@@ -1,6 +1,6 @@
 // friction_rollup — scan open friction across `_meta/_friction/*.md`, `<track>/_friction/*.md` (excluding `_archive/`), `_meta/friction.md`
 // and `_meta/improvement/*.md`, optionally reconcile linked GitHub issues/PRs via one batched GraphQL query per repo,
-// cluster remaining items by root cause, and optionally apply reconciliation or archive an entry-only cluster.
+// cluster remaining items by root cause, and optionally apply reconciliation or archive one cluster's entries.
 
 import { deskRelativePath, personPrefix } from "../util/paths.js"
 import { rollupFriction } from "../desk/friction-rollup.js"
@@ -54,14 +54,14 @@ export async function friction_rollup({
   if (values.archive_cluster !== undefined && (typeof values.archive_cluster !== "string" || values.archive_cluster.trim() === "")) {
     throw Object.assign(new Error("friction_rollup: Pass `archive_cluster` as a cluster_id string from friction_rollup"), { code: "friction_rollup_invalid_archive_cluster" })
   }
-  if (values.resolution !== undefined && (typeof values.resolution !== "string" || values.resolution.trim() === "")) {
-    throw Object.assign(new Error("friction_rollup: Pass `resolution` as a non-empty string with a PR URL or one-line disposition"), { code: "friction_rollup_invalid_resolution" })
+  if (values.resolution !== undefined && typeof values.resolution !== "string") {
+    throw Object.assign(new Error("friction_rollup: Pass `resolution` as a string with a PR URL or one-line disposition"), { code: "friction_rollup_invalid_resolution" })
   }
   if (values.archive_cluster !== undefined && values.apply !== true) {
     return {
       status: "refused",
       code: "archive_requires_apply",
-      message: "Call friction_rollup with apply: true, archive_cluster and resolution to archive an entry-only cluster.",
+      message: "Call friction_rollup with apply: true, archive_cluster and resolution to archive a cluster's friction entries.",
     }
   }
   const prefix = prefixOf(deskRoot, person)
@@ -71,7 +71,7 @@ export async function friction_rollup({
     reconcile: values.reconcile === true,
     apply: values.apply === true,
     archiveCluster: values.archive_cluster ?? null,
-    resolution: values.resolution ?? null,
+    resolution: values.resolution,
     minClusterSize: values.min_cluster_size,
     maxOpenItems: values.max_open_items,
     maxAgeHours: values.max_age_hours,

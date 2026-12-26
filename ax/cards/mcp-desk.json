@@ -62,11 +62,6 @@
           "fix": "Pass frontmatter.live_readers as a list of nonempty, single-line names."
         },
         {
-          "code": "task-update-live-readers-changed",
-          "means": "An uncommitted edit changed the reader list.",
-          "fix": "Check who still needs the path and pass the full list in frontmatter.live_readers."
-        },
-        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -80,29 +75,9 @@
       "effect": "write",
       "errors": [
         {
-          "code": "task-archive-live-readers",
-          "means": "Named readers still depend on paths in the task folder.",
-          "fix": "Skip this task. Redirect or retire all readers and verify the change before clearing live_readers with task_update."
-        },
-        {
-          "code": "task-archive-invalid-live-readers",
-          "means": "Desk cannot tell which readers depend on this folder.",
-          "fix": "Leave the folder in place. Use task_update to correct frontmatter.live_readers."
-        },
-        {
-          "code": "task-archive-unreadable-card",
-          "means": "Desk could not check the committed card for readers.",
-          "fix": "Check that Git can read the committed task.md and repair any YAML errors before retrying."
-        },
-        {
           "code": "task-archive-task-does-not-exist-at",
           "means": "No task folder exists at that track and slug, live or archived.",
           "fix": "Check the track and slug with desk_search, then call again."
-        },
-        {
-          "code": "task-archive-cancelled-abandoned-work-not-both",
-          "means": "The call passed both evidence and outcome cancelled.",
-          "fix": "Pass evidence for finished work or outcome cancelled for abandoned work, not both."
         },
         {
           "code": "task-archive-archive-destination-already-exists-at",
@@ -280,11 +255,6 @@
           "fix": "Pass scope as personal, desk or team."
         },
         {
-          "code": "lesson-add-must-be-one-line-a",
-          "means": "topic, body, repo or source spans more than one line; a lesson is one rule.",
-          "fix": "Rewrite the lesson as one line and call again."
-        },
-        {
           "code": "lesson-add-a-team-lesson-needs-repo",
           "means": "A team lesson came without repo, outside a Crew shared workspace.",
           "fix": "Pass repo, the path of your local clone of the team's repository."
@@ -311,11 +281,6 @@
           "code": "desk-save-path-outside-prefix",
           "means": "A path in files is outside this session's write prefix.",
           "fix": "Pass paths inside the write prefix, such as desks/<alias>/ in a shared workspace."
-        },
-        {
-          "code": "desk-save-true",
-          "means": "paths included a task card, which only the task tools commit.",
-          "fix": "Remove the card from paths and change it with task_update, task_create or task_archive."
         },
         {
           "code": "desk-save-content-too-large",
@@ -434,11 +399,6 @@
           "code": "invalid-name",
           "means": "The name is not lowercase letters, digits and hyphens.",
           "fix": "Pass a skill name from desk_skill's list."
-        },
-        {
-          "code": "hosted-unavailable",
-          "means": "The skill needs a shell, which hosted Desk does not have.",
-          "fix": "Do that step on a machine running Desk locally, or skip that skill."
         }
       ]
     },
@@ -598,14 +558,9 @@
     {
       "id": "mcp:improvement_update",
       "group": "desk-mcp-improvement",
-      "when": "Finishing a claimed card or cluster: shipping with one countermeasure PR, releasing, closing, and optionally archiving matching friction",
+      "when": "Finishing a card or cluster: shipping with one countermeasure PR, recording another kind of fix, releasing, closing, and optionally archiving matching friction",
       "effect": "write",
       "errors": [
-        {
-          "code": "not-your-claim",
-          "means": "The key and claim_id do not match the card's current claim.",
-          "fix": "Pass the key and claim_id improvement_next returned."
-        },
         {
           "code": "invalid-patch",
           "means": "The fields do not form a valid ship, release, close or batch update.",
@@ -653,16 +608,6 @@
           "code": "cluster-not-found",
           "means": "No current open cluster matches archive_cluster.",
           "fix": "Call friction_rollup without archive_cluster first, then pass an existing cluster_id."
-        },
-        {
-          "code": "cluster-has-cards",
-          "means": "archive_cluster targeted a cluster that still holds open improvement cards.",
-          "fix": "Claim the cluster with improvement_next and finish it with improvement_update using card_keys and archive_friction: true."
-        },
-        {
-          "code": "missing-resolution",
-          "means": "archive_cluster was passed without a resolution line.",
-          "fix": "Pass resolution with a PR URL or one-line disposition."
         },
         {
           "code": "dirty-friction-file",

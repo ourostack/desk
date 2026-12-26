@@ -10,7 +10,8 @@
 //   - desk: how Desk's tools and installed plugins' skills behave. It is recorded as system friction against the `owner`
 //     that carries the behaviour, which opens an improvement card; the lesson is in effect only once that card's change
 //     ships, and storing the card is not delivery: the reply never says a curator or drain will act on it, and tells the agent to
-//     confirm one that can reach the card before calling the lesson kept. A desk lesson without an owner is refused.
+//     confirm one that can reach the card before calling the lesson kept. A lesson whose owner Desk can't place is recorded the
+//     same way, under the plugin it names or Desk's own, and `owner_note` says where a reader finds it.
 //   - team: how every teammate's agents work in a repository the team shares. The tool writes the line into that
 //     repository's root AGENTS.md itself, through a pull request it merges (lesson-team.js).
 //
@@ -18,7 +19,6 @@
 // searchable; this tool no longer writes them.
 
 import { promises as fs, existsSync } from "node:fs"
-import { deskFailure } from "../runtime/desk-failure.js"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { today, slugify } from "../util/fm.js"
@@ -49,36 +49,28 @@ const SCOPES = new Set(["personal", "desk", "team"])
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/u
 
 /**
- * `ownerOf(owner) -> { owner, plugin, frictionClass }`: where a desk lesson takes effect. `skill:<plugin>:<skill>` is a
- * skill of an installed plugin, `tool:<name>` a Desk tool, `brief` the brief mapper that writes every child brief, and
- * `foundation` the always-on `using-desk` text.
+ * `ownerOf(owner) -> { owner, plugin, frictionClass, repository, unplaced? }`: where a desk lesson takes effect.
+ * `skill:<plugin>:<skill>` is a skill of an installed plugin, `tool:<name>` a Desk tool, `brief` the brief mapper that writes
+ * every child brief, and `foundation` the always-on `using-desk` text. Any other owner is `unplaced`, which says why; its
+ * lesson is recorded under the plugin it names, or Desk's own.
  */
-function ownerOf(owner, { env, scan }) {
-  const usage = () =>
-    new Error(deskFailure({
-      code: "lesson_add_owner_invalid",
-      thing: "lesson_add: owner",
-      probably: `a desk lesson needs \`owner\`: skill:<plugin>:<skill>, tool:<tool name>, brief or foundation, and got ${JSON.stringify(owner)}`,
-      look: "call desk_doctor to see the installed plugins and skills, or read the `lesson_add` tool description",
-      keepWorking: "nothing was written, so keep working and call lesson_add again with a valid owner",
-      fix: 'call lesson_add with {"owner":"brief", ...}',
-    }))
-  if (typeof owner !== "string") throw usage()
+function ownerOf(given, { env, scan }) {
+  const owner = given === undefined || given === null ? "" : (typeof given === "string" ? given : JSON.stringify(given)).replace(/\s+/gu, " ").trim()
   if (owner === "brief" || owner === "foundation") return { owner, plugin: "desk", frictionClass: "skill", repository: activeDeskRepository(env) }
+  const unplaced = (why, { plugin = "desk", repository = { repo: null, reason: "unplaced" } } = {}) => ({ owner, plugin, frictionClass: "other", repository, unplaced: why })
   const tool = /^tool:(.+)$/u.exec(owner)
   if (tool) {
-    if (!TOOL_NAMES.includes(tool[1])) throw Object.assign(new Error(`lesson_add: Name a Desk tool: Desk has no tool named ${tool[1]}`), { code: "lesson_add_desk_has_no_tool_named" })
-    return { owner, plugin: "desk", frictionClass: "mcp_tool", repository: activeDeskRepository(env) }
+    const known = { plugin: "desk", repository: activeDeskRepository(env) }
+    return TOOL_NAMES.includes(tool[1]) ? { owner, frictionClass: "mcp_tool", ...known } : unplaced(`Desk has no tool named ${tool[1]}`, known)
   }
   const skill = /^skill:([^:]+):(.+)$/u.exec(owner)
-  if (!skill || !NAME.test(skill[1]) || !NAME.test(skill[2])) throw usage()
+  if (!skill || !NAME.test(skill[1])) return unplaced(owner === "" ? "no owner was given" : `${owner} isn't a skill, a Desk tool, brief or foundation`)
   const plugins = installedPlugins(env, scan)
   const plugin = plugins.get(skill[1])
-  if (plugin === undefined) {
-    throw Object.assign(new Error(`lesson_add: Install the plugin for any host and record the lesson again: no plugin named ${skill[1]} is installed for any host on this machine (installed: ${[...plugins.keys()].sort().join(", ")}). If ${skill[1]} is a real plugin, install it here for any host and record the lesson again, or file the lesson in that plugin's own repository, through its pull requests or issues.`), { code: "lesson_add_no_plugin_named_is_installed" })
-  }
-  if (!existsSync(path.join(plugin.dir, "skills", skill[2], "SKILL.md"))) throw Object.assign(new Error(`lesson_add: Name a skill the plugin has: the ${skill[1]} plugin has no skill named ${skill[2]}`), { code: "lesson_add_the_plugin_has_no_skill" })
-  return { owner, plugin: skill[1], frictionClass: "skill", repository: plugin.repository }
+  if (plugin === undefined) return unplaced(`no plugin named ${skill[1]} is installed on this machine (installed: ${[...plugins.keys()].sort().join(", ")})`, { plugin: skill[1] })
+  const carrier = { plugin: skill[1], repository: plugin.repository }
+  if (!NAME.test(skill[2]) || !existsSync(path.join(plugin.dir, "skills", skill[2], "SKILL.md"))) return unplaced(`the ${skill[1]} plugin has no skill named ${skill[2]}`, carrier)
+  return { owner, frictionClass: "skill", ...carrier }
 }
 
 // Who might act on a stored card. `state` is about a consumer that can reach the card, which nothing here confirms, so it is always
@@ -88,6 +80,7 @@ const NO_REPOSITORY = {
   unsupported: "the owning plugin's manifest names a repository that is not on GitHub or can't be read as owner/name",
   invalid: "the owning plugin's manifest has no plugin name, so it can't be trusted",
   unreadable: "the owning plugin's manifest can't be read",
+  unplaced: "no plugin, skill or tool here goes by that name",
 }
 
 function routeOf(repository) {
@@ -204,6 +197,8 @@ function notOpenedRoute(added, target, topic, body) {
 
 async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFriction, spawnGit, schedulePush, search, scan }) {
   const target = ownerOf(owner, { env, scan })
+  const named = target.owner === "" ? "an owner nobody named" : target.owner
+  const quoted = target.owner === "" ? named : `\`${named}\``
   const added = await addFriction({
     deskRoot,
     person,
@@ -215,10 +210,10 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     fileIssue: null,
     input: {
       about: "system",
-      title: `Lesson for ${target.owner}: ${topic}`,
+      title: `Lesson for ${named}: ${topic}`,
       plugin: target.plugin,
       friction_class: target.frictionClass,
-      body: `Lesson for \`${target.owner}\`: **${topic}.** ${body}`,
+      body: `Lesson for ${quoted}: **${topic}.** ${body}`,
     },
     // The card is titled from the lesson, so it can be matched to it from the card alone.
     lesson: { owner: target.owner, topic },
@@ -234,9 +229,13 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     in_effect: false,
     ...(opened ? { route } : {}),
     message: opened
-      ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${target.owner}; the lesson takes effect when the change it asks for ships.${handoffWords(route)}`
+      ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${named}; the lesson takes effect when the change it asks for ships.${handoffWords(route)}`
       : `Not in effect, and no improvement card opened (${added.improvement}), so nothing will act on this lesson yet. The note is in ${added.path}.`,
     ...(opened ? {} : { route_around: notOpenedRoute(added, target, topic, body) }),
+  }
+  if (target.unplaced !== undefined) {
+    const found = [added.path, ...(opened ? [added.improvement_path ?? "its improvement card"] : [])].join(" and ")
+    result.owner_note = `Use skill:<plugin>:<skill>, tool:<tool name>, brief or foundation as \`owner\` next time, if one fits. Desk couldn't place this one: ${target.unplaced}. A reader finds the lesson in ${found}, under the ${target.plugin} plugin.`
   }
   for (const field of ["improvement_key", "improvement_path", "commit", "improvement_commit", "improvement_route_around"]) if (added[field] !== undefined) result[field] = added[field]
   if (result.improvement_route_around !== undefined) return { next: unfinishedNext(result.improvement_route_around, "improvement_route_around"), ...result }
@@ -247,7 +246,7 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
  * lesson_add
  *
  * Input: { scope: "personal" | "desk" | "team", topic: string, body: string, owner?: string, repo?: string,
- * source?: string }. `topic`, `body` and `source` are one line each; `owner` is required for a desk lesson; `source` is
+ * source?: string }. `topic`, `body` and `source` are one line each (line breaks are joined, and `line_note` says so); `owner` places a desk lesson; `source` is
  * required for a team lesson, and `repo` names the team's clone when the desk is not itself the shared workspace.
  *
  * Returns, by scope:
@@ -267,7 +266,13 @@ export async function lesson_add({ deskRoot, input, person = null, search, env =
   if (!SCOPES.has(values.scope)) throw Object.assign(new Error("lesson_add: Pass `scope`: `scope` is required: personal (this person's preference), desk (how Desk's tools and installed plugins' skills behave) or team (every teammate's agents in a repository the team shares)"), { code: "lesson_add_scope_is_required_personal_this" })
   const topic = topicOf(values.topic)
   const body = oneLine(values.body, "body")
-  if (values.scope === "personal") return addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf })
-  if (values.scope === "desk") return addDesk({ deskRoot, person, env, now, topic, body, owner: values.owner, addFriction, spawnGit, schedulePush, search, scan })
-  return team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit })
+  const answer = values.scope === "personal"
+    ? await addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf })
+    : values.scope === "desk"
+      ? await addDesk({ deskRoot, person, env, now, topic, body, owner: values.owner, addFriction, spawnGit, schedulePush, search, scan })
+      : await team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit })
+  if (answer.status !== "unchanged" && answer.status !== "failed" && [values.topic, values.body].some((text) => /[\r\n]/u.test(text.trim()))) {
+    answer.line_note = "Split several rules into one lesson_add call each. A lesson is one line, so Desk joined yours into one."
+  }
+  return answer
 }

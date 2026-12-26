@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { archiveMessage, readersTold } from "../../../../../plugins/desk/mcp/src/tools/task-archive-due.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { openArchiveMoveSession } from "../../../../../plugins/desk/mcp/src/tools/archive-move.js"
 import { createFocusHolder } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -40,67 +41,58 @@ function assertNotDue(result) {
   assert.equal(Object.hasOwn(result,"archive_next_action"),false)
 }
 
-test("a declared reader keeps its source on main, including in a mixed archive sweep", async () => {
+const readerCall = (result) => JSON.parse(/call task_update (\{.*?\}+)(?:, then|\.$)/u.exec(result.live_readers_note)[1])
+
+test("a finished task says who reads its folder, and archiving it names them and the call that brings it back", async () => {
   const f = await archiveFixture()
   const key = { track: "t", slug: "mode-proof" }
-  const track = path.join(f.root, "t", "track.md")
-  const row = "| `mode-proof` | done | [card](mode-proof/task.md) |\n"
-  await fs.writeFile(track, `## Tasks\n\n| Slug | State | Doing doc |\n| --- | --- | --- |\n${row}`)
-  git(f.root, "add", "t/track.md")
-  git(f.root, "commit", "-qm", "fixture track")
   const tools = { deskRoot: f.root, schedulePush: noPush }
-  const declare = live_readers => task_update({ ...tools, input: { ...key, frontmatter: { live_readers } } })
-  const protectedTask = await declare(["nightly importer", "daily report"])
-  const head = git(f.root, "rev-parse", "HEAD")
-  const index = git(f.root, "ls-files", "-s")
-  const indexFile = path.join(f.root, ".git", "index")
-  const indexBytes = await fs.readFile(indexFile)
-  const card = await fs.readFile(path.join(f.source, "task.md"))
-  const trackBefore = await fs.readFile(track)
-  const reader = () => git(f.root, "show", "main:t/mode-proof/companion.txt")
-  for (const extra of [{}, { outcome: "cancelled" }, { file: "companion.txt" }]) {
-    const reply = await callTool({ ...tools, name: "task_archive", input: { ...key, ...extra } })
-    const refusal = JSON.parse(reply.content[0].text)
-    assert.equal(refusal.code, "task_archive_live_readers", reply.content[0].text)
-    assert.equal(reply.isError, true)
-    assert.match(refusal.message, /nightly importer.*daily report/u)
-    assert.match(refusal.message, /task_update.*live_readers/u)
-  }
-  assert.deepEqual(await fs.readFile(indexFile), indexBytes)
-  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
-  assert.equal(git(f.root, "ls-files", "-s"), index)
-  assert.equal(git(f.root, "status", "--porcelain"), "")
-  assert.deepEqual(await fs.readFile(track), trackBefore)
-  assert.deepEqual(await fs.readFile(path.join(f.source, "task.md")), card)
-  assert.equal(await fs.readFile(f.file, "utf8"), "peer.txt")
-  await assert.rejects(fs.stat(f.destination), { code: "ENOENT" })
-  assertNotDue(protectedTask)
-  assert.match(protectedTask.archive_blocked, /nightly importer/u)
-  await task_create({ ...tools, input: { ...target, title: "Former source", status: "done",
-    body: "The nightly importer once read t/owned-work. Old setting: live_readers: [nightly importer]." } })
-  const moved = []
-  for (const input of [key, target]) {
-    const seen = await taskFocus({ ...tools, input })
-    if (seen.archive_due) moved.push((await task_archive({ ...tools, input: seen.archive_due })).path)
-    else assert.match(seen.archive_blocked, /daily report/u)
-  }
-  assert.deepEqual(moved, ["t/_archive/owned-work/task.md"])
-  assert.equal(reader(), "peer.txt")
-  assertDue(await declare([]), key)
-  assert.equal((await task_archive({ ...tools, input: key })).status, "archived")
+  const declared = await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["nightly importer", "daily report"] } } })
+  assertNotDue(declared)
+  assert.match(declared.live_readers_note, /^Keep this folder where it is.*nightly importer, daily report/u)
+  const cleared = await task_update({ ...tools, input: readerCall(declared) })
+  assertDue(cleared, key)
+  assert.equal(cleared.live_readers_note, undefined)
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["nightly importer", "daily report"] } } })
+
+  const archived = await task_archive({ ...tools, input: key })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.live_readers_note, /^Restore this folder.*nightly importer, daily report.*t\/mode-proof will miss it/u)
+  assert.equal(git(f.root, "show", "HEAD:t/_archive/mode-proof/companion.txt"), "peer.txt")
+  assert.deepEqual(readerCall(archived), { ...key, unarchive: true })
+  const reply = await callTool({ ...tools, name: "task_update", input: readerCall(archived) })
+  assert.equal(reply.isError, undefined, reply.content[0].text)
+  assert.equal(git(f.root, "show", "HEAD:t/mode-proof/companion.txt"), "peer.txt")
+  assert.deepEqual((await readFront(path.join(f.source, "task.md"))).data.live_readers, ["nightly importer", "daily report"])
 })
 
-test("a reader declared at completion suppresses only the archive cue, even on a crew desk", async () => {
+test("archiving one file names the readers, and the way back it gives works", async () => {
+  const f = await archiveFixture()
+  const key = { track: "t", slug: "mode-proof" }
+  const tools = { deskRoot: f.root, schedulePush: noPush }
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard"] } } })
+  const archived = await task_archive({ ...tools, input: { ...key, file: "companion.txt" } })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.live_readers_note, /dashboard.*move t\/mode-proof\/_archive\/companion\.txt back to t\/mode-proof\/companion\.txt/u)
+  await fs.rename(path.join(f.root, archived.to), path.join(f.root, archived.from))
+  const saved = await callTool({ ...tools, name: "desk_save", input: JSON.parse(/desk_save (\{.*\})\./u.exec(archived.live_readers_note)[1]) })
+  assert.equal(saved.isError, undefined, saved.content[0].text)
+  assert.equal(git(f.root, "show", "HEAD:t/mode-proof/companion.txt"), "peer.txt")
+})
+
+test("a reader declared at completion suppresses the archive cue, even on a crew desk", async () => {
   const f = await fixture("owner")
   const input = { ...target, status: "done", evidence, frontmatter: { live_readers: ["site builder"] } }
   const result = await update(f, input, { person: "owner" })
   assertNotDue(result)
   assert.equal(result.signoff, "delivered_unsigned")
-  assert.match(result.archive_blocked, /site builder/u)
-  await assert.rejects(task_archive({ deskRoot: f.root, person: "owner", input: target }), /site builder/u)
+  assert.match(result.live_readers_note, /site builder/u)
+  const archived = await task_archive({ deskRoot: f.root, person: "owner", input: target })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.live_readers_note, /site builder/u)
 })
 
-test("malformed reader declarations cannot silently unprotect a task", async () => {
+test("a reader list Desk can't read is refused from a call, and named when it is already on the card", async () => {
   const f = await fixture()
   const before = await fs.readFile(f.file)
   for (const live_readers of [null, true, "importer", ["importer", "  "], [42], ["two\nlines"]]) {
@@ -110,78 +102,85 @@ test("malformed reader declarations cannot silently unprotect a task", async () 
   await fs.writeFile(f.file, "---\nstatus: cancelled\nlive_readers: null\n---\n")
   const seen = await focus(f)
   assertNotDue(seen)
-  assert.match(seen.archive_blocked, /live_readers/u)
-  await assert.rejects(task_archive({ deskRoot: f.root, input: target }), { code: "task_archive_invalid_live_readers" })
+  assert.match(seen.live_readers_note, /couldn't read the card's list/u)
   assertNotDue(await update(f, { frontmatter: { live_readers: ["importer"] } }))
   assertDue(await update(f, { frontmatter: { live_readers: [] } }))
+  await fs.writeFile(f.file, "---\nstatus: cancelled\nlive_readers: null\n---\n")
+  const archived = await task_archive({ deskRoot: f.root, input: target })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.live_readers_note, /couldn't read the card's list/u)
 })
 
-test("local removal, a completion override and a retry cannot publish over a committed reader", async () => {
+test("an update of a card whose readers were removed by hand is saved, and says once how to put them back", async () => {
   const f = await archiveFixture()
   const key = { track: "t", slug: "mode-proof" }
   const tools = { deskRoot: f.root, schedulePush: noPush }
   await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard"] } } })
-  const head = git(f.root, "rev-parse", "HEAD")
-  const file = path.join(f.source, "task.md")
-  const protectedBytes = await fs.readFile(file)
-  await fs.writeFile(file, f.card)
+  await fs.writeFile(path.join(f.source, "task.md"), f.card)
   const seen = await taskFocus({ ...tools, input: key })
   assertNotDue(seen)
-  assert.match(seen.archive_blocked, /dashboard/u)
-  await assert.rejects(task_update({ ...tools, input: { ...key, note: "Unrelated correction" } }),
-    { code: "task_update_live_readers_changed" })
-  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
-  await fs.writeFile(file, "---\nstatus: processing\nlive_readers: []\n---\n")
-  await assert.rejects(task_archive({ ...tools, input: { ...key, outcome: "cancelled" } }), /dashboard/u)
-  await assert.rejects(task_archive({ ...tools, input: { ...key, file: "companion.txt" } }), /dashboard/u)
-  await fs.unlink(file)
-  await assert.rejects(task_archive({ ...tools, input: key }), /dashboard/u)
-  await fs.writeFile(file, protectedBytes)
-  await fs.rename(f.source, f.destination)
-  await assert.rejects(task_archive({ ...tools, input: key }), /dashboard/u)
-  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
-  assert.deepEqual(await fs.readFile(path.join(f.destination, "task.md")), protectedBytes)
+  assert.match(seen.live_readers_note, /dashboard/u)
+  const saved = await task_update({ ...tools, input: { ...key, note: "Unrelated correction" } })
+  assert.equal(saved.status, "updated")
+  assert.match(saved.live_readers_note, /^Restore `live_readers`.*dashboard/u)
+  assert.equal((await task_update({ ...tools, input: { ...key, note: "Another" } })).live_readers_note, undefined)
+  await task_update({ ...tools, input: readerCall(saved) })
+  assert.deepEqual((await readFront(path.join(f.source, "task.md"))).data.live_readers, ["dashboard"])
 })
 
-test("archive cannot assume there are no readers when the committed card is unreadable", async () => {
+test("readers only on the committed card are still named, and so is a committed card Git can't read", async () => {
   const f = await archiveFixture()
+  const key = { track: "t", slug: "mode-proof" }
+  const tools = { deskRoot: f.root, schedulePush: noPush }
   const file = path.join(f.source, "task.md")
   await fs.writeFile(file, "---\nstatus: done\nlive_readers: [broken\n---\n")
   git(f.root, "commit", "-qam", "invalid declaration")
+  await fs.writeFile(file, String(f.card).replace("status: done", "status: cancelled"))
+  assert.match((await taskFocus({ ...tools, input: key })).live_readers_note, /couldn't read the card's list/u)
+  const updated = await task_update({ ...tools, input: { ...key, note: "Unrelated" } })
+  assert.equal(updated.status, "updated")
+  assert.match(updated.live_readers_note, /the last saved card in Git isn't readable/u)
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard"] } } })
   await fs.writeFile(file, f.card)
-  await assert.rejects(task_archive({ deskRoot: f.root, input: { track: "t", slug: "mode-proof", outcome: "cancelled" }, schedulePush: noPush }),
-    { code: "task_archive_unreadable_card" })
-  assert.deepEqual(await fs.readFile(file), f.card)
-  await fs.writeFile(file, "---\nstatus: cancelled\n---\n")
-  await assert.rejects(task_update({ deskRoot: f.root, input: { track: "t", slug: "mode-proof", note: "Unrelated" }, schedulePush: noPush }),
-    { code: "task_update_live_readers_changed" })
+  const archived = await task_archive({ ...tools, input: { ...key, file: "companion.txt" } })
+  assert.match(archived.live_readers_note, /dashboard/u)
 })
 
-test("a reader added while planning the move is checked before renaming the folder", async () => {
+test("a card another session changes while the move is planned stays where it is", async () => {
   const f = await fixture()
   const openArchiveMove = async pair => {
     await update(f, { frontmatter: { live_readers: ["late reader"] } })
     return openArchiveMoveSession(pair)
   }
-  await assert.rejects(task_archive({ deskRoot: f.root, input: { ...target, outcome: "cancelled" }, openArchiveMove }), /late reader/u)
+  await assert.rejects(task_archive({ deskRoot: f.root, input: { ...target, outcome: "cancelled" }, openArchiveMove }), { code: "task_archive_the_card_changed_during_completion" })
   assert.equal((await readFront(f.file)).data.status, "processing")
   await assert.rejects(fs.stat(path.join(f.root, "t", "_archive")), { code: "ENOENT" })
+  const archived = await task_archive({ deskRoot: f.root, input: { ...target, outcome: "cancelled" } })
+  assert.match(archived.live_readers_note, /late reader/u)
 })
 
-test("a bulk MCP caller can skip a reader refusal and still archive the next task", async () => {
+test("given both evidence and a cancelled outcome, the task is archived as cancelled and the answer says so", async () => {
   const f = await fixture()
-  await update(f, { frontmatter: { live_readers: ["feed generator"] } })
-  const other = { track: "t", slug: "ordinary-task" }
-  await task_create({ deskRoot: f.root, input: { ...other, title: "Ordinary", status: "done" } })
-  const results = []
-  for (const input of [{ ...target, evidence }, other]) {
-    const reply = await callTool({ deskRoot: f.root, name: "task_archive", input })
-    const result = JSON.parse(reply.content[0].text)
-    results.push(reply.isError ? result.code : result.status)
-  }
-  assert.deepEqual(results, ["task_archive_live_readers", "archived"])
-  assert.equal((await readFront(f.file)).data.status, "processing")
-  assert.equal((await readFront(path.join(f.root, "t", "_archive", "ordinary-task", "task.md"))).data.status, "done")
+  const archived = await task_archive({ deskRoot: f.root, input: { ...target, evidence, outcome: "cancelled" }, schedulePush: noPush })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.outcome_note, /archived as cancelled/u)
+  const { data } = await readFront(path.join(f.root, archived.path))
+  assert.equal(data.status, "cancelled")
+  assert.equal(data.evidence, undefined)
+})
+
+test("evidence and an outcome given for a task that is already finished are said to be unused", async () => {
+  const f = await fixture()
+  await update(f, { frontmatter: { status: "cancelled" } })
+  const archived = await task_archive({ deskRoot: f.root, input: { ...target, evidence, outcome: "cancelled" }, schedulePush: noPush })
+  assert.equal(archived.status, "archived")
+  assert.match(archived.outcome_note, /neither was used/u)
+})
+
+test("the readers an archive's commit names are read back, and a damaged line names none", () => {
+  assert.deepEqual(readersTold(archiveMessage("task_archive: t/x", ["importer"])), ["importer"])
+  assert.deepEqual(readersTold(archiveMessage("task_archive: t/x", ["importer"]).slice(0, -1)), [])
+  assert.deepEqual(readersTold("task_archive: t/x"), [])
 })
 
 for (const status of ["done","cancelled"]) test(`a live ${status} update advises archival without performing it`,async () => {
@@ -301,4 +300,22 @@ test("terminal archive advice does not add a second Git commit or push",async ()
   assert.equal(git(f.root,"status","--porcelain"),"")
   assert.ok(await fs.stat(f.source))
   await assert.rejects(fs.lstat(f.destination),{code:"ENOENT"})
+})
+
+test("readers dropped by hand are named without the ones still there, and never with a credential", async () => {
+  const f = await archiveFixture()
+  const key = { track: "t", slug: "mode-proof" }
+  const tools = { deskRoot: f.root, schedulePush: noPush }
+  const secret = `ghp_${"a1B2".repeat(9)}`
+  const onDisk = () => fs.writeFile(path.join(f.source, "task.md"), String(f.card).replace("status: done", "status: done\nlive_readers: [dashboard]"))
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard", "importer"] } } })
+  await onDisk()
+  const plain = await task_update({ ...tools, input: { ...key, note: "One" } })
+  assert.match(plain.live_readers_note, /doesn't: importer\./u)
+  assert.deepEqual(readerCall(plain).frontmatter.live_readers, ["dashboard", "importer"])
+  await task_update({ ...tools, input: { ...key, frontmatter: { live_readers: ["dashboard", secret] } } })
+  await onDisk()
+  const hidden = await task_update({ ...tools, input: { ...key, note: "Two" } })
+  assert.match(hidden.live_readers_note, /names Desk doesn't show here/u)
+  assert.ok(!hidden.live_readers_note.includes(secret))
 })

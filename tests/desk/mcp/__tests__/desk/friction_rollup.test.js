@@ -610,7 +610,7 @@ test("autonomous drain authorization enforces trusted opt-in, explicit opt-out, 
   assert.equal(JSON.parse(toolRefused.content[0].text).code, "headless_session")
 })
 
-test("entry-only cluster archiving works atomically and refuses card-bearing clusters or missing apply/resolution", async () => {
+test("entry-only cluster archiving works atomically, names the cards a cluster still holds, and needs apply", async () => {
   const { deskRoot, git } = await mkGitDesk("desk-entry-only-")
   await fs.writeFile(path.join(deskRoot, "_meta", "friction.md"), [
     "## 2026-12-09 — idle-proxy memory leak 1\n**What happened**: idle-proxy rss climbed.\n**Status**: open.",
@@ -645,16 +645,22 @@ test("entry-only cluster archiving works atomically and refuses card-bearing clu
   assert.equal(after.totals.total_open, 0)
   assert.equal(after.drain_due, false)
 
-  // Card-bearing cluster is refused by archive_cluster
+  // A cluster that still holds an open card is archived, and the answer names the card and the call that closes it.
   await openImprovement({ deskRoot, personPrefix: "", key: cardKey("friction_candidate", FP5), source: "friction_candidate", evidence: [`fingerprint:${FP5}`], plugin: "desk", signal: null, now: RECENT })
   await fs.writeFile(path.join(deskRoot, "_meta", "friction.md"), `## 2026-12-09 — commit_unknown card\nImprovement card key: \`friction_candidate:${FP5}\`.\n**Status**: open.\n`, "utf8")
+  spawnSync("git", ["-C", deskRoot, "add", "-A"])
+  spawnSync("git", ["-C", deskRoot, "commit", "-qm", "seed a card"])
   const hasCards = await friction_rollup({
     deskRoot,
     input: { apply: true, archive_cluster: "desk:git-sync", resolution: PR_URL },
     now: NOW,
   })
-  assert.equal(hasCards.status, "refused")
-  assert.equal(hasCards.code, "cluster_has_cards")
+  assert.equal(hasCards.status, "ok")
+  assert.equal(hasCards.archived_cluster.archived_entries, 1)
+  assert.equal("resolution_note" in hasCards, false)
+  const suggested = JSON.parse(/improvement_update with (\{.*\}) if/u.exec(hasCards.cards_note)[1])
+  assert.equal(suggested.key, cardKey("friction_candidate", FP5))
+  assert.equal((await improvement_update({ deskRoot, input: suggested, now: NOW, schedulePush: () => {} })).status, "updated")
 })
 
 test("desk_status reports cheap offline friction_backlog (full + compact) and handles unreadable folders truthfully", async () => {
@@ -831,7 +837,7 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
   await assert.rejects(() => friction_rollup({ deskRoot, input: { min_cluster_size: 101 } }), { code: "friction_rollup_invalid_number" })
   await assert.rejects(() => friction_rollup({ deskRoot, input: { min_cluster_size: 1.5 } }), { code: "friction_rollup_invalid_number" })
   await assert.rejects(() => friction_rollup({ deskRoot, input: { archive_cluster: "   " } }), { code: "friction_rollup_invalid_archive_cluster" })
-  await assert.rejects(() => friction_rollup({ deskRoot, input: { resolution: "" } }), { code: "friction_rollup_invalid_resolution" })
+  await assert.rejects(() => friction_rollup({ deskRoot, input: { resolution: 5 } }), { code: "friction_rollup_invalid_resolution" })
   assert.equal((await friction_rollup({ deskRoot, input: undefined, now: NOW })).status, "ok")
 
   // 4. updateCardsBatch edge cases (systemReconcile and curator batch mode)
@@ -869,17 +875,15 @@ test("coverage edge cases: authority config fallbacks, friction_rollup input val
 
   // Curator updateCardsBatch validation guards
   assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", systemReconcile: true, entries: [null], now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: ["bad"], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, claim_id: "x", keys: [], patch: { state: "open" }, now: NOW })).result, "invalid_patch")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: cardKey("friction_candidate", FP5), claim_id: "x", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: "wrong", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_your_claim")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [], patch: { state: "shipped", countermeasure: "not-a-url" }, now: NOW })).result, "invalid_countermeasure")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [], patch: { state: "shipped" }, now: NOW })).result, "missing_countermeasure")
-  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, claim_id: claim1.claim_id, keys: [cardKey("friction_candidate", FP5)], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", keys: [], patch: { state: "shipped" }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: "bad", keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: Array.from({ length: 55 }, (_, i) => cardKey("andon", `a/b#${i + 1}`)), patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_patch")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: ["bad"], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "invalid_source")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: k1, keys: [], patch: { state: "open" }, now: NOW })).result, "invalid_patch")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: cardKey("friction_candidate", FP5), keys: [], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [], patch: { state: "shipped", countermeasure: "not-a-url" }, now: NOW })).result, "invalid_countermeasure")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [], patch: { state: "shipped" }, now: NOW })).result, "missing_countermeasure")
+  assert.equal((await updateCardsBatch({ deskRoot, personPrefix: "", leadKey: claim1.card.key, keys: [cardKey("friction_candidate", FP5)], patch: { state: "shipped", countermeasure: PR_URL }, now: NOW })).result, "not_found")
 
   // Curator batch close via improvement_update WITHOUT archive_friction (also skipping already closed k3!)
   const otherOpen = claim1.card.key === k1 ? k2 : k1
@@ -1204,14 +1208,18 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   assert.equal(applyNonGit701.applied.commit, "not_git")
   assert.equal(applyNonGit701.applied.closed_cards.length, 1)
 
-  // archiveCluster missing resolution + dirty friction file
+  // archiveCluster over a dirty friction file, then with no resolution
   const { deskRoot: dirtArchDesk, git: dirtGit } = await mkGitDesk("desk-dirt-arch-")
   await fs.writeFile(path.join(dirtArchDesk, "_meta", "friction.md"), "## 2026-12-09 — idle-proxy rss\n**Status**: open.\n", "utf8")
   dirtGit("add", "_meta/friction.md")
   dirtGit("commit", "-q", "-m", "seed")
-  assert.equal((await rollupFriction({ deskRoot: dirtArchDesk, apply: true, archiveCluster: "desk:mcp-footprint", resolution: "", now: NOW })).code, "missing_resolution")
   await fs.appendFile(path.join(dirtArchDesk, "_meta", "friction.md"), "\ndirty\n", "utf8")
   assert.equal((await rollupFriction({ deskRoot: dirtArchDesk, apply: true, archiveCluster: "desk:mcp-footprint", resolution: "done", now: NOW })).code, "dirty_friction_file")
+  dirtGit("commit", "-q", "-am", "settle")
+  const unresolved = await rollupFriction({ deskRoot: dirtArchDesk, apply: true, archiveCluster: "desk:mcp-footprint", resolution: "", now: NOW, schedulePush: () => {} })
+  assert.equal(unresolved.archived_cluster.archived_entries, 1)
+  assert.match(unresolved.resolution_note, /^Pass `resolution` next time/u)
+  assert.match(dirtGit("show", "HEAD"), /closed, with no resolution given/u)
 
   // Reconcile apply with BOTH a resolved card AND a dirty friction file commits cards only!
   const k702 = cardKey("desk_problem", "ourostack/desk#702")
@@ -1351,13 +1359,6 @@ test("friction-rollup core edge cases: parser formats, scan limits/skips/abort, 
   await openImprovement({ deskRoot: impEdgeDesk, personPrefix: "", key: ke1, source: "friction_candidate", evidence: [`fingerprint:${FP1}`], plugin: "desk", signal: null, now: RECENT })
   await openImprovement({ deskRoot: impEdgeDesk, personPrefix: "", key: ke2, source: "friction_candidate", evidence: [`fingerprint:${FP2}`], plugin: "desk", signal: null, now: RECENT })
   const ce1 = await improvement_next({ deskRoot: impEdgeDesk, input: {}, env: impEnv, now: NOW, schedulePush: () => {} })
-  // Bad countermeasure in batch mode (without and with archive_friction) hits `result.key` falsy branch
-  const badUrlNoArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: "not-a-pr-url" }, now: NOW, schedulePush: () => {} })
-  assert.equal(badUrlNoArch.status, "refused")
-  assert.equal(badUrlNoArch.result, "invalid_countermeasure")
-  const badUrlArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: "not-a-pr-url", archive_friction: true }, now: NOW, schedulePush: () => {} })
-  assert.equal(badUrlArch.status, "refused")
-  assert.equal(badUrlArch.result, "invalid_countermeasure")
   // Batch ship without archive_friction where 0 cards skipped
   const cleanShipNoArch = await improvement_update({ deskRoot: impEdgeDesk, input: { key: ce1.card.key, claim_id: ce1.claim_id, card_keys: [ke1, ke2], countermeasure: PR_URL }, now: NOW, schedulePush: () => {} })
   assert.equal(cleanShipNoArch.status, "updated")

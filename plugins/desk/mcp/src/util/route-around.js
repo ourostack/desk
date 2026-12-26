@@ -38,7 +38,7 @@ function publishedWhen(root, paths) {
 
 /** The local proof for a change finished from Desk's record: the record is gone once the commit lands, so the finish command cannot be asked again. */
 function recordedCommittedWhen(root, paths, message) {
-  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message}"` }
+  return { argv: [["git", "-C", root, "diff", "--exit-code", "HEAD", "--", ...paths], ["git", "-C", root, "log", "-1", "--format=%s", "--", ...paths]], expect: `the first exits 0 (nothing at these paths differs from HEAD) and the second prints "${message.split("\n")[0]}"` }
 }
 
 /** The finish-commit argv for a captured change; `commit` adds the one dispatch. */
@@ -201,7 +201,7 @@ function beforePushRoute({ root, paths, committed }) {
     publication: head, push_attempted: false,
     summary: `Desk saved ${head} locally but stopped before pushing ${branch}. Keep the staged files and do not repeat the write.`,
     steps: [
-      { step: "Compare the staged files with the saved commit. If they differ or a check fails, preserve the files and stop.", argv: [...git, "diff", "--cached", "--exit-code", head] },
+      { step: "Compare the staged files with the saved commit. If they differ or a check fails, preserve the files and stop.", argv: ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths] },
       { step: `Check the remote default and ${branch}. Stop if the default is not ${base} or another writer changed the branch.`, argv: [...git, "ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`] },
       { step: "Check open, closed and merged pull requests. If one already contains this commit, inspect it instead of pushing again.", argv: ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url,state,headRefOid,baseRefName,isCrossRepository"] },
       { step: `Fetch the current ${base} for comparison.`, argv: fetch },
@@ -217,6 +217,21 @@ function beforePushRoute({ root, paths, committed }) {
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
+  if (committed.newer) {
+    const { top, files, remoteRef, again } = committed.newer
+    const compare = ["git", "-C", top, "diff", "--exit-code", remoteRef, "--", ...files]
+    return {
+      status: "failed", reason: committed.stderr,
+      route_around: {
+        summary: "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
+        steps: [
+          { step: "Read how your version differs from the one on the default branch.", argv: compare },
+          { step: `${again}.` },
+        ],
+        committed_locally_when: { argv: compare, expect: "exits 0 once the default branch holds this file as it is here" },
+      },
+    }
+  }
   if (committed.publication) {
     const head = committed.publication
     const check = ["git", "-C", root, "diff", "--cached", "--exit-code", head, "--", ...paths]

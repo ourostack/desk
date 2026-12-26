@@ -463,17 +463,17 @@ test("linked recovery refuses wrong provenance, stale scope, changed files and a
   writeFileSync(track, original)
   git(lane, "update-index", "--no-assume-unchanged", "track/track.md")
   assert.equal(index(), before)
-  const draft = join(lane, "track/draft")
-  provider.onRead = () => writeFileSync(draft, "other writer\n")
-  await recover(1, /files|index/iu)
-  delete provider.onRead
-  git(lane, "add", "--sparse", "track/draft")
-  const staged = index()
-  await recover(1, /files|index/iu)
-  assert.equal(index(), staged)
   assert.equal(git(lane, "rev-parse", "HEAD"), parent)
-  assert.equal(readFileSync(draft, "utf8"), "other writer\n")
   assert.deepEqual(pending(head), saved)
+  // Files Desk didn't publish neither stop the recovery nor change.
+  const [draft, loose] = ["track/draft", "track/loose"].map(file => join(lane, file))
+  writeFileSync(draft, "other writer\n")
+  git(lane, "add", "--sparse", "track/draft")
+  provider.onRead = () => writeFileSync(loose, "loose\n")
+  await recover(0, /reconciled/iu)
+  assert.equal(git(lane, "rev-parse", "HEAD"), head)
+  assert.equal(git(lane, "status", "--porcelain"), "A  track/draft\n?? track/loose")
+  assert.equal(readFileSync(draft, "utf8"), "other writer\n")
 })
 
 // Desk takes no lock while it recovers, so another writer can act right before the branch moves.
@@ -578,19 +578,131 @@ test("unsafe worktrees refuse before editing and a named desk cannot redirect to
   git(lane, "remote", "set-head", "origin", "-d")
   await refused()
   git(lane, "remote", "set-head", "origin", "main")
-  git(origin, "update-ref", `refs/heads/${branch}`, `${base}^`)
+  // The branch holds a commit this checkout lacks, so a push from here can't land.
+  const theirs = git(origin, "-c", "user.name=Other", "-c", "user.email=other@example.test", "commit-tree", `${base}^{tree}`, "-p", base, "-m", "Theirs")
+  git(origin, "update-ref", `refs/heads/${branch}`, theirs)
   await refused()
-  git(origin, "update-ref", "-d", `refs/heads/${branch}`)
-  git(lane, "commit", "-q", "--allow-empty", "-m", "not a Desk write")
-  assert.equal(finalUnpushedCheck({ root: lane, env: options.env }).state, "unpushed")
-  await refused()
-  git(lane, "switch", "-qc", "clean-lane", base)
-  writeFileSync(join(lane, "track/existing/draft"), "untracked\n")
-  await refused()
+  assert.match((await call("task_update", { ...task, note: "no" })).message ?? "", /Pull origin\/repairs\/cards/u)
+})
+
+test("a card change joins the branch's own commits, and other uncommitted files stay out of it", async t => {
+  const { lane, call, origin, provider, base, options: { env } } = fixture(t)
+  const draft = join(lane, "track/existing/draft")
+  writeFileSync(join(lane, "track/existing/mine"), "my work\n")
+  git(lane, "add", "track/existing/mine")
+  git(lane, "commit", "-qm", "My own work")
+  const mine = git(lane, "rev-parse", "HEAD")
+  assert.equal(finalUnpushedCheck({ root: lane, env }).state, "unpushed")
+  writeFileSync(draft, "staged\n")
   git(lane, "add", "track/existing/draft")
-  await refused()
-  writeFileSync(join(lane, "track/track.md"), "dirty\n")
-  await refused()
+  writeFileSync(draft, "staged, then edited\n")
+  writeFileSync(join(lane, "track/existing/loose"), "untracked\n")
+  writeFileSync(join(lane, "track/track.md"), "my edit\n")
+  const before = git(lane, "status", "--porcelain")
+  const files = head => git(origin, "diff", "--no-renames", "--name-only", `${head}^`, head).split("\n")
+
+  const first = await call("task_update", { ...task, status: "cancelled", note: "With my work." })
+  assert.equal(first.desk_pr?.url, url, JSON.stringify(first))
+  assert.equal(git(origin, "rev-parse", `${branch}^`), mine)
+  assert.equal(git(origin, "rev-parse", `${mine}^`), base)
+  assert.deepEqual(files(first.desk_pr.head), [card])
+  assert.equal(git(lane, "status", "--porcelain"), before)
+  assert.equal(readFileSync(draft, "utf8"), "staged, then edited\n")
+  assert.equal(git(lane, "show", ":track/existing/draft"), "staged")
+  assert.match(first.desk_note, /also carried a commit of yours.*other uncommitted files are not in it/u)
+
+  // Nothing new of the agent's goes up with the next write, so the answer doesn't say it again.
+  const second = await call("task_update", { ...task, log: "Second." })
+  assert.equal(second.desk_pr?.url, url, JSON.stringify(second))
+  assert.doesNotMatch(second.desk_note, /of yours|uncommitted/u)
+  assert.equal(git(lane, "status", "--porcelain"), before)
+
+  // Commits made after the pull request opened, not pushed yet, go up with the next card change.
+  git(lane, "commit", "-qm", "More of my work")
+  git(lane, "commit", "-q", "--allow-empty", "-m", "And more")
+  const third = await call("task_update", { ...task, note: "Third." })
+  assert.equal(third.desk_pr?.url, url, JSON.stringify(third))
+  assert.match(third.desk_note, /also carried 2 commits of yours/u)
+  assert.deepEqual(files(third.desk_pr.head), [card])
+  assert.equal(git(origin, "rev-parse", branch), third.desk_pr.head)
+  assert.equal(provider.creates, 1)
+})
+
+test("a branch the agent already pushed gets its pull request from the first card change", async t => {
+  const { lane, call, origin, provider } = fixture(t)
+  git(lane, "commit", "-q", "--allow-empty", "-m", "Pushed work")
+  git(lane, "push", "-q", "origin", branch)
+  const answer = await call("task_update", { ...task, note: "On a pushed branch." })
+  assert.equal(answer.desk_pr?.url, url, JSON.stringify(answer))
+  assert.equal(git(origin, "rev-parse", branch), answer.desk_pr.head)
+  assert.equal(provider.creates, 1)
+  assert.match(answer.desk_note, /also carried a commit of yours/u)
+})
+
+test("a card change stops before editing when the branch's pull request is settled", async t => {
+  const { lane, call, provider } = fixture(t)
+  const first = await call("task_update", { ...task, note: "First" })
+  assert.equal(first.desk_pr?.url, url, JSON.stringify(first))
+  for (const state of ["MERGED", "CLOSED"]) {
+    provider.override = { state }
+    const answer = await call("task_update", { ...task, note: "Late" })
+    assert.equal(answer.code, "desk_worktree_blocked", JSON.stringify(answer))
+    assert.match(JSON.stringify(answer), /Create a branch from origin\/main.*pull\/17 already settled/u)
+  }
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(provider.pushes.length, 1)
+})
+
+test("a branch behind main takes a card change, unless main changed that card", async t => {
+  const f = fixture(t)
+  const { lane, call, origin, provider, options } = f
+  const reviewer = join(options.homeDir, "reviewer")
+  git(options.homeDir, "clone", "-q", origin, reviewer)
+  git(reviewer, "config", "user.name", "Reviewer")
+  git(reviewer, "config", "user.email", "reviewer@example.test")
+  const advance = (file, text) => {
+    writeFileSync(join(reviewer, file), text)
+    git(reviewer, "commit", "-qam", "Parallel change")
+    git(reviewer, "push", "-q", "origin", "main")
+    provider.main = git(reviewer, "rev-parse", "HEAD")
+  }
+  advance("other/work", "parallel edit\n")
+  const behind = await call("task_update", { ...task, note: "From behind." })
+  assert.equal(behind.desk_pr?.url, url, JSON.stringify(behind))
+  advance(card, "parallel edit\n")
+  const answer = await call("task_update", { ...task, note: "Too late." })
+  assert.equal(answer.code, "desk_worktree_blocked", JSON.stringify(answer))
+  assert.match(JSON.stringify(answer), /Pull origin\/main into this worktree.*task\.md changed there/u)
+  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(provider.pushes.length, 1)
+})
+
+test("an uncommitted change to the card itself is neither published nor overwritten", async t => {
+  const { lane, call, provider } = fixture(t)
+  const mine = `${readFileSync(join(lane, card), "utf8")}\nMy edit\n`
+  writeFileSync(join(lane, card), mine)
+  for (const stage of [false, true]) {
+    if (stage) git(lane, "add", card)
+    const answer = await call("task_update", { ...task, note: "Theirs" })
+    assert.equal(answer.code, "desk_worktree_blocked", JSON.stringify(answer))
+    assert.match(JSON.stringify(answer), /Commit or restore track\/existing\/task\.md/u)
+    assert.equal(readFileSync(join(lane, card), "utf8"), mine)
+  }
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("an archive in a worktree never carries a file the agent left uncommitted in the task folder", async t => {
+  const { lane, call, origin } = fixture(t)
+  assert.equal((await call("task_update", { ...task, status: "cancelled", note: "Stop." })).status, "updated")
+  const draft = join(lane, "track/existing/draft")
+  writeFileSync(draft, "mine\n")
+  for (const stage of [false, true]) {
+    if (stage) git(lane, "add", "track/existing/draft")
+    const answer = await call("task_archive", task)
+    assert.notEqual(answer.status, "archived", JSON.stringify(answer))
+    assert.equal(readFileSync(draft, "utf8"), "mine\n")
+    assert.doesNotMatch(git(origin, "ls-tree", "-r", "--name-only", branch), /draft/u)
+  }
 })
 
 test("an unchanged capture needs no push; an interrupted log push is attempted just once", async t => {
@@ -890,19 +1002,17 @@ test("a remote advance during the write holds the card without pushing or adopti
   const resume = route.steps.find(step => step.argv.includes("--publish-saved")).argv
   await runRoute(resume, env, 1, /remote/iu)
   git(origin, "update-ref", "-d", `refs/heads/${branch}`)
-  provider.history = true
+  Object.assign(provider, { creates: 1, head: branch, base: "main", deletedHead: base })
   await runRoute(resume, env, 1, /pull request/iu)
-  delete provider.history
+  assert.equal(provider.pushes.length, 0, "someone else's open pull request is not adopted")
+  provider.creates = 0
+  delete provider.deletedHead
   await runRoute([...resume, "--recover-publication", route.publication], env, 1, /choose either/iu)
   await runRoute([...resume, "--recover-crew", `${base}:${base}`], env, 1, /only one/iu)
   await runRoute(resume, { ...env, DESK_PUBLICATION: "deferred" }, 1, /checkout/iu)
   const staged = git(lane, "ls-files", "--stage")
   const draft = join(lane, "track/existing/draft")
   writeFileSync(draft, "another writer")
-  await runRoute(resume, env, 1, /index or files/iu)
-  assert.equal(readFileSync(draft, "utf8"), "another writer")
-  assert.equal(git(lane, "ls-files", "--stage"), staged)
-  await fs.unlink(draft)
   const active = `${syncStatusPath({ root: lane, env })}.${route.publication}.checkout`
   writeFileSync(active, "unrelated record", { flag: "wx" })
   await runRoute(resume, env, 1, /EEXIST|receipt/iu)
@@ -918,10 +1028,16 @@ test("a remote advance during the write holds the card without pushing or adopti
   assert.equal(provider.pushes.length, 0)
   held.mock.restore()
   syncBuiltinESMExports()
+  // A release that didn't record the remote head left whether the branch existed; its saved commit still goes out.
+  const { remoteHead, ...older } = recordedPublication({ root: lane, env, head: route.publication, pending: true })
+  assert.equal(remoteHead, null)
+  writeFileSync(`${syncStatusPath({ root: lane, env })}.${route.publication}.ready`, JSON.stringify({ ...older, branchExists: false }))
   await runRoute(resume, env, 0, /pull request.*17/iu)
   assert.deepEqual(provider.pushes, [`${route.publication}:refs/heads/${branch}`])
   assert.equal(git(lane, "rev-parse", "HEAD"), route.publication)
-  assert.equal(git(lane, "status", "--porcelain"), "")
+  assert.equal(git(lane, "ls-files", "--stage"), staged)
+  assert.equal(readFileSync(draft, "utf8"), "another writer")
+  assert.equal(git(lane, "status", "--porcelain"), "?? track/existing/draft")
   assert.equal(readSyncStatus({ root: lane, env }).worktree_pr.head, route.publication)
   assert.equal(recordedPublication({ root: lane, env, head: route.publication }), null)
 })
@@ -1070,4 +1186,66 @@ test("a lost provider response leaves the staged write for inspection and cannot
   assert.equal(git(lane, "rev-parse", "HEAD"), head)
   assert.equal(provider.pushes.length, 1)
   assert.equal(provider.creates, 1)
+})
+
+for (const staged of [false, true]) test(`track_update leaves another session's track edit alone, staged: ${staged}`, async t => {
+  const { call, lane, provider } = fixture(t)
+  const file = join(lane, "track/track.md")
+  writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother session's edit\n`)
+  if (staged) git(lane, "add", "track/track.md")
+  const theirs = readFileSync(file, "utf8")
+  const result = await call("track_update", { slug: "track", body_append: "Mine" })
+  assert.equal(result.code, "desk_worktree_blocked", JSON.stringify(result))
+  assert.equal(readFileSync(file, "utf8"), theirs)
+  assert.equal(provider.pushes.length, 0)
+})
+
+test("a stopped update can be compared, then saved by itself, after another card and a staged file moved on", async t => {
+  const { provider, call, origin, lane, base, options: { env } } = fixture(t)
+  assert.equal((await call("task_create", { track: "track", slug: "second", title: "Second" })).status, "created")
+  const before = git(lane, "rev-parse", "HEAD")
+  const ref = `refs/heads/${branch}`
+  const stop = provider.remoteChecks + 2
+  provider.onCheck = pass => { if (pass === stop) git(origin, "update-ref", ref, base) }
+  const stopped = await call("task_update", { ...task, note: "The stopped note" })
+  assert.equal(stopped.status, "commit_failed", JSON.stringify(stopped))
+  delete provider.onCheck
+  git(origin, "update-ref", ref, before)
+  writeFileSync(join(lane, "track/existing/mine"), "unrelated\n")
+  git(lane, "add", "track/existing/mine")
+  const [compare] = stopped.commit.route_around.steps
+  assert.equal(childProcess.spawnSync(compare.argv[0], compare.argv.slice(1)).status, 0, "an unrelated staged file is no difference")
+  const resume = stopped.commit.route_around.steps.find(step => step.argv.includes("--publish-saved")).argv
+  assert.equal((await call("task_update", { track: "track", slug: "second", note: "Another card" })).status, "updated")
+  let said = ""
+  const stream = { write: text => { said += text } }
+  const recover = () => runSyncPushCli({ argv: resume.slice(2), env, io: { stdout: stream, stderr: stream }, runWorker: assert.fail })
+  assert.equal(await recover(), 1)
+  const input = JSON.parse(/Call desk_save (\{.*?\}) to publish/u.exec(said)?.[1] ?? "null")
+  assert.deepEqual(input?.paths, [card], said)
+  const saved = await call("desk_save", input)
+  assert.equal(saved.status, "committed", JSON.stringify(saved))
+  assert.match(git(origin, "show", `${branch}:${card}`), /The stopped note/u)
+  assert.equal(git(origin, "diff", "--name-only", `${branch}^`, branch), card)
+  assert.equal(git(lane, "status", "--porcelain"), "A  track/existing/mine")
+  said = ""
+  assert.equal(await recover(), 1)
+  assert.doesNotMatch(said, /Call desk_save/u, "once saved, it is not offered again")
+})
+
+test("a saved commit recorded by an older release still goes out on its existing branch", async t => {
+  const { call, provider, origin, lane, options: { env } } = fixture(t)
+  const parent = (await call("task_update", { ...task, note: "First" })).desk_pr.head
+  const ref = `refs/heads/${branch}`
+  const stop = provider.remoteChecks + 2
+  provider.onCheck = pass => { if (pass === stop) git(origin, "update-ref", "-d", ref, parent) }
+  const stopped = await call("task_update", { ...task, note: "Second" })
+  assert.equal(stopped.status, "commit_failed", JSON.stringify(stopped))
+  git(origin, "update-ref", ref, parent)
+  const { publication: head, steps } = stopped.commit.route_around
+  const { remoteHead, ...older } = recordedPublication({ root: lane, env, head, pending: true })
+  assert.equal(remoteHead, parent)
+  writeFileSync(`${syncStatusPath({ root: lane, env })}.${head}.ready`, JSON.stringify({ ...older, branchExists: true }))
+  await runRoute(steps.find(step => step.argv.includes("--publish-saved")).argv, env, 0, /pull request/iu)
+  assert.equal(git(origin, "rev-parse", branch), head)
 })

@@ -986,7 +986,7 @@ export async function rollupFriction({
   reconcile = false,
   apply = false,
   archiveCluster = null,
-  resolution = null,
+  resolution = "",
   minClusterSize,
   maxOpenItems,
   maxAgeHours,
@@ -1073,22 +1073,12 @@ export async function rollupFriction({
     if (!cluster) {
       return { status: "refused", code: "cluster_not_found", message: "Call friction_rollup without archive_cluster first, then pass an existing cluster_id." }
     }
-    if (cluster.card_keys.length > 0) {
-      return {
-        status: "refused",
-        card_keys: cluster.card_keys,
-        code: "cluster_has_cards",
-        message: "Call improvement_next and improvement_update with card_keys and archive_friction: true: this cluster still holds open improvement cards.",
-      }
-    }
-    if (typeof resolution !== "string" || resolution.trim() === "") {
-      return { status: "refused", code: "missing_resolution", message: "Call friction_rollup again with resolution set to a PR URL or one-line disposition." }
-    }
+    const resolved = resolution.trim()
     const archived = await archiveFrictionEntries({
       deskRoot,
       personPrefix,
       targets: cluster.friction_refs,
-      statusTextFor: () => resolution.trim(),
+      statusTextFor: () => resolved || "closed, with no resolution given.",
       spawnGit,
       schedulePush,
       commit: true,
@@ -1100,8 +1090,10 @@ export async function rollupFriction({
     }
     return {
       status: "ok",
-      summary: `Archived ${archived.archived_count} entry-only friction item(s) from cluster ${cluster.cluster_id}.`,
+      summary: `Archived ${archived.archived_count} friction item(s) from cluster ${cluster.cluster_id}.`,
       archived_cluster: { cluster_id: cluster.cluster_id, archived_entries: archived.archived_count, commit: archived.commit },
+      ...(cluster.card_keys.length > 0 ? { cards_note: `Call improvement_update with ${JSON.stringify({ key: cluster.card_keys[0], card_keys: cluster.card_keys, state: "closed_unverified", close_reason: "reconciled" })} if the work is done. This cluster's improvement cards are still open, so they can still be picked up.` } : {}),
+      ...(resolved === "" && archived.archived_count > 0 ? { resolution_note: "Pass `resolution` next time, as a pull request link or one line: these entries say only that they were closed, so a reader can't tell why." } : {}),
       ...clustered,
       ...warningFields,
     }

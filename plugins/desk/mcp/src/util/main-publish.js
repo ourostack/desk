@@ -28,6 +28,7 @@ import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
+import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
@@ -190,10 +191,12 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
  * Commits `relPaths` (staged in the checkout at `root`) with `message` on top of `defaultBranch` on the remote, and publishes
  * it there. Success returns `{ ok, stderr, published, commit, checkout?, checkout_note? }`, with the actual published target.
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
+ * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
+ * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -221,9 +224,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   if (expectedEntries && !same(wanted, expectedEntries))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
-  const updating = message.startsWith("task_update: ")
-  const baseline = requireUnchanged || updating ? treeLines(spawnGit, top, cardBase, full) : null
+  const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const localCapture = { root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal }
+  const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
+  const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
+  const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
@@ -244,13 +249,26 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (indexGit(["read-tree", onto]).status !== 0) return fail(relPaths, `Desk could not read ${REMOTE}/${defaultBranch} into a private index`, "git read-tree failed", `git -C ${root} log -1 ${remoteRef}`, "nothing was written; retry the write")
       const previous = treeLines(spawnGit, top, onto, full)
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
-      if ((message.startsWith("task_archive: ") || updating) && !same(previous, wanted)) {
-        const changedCards = updating && !same(previous, baseline) ? full.filter(file => file.endsWith("/task.md")) : []
-        const [held] = protectedArchivePaths(git, onto, full, prefix, changedCards)
-        if (held) return fail(relPaths, "the changes remain staged", `the published ${held.card} protects this path`, `git -C ${root} diff HEAD ${remoteRef}`, held.message)
-      }
+      // The fetch can reveal a reader declared after the caller looked; an archive's answer names it.
+      const readers = message.startsWith("task_archive: ") && !same(previous, wanted) ? { readers: protectedArchivePaths(git, onto, full, prefix).flatMap((item) => item.readers) } : {}
       if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
         return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
+      if (guarded.length > 0) {
+        const held = treeLines(spawnGit, top, "HEAD", guarded)
+        const known = readToolCommits(top)
+        const newer = guarded.filter((file) => {
+          const now = lineOf(previous, file)
+          return now !== lineOf(held, file) && now !== lineOf(wanted, file) && !known.has(lastChange(onto, file))
+        })
+        if (newer.length > 0) {
+          const again = `Copy what you need from the file, run git -C ${top} restore --source=HEAD --staged --worktree -- ${newer.join(" ")} and then git -C ${top} merge ${REMOTE}/${defaultBranch}, and make the change again`
+          return {
+            ...fail(relPaths, `${REMOTE}/${defaultBranch} has a change to ${newer.join(", ")} that this branch doesn't, and this save would have undone it`,
+              "another session changed the card after this branch last took in the default branch", `git -C ${top} diff HEAD ${remoteRef} -- ${newer.join(" ")}`, `nothing was published. ${again}`),
+            newer: { top, files: newer, remoteRef, again },
+          }
+        }
+      }
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => line.split("\t")[1]), ...entries.keys()])].map((file) =>
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
@@ -266,13 +284,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const stray = changed.stdout.split("\0").filter(Boolean).filter((file) => !full.some((card) => file === card || file.startsWith(`${card}/`)))
       if (stray.length > 0) return fail(relPaths, `the built tree would also change ${stray.length} path(s) outside the card, such as ${stray[0]}`, "the private index lost the remote's files while it was being built", `git -C ${root} diff-tree -r ${onto} ${tree}`, "nothing was published; the card stays staged, so retry the write")
       if (tree === git(["rev-parse", `${onto}^{tree}`]).stdout.trim()) {
-        if (lane) return { ok: true, stderr: "", commit: onto }
+        if (lane) return { ok: true, stderr: "", commit: onto, ...readers }
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
-        return publishedAnswer(git, onto, localCapture)
+        return { ...publishedAnswer(git, onto, localCapture), ...readers }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
-      if (lane) return lane.publish(top, commit)
+      if (lane) return { ...lane.publish(top, commit), ...readers }
       let policy
       try {
         policy = publicationPolicy(git, onto)
@@ -320,7 +338,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target, branch: defaultBranch, publication }) })
       git(["update-ref", remoteRef, target])
-      return publishedAnswer(git, target, localCapture, commit)
+      const answer = publishedAnswer(git, target, localCapture, commit)
+      // The branch may stay behind what it just published, so the next save from here must know that version as its own.
+      const landed = guarded.length > 0 ? treeLines(spawnGit, top, target, guarded) : []
+      for (const file of guarded.filter((name) => lineOf(landed, name) === lineOf(wanted, name))) recordToolCommit(top, process.env, lastChange(target, file))
+      return { ...answer, ...readers }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {

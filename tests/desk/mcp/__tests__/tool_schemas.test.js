@@ -86,3 +86,14 @@ test("task_update and track_update take a handle in place of the folder name, fo
   assert.equal(TOOL_INPUT_SCHEMAS.track_update.properties.handle.type, "string")
   assert.deepEqual(TOOL_INPUT_SCHEMAS.track_update.required, [])
 })
+
+test("the schemas don't refuse in words what the tools now take", () => {
+  const { improvement_update: update, improvement_open: open, desk_save: save, lesson_add: lesson, note } = TOOL_INPUT_SCHEMAS
+  assert.deepEqual(update.required, ["key"])
+  assert.match(update.properties.countermeasure.description, /in words/u)
+  assert.doesNotMatch(open.properties.title.description, /refused/iu)
+  assert.match(save.properties.files.description, /a task card someone else is editing/u)
+  const said = JSON.stringify([lesson.properties, note.properties])
+  assert.doesNotMatch(said, /Required for \\"desk|on one line|at most 120|at most 8000|Up to 10/u)
+  assert.doesNotMatch(JSON.stringify(TOOL_INPUT_SCHEMAS.friction_rollup), /zero open improvement cards|entry-only/u)
+})
