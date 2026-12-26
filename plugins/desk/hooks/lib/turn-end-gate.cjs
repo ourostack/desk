@@ -10,7 +10,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { classifyPauseIntent } = require("../../mcp/src/desk/pause-intent.cjs");
-const { EXACT, sameFile } = require("../../mcp/src/util/file-identity.js");
 const { MAX_WAIT_MS, UUID, matchesCopilotSession, isScheduledWake, createWakeTracker, nextWakeSeq, recordWakeTool, activeWakesForCard, renameWakeCard } = require("./wake-state.cjs");
 const {
   NOT_A_PERSON,
@@ -68,6 +67,7 @@ Ending: blocked; on: <verified person from this desk or host>; resume: <exact st
 Ending: no ready work; checked: <where you looked for ready work>`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const failure = diagnostic => ({ status: "unavailable", diagnostic });
 
 function fields(rest) {
@@ -128,7 +128,7 @@ function judge(ending, evidence, now, structured = false) {
     if (at - now > MAX_WAIT_MS) return { ok: false, why: "`expires:` is more than 7 days out; a longer wait is a decision for a person (`blocked`)" };
     if (f.wake.length < 4 || !wakes.includes(f.wake.toLowerCase())) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
     let condition = { kind: "unverified", verified: false, reason: "no_condition_identity" };
-    if (Object.hasOwn(f, "condition")) {
+    if (hasOwn(f, "condition")) {
       const parsed = parseConditionUrl(f.condition);
       if (!parsed) {
         return { ok: false, why: `\`condition: ${f.condition}\` is not a supported GitHub pull request, Actions run/job, or issue URL; omit \`condition\` for an unsupported wait (which stays unverified)` };
@@ -343,7 +343,7 @@ function toolDone(s, call, failed, content, eventTime) {
       s.target = call.target;
       s.status = value.task_status ?? null;
       if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
-      if (Object.hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
+      if (hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
         s.turnEndAttempted = true;
         s.turnEnd = structuredEnding(value.turn_end);
       }
@@ -352,7 +352,7 @@ function toolDone(s, call, failed, content, eventTime) {
     if (!resultCard || call.card !== resultCard || s.target !== resultCard) return;
     s.status = value.task_status ?? null;
     if (s.status === "paused" && !s.turnResume) s.pausedCard = s.target;
-    if (Object.hasOwn(value, "turn_end")) {
+    if (hasOwn(value, "turn_end")) {
       s.turnEndAttempted = true;
       s.turnEnd = structuredEnding(value.turn_end);
     }
@@ -559,7 +559,13 @@ function record(env, entry, { platform = process.platform, uid } = {}) {
 
 // The gate runs in its own child. Scan in order: focus and proof can be arbitrarily far apart.
 // Bound a record before decoding it (readline would first accumulate the whole line).
-function readTranscript(log, stat, giveUpAt, visit) {
+async function readTranscript(log, home, giveUpAt, visit) {
+  // The gate child runs on the host's Node, which may not support require(esm).
+  const { EXACT, sameFile } = await import("../../mcp/src/util/file-identity.js");
+  const stat = await fs.promises.lstat(log, EXACT);
+  if (!stat.isFile()) return "transcript_unreadable";
+  const actual = await fs.promises.realpath(log);
+  if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return "foreign_transcript";
   const unchanged = other => sameFile(stat, other) && other.size === stat.size && other.mtimeNs === stat.mtimeNs;
   const size = Number(stat.size);
   if (!Number.isSafeInteger(size)) return "transcript_limit";
@@ -620,11 +626,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   const until = host === "copilot" ? payload.timestamp : Date.now();
   if (!Number.isSafeInteger(until) || until < 0) return cannotJudge("invalid_timestamp");
   try {
-    const stat = await fs.promises.lstat(log, EXACT);
-    if (!stat.isFile()) return cannotJudge("transcript_unreadable");
-    const actual = await fs.promises.realpath(log);
-    if (!actual.startsWith(await fs.promises.realpath(home) + path.sep)) return cannotJudge("foreign_transcript");
-    const diagnostic = readTranscript(log, stat, giveUpAt, e => {
+    const diagnostic = await readTranscript(log, home, giveUpAt, e => {
       const time = Date.parse(e.timestamp);
       // Claude Code writes some lines (mode, last-prompt, permission-mode) with no timestamp; none of them is part of a turn.
       if (!Number.isFinite(time) || time > until) return;
@@ -649,7 +651,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   };
   const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
-  if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && Object.hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
+  if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {

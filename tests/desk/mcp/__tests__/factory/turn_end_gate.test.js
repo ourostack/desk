@@ -411,12 +411,14 @@ writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, 
 hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 `)
 after(() => removeTree(path.dirname(PATIENT)))
-async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false } = {}) {
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
   const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
   const started = Date.now()
   return new Promise(resolve => {
-    const child = spawn(command, { shell: true, env: { ...f.env, CLAUDE_CONFIG_DIR: undefined, ...(realDeadline ? {} : { NODE_OPTIONS: `--require=${JSON.stringify(PATIENT)}` }) }, stdio: ["pipe", "pipe", "pipe"] })
+    const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
+    if (!realDeadline) env.NODE_OPTIONS = `--require=${JSON.stringify(PATIENT)} ${nodeOptions}`.trim()
+    const child = spawn(command, { shell: true, env, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = "", stderr = ""
     child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
     child.on("close", code => resolve({ code, stdout, stderr, ms: Date.now() - started, timeout: m.timeout ?? m.timeoutSec }))
@@ -467,6 +469,15 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
   })
   assert.deepEqual(await checkTurnEnd({ ...f, giveUpAt: NOW + 2 }), { status: "unavailable", diagnostic: "deadline", card: "desk-plugin/keep-moving" })
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
+}))
+
+test("the registered Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
+  const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
+  const legacy = path.join(ctx.base, "node16.cjs")
+  await fs.writeFile(legacy, "Object.hasOwn = undefined;\n")
+  const result = await runHook("claude", f, { nodeOptions: `--no-experimental-require-module --require=${JSON.stringify(legacy)}` })
+  assert.deepEqual([result.code, result.stdout, result.stderr], [0, "", ""])
+  assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["done"])
 }))
 
 test("replacing the transcript during a read invalidates even a complete ending", t => scratch(async ctx => {
