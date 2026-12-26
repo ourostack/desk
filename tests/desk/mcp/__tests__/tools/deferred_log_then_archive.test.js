@@ -27,7 +27,7 @@ function git(cwd, args) {
   return result.stdout.trim()
 }
 
-const dirty = (root, rel) => spawnSync("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8" }).stdout.trim()
+const dirty = (root, rel) => spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all", "--", rel], { encoding: "utf8" }).stdout.trim()
 
 async function fixture(extraTasks = []) {
   const outer = await mkTempDeskRoot()
@@ -220,4 +220,55 @@ test("a deferred commit that is cleanly refused falls back to the batched queue,
   const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: refuseUpdateRef })
   assert.equal(logged.commit, "queued", "a certain commit failure falls back to queued")
   assert.notEqual(logged.committer, "this_session")
+})
+
+// Fault 2, second half (#3460): a failed `git show` of HEAD's log must not be read as "the log is new". The pre-fix code
+// turned any read error into a header-only rewrite, dropping every earlier entry. A read error now bails to the batched
+// queue, committing nothing, so the earlier entries stay in HEAD.
+test("a failed read of HEAD's log bails to the queue and never drops the earlier entries", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\n## first\n\nearlier entry\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed log"])
+  // Make only the `git show <sha>:track/existing/log.md` that reads HEAD's bytes fail; ls-tree and everything else run for real.
+  const showFails = (cmd, args, opts) =>
+    args.includes("show") && args.some((a) => typeof a === "string" && a.endsWith(":track/existing/log.md"))
+      ? { status: 128, stdout: "", stderr: "fatal: bad object" }
+      : spawnSync(cmd, args, opts)
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: showFails })
+  assert.equal(logged.commit, "queued", "an unreadable HEAD log is not committed")
+  assert.notEqual(logged.committer, "this_session")
+  assert.match(git(shared.root, ["show", "HEAD:track/existing/log.md"]), /earlier entry/u, "the earlier entries are still in HEAD, not dropped")
+})
+
+// Fault 3 (#3460): the commit must parent on exactly the HEAD whose log it read. If another writer moves the branch in
+// between, the compare-and-swap refuses rather than replacing their commit with our stale content.
+test("a commit built on a now-stale HEAD is refused, leaving a later writer's commit in place", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed log"])
+  const stale = git(shared.root, ["rev-parse", "HEAD"])
+  const prior = git(shared.root, ["show", `${stale}:track/existing/log.md`]) + "\n"
+  // Another writer commits a log change, moving the branch past the HEAD we read.
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n\n## theirs\n\ntheir entry\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "their entry"])
+  const answer = commitDeskLogLocally(shared.root, "track/existing/log.md", `${prior}\n## ours\n\nour entry\n`, spawnSync, { head: stale })
+  assert.equal(answer.ok, false, "a commit parented on the overtaken HEAD is refused")
+  const head = git(shared.root, ["show", "HEAD:track/existing/log.md"])
+  assert.match(head, /their entry/u, "the later writer's commit still stands")
+  assert.doesNotMatch(head, /our entry/u, "our stale content did not replace theirs")
+})
+
+// Fault 5 (#3460): an ignored log.md is not listed by `git status`, so it reads as clean, but `git add` on main refuses it.
+// Desk must not hash-object-and-commit a file Git is told to ignore; it queues instead and leaves the file alone.
+test("a log that .gitignore excludes is not committed, and the session does not archive over it", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, ".gitignore"), "track/existing/log.md\n")
+  git(shared.root, ["add", ".gitignore"])
+  git(shared.root, ["commit", "-q", "-m", "ignore the log"])
+  const logged = await update(shared.root, { log: "Desk note." })
+  assert.notEqual(logged.committer, "this_session", "Desk did not commit a file Git is told to ignore")
+  assert.equal(spawnSync("git", ["-C", shared.root, "cat-file", "-e", "HEAD:track/existing/log.md"], { encoding: "utf8" }).status, 1, "the ignored log never entered a commit")
 })

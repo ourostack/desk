@@ -361,6 +361,24 @@ test("the whole run ends within its total budget, which caps the dispatched call
   assert.ok(performance.now() - started < 1500, "the run ended near its 500 ms total, not after the write's 2 s")
 })
 
+// #3460: a deferred log whose commit was cut off comes back as commit:"unknown". The recovery used to classify only
+// "queued"/"committed" as a queued log, so an "unknown" log-only result fell through to unexpected_tool_result (or, on a
+// combined update, to a silent exit 0). It must instead carry the entry through the same HEAD-proof evidence and surface it.
+test("a deferred log reported with an uncertain commit is surfaced, not dropped as unexpected or silently completed", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, { onDispatch() {}, result: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } }),
+  })
+  assert.notEqual(result.report.code, "unexpected_tool_result", JSON.stringify(result.report))
+  assert.equal(result.report.queued.path, "work/one/log.md", "the uncertain entry is tracked, not dropped")
+  assert.equal(result.report.effects.log, "unknown")
+  assert.equal(result.exitCode, 2, "an uncertain log does not exit 0 completed")
+  assert.equal(result.report.status, "partial")
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
 // task_update used to write such a card and skip the commit, and the recovery reported `commit_not_observed`; it now commits the card
 // with the edit it already held, and its answer says so.
 test("an already edited card is committed with its earlier edit, and the answer says the commit includes it", async () => {

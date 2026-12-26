@@ -398,21 +398,59 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   return failed(answer.reason, answer.commit !== undefined)
 }
 
+/** `commit`'s one blob entry for `rel` as `{ mode, sha }`, `"absent"` when that tree has no such path (an unborn HEAD included), or null when Git could not say. A read. */
+function treeEntryOf(root, commit, rel, spawnGit) {
+  if (commit === "") return "absent"
+  const relFwd = rel.split(path.sep).join("/")
+  const result = run(spawnGit, root, ["ls-tree", "-z", commit, "--", relFwd])
+  if (result?.status !== 0) return null
+  const line = nulList(result)[0]
+  if (line === undefined) return "absent"
+  const [mode, , sha] = String(line).split("\t")[0].split(" ")
+  return { mode, sha }
+}
+
 /**
- * Commit exactly `content` at one file `rel` (relative to `root`), on the HEAD it reads and by one compare-and-swap, never
- * what the working tree or the index holds there. It writes `content` as a blob through `hash-object` (with `--path` so the
- * path's clean filter and line-ending rules apply, matching what `git add` would store) and commits that blob with the same
- * private-index core `commitIndexPaths` uses, so the detached-HEAD refusal, the index-lock waits and the read-back after a
- * timeout all apply. A later edit to the working-tree file — by this process or another writer, before or after this call —
- * can never ride along, and shows as its own change for archive to refuse. Returns `commitIndexPaths`'s `{ ok, ... }`, with
- * `readback: "unknown"` when a cut-off branch update leaves the outcome uncertain. Never throws on a Git failure.
+ * Refresh the real index entry for `rel` to the blob just committed, so the committed file does not keep reading as a staged
+ * change and block a same-session archive — `commitIndexPaths` commits through a private index and leaves the real index
+ * untouched. Only while the index still holds exactly what HEAD held at `head` before this commit (`head`'s entry for `rel`):
+ * if another writer staged `rel` meanwhile, the index is left as it is and archive refuses it, which is safe. A Git call that
+ * cannot say leaves the index as it is too. Never throws.
  */
-export function commitFileContent(root, rel, content, message, spawnGit, stateBranch) {
+function refreshIndexEntry(root, rel, mode, sha, head, spawnGit) {
+  if (head === undefined) return
+  const was = treeEntryOf(root, head, rel, spawnGit)
+  if (was === null) return
+  const current = indexEntries(root, [rel], spawnGit)
+  if (current === null) return
+  const held = current[0]
+  const unchanged = was === "absent" ? held === undefined : held !== undefined && held.sha === was.sha
+  if (!unchanged) return
+  const added = run(spawnGit, root, ["update-index", ...(was === "absent" ? ["--add"] : []), "--cacheinfo", `${mode},${sha},${rel}`])
+  // The new entry carries no stat data, which would itself read as a change; `--refresh` restores it, as `git add` leaves it.
+  if (added?.status === 0) run(spawnGit, root, ["update-index", "-q", "--refresh", "--", rel])
+}
+
+/**
+ * Commit exactly `content` at one file `rel` (relative to `root`), on the HEAD it is told to (`head`, so the commit is parented
+ * on exactly the commit its content was read from and a later commit of `rel` is never undone) and by one compare-and-swap, never
+ * what the working tree or the index holds there. It writes `content` as a blob through `hash-object` (with `--path` so the
+ * path's clean filter and line-ending rules apply, matching what `git add` would store) under `mode` (HEAD's own mode for the
+ * file, kept), and commits that blob with the same private-index core `commitIndexPaths` uses, so the detached-HEAD refusal, the
+ * index-lock waits and the read-back after a timeout all apply. A later edit to the working-tree file — by this process or
+ * another writer, before or after this call — can never ride along, and shows as its own change for archive to refuse. On a
+ * confirmed commit it refreshes the real index entry so the clean file can still archive this session. Returns
+ * `commitIndexPaths`'s `{ ok, ... }`, with `readback: "unknown"` when a cut-off branch update leaves the outcome uncertain.
+ * Never throws on a Git failure.
+ */
+export function commitFileContent(root, rel, content, message, spawnGit, stateBranch, { mode = "100644", head } = {}) {
   const blob = spawnGit("git", ["-C", root, "hash-object", "-w", "--path", rel, "--stdin"], { input: content, encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   const sha = blob?.status === 0 ? String(blob.stdout).trim() : ""
   if (sha === "") return { ok: false, stderr: `git hash-object could not write the log blob: ${blob?.stderr ?? "no output"}`, readback: "absent" }
-  const entries = [{ mode: "100644", sha, stage: "0", path: rel }]
-  return commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  const entries = [{ mode, sha, stage: "0", path: rel }]
+  const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
+  if (answer.ok) refreshIndexEntry(root, rel, mode, sha, head, spawnGit)
+  return answer
 }
 
 /**

@@ -438,8 +438,10 @@ export async function runRecovery({
     const result = toolPayload(response)
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload, options.publication === "deferred" ? root : null)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
-    const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result
-      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
+    // "unknown" is a deferred log whose commit outcome was cut off: it is carried through the same HEAD-proof evidence below (which
+    // resolves it to observed, queued or unknown), never dropped so the run exits completed with the entry's state unknown.
+    const queuedLog = result.status === "logged" && ["queued", "committed", "unknown"].includes(result.commit) ? result
+      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed", "unknown"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
     // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
     // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.

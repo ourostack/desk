@@ -30,19 +30,45 @@ export function logAlreadyDirty(root, rel, spawnGit) {
 
 // Commit exactly `content` (HEAD's log plus Desk's entry, or the header plus entry for a new log) at `rel`, never the live
 // working-tree file: another writer's edit to `log.md` around this commit then shows as its own change for archive to refuse,
-// and never enters Desk's commit. `commitFileContent` commits the blob locally through the private-index core, so the
-// detached-HEAD refusal, index-lock waits, read-back after a timeout and recordToolCommit all apply, and it never pushes.
-// Returns `{ ok, readback }`: `ok` when the commit is confirmed landed, `readback: "unknown"` when a cut-off outcome is
-// uncertain (the entry may already be committed), otherwise a clean failure.
-export function commitDeskLogLocally(root, rel, content, spawnGit) {
+// and never enters Desk's commit. The commit is parented on `head` (the commit `content` was read from), under `mode` (HEAD's
+// own file mode, kept), so a later commit of `rel` is never undone. `commitFileContent` commits the blob locally through the
+// private-index core and refreshes the real index entry, so the detached-HEAD refusal, index-lock waits, read-back after a
+// timeout and recordToolCommit all apply, the clean file can still archive this session, and it never pushes. Returns
+// `{ ok, readback }`: `ok` when the commit is confirmed landed, `readback: "unknown"` when a cut-off outcome is uncertain
+// (the entry may already be committed), otherwise a clean failure.
+export function commitDeskLogLocally(root, rel, content, spawnGit, { mode = "100644", head } = {}) {
   const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
-  return commitFileContent(root, rel, content, `task_update: log ${scope}`, spawnGit)
+  return commitFileContent(root, rel, content, `task_update: log ${scope}`, spawnGit, undefined, { mode, head })
 }
 
-// HEAD's committed bytes for the log at `rel` (forward-slashed for Git), or null when HEAD has no such file. Reads only.
-function headLogContent(root, rel, spawnGit) {
-  const show = spawnGit("git", ["-C", root, "show", `HEAD:${rel.split(path.sep).join("/")}`], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
-  return show.status === 0 ? show.stdout : null
+// HEAD's own sha, `""` for an unborn branch, or null when Git could not say. Read once so the local commit is parented on exactly it. Reads only.
+function headSha(root, spawnGit) {
+  const result = spawnGit("git", ["-C", root, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  if (result.status === 0) return String(result.stdout).trim()
+  return result.status === 1 && String(result.stdout ?? "").trim() === "" ? "" : null
+}
+
+// The log at commit `head` (a sha, or `""` for an unborn branch): `{ content, mode }` keeping the file's own mode, `{ absent: true }`
+// when Git confirms `head`'s tree has no such path, or `{ error: true }` when Git could not say — never silently a new log, so a
+// transient Git error cannot drop every earlier entry. `rel` is forward-slashed for Git. Reads only.
+function headLogAt(root, head, rel, spawnGit) {
+  if (head === "") return { absent: true }
+  const relFwd = rel.split(path.sep).join("/")
+  const tree = spawnGit("git", ["-C", root, "ls-tree", "-z", head, "--", relFwd], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  if (tree.status !== 0) return { error: true }
+  const line = String(tree.stdout).split("\0").filter(Boolean)[0]
+  if (line === undefined) return { absent: true }
+  const mode = line.split("\t")[0].split(" ")[0]
+  const show = spawnGit("git", ["-C", root, "show", `${head}:${relFwd}`], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  if (show.status !== 0) return { error: true }
+  return { content: show.stdout, mode }
+}
+
+// True when an ignore rule covers the log, so `git add` would refuse it: a local commit must not force it in through `hash-object`
+// where `git add` would not. Only a confirmed ignore (exit 0) blocks the commit; any other status leaves the normal path to report.
+function logIgnored(root, rel, spawnGit) {
+  const result = spawnGit("git", ["-C", root, "check-ignore", "-q", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  return result.status === 0
 }
 
 const LOG_FILE = "log.md"
@@ -75,9 +101,12 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
-    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
-    // Read HEAD's log before the append so the local commit is HEAD's own bytes plus this entry, never the live file.
-    const priorHead = commitNow ? headLogContent(deskRoot, rel, spawnGit) : null
+    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit) && !logIgnored(deskRoot, rel, spawnGit)
+    // Read HEAD once and read the prior log from that same commit, before the append, so the local commit is HEAD's own bytes
+    // plus this entry (never the live file) and is parented on exactly that commit. A Git read that could not say (head null,
+    // or prior.error) leaves the entry to the batched queue rather than risk dropping earlier entries or undoing a later commit.
+    const head = commitNow ? headSha(deskRoot, spawnGit) : null
+    const prior = commitNow && head !== null ? headLogAt(deskRoot, head, rel, spawnGit) : null
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
@@ -89,8 +118,9 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // writer's edit to log.md around this commit then stays on disk, out of the commit, and archive refuses it. `commit:
     // "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with no
     // `commit` to just its path), so task.js needs no change.
-    if (commitNow) {
-      const answer = commitDeskLogLocally(deskRoot, rel, `${priorHead === null ? header : priorHead}${entry}`, spawnGit)
+    if (commitNow && head !== null && prior !== null && !prior.error) {
+      const content = `${prior.absent ? header : prior.content}${entry}`
+      const answer = commitDeskLogLocally(deskRoot, rel, content, spawnGit, { mode: prior.absent ? "100644" : prior.mode, head })
       if (answer.ok) return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
       // The branch update was cut off and the entry may already be committed: report it unknown so a successor verifies before retrying.
       if (answer.readback === "unknown") return { ...base, commit: "unknown", desk_push: "deferred" }
