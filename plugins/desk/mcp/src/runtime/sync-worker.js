@@ -934,12 +934,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
+    const archiveFailure = outcome.state === "delivered" ? outcome.skipped.find(skip => skip.error) : null
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
-      reason: outcome.state === "failed" ? outcome.reason : "conflict",
+      reason: outcome.state === "failed" ? outcome.reason : archiveFailure?.reason ?? "conflict",
       paths,
       blocking,
-      error: outcome.error ?? null,
+      error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
