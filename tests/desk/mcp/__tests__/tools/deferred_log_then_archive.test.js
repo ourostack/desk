@@ -6,11 +6,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { tmpdir } from "node:os"
 import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 const CARD = "---\nschema_version: 1\ntitle: Existing work\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\nevidence:\n  kind: pr\n  ref: https://github.com/example-org/example-repo/pull/7\n  recorded_at: 2026-01-01T00:00:00.000Z\n---\n\n# Existing work\n\n**Next step:** Keep going.\n"
@@ -118,19 +118,22 @@ test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; 
   assert.equal(logAlreadyDirty("/r", "x", status("")), false, "no output means clean")
 })
 
-test("commitDeskLogLocally: a failed add or commit returns false; a clean add+commit records the tool commit", async () => {
-  const dir = await fs.mkdtemp(path.join(tmpdir(), "deflog-")) // not a git repo: recordToolCommit finds no HEAD and no-ops
-  const spy = (fail) => {
-    const seen = []
-    return { seen, fn: (_cmd, args) => { seen.push(args[2]); return { status: args[2] === fail ? 1 : 0, stdout: "" } } }
-  }
-  const onAdd = spy("add")
-  assert.equal(commitDeskLogLocally(dir, "track/x/log.md", onAdd.fn), false, "a failed add stops before commit")
-  assert.deepEqual(onAdd.seen, ["add"], "commit is not attempted after a failed add")
-  const onCommit = spy("commit")
-  assert.equal(commitDeskLogLocally(dir, "track/x/log.md", onCommit.fn), false, "a failed commit returns false")
-  assert.deepEqual(onCommit.seen, ["add", "commit"])
-  const clean = spy(null)
-  assert.equal(commitDeskLogLocally(dir, "track/x/log.md", clean.fn), true, "a clean add+commit succeeds")
-  assert.deepEqual(clean.seen, ["add", "commit"])
+test("commitDeskLogLocally commits only the one log locally; an active deferred store runs it directly", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nentry\n")
+  // publicationDeferred() reads the live store with no argument, so set it: this takes the direct run() branch.
+  const ok = withPublicationMode(deferredEnv, () => commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync, process.env))
+  assert.equal(ok, true)
+  assert.equal(dirty(shared.root, "track/existing/log.md"), "", "the log is committed")
+  assert.equal(git(shared.root, ["rev-parse", "HEAD:track/existing/log.md"]).length, 40, "the log blob is at HEAD")
+  assert.equal(git(shared.origin, ["rev-parse", "HEAD"]), shared.originHead, "nothing was pushed")
+})
+
+test("commitDeskLogLocally returns false when staging is refused, committing nothing", async () => {
+  const shared = await fixture()
+  git(shared.root, ["checkout", "-q", "--detach", "HEAD"])
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nentry\n")
+  // A detached HEAD refuses staging through stagePaths, so the commit is never attempted and the entry stays uncommitted.
+  assert.equal(commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync, deferredEnv), false)
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the entry is left for a later session, not committed")
 })

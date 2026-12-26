@@ -438,9 +438,12 @@ export async function runRecovery({
     const result = toolPayload(response)
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload, options.publication === "deferred" ? root : null)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
-    const queuedLog = result.status === "logged" && result.commit === "queued" ? result
-      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && result.log?.commit === "queued" ? result.log : null
+    const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result
+      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
+    // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
+    // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.
+    const committedLog = queuedLog?.commit === "committed"
     report.git.headAfter = gitHead(root, env)
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
@@ -456,9 +459,14 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
-      report.effects.log = logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
-      const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
-      report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
+      report.effects.log = committedLog
+        ? logState === "committed" && headChanged ? "observed" : "unknown"
+        : logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
+      // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
+      if (!committedLog) {
+        const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
+        report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
+      }
     }
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
@@ -485,6 +493,10 @@ export async function runRecovery({
       const who = report.queued.committer === "background_worker" ? "its commit is pending in Desk's background writer"
         : "no background commit is scheduled. A later session can commit and push it, so keep this checkout isolated while publication is prohibited"
       report.readback = `Entry written to ${queuedPath}; ${who}. Do not resend it: that would duplicate the entry. ${report.readback}`
+    }
+    if (committedLog && report.effects.log === "observed") {
+      // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
+      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {

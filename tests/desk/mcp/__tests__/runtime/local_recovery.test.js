@@ -230,7 +230,7 @@ for (const deferred of [false, true]) {
   })
 }
 
-test("deferred publication keeps a feature checkout's card and next session's queued log off every remote ref", async () => {
+test("deferred publication keeps a feature checkout's card and its locally committed log off every remote ref", async () => {
   const root = fixture()
   const remote = `${root}-remote`
   git(here, "init", "--bare", "-b", "main", remote)
@@ -246,18 +246,20 @@ test("deferred publication keeps a feature checkout's card and next session's qu
   })
   assert.equal(git(remote, "show-ref"), before, "a synchronous default-branch push bypassed deferral")
   assert.equal(result.report.effects.commit, "observed", JSON.stringify(result.report))
-  assert.equal(result.report.effects.log, "queued")
+  assert.equal(result.report.effects.log, "observed")
   assert.equal(result.report.effects.push, "deferred")
   assert.equal(result.report.result.desk_pushed, false)
   assert.equal(result.report.result.desk_push, "deferred")
   assert.equal(result.report.result.log.desk_push, "deferred")
+  assert.equal(result.report.result.log.commit, "committed")
+  assert.equal(result.report.result.log.committer, "this_session")
   assert.match(result.report.result.desk_note, /publication is deferred/iu)
-  assert.match(result.report.result.log.desk_note, /no background commit/iu)
   assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
-  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  // The log now commits locally, the way the card already does on a deferred feature checkout; nothing is pushed.
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /Checked locally/u)
   const sync = await syncWorkspace({ root, env: session, scheduleDelivery: () => assert.fail("started a background push") })
   assert.equal(sync.unpushed.delivering, false)
-  assert.match(git(root, "show", "HEAD:work/one/log.md"), /Checked locally/u)
   assert.equal(git(remote, "show-ref"), before)
 })
 
@@ -737,6 +739,36 @@ test("a retained push failure does not override this log's actual worker dispatc
   assert.match(report.readback, /background writer/u)
 })
 
+test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
+  const commitLog = (root) => {
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    git(root, "add", "work/one/log.md")
+    git(root, "commit", "-m", "log")
+  }
+  const answer = { status: "commit_failed", commit: { status: "failed", reason: "fixture card failure" }, log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" } }
+  const { report, exitCode, root } = await mixed(commitLog, answer, ["--publication", "deferred"])
+  assert.equal(report.effects.commit, "failed", JSON.stringify(report))
+  assert.equal(report.code, "commit_failed")
+  assert.equal(report.effects.log, "observed")
+  assert.equal(report.effects.push, "deferred")
+  assert.equal(exitCode, 2)
+  assert.match(report.readback, /committed locally/u)
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /committed by the fixture/u)
+})
+
+test("a committed-log claim is unknown, not observed, when HEAD does not hold it", async () => {
+  // The marker says committed, but the fixture only stages the entry, so HEAD never gains it.
+  const stageOnly = (root) => {
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\nclaimed but only staged\n")
+    git(root, "add", "work/one/log.md")
+  }
+  const answer = { status: "logged", path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" }
+  const { report, exitCode } = await mixed(stageOnly, answer, ["--publication", "deferred"])
+  assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+  assert.equal(report.code, "log_evidence_unknown")
+  assert.equal(exitCode, 2)
+})
+
 test("a verified branch PR and the new committed log agree on successful worktree publication", async () => {
   const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true }
   const { report, exitCode } = await mixed(root => {
@@ -1021,18 +1053,51 @@ for (const [name, answer] of [
   })
 }
 
-test("deferred publication reports that no background commit is scheduled for a queued log", async () => {
+test("deferred publication commits a clean log locally and schedules no push", async () => {
   const root = fixture()
   const headBefore = git(root, "rev-parse", "HEAD")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.report.result.commit, "committed")
+  assert.equal(result.report.result.committer, "this_session")
+  assert.equal(result.report.result.desk_push, "deferred")
+  assert.equal(result.report.code, "tool_completed")
+  assert.equal(result.exitCode, 0)
+  assert.match(result.report.readback, /committed locally/u)
+  assert.equal(result.report.queued, undefined, "a committed log is not waiting for a later session")
+  assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /stale index/u)
+})
+
+test("a log that was already dirty still queues, so Desk never commits foreign bytes", async () => {
+  const root = fixture()
+  const headBefore = git(root, "rev-parse", "HEAD")
+  // Someone else's uncommitted draft at the log path, there before Desk's own entry.
+  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+  const result = await recover(root, logOnly, ["--publication", "deferred"])
   assert.equal(result.report.queued.committer, "next_session_start")
   assert.equal(result.report.result.desk_push, "deferred")
-  assert.equal(result.report.effects.log, "queued")
+  assert.equal(result.report.effects.log, "queued", JSON.stringify(result.report))
   assert.equal(result.report.code, "commit_queued")
   assert.match(result.report.readback, /no background commit is scheduled/u)
   assert.match(result.report.result.desk_note, /no background commit/iu)
   assert.doesNotMatch(result.report.result.desk_note, /within a few seconds|pushes once/u)
   assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
+  // The foreign draft is left where it was, never committed.
+  assert.notEqual(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+})
+
+test("a detached HEAD cannot commit the log locally, so it queues and loses nothing", async () => {
+  const root = fixture()
+  git(root, "checkout", "--detach", "HEAD")
+  const headBefore = git(root, "rev-parse", "HEAD")
+  const result = await recover(root, logOnly, ["--publication", "deferred"])
+  assert.equal(result.report.effects.log, "queued", JSON.stringify(result.report))
+  assert.equal(result.report.code, "commit_queued")
+  assert.equal(result.exitCode, 2)
+  assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
+  assert.match(result.report.readback, /no background commit is scheduled/u)
 })
 
 test("a log refused for a missing card changes nothing", async () => {
@@ -1076,13 +1141,17 @@ test("the real bootstrap can save locally in a disposable checkout selected befo
     input: input({ ...update, log: "Save this locally." }),
   })
   assert.equal(report.transport.shutdown, "closed")
-  assert.equal(exitCode, 2, JSON.stringify(report))
-  assert.equal(report.code, "commit_queued")
+  assert.equal(exitCode, 0, JSON.stringify(report))
+  assert.equal(report.code, "tool_completed")
+  assert.equal(report.effects.log, "observed")
   assert.equal(report.result.desk_push, "deferred")
   assert.equal(report.result.log.desk_push, "deferred")
-  assert.equal(report.queued.committer, "next_session_start")
+  assert.equal(report.result.log.commit, "committed")
+  assert.equal(report.queued, undefined, "a committed log is not waiting for a later session")
   assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
-  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  // The card and the log both commit locally; neither reaches the remote while publication is deferred.
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /Save this locally/u)
   assert.equal(git(remote, "show-ref"), before)
   assert.match(git(source, "show", "HEAD:work/one/task.md"), /status: drafting/u)
   t.diagnostic(JSON.stringify({ effects: report.effects, desk_push: report.result.desk_push, note: report.result.desk_note, log: report.result.log }))
