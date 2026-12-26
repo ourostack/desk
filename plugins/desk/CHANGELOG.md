@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1560 — 2026-12-26
+
+You can now cite a PR you just opened with `gh pr create` or `gh ouro-pr` in `task_focus` even when Copilot adds its successful shell completion line after the URL. Desk no longer mistakes an unexpected result from either command for a shell wrapper.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1559 — 2026-12-26
 
 Desk now recognizes a plain `gh api` read of a GitHub pull request, issue, Actions run or job when verifying a wait. You can cite the matching `html_url` without repeating the lookup with a `view` command.
