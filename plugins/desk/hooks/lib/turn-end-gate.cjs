@@ -305,7 +305,7 @@ function migrateCard(s, fromCard, toCard) {
   renameWakeCard(s.wake, fromCard, toCard);
 }
 
-function toolDone(s, call, failed, content, eventTime) {
+function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
@@ -315,7 +315,7 @@ function toolDone(s, call, failed, content, eventTime) {
     if (ref && call.card) keepEvidence(s, s.produced, { ref, card: call.card });
     else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
     if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
-    if (words && call.card) observeShellConditions(words, raw, observe);
+    if (words && call.card) observeShellConditions(words, raw, observe, copilotSuccess);
     else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) s.unrecognizedCondition = true;
   } else if (SHELL_RUNNERS.has(call.name)) {
     if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);
@@ -434,7 +434,7 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments));
   if (e.type === "tool.execution_complete") {
-    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime);
+    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
   // task_complete ends the interaction without a final assistant.message.

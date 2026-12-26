@@ -284,6 +284,7 @@ for (const host of ["copilot", "claude"]) {
     const cases = [
       [["bash", { command: "gh pr view 1 --json url" }, OLD_PR]],
       [["bash", { command: "git log -1" }, `commit ${SHA}0000000000000000000000000000000000`]],
+      [["bash", { command: "gh api repos/ourostack/desk/pulls/1" }, { html_url: OLD_PR, state: "closed", merged: true }]],
       [["bash", { command: "cat notes.txt" }, OLD_PR]],
       [["view", { path: "/x" }, OLD_PR]],
       [["bash", { command: 'echo "gh pr create"' }, OLD_PR]],
@@ -1018,6 +1019,28 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: Casey; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).ending.person_source, "crew_roster")
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply: "Ending: blocked; on: GitHub Actions; resume: confirm the rollout window", envExtra: { DESK_REGISTRY: regFile } }))).status, "unverified")
+  }))
+
+  test(`${host}: a plain gh api read verifies the wait with the host's shell output (#3592)`, () => scratch(async ctx => {
+    const json = JSON.stringify({ html_url: PR, state: "closed", merged: true })
+    const decorated = `${json}\n<shellId: 0 completed with exit code 0>`
+    const read = [host === "copilot" ? "bash" : "Bash", { command: "gh api repos/ourostack/desk/pulls/1900" }, host === "copilot" ? decorated : json]
+    const reply = `Ending: waiting; on: CI; condition: ${PR}; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`
+    const steps = [FOCUS_STEP, read, WAKE_STEP]
+    const result = await checkTurnEnd(await fixture(ctx, host, { steps, reply }))
+    assert.equal(result.status, "complete", result.note)
+    assert.deepEqual((await ledger(ctx)).at(-1).ending.condition, {
+      kind: "github_pr", id: "github_pr:ourostack/desk#1900", repo: "ourostack/desk", number: 1900, url: PR, verified: true, source: "gh api",
+    })
+    if (host === "copilot") {
+      const failed = await fixture(ctx, host, { steps, reply, edit(lines) {
+        lines.find(line => line.type === "tool.execution_complete" && line.data.toolCallId === "c1").data.success = false
+      } })
+      assert.equal((await checkTurnEnd(failed)).status, "unverified")
+    } else {
+      read[2] = decorated
+      assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply }))).status, "unverified")
+    }
   }))
 
   test(`${host}: waiting records verified canonical GitHub condition identity from tool evidence and marks omitted conditions explicitly unverified (#2064)`, () => scratch(async ctx => {
