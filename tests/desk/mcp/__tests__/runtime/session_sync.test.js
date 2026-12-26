@@ -27,7 +27,9 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
-import { protectedArchivePaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { ensureBootDependencies } from "../../../../../plugins/desk/mcp/src/runtime/boot-dependencies.js"
+import { deliveryPaths, protectedArchivePaths, removeWorktree, replay, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { loadGrayMatter } from "../../../../../plugins/desk/mcp/src/desk/organization.js"
 
 // Only the installed-plugin regression below needs the real detached worker.
 const noDelivery = () => {}
@@ -460,11 +462,54 @@ test("installed session sync publishes an archive once the last upstream reader 
 test("archive replay distinguishes a failed card read from a failed parser load", () => {
   const card = "work/case/task.md"
   const entry = { status: 0, stdout: `100644 blob ${"a".repeat(40)}\t${card}\0` }
-  const check = result => protectedArchivePaths(args => args[0] === "ls-tree" ? entry : result, "HEAD", [card, "work/_archive/case/task.md"], "", [], () => {
-    throw new Error("cannot load gray-matter")
-  })[0].code
+  const check = result => protectedArchivePaths(args => args[0] === "ls-tree" ? entry : result, "HEAD", [card, "work/_archive/case/task.md"], "", [], () => null)[0].code
   assert.equal(check({ status: 0, stdout: "", error: { code: "ETIMEDOUT" } }), "task_archive_unreadable_card")
   assert.equal(check({ status: 0, stdout: "---\nlive_readers: []\n---\n" }), "parser_unavailable")
+})
+
+test("a mixed replay tries the parser once and can recover on the next replay (#3571)", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const text = title => `---\ntitle: ${title}\nlive_readers: []\n---\n`
+  const cards = ["work/a/task.md", "work/b/task.md"]
+  for (const card of cards) {
+    await fs.mkdir(path.dirname(path.join(root, card)), { recursive: true })
+    await writeAndCommit(root, card, text("done"), "seed task")
+  }
+  await writeAndCommit(root, "note.md", text("base"), "seed note")
+  git(root, ["push", "-q"])
+  const peer = await mkClone(origin, "peer", { trackMain: true })
+  await writeAndCommit(peer, "note.md", text("upstream"), "change note upstream")
+  git(peer, ["push", "-q", "origin", "main"])
+  git(root, ["fetch", "-q"])
+  await fs.mkdir(path.join(root, "work/_archive"))
+  for (const folder of ["a", "b"]) {
+    git(root, ["mv", `work/${folder}`, `work/_archive/${folder}`])
+    git(root, ["commit", "-qm", `archive ${folder}`])
+  }
+  await writeAndCommit(root, "note.md", text("local"), "change note locally")
+  const commits = git(root, ["rev-list", "--reverse", "origin/main..HEAD"]).trim().split("\n")
+  const run = runner(spawnSync, root)
+  const paths = deliveryPaths({ root, env })
+  let attempts = 0
+  const loadParser = () => {
+    if (++attempts === 1) throw new Error("no runtime pack")
+    ensureBootDependencies({ mcpRoot: fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url)), env })
+    return loadGrayMatter()
+  }
+  const build = () => replay({ git: run, spawnGit: spawnSync, paths, onto: "origin/main", commits, prefix: "", unread: [], loadParser })
+  try {
+    const blocked = build()
+    assert.equal(attempts, 1)
+    assert.deepEqual(blocked.replayed, [])
+    assert.deepEqual(blocked.skipped.map(skip => skip.paths), [[cards[0]], [cards[1]], ["note.md"]])
+    for (const skip of blocked.skipped) assert.equal(skip.reason, "parser_unavailable")
+    const recovered = build()
+    assert.equal(attempts, 2)
+    assert.deepEqual(recovered.replayed, commits)
+    assert.deepEqual(recovered.skipped, [])
+  } finally {
+    removeWorktree(run, paths)
+  }
 })
 
 // Boot starts its network checks before the sync and times them with timers. A pull that blocked the event loop held

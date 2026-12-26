@@ -268,19 +268,40 @@ function deliveryParser() {
   return grayMatter
 }
 
+const PARSER_UNAVAILABLE = {
+  code: "parser_unavailable",
+  message: `Check the Desk runtime pack and cache permissions, then retry sync. ${BLOCKED_WORDS.parser_unavailable}.`,
+}
+
+// One failed restore is enough for the entire replay, including a private worktree retry.
+// A later replay in this process must be able to try again.
+function parserForReplay(load = deliveryParser) {
+  let parser
+  return () => {
+    if (parser === undefined) {
+      try {
+        parser = load()
+      } catch {
+        parser = null
+      }
+    }
+    return parser
+  }
+}
+
 // Which kind of header a side has, read with the strict YAML parser (cache off, as in `util/fm.js`):
 // "empty" (no bytes), "plain" (no header), "headed" (a closing fence and a mapping that parses with no repeated key)
 // or "corrupt" (an opening fence with no closing one, YAML the parser refuses, a repeated key, a header that is not a mapping,
 // or a header behind a byte-order mark: the parser strips the mark, so such a side is refused rather than rewritten).
-function headerState(text) {
+function headerState(text, loadParser) {
   if (text === "") return "empty"
   if (text.startsWith(BOM)) return /^---(?!-)/u.test(text.slice(1)) ? "corrupt" : "plain"
   if (FRONTMATTER.exec(text) === null) return /^---(?!-)/u.test(text) ? "corrupt" : "plain"
-  return readMapping(text) === null ? "corrupt" : "headed"
+  const matter = loadParser()
+  return matter === null || readMapping(text, matter) === null ? "corrupt" : "headed"
 }
 
-// Only a parse failure means unreadable YAML. Let the caller distinguish a missing runtime.
-function readMapping(text, matter = deliveryParser()) {
+function readMapping(text, matter) {
   try {
     const data = matter(text, {}).data
     return data !== null && typeof data === "object" && !Array.isArray(data) ? data : null
@@ -305,7 +326,7 @@ function plainBlocks(frontmatter, data) {
 // With no common base only what cannot disagree is merged: a key on both sides must be written the same and read the same (an alias can read differently from identical text), a key on one side is kept.
 // Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
 // or anchor carried across sides could otherwise change one); anything else is unresolved.
-function addFrontmatter(newer, older) {
+function addFrontmatter(newer, older, matter) {
   const [n, o] = [newer, older].map((side) => ({ ...plainBlocks(side.text, side.data), data: side.data }))
   if (n.blocks === undefined || o.blocks === undefined) return null
   // Comments before the first key are kept from whichever side has them; two different ones are unresolved.
@@ -316,12 +337,12 @@ function addFrontmatter(newer, older) {
     else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
-  return isDeepStrictEqual(readMapping(`---\n${text}---\n`), { ...o.data, ...n.data }) ? text : null
+  return isDeepStrictEqual(readMapping(`---\n${text}---\n`, matter), { ...o.data, ...n.data }) ? text : null
 }
 
 // With a common header the raw merge also needs every side's keys bound to its parsed keys (a quoted spelling of a key is another raw key), and its result is read back: whether a merged header still parses strictly (no repeated key, whatever the spelling) as a mapping.
-function readsAsMapping(frontmatter) {
-  return readMapping(`---\n${frontmatter}---\n`) !== null
+function readsAsMapping(frontmatter, matter) {
+  return readMapping(`---\n${frontmatter}---\n`, matter) !== null
 }
 
 // Reconciles the single `**Next step:**` paragraph after a line-union body merge so concurrent updates never stack
@@ -348,8 +369,8 @@ function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) 
  * only keys that agree or that one side has, so a key whose value differs is unresolved rather than guessed. A corrupt header,
  * a header on one side only, or a base with text but no header beside headed sides is unresolved.
  */
-export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
-  const states = [base, ours, theirs].map(headerState)
+export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadParser = parserForReplay() }) {
+  const states = [base, ours, theirs].map(text => headerState(text, loadParser))
   if (states.includes("corrupt")) return null
   const [baseState, oursState, theirsState] = states
   if (oursState !== "headed" || theirsState !== "headed") {
@@ -357,13 +378,13 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union }) {
     return [baseState, oursState, theirsState].includes("headed") ? null : union(base, ours, theirs)
   }
   if (baseState === "plain") return null
-  const matter = deliveryParser()
+  const matter = loadParser()
   const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
-  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
-  if (frontmatter === null || !readsAsMapping(frontmatter)) return null
+  const frontmatter = baseState === "empty" ? addFrontmatter({ text: newer[1], data: matter(newer[0], {}).data }, { text: older[1], data: matter(older[0], {}).data }, matter) : [b, o, t].every((m) => plainBlocks(m[1], matter(m[0], {}).data) !== null) ? mergeFrontmatter(b[1], newer[1], older[1]) : null
+  if (frontmatter === null || !readsAsMapping(frontmatter, matter)) return null
   const baseBody = base.slice(b === null ? 0 : b[0].length)
   const oursBody = ours.slice(o[0].length)
   const theirsBody = theirs.slice(t[0].length)
@@ -406,7 +427,7 @@ function alreadyAddedOnHead(git, file, theirs) {
   return false
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlug }) {
+function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlug, loadParser }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
   if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
@@ -434,7 +455,7 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
     ["links", "done", "cancelled"].find(status => archiveRow(base, status) === theirs)
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
-    : kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union })
+    : kept ?? mergeDeskText({ base, ours, theirs, oursIsNewer: oursTime > theirsTime, union, loadParser })
   if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
@@ -552,7 +573,7 @@ function replayChanges(read, commit, canRetry) {
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
-export function protectedArchivePaths(git, revision, files, prefix, changedCards = [], loadParser = deliveryParser) {
+export function protectedArchivePaths(git, revision, files, prefix, changedCards = [], loadParser = parserForReplay()) {
   const paths = new Set(files)
   const cards = new Set(changedCards)
   for (const file of paths) {
@@ -570,11 +591,9 @@ export function protectedArchivePaths(git, revision, files, prefix, changedCards
       blocked.push({ card, ...UNREADABLE_CARD })
       continue
     }
-    let parser
-    try {
-      parser = loadParser()
-    } catch {
-      blocked.push({ card, code: "parser_unavailable", message: `Check the Desk runtime pack and cache permissions, then retry sync. ${BLOCKED_WORDS.parser_unavailable}.` })
+    const parser = loadParser()
+    if (parser === null) {
+      blocked.push({ card, ...PARSER_UNAVAILABLE })
       continue
     }
     const data = readMapping(blob.stdout, parser)
@@ -606,7 +625,7 @@ function sharedObjectLanded(git, stderr, cause) {
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
-export function replay({ git, mergeHead = null, originalObjects = false, ...options }) {
+export function replay({ git, mergeHead = null, originalObjects = false, loadParser, ...options }) {
   // A replacement shows a different tree under the original ID. Never publish its original parent or
   // retry a replay whose replacement refs could change. Pin the original objects across both attempts otherwise.
   if (!originalObjects || mergeHead !== null) {
@@ -615,7 +634,8 @@ export function replay({ git, mergeHead = null, originalObjects = false, ...opti
     else originalObjects = true
   }
   const view = originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}
-  const attempt = () => replayOnce({ ...options, git, mergeHead, view })
+  const parser = parserForReplay(loadParser)
+  const attempt = () => replayOnce({ ...options, git, mergeHead, view, loadParser: parser })
   let built = attempt()
   // Git may have staged changes or advanced HEAD before the timeout. Rebuild once from the pinned base in
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
@@ -625,7 +645,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, ...opti
   return built
 }
 
-function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, recordSource = false }) {
+function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0) return { error: added.stderr }
@@ -674,15 +694,16 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const replayed = []
   const noops = []
   const skipped = []
+  const skip = (commit, paths, failure) => skipped.push({ commit, paths, ...(failure ? { reason: failure.code, error: failure.message } : {}) })
   for (const commit of commits) {
     let archivedSlug
     if (hasArchive) {
       const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
       if (changed.error) return changed
-      const held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix)
+      const held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix, [], loadParser)
       if (held.length) {
-        const failure = held.find(item => item.code === "parser_unavailable") ?? held.find(item => item.code === UNREADABLE_CARD.code)
-        skipped.push({ commit, paths: held.map(item => item.card), ...(failure ? { reason: failure.code, error: failure.message } : {}) })
+        const failure = held.find(item => item.code === PARSER_UNAVAILABLE.code) ?? held.find(item => item.code === UNREADABLE_CARD.code)
+        skip(commit, held.map(item => item.card), failure)
         continue
       }
       archivedSlug = changed.archivedSlug
@@ -694,7 +715,13 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       continue
     }
     const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug }))
+    let failure
+    const forMerge = () => {
+      const parser = loadParser()
+      if (parser === null) failure = PARSER_UNAVAILABLE
+      return parser
+    }
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug, loadParser: forMerge }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
@@ -720,7 +747,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
     }
     const aborted = wt(["cherry-pick", "--abort"])
     if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted }
-    skipped.push({ commit, paths: unresolved })
+    skip(commit, unresolved, failure)
   }
   const head = wt(["rev-parse", "HEAD"]).stdout.trim()
   const built = { head, replayed, skipped, ...(recordSource ? { empty: noops } : {}) }
