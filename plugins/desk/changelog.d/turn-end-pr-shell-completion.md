@@ -1,1 +1,0 @@
-You can now cite a PR you just opened with `gh pr create` or `gh ouro-pr` in `task_focus` even when Copilot adds its successful shell completion line after the URL. Desk no longer mistakes an unexpected result from either command for a shell wrapper.
