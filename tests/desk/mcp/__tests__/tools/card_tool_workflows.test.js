@@ -41,6 +41,21 @@ async function registry(...desks) {
 const call = (root, name, input, env) => callTool({ deskRoot: root, name, input, env })
 const answer = (res) => JSON.parse(res.content[0].text)
 
+test("deferred card writes cannot leave the selected checkout through a registered name or path", async () => {
+  const root = await gitDesk()
+  const sibling = await gitDesk()
+  await card(sibling, {})
+  const { env } = await registry(["isolated", root], ["syncing", sibling])
+  env.DESK_PUBLICATION = "deferred"
+  const before = git(sibling, "rev-parse", "HEAD")
+  for (const desk of ["syncing", sibling]) {
+    const rejected = await call(root, "task_update", { desk, track: "t", slug: "work", note: "Stay here." }, env)
+    assert.equal(answer(rejected).code, "deferred_desk_override")
+    assert.equal(git(sibling, "rev-parse", "HEAD"), before)
+    assert.equal(git(sibling, "status", "--porcelain"), "")
+  }
+})
+
 test("task_update writes a card in a second registered desk, by name or path, and refuses an unregistered root", async () => {
   const bound = await gitDesk()
   const sibling = await gitDesk()

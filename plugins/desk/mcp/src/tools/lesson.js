@@ -269,5 +269,5 @@ export async function lesson_add({ deskRoot, input, person = null, search, env =
   const body = oneLine(values.body, "body")
   if (values.scope === "personal") return addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf })
   if (values.scope === "desk") return addDesk({ deskRoot, person, env, now, topic, body, owner: values.owner, addFriction, spawnGit, schedulePush, search, scan })
-  return team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit })
+  return team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit, env })
 }

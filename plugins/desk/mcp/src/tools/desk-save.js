@@ -29,7 +29,7 @@ import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
-import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { admitContent, assertCleanContentTarget } from "../desk/content-home.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { handoffReference, isHandoffPath } from "../desk/handoff-reference.js"
@@ -231,7 +231,7 @@ async function writeFiles(checked) {
  * nothing desk_save can do, so it reports `nothing_to_commit` too.
  *
  * Returns: { status: "committed" | "nothing_to_commit" | "commit_failed" | "commit_unknown", commit?, desk_commit?, desk_pushed?, desk_note? }: a commit made here reports
- * its short sha as `desk_commit` (left out when Git cannot say) and `desk_pushed: false`, because the push is scheduled, not yet done.
+ * its short sha as `desk_commit` (left out when Git cannot say). `desk_push` distinguishes pending, deferred, blocked and local saves.
  * A branch-bound desk that publishes synchronously reports that published commit and `desk_pushed: true`; `checkout` and
  * `checkout_note` distinguish a local copy committed without replacing earlier history from a failed local commit.
  */
@@ -376,7 +376,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (isHosted(env)) for (const file of checked.filter((each) => each.created)) spawnGit("git", ["-C", deskRoot, "update-index", "--no-skip-worktree", "--", file.relativePath], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
 
   if (tidy) {
-    const result = commitTidy({ deskRoot, paths, message, spawnGit, schedulePush })
+    const result = commitTidy({ deskRoot, paths, message, spawnGit })
+    if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE }))
     if (contentAdmission !== null) result.content_admission = contentAdmission
     return result
   }
@@ -435,10 +436,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
   const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
-  if (!published) schedulePush({ root: deskRoot })
-  const answer = published
-    ? { status: "committed", desk_pushed: true, desk_note: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }
-    : { status: "committed", ...deskPushNote({ root: deskRoot, spawnGit, note: DESK_SAVE_NOTE }), desk_pushed: false }
+  const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
+    publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
   if (unsaved.length > 0) {
     answer.partial = true
@@ -549,7 +548,7 @@ const DESK_SAVE_NOTE = "Desk committed these files and is pushing them in the ba
 // card path (isLiveCardPath, like the pre-commit hook), so a card moved into `_archive/` is checked as the move it is and an archived card is never judged as one.
 const TIDY_DIRECTORY_OR_GLOB = /[*?[]/u
 
-function commitTidy({ deskRoot, paths, message, spawnGit, schedulePush }) {
+function commitTidy({ deskRoot, paths, message, spawnGit }) {
   const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
   for (const [i, rel] of rels.entries()) {
     const absolute = path.resolve(deskRoot, rel)
@@ -603,6 +602,5 @@ function commitTidy({ deskRoot, paths, message, spawnGit, schedulePush }) {
   }
   const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  schedulePush({ root: deskRoot })
   return { status: "committed" }
 }

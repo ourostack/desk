@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { runRecovery, launchBootstrap } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 
 const fixturePath = path.resolve(process.env.TMPDIR ?? ".local-recovery-evidence/scratch", `recovery-protocol-${process.pid}`)
 mkdirSync(fixturePath, { recursive: true })
@@ -669,6 +670,35 @@ const runRoute = async (route, argv = [], input = { track: "greenhouse", slug: "
   const transport = mockTransport(failedCommit(route))
   return recovery({ ...(argv.length ? { argv } : {}), input: stream(JSON.stringify(input)), launch: transport.launch })
 }
+
+test("deferred local recovery refuses a desk override before starting a server", async () => {
+  const transport = mockTransport()
+  const result = await recovery({ argv: [...base, "--publication", "deferred"], input: stream('{"desk":"syncing"}'), launch: transport.launch })
+  assert.equal(result.report.code, "deferred_desk_override")
+  assert.equal(result.report.effects.mutation, "not_dispatched")
+  assert.deepEqual(transport.sent, [])
+})
+
+test("deferred recovery restores only the local recorded steps, never an older server's push route", async () => {
+  const local = withPublicationMode({ DESK_PUBLICATION: "deferred" }, () => commitRoute({
+    root: path.join(root, "greenhouse/watering-api"), paths: ["task.md"], message: CARD_MESSAGE, card: "greenhouse/watering-api",
+    capture: { before: "a".repeat(40), branch: "main", expected: [] }, captureId: "77f47d62-db74-4900-bb68-48cb02a1b0d5",
+  }))
+  const argv = [...base, "--publication", "deferred"]
+  const { report } = await runRoute(local, argv)
+  const shown = report.result.commit.route_around
+  assert.equal(shown.argv_usable, undefined)
+  assert.equal(shown.steps.length, 3)
+  assert.deepEqual(shown.steps.map(step => step.argv), local.steps.map(step => step.argv))
+  assert.doesNotMatch(JSON.stringify(shown), /sync-push|published_when|fetch/u)
+  const altered = structuredClone(local)
+  altered.steps[2].argv = routeFor().steps[2].argv
+  for (const unsafe of [routeFor(), altered]) {
+    const old = await runRoute(unsafe, argv)
+    assert.equal(old.report.result.commit.route_around.argv_usable, false)
+    assert.doesNotMatch(JSON.stringify(old.report.result), /sync-push|published_when|fetch/u)
+  }
+})
 
 test("a failed card commit's recovery route keeps its runnable argv while the user's own text stays redacted", async () => {
   const secret = "SECRET_NOTE_ghp_0123456789abcdefghijklmnopqrstuvwxyz"

@@ -34,7 +34,7 @@ import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
-import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
@@ -239,25 +239,23 @@ function stageWrites({ root, files, spawnGit }) {
  * now-gone directory fails with "did not match any files", but `git commit
  * -- <pathspec>` still matches the staged rename by index content) plus
  * whatever `stageWrites` staged on top (the patched card, the edited
- * `track.md` tables). A no-op on a non-Git desk. Never throws: a commit
- * failure comes back as this function's return value, which a caller
- * attaches to its result under `commit` only on failure, so a normal,
- * silent success stays byte-identical to today's response shape.
+ * `track.md` tables). A non-Git desk has no publication result. A failure
+ * carries `commit`; only a successful Git write reports `published`.
  */
 function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive }) {
-  if (!isGitRepository(root, spawnGit)) return undefined
+  if (!isGitRepository(root, spawnGit)) return {}
   const relPaths = [...new Set([...movedDirs, ...writtenFiles].map((p) => relPath(root, p)))]
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit, requireUnchanged: unarchive })
-    return published.ok ? undefined : commitFailure({ root, paths: relPaths, message, committed: published, deskRoot })
+    return published.ok ? { published: published.published === true } : { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
   const entries = indexEntries(root, relPaths, spawnGit)
   const committed = entries === null ? { ok: false, stderr: "git could not read the index", readback: "absent" } : commitIndexPaths(root, relPaths, entries, message, spawnGit)
-  return committed.ok ? undefined : commitFailure({ root, paths: relPaths, message, committed, deskRoot })
+  return committed.ok ? { published: false } : { commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) }
 }
 
 /**
@@ -608,9 +606,9 @@ function trueOrAbsent(tool, field, value) {
  * `commit: { status: "failed", reason }` on the result, omitted entirely on
  * a normal, silent success or on a non-Git desk.
  *
- * Returns: { from, to, updated_files, mentions, commit? }
+ * Returns: { status, from, to, updated_files, mentions, commit?, desk_push? }
  */
-export async function moveTask({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -806,7 +804,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     files: writtenFiles,
     spawnGit,
   })
-  const commit = commitMove({
+  const { commit, published } = commitMove({
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
@@ -815,7 +813,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     spawnGit,
     deskRoot,
   })
-  if (commit === undefined && isGitRepository(effectiveRoot, spawnGit)) schedulePush({ root: deskRoot })
+  const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
+    note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
 
   const mentions = await findMentions({
     root: effectiveRoot,
@@ -827,6 +826,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   for (const changed of updatedFiles) search?.noteChange(changed)
 
   const result = {
+    status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated",
+    ...receipt,
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),
@@ -922,7 +923,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     updatedFiles.push(relPath(deskRoot, file))
   }
   stageWrites({ root: effectiveRoot, files: taskFiles, spawnGit })
-  const commit = commitMove({
+  const { commit } = commitMove({
     root: effectiveRoot,
     movedDirs: [srcDir, destDir],
     writtenFiles: taskFiles,

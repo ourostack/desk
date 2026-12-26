@@ -8,7 +8,7 @@ import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { commitPaths, indexEntries, isGitRepository, stagePaths } from "../util/git-stage.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { renameWithRetryAsync } from "../util/rename-retry.js"
-import { deskPushNote } from "../runtime/sync-worker.js"
+import { deskPushReceipt } from "../runtime/sync-worker.js"
 
 const PATHSPEC_SPECIAL = /[*?[]|^:/u
 const CANONICAL_UNARCHIVABLE = new Set(["task.md", "log.md"])
@@ -139,9 +139,8 @@ export async function archiveTaskFile({
 
   const published = committed.published === true
   const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
-  if (!published) schedulePush({ root: deskRoot })
-  const answer = published
-    ? { status: "archived", from: relOld, to: relNew, path: relNew, desk_pushed: true, desk_note: "Desk published the archived sibling file to the remote's default branch, so it is already on the remote. Run no git to push it." }
-    : { status: "archived", from: relOld, to: relNew, path: relNew, ...deskPushNote({ root: deskRoot, spawnGit, note: ARCHIVE_FILE_NOTE }), desk_pushed: false }
+  const answer = { status: "archived", from: relOld, to: relNew, path: relNew,
+    ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: ARCHIVE_FILE_NOTE, published,
+      publishedNote: "Desk published the archived sibling file to the remote's default branch, so it is already on the remote. Run no git to push it." }) }
   return deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, published }) }
 }

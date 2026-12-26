@@ -110,6 +110,7 @@ test("a push that could not even be scheduled is in the next reply, and an earli
 
   const reply = await update(shared.root, { note: "Scheduling fails." }, { schedulePush: failing })
   assert.equal(reply.desk_pushed, false)
+  assert.equal(reply.desk_push, "blocked")
   assert.equal(reply.desk_push_blocked, "push_not_started")
   assert.equal(reply.desk_unpushed, 1)
   assert.match(reply.desk_note, /could not start/u)
@@ -124,6 +125,25 @@ test("deferred publication and a desk with no upstream are not scheduling failur
   const deferred = (args) => schedulePush({ ...args, env: { ...process.env, DESK_PUBLICATION: "deferred" }, spawnWorker() { throw new Error("must not run") } })
   const reply = await update(shared.root, { note: "Deferred." }, { schedulePush: deferred })
   assert.notEqual(reply.desk_push_blocked, "push_not_started")
+})
+
+test("a new background push is pending even when the last push failed", async () => {
+  const { root } = await fixture()
+  updateSyncStatus(root, process.env, { blocked: true, reason: "auth_failed", paths: [] })
+  const retry = { schedulePush: args => schedulePush({ ...args, spawnWorker() {} }) }
+  const reply = await update(root, { note: "Retry.", log: "Retry the worker." }, retry)
+  assert.equal(reply.desk_push, "pending")
+  assert.equal(reply.desk_pushed, false)
+  assert.equal(reply.desk_push_blocked, "auth_failed")
+  assert.equal(reply.desk_unpushed, 1)
+  assert.equal(reply.log.desk_push, "pending")
+  assert.equal(reply.log.desk_push_blocked, "auth_failed")
+  assert.equal(reply.log.committer, "background_worker")
+  const log = await update(root, { log: "Keep the failed attempt." }, retry)
+  assert.equal(log.desk_push, "pending")
+  assert.equal(log.desk_push_blocked, "auth_failed")
+  assert.equal(log.commit, "queued")
+  assert.doesNotMatch(log.desk_note, /Desk committed this/u)
 })
 
 test("a delivery that happens clears a block nobody read", async () => {
@@ -310,6 +330,11 @@ test("#2187: log-only task_update surfaces retained push blocks, failed scheduli
   const unstartedLog = await update(failedStart.root, { log: "Entry whose worker failed to start." }, { schedulePush: failing })
   assert.equal(unstartedLog.status, "logged")
   assert.equal(unstartedLog.desk_push_blocked, "push_not_started")
+  assert.equal(unstartedLog.committer, "next_session_start")
+  const retry = await update(failedStart.root, { log: "Retry the worker." }, { schedulePush: args => schedulePush({ ...args, spawnWorker() {} }) })
+  assert.equal(retry.desk_push_blocked, "push_not_started")
+  assert.equal(retry.desk_push, "pending")
+  assert.equal(retry.committer, "background_worker")
   assert.equal("desk_unpushed" in unstartedLog, false, "0 committed unpushed commits is not reported as a misleading zero")
   assert.match(unstartedLog.desk_note, /local Desk changes are only on this machine/u)
   assert.match(unstartedLog.desk_note, /Fix: run node .*sync-push\.js/u)
