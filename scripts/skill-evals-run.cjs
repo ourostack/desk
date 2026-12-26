@@ -225,22 +225,36 @@ function pluginDirectories(suite, root) {
   return [...names].sort().map((name) => path.join(root, "plugins", name));
 }
 
+// Resolve what the subject execs (the harness binary, or node for a bundled .js harness) to an absolute path on the host. Returns ""
+// when it cannot be located, so a caller keeps the original name and the usual `copilot --version` error reports it.
+function locateHarness(program, run, exists) {
+  if (program === undefined) return "";
+  const located = run("/bin/sh", ["-c", `command -v '${program.replaceAll("'", "'\\''")}'`]);
+  const found = (located.status === 0 ? String(located.stdout).split("\n")[0] : path.isAbsolute(program) ? program : "").trim();
+  return found !== "" && exists(found) ? found : "";
+}
+
 // The subject execs the harness (e.g. the Copilot single-file executable) from inside a sandbox that denies /Users and the other
 // homes where logins live. Wherever the harness is installed — Homebrew, /usr/local, or an npm global prefix under /Users on a hosted
 // runner — the launcher and the package it loads must be readable, so resolve them on the host and return exactly those directories to
 // add to the subject's readable set. These hold CLI binaries, never a login store, so exposing them does not open a path to a login.
 function harnessReadableDirs(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync, realpath = fs.realpathSync) {
-  const program = command[0]; // what the subject execs: the harness binary, or node for a bundled .js harness
-  if (program === undefined) return [];
-  const located = run("/bin/sh", ["-c", `command -v '${program.replaceAll("'", "'\\''")}'`]);
-  const found = (located.status === 0 ? String(located.stdout).split("\n")[0] : path.isAbsolute(program) ? program : "").trim();
-  if (found === "" || !exists(found)) return [];
+  const found = locateHarness(command[0], run, exists);
+  if (found === "") return [];
   const dirs = new Set([path.dirname(found)]); // the launcher on PATH, which may be a symlink in a bin directory
   const real = realpath(found);
   const marker = `${path.sep}node_modules${path.sep}`;
   const at = real.indexOf(marker);
   dirs.add(at === -1 ? path.dirname(real) : real.slice(0, at + marker.length - 1)); // a self-contained binary's dir, or its package tree
   return [...dirs];
+}
+
+// The isolated subject gets the harness by absolute path, not the bare name: its sandbox PATH is a fixed list that a hosted runner's
+// npm global bin is not on, so a bare `copilot` fails execvp with ENOENT before the readable set even matters. An unresolvable command
+// (already reported by the `copilot --version` check) or a bundled .js harness already run by this node's absolute path is left as is.
+function harnessProgram(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync) {
+  const found = locateHarness(command[0], run, exists);
+  return found === "" ? command : [found, ...command.slice(1)];
 }
 
 // The app starts a Desk session in a bound desk with the plugin's default agent, so the subject gets the same: a scratch desk
@@ -1478,6 +1492,7 @@ function isolatedSuite(directory, suite, context) {
   const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...harnessDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
+    command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
     environment: (subjectModel) => ({
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
@@ -1509,7 +1524,9 @@ async function runSuite(entry, context, api) {
   const startedAt = new Date();
   const template = prepareTemplate(suite, inputRoot, log, context.model !== null);
   const progress = { started: 0, finished: 0 };
-  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated: context.model === null ? null : isolatedSuite(template.directory, suite, context), template, suiteFingerprint };
+  const isolated = context.model === null ? null : isolatedSuite(template.directory, suite, context);
+  // The isolated subject execs the harness by absolute path (its sandbox PATH cannot find a bare name); every other use keeps context.command.
+  const suiteContext = { ...context, suiteId: suite.id, sources: suite.sources, deadline: Date.now() + options.suiteTimeoutSeconds * 1000, pluginDirs: pluginDirectories(suite, context.pluginsRoot), isolated, command: isolated?.command ?? context.command, template, suiteFingerprint };
   if (!suiteContext.isolated) suiteContext.scratch = require("./skill-evals-scratch.cjs").suiteScratch(template.directory);
   const heartbeat = setInterval(() => log(`${suite.id}: ${progress.finished}/${selectedCases.length} case(s) finished, ${progress.started - progress.finished} running`), Number(process.env.DESK_EVAL_HEARTBEAT_MS) || heartbeatSeconds * 1000);
   let settled;
@@ -1676,7 +1693,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
