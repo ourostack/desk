@@ -1,1 +1,0 @@
-When two sessions update the same step, Desk keeps one writable row and saves the earlier edit in the task’s log. Previously, sync could leave the step on the card twice and block every later step update.

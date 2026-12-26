@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1562 — 2026-12-26
+
+When two sessions update the same step, Desk keeps one writable row and saves the earlier edit in the task’s log. Previously, sync could leave the step on the card twice and block every later step update.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1561 — 2026-12-26
 
 [Issue drains](docs/issue-drains.md#review-a-wait) offer an unanswered hold again 90 minutes after delivery. Each wake names every issue due for review and asks for evidence that the hold ended or a finding and a new time. `status` lists the holds still awaiting an answer.
