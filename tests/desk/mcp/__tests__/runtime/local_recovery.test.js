@@ -443,8 +443,9 @@ function assertUnreconciled(result) {
   assert.equal(result.report.status, "partial")
   assert.equal(result.report.code, "log_index_unreconciled")
   assert.equal(result.exitCode, 2, "observed-but-unindexed does not exit 0 completed")
-  assert.match(result.report.readback, /task_archive will refuse it as an untracked companion/u)
-  assert.match(result.report.readback, /git add -- work\/one\/log\.md/u)
+  assert.match(result.report.readback, /task_archive will refuse the task folder/u)
+  assert.match(result.report.readback, /git reset -q -- work\/one\/log\.md/u)
+  assert.doesNotMatch(result.report.readback, /git add -- /u, "it never advises `git add`, which would stage a later line or reverse a staged deletion")
   assert.match(result.report.readback, /Do not resend/u)
 }
 
@@ -486,6 +487,32 @@ test("the control: a confirmed deferred commit the index holds is completed, exi
   assert.equal(result.report.status, "completed")
   assert.equal(result.report.code, "tool_completed")
   assert.equal(result.exitCode, 0)
+})
+
+// A tracked log the index still has, but at an out-of-date entry, is not ready either: presence alone would pass it, yet task_archive
+// runs a staged diff on the folder and refuses. The readiness check compares the index to the commit, so a stale tracked entry is partial too.
+test("a confirmed deferred commit whose tracked log the index holds out of date is partial", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n") // v0, tracked
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log v0")
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\nsecond entry\n") // the deferred commit lands v1
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log v1")
+        git(root, "reset", "-q", "HEAD~1", "--", "work/one/log.md") // refresh failed: index left at the v0 entry, worktree (v1) untouched
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", "the v1 commit is confirmed at HEAD")
+  assert.equal(result.report.log.archivable, false, "a stale index entry is not archive-ready")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.report.code, "log_index_unreconciled")
+  assert.equal(result.exitCode, 2)
+  assert.notEqual(git(root, "ls-files", "--cached", "--", "work/one/log.md"), "", "the log is tracked in the index (presence alone would have passed it)")
 })
 
 // task_update used to write such a card and skip the commit, and the recovery reported `commit_not_observed`; it now commits the card

@@ -255,15 +255,16 @@ function gitHead(root, env) {
   return result.status === 0 ? result.stdout.trim() : null
 }
 
-// Whether the real index holds `rel` at all, so task_archive won't refuse the committed log as an untracked companion. A deferred
-// local commit leaves the real index at the old HEAD, and the commit helper normally fast-forwards it; a cut-off parent read or a
-// late recovery confirmation can leave the log out of the index (committed at HEAD, yet `D`+`??` on disk). Reads index names only,
-// never the file's bytes, and literal paths. Git naming no index entry (no match, or an error that prints none) reads as not held,
-// so the run never claims the log is ready to archive on no evidence. A deliberate stage of another writer (its content, or a staged
-// deletion) is left untouched: this reads, it does not write.
-function indexHoldsPath(root, env, rel) {
-  const listed = spawnSync("git", ["--literal-pathspecs", "ls-files", "--cached", "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
-  return (listed.stdout || "").trim() !== ""
+// Whether the real index matches the committed log at `rel` (same blob and mode), so task_archive's folder diffs accept it. A deferred
+// local commit moves HEAD but leaves the real index at the old HEAD; the commit helper normally fast-forwards it, but a cut-off parent
+// read or a late recovery confirmation can leave the index without the log, or holding an out-of-date entry — committed at HEAD, yet a
+// staged difference task_archive refuses (missing reads as `D`+`??`; a stale tracked entry shows a staged diff). Compares the index to
+// `head` at that one path with `diff --cached --quiet`: 0 is a match, non-zero a difference or a Git error, both read as not ready, so
+// the run never claims archivability on no evidence. Reads only — any deliberate staging there (another writer's content, or a staged
+// deletion) is left exactly as it is for the caller to resolve.
+function indexReadyToArchive(root, env, rel, head) {
+  const diff = spawnSync("git", ["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
+  return diff.status === 0
 }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
@@ -486,7 +487,7 @@ export async function runRecovery({
       // A confirmed commit is not the same as an index ready for archive. When the log is committed at the new HEAD but the real
       // index does not hold it, task_archive would refuse it as an untracked companion, so the run reports partial with a no-resend
       // instruction below — the commit is still observed, and any deliberate staging is left as it is.
-      if (report.effects.log === "observed" && !indexHoldsPath(root, env, queuedPath)) {
+      if (report.effects.log === "observed" && !indexReadyToArchive(root, env, queuedPath, report.git.headAfter)) {
         report.log.archivable = false
         logIndexUnreconciled = true
       }
@@ -523,8 +524,10 @@ export async function runRecovery({
       report.readback = `Entry written to ${queuedPath}; ${who}. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
     if (logIndexUnreconciled) {
-      // Committed at HEAD, but the index does not hold it, so archive would refuse it: name the path and how to make it archivable, and never resend.
-      report.readback = `The log entry at ${queuedPath} is committed locally, but the index does not hold it, so task_archive will refuse it as an untracked companion. Stage it with \`git add -- ${queuedPath}\` before archiving, keeping any deliberate staging. Do not resend it: that would duplicate the entry. ${report.readback}`
+      // Committed at HEAD, but the index does not match that commit, so archive refuses the folder: name the path and how to make it
+      // archivable without clobbering a deliberate stage (`git add` would stage a later writer's line or reverse a staged deletion),
+      // and never resend. `git reset -q -- <path>` restores the committed version to the index and leaves the file on disk as it is.
+      report.readback = `The log entry at ${queuedPath} is committed locally, but the index does not match that commit, so task_archive will refuse the task folder. If nothing was staged there on purpose, run \`git reset -q -- ${queuedPath}\` to set the index to the committed version (it leaves the file on disk as it is), then archive; if a staged change there is deliberate, resolve it first. Do not resend it: that would duplicate the entry. ${report.readback}`
     } else if (committedLog && report.effects.log === "observed") {
       // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
       report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
