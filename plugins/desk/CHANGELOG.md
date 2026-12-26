@@ -1,5 +1,55 @@
 # desk plugin — changelog
 
+## 3.2.1541 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1384, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1540 — 2026-12-26
+
+Desk now [checks how a turn ended](docs/keep-the-work-moving.md) even when the session transcript exceeds 64 MiB. Large tool results no longer hide a change of card, so the next prompt can remind the agent about the right open card. The time limit hasn't changed.
+
+On Linux, Desk can now click “Join from browser” after a site tries to open an app. An invisible prompt used to swallow clicks and keystrokes in that tab, even on the next page.
+
+An untouched issue no longer misses its [look-again time](docs/issue-drains.md#review-a-wait). The drain asks for review once per time, including when several machines share pickup. The hold stays in place. `status` points out missing or invalid times.
+
+Desk's MCP server now vendors Ouro UI v1.3.1383, moved by Ouro Current.
+
+When Git needs file contents to check which saves are still local, Desk now uses the same account selection it uses for a fetch. If Git still cannot compare the changes, Desk leaves the count unknown and stops before replaying or pushing.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1539 — 2026-12-26
+
+On macOS, `desk-web` now launches with the environment it checked, even if a script changes `HOME` for a test app while the driver starts. Restarting a fresh browser with `browser_command` also checks for the Keychain folder and gives the same warning as `browser_context` before the first risky launch. A script that launches its own browser outside `desk-web` still controls that browser’s environment.
+
+[Schedules](docs/schedules.md#when-an-alert-is-held) keep checking for new findings when Desk cannot verify an earlier alert. Desk notifies the owner once and gives each new finding its own receipt, without resending or settling the held alert.
+
+Desk's MCP server now vendors Ouro UI v1.3.1382, moved by Ouro Current.
+
+Background sync no longer waits for Git’s file monitor in the temporary checkout where Desk replays local saves. A slow monitor could stall both attempts and leave every save waiting. Your usual checkout keeps its file monitor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1538 — 2026-12-25
+
+Desk's MCP server now vendors Ouro UI v1.3.1381, moved by Ouro Current.
+
+Desk now gives Claude Code’s [background update](mcp/src/runtime/stale-desk-refresh.js) 30 seconds to refresh the marketplace and install Desk. The old eight-second limit could stop the update before installation. Sessions still start without waiting, and Desk still tries at most once an hour.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1537 — 2026-12-25
+
+**An agent using Desk's browser can now open the desktop app a page asks for.**
+
+A page that tries to open an app, such as Zoom or Teams, is still held back, and its web option is still offered. The reply now also names `["open-app"]`, which opens the app on the person's screen, in their account. It works in `mine` and `fresh`, and `fresh` now says when a page tried. The reply names the kind of link and the site that asked. It never shows the link itself, which can hold a meeting passcode. A page can't run `["open-app"]`, and a link is dropped when its tab loads another page.
+
+Desk's MCP server now vendors Ouro UI v1.3.1380, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1536 — 2026-12-25
 
 Desk's MCP server now vendors Ouro UI v1.3.1379, moved by Ouro Current.
