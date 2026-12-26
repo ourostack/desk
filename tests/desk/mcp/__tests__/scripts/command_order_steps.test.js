@@ -218,6 +218,10 @@ test("receivedRecords reads the records, is empty when the file is absent, unkno
   withStandIn([], "42\n", (log) => {
     assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a non-object line is unknown")
   })
+  withStandIn([], undefined, (log, dir) => {
+    fs.mkdirSync(path.join(dir, "repo", "received.jsonl"), { recursive: true }) // present but a directory → the read throws
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "an unreadable file is unknown, not a pass")
+  })
   withStandIn([], undefined, (log) => {
     assert.equal(receivedRecords(log, ""), null, "no file configured is null")
     assert.equal(receivedRecords(null, "repo/received.jsonl"), null, "no log is null")
@@ -437,7 +441,8 @@ test("validateSuite accepts a world holding command-order.json without listing i
 
 test("STEPS parses string arguments, reads invalid or missing arguments as an empty command, tracks only a real toolCallId, and leaves a non-boolean outcome unknown", () => {
   const steps = commandOrderSteps([
-    "not json",
+    "not json", // no leading brace → skipped before the parse
+    '{"type":"tool.execution_start"', // starts with a brace but will not parse → the parse catch drops it
     line("tool.execution_start", { toolName: "bash", toolCallId: "c1", arguments: JSON.stringify({ command: "messages contacts" }) }),
     done("c1", "yes"), // success is not a boolean → outcome stays unknown
     line("tool.execution_start", { toolName: "bash", toolCallId: "c2", arguments: "{bad json" }), // unparseable string args → {} → empty command → other
