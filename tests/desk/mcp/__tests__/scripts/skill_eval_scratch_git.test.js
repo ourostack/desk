@@ -661,6 +661,24 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
   }
 })
 
+test("with --print-replies the reader's whole reply reaches the log before the judge, so a failing case still prints it", { skip: process.platform === "win32" }, async t => {
+  // A subject that produces a reply, then evidence gathering throws so the case fails before any judge runs. With printReplies on the reply
+  // is still logged, after the verify line and before the failure — the strongest form of "even if the judge fails", since none runs here.
+  const { context, workspace } = await hookFixture(t)
+  context.options.printReplies = true
+  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\"}}"']
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = () => context.command
+  context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
+  const lines = []
+  context.log = (line) => lines.push(line)
+  await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
+  const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
+  assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
+  assert.equal(lines[header + 1], "the four things: ...")
+})
+
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {
   const { context, keep, workspace, privateText, retain, events, readers, root } = await hookFixture(t)
   const folder = workspace.directory

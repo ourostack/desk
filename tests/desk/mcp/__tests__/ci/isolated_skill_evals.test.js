@@ -19,9 +19,14 @@ const step = job.steps.find(({ name }) => name === "Run the suites under --isola
 const file = "evals/comparison.json"
 const skill = "plugins/p/skills/read/SKILL.md"
 const choices = ["main", "candidate"]
+const api = { fail: assert.fail, validateReasoningEffort() {} }
 
-test("hosted comparisons are marked Partial: and run from main", () => {
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate') && 'Partial: ' || '' }}${{ github.workflow }}")
+test("hosted comparisons are marked Partial: and run from main, and the title names the ref and suites", () => {
+  // The Partial: prefix (that the main-health gate reads) stays at the front; the ref and suites follow the workflow name, so a glance at
+  // the runs list says whose run it is without opening it.
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }} (${{ inputs.suites }})")
+  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate'\) && 'Partial: ' \|\| '' \}\}/u)
+  assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
   assert.equal(runner.with.ref, undefined)
@@ -29,6 +34,16 @@ test("hosted comparisons are marked Partial: and run from main", () => {
   assert.equal(wording.with.path, "wording-under-test")
   assert.equal(step.env.SUITES_FROM, "${{ inputs.suites_from }}")
   assert.equal(step.env.PLUGINS_FROM, "${{ inputs.plugins_from }}")
+})
+
+test("print_replies is an opt-in that wires --print-replies into the run", () => {
+  assert.equal(workflow.on.workflow_dispatch.inputs.print_replies.default, false)
+  assert.equal(workflow.on.workflow_dispatch.inputs.print_replies.type, "boolean")
+  assert.equal(step.env.PRINT_REPLIES, "${{ inputs.print_replies }}")
+  assert.match(step.run, /\[ "\$PRINT_REPLIES" = "true" \] && opts\+=\(--print-replies\)/u)
+  // Off by default, the flag is never added — a plain run keeps replies out of the public log.
+  assert.equal(parseOptions([file, "--print-replies"], api).printReplies, true)
+  assert.equal(parseOptions([file], api).printReplies, false)
 })
 
 function runArguments(t, { main, candidate }, suites, plugins) {
