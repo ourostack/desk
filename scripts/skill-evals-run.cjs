@@ -1883,8 +1883,9 @@ async function runCommand(args, api) {
     // A run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot: a stale
     // sibling suite (e.g. one whose shared source this commit changed) fails there, after every case has already run. Validate
     // the whole tree now, before any model starts, so that stops the run in seconds. The inputRoot === root branch above already
-    // does this via validateRepo; only the named-suite path skipped it.
-    if (!options.noReceipt) api.validateRepo(inputRoot);
+    // does this via validateRepo; only the named-suite path skipped it. A --dry-run writes no receipt and previews a stale suite
+    // on purpose, so it skips the strict check and reaches its review warning.
+    if (!options.noReceipt && !options.dryRun) api.validateRepo(inputRoot);
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);

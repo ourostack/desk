@@ -2477,6 +2477,11 @@ isolation.confined = (command, { env }) => {
     runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout], api(earns)).catch(() => {});
     assert.deepEqual(earns, [path.resolve(checkout)],
       "a could-earn-receipt --input-root run validates the whole input tree before any model, the way its receipt later will");
+    // A --dry-run writes no receipt and previews a stale suite on purpose, so it must skip the strict whole-tree check and reach
+    // its review warning instead of failing on a sibling it never validates.
+    const dry = [];
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout, "--dry-run"], api(dry)).catch(() => {});
+    assert.deepEqual(dry, [], "a dry run skips the whole-tree pre-check, so a deliberately stale preview still exits cleanly");
   }
 
   {
