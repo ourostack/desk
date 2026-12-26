@@ -293,8 +293,8 @@ for (const deferred of [false, true]) {
   })
 }
 
-for (const state of ["failed", "unknown"]) {
-  test(`${state === "failed" ? "a failed" : "an unknown"} unarchive commit stops the sign-off after the on-disk move`, async () => {
+for (const [state, deferred] of [["failed", false], ["unknown", false], ["unknown", true]]) {
+  test(`${state === "failed" ? "a failed" : "an unknown"} unarchive commit stops the sign-off after the on-disk move${deferred ? " with publication deferred" : ""}`, async () => {
     const root = await mkTempDeskRoot()
     initGit(root)
     const file = await legacyDone(root, "restore")
@@ -308,10 +308,16 @@ for (const state of ["failed", "unknown"]) {
       if (state === "unknown" && args.includes("update-ref")) return { status: null, signal: "SIGTERM", stdout: "", stderr: "timeout" }
       return spawnSync(cmd, args, options)
     }
-    const result = await sign(root, "restore", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { spawnGit, finalize: finalize.fn })
+    const env = deferred ? { ...process.env, DESK_PUBLICATION: "deferred" } : process.env
+    const result = await sign(root, "restore", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { spawnGit, finalize: finalize.fn, env })
     assert.equal(result.status, `commit_${state}`)
     assert.equal(result.commit.status, state)
     assert.ok(result.commit.route_around)
+    if (state === "unknown") {
+      assert.doesNotMatch(result.next, /not committed/iu)
+      assert.match(result.next, /^Verify whether.*commit\.route_around\.steps/iu)
+      if (deferred) assert.match(result.next, /isolated checkout.*keep publication deferred/iu)
+    } else assert.match(result.next, /not committed/iu)
     assert.equal(result.from, "t/_archive/restore")
     assert.equal(result.to, "t/restore")
     assert.match(result.say, /moved.*sign-off was not recorded/iu)

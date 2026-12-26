@@ -71,7 +71,8 @@ function sentence({ slug, outcome, reason, changed }) {
  * `reason` (the operator's, one of REFUSAL_REASONS) and `return_reason` (the agent's own reading, one of RETURN_REASONS) are required for a refusal and refused for an acceptance.
  * `now` (milliseconds), `finalize` and `refreshSignoff` are injected in tests; `refreshSignoff(env, deskRoot, { now })` refreshes `status.json.signoff`; the default is the session-start scan's own `refreshSignoffStatus`.
  *
- * Returns: { status: "signed" | "unchanged", path, signoff, say, report_as?, report_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }.
+ * Returns: { status: "signed" | "unchanged", path, signoff, say, report_as?, report_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
+ * or { status: "commit_failed" | "commit_unknown", from, to, path, commit, next, say } for an incomplete unarchive.
  * `say` is the sentence the agent includes in its reply. An incomplete unarchive returns the move's `commit_failed`
  * or `commit_unknown` result and recovery steps without recording a sign-off.
  */
@@ -137,6 +138,12 @@ async function recordSignoff({
       const moved = await moveTask({ deskRoot, input: { track, slug, unarchive: true }, person, search, statusContext, spawnGit, schedulePush, env })
       if (moved.status === "commit_failed" || moved.status === "commit_unknown") {
         const why = moved.status === "commit_failed" ? "the commit failed" : "Desk could not confirm the commit"
+        if (moved.status === "commit_unknown") {
+          const route = moved.commit.route_around
+          const recovery = route.publication_deferred || route.publication || route.push_attempted === false
+            ? moved.next : "Follow commit.route_around.steps in order."
+          moved.next = `Verify whether Desk committed the move before retrying anything. ${recovery}`
+        }
         return { ...moved, path: `${moved.to}/task.md`, say: `Desk moved ${slug} out of the archive on disk, but ${why}. The sign-off was not recorded.` }
       }
     } catch (error) {
