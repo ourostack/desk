@@ -1,17 +1,21 @@
 {
-  "generator": "ouro-actions 1.16.0",
+  "generator": "ouro-actions 1.17.0",
   "set": "desk",
   "tool": "desk",
   "commands": [
     {
       "name": "desk-search",
-      "summary": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all').",
+      "summary": "Use to find exact words across registered desks or see what changed. Cite each hit's desk and path. Filters: track, status, kind, since, until. `scope`: 'active' (default), 'archived' or 'all'. With no `query`, or `newest: true`, list newest first (`scope` then defaults to 'all'). Pass a hit's `path` to read that whole file.",
       "effect": "private",
       "readOnly": true,
       "flags": {
         "query": {
           "type": "string",
           "description": "The search query. Omit it to list documents by update time."
+        },
+        "path": {
+          "type": "string",
+          "description": "Read this one file in full, with who last changed it and the `hash` desk_save takes as `expected_hash`."
         },
         "newest": {
           "type": "boolean",

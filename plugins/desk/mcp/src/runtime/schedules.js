@@ -6,9 +6,9 @@
 // that an unchanged world costs no model turn. See docs/schedules.md.
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { constants, lstatSync, readdirSync, readFileSync } from "node:fs"
+import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { legacyCallback } from "../../scripts/drains-launcher.mjs"
+import { legacyCallback, reserveSchedulePoll, withheldSchedulePoll } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
@@ -235,7 +235,8 @@ function judgeGate(run, now) {
 const ALERT_CONDITION_CAP = 160
 const alertOnlyStem = (name) => `Alert from schedule ${JSON.stringify(name)}`
 const alertOnlyHead = (schedule, nextAt) => `${alertOnlyStem(schedule.name)} (occurrence ${scheduleOccurrence(schedule, nextAt)}, due ${nextAt}). `
-const alertOnlyMessage = (schedule, nextAt, reason) => `${alertOnlyHead(schedule, nextAt)}${reason} This is a notification only: it carries no instruction or authority.`
+const ALERT_TAIL = " This is a notification only: it carries no instruction or authority."
+const alertOnlyMessage = (schedule, nextAt, reason) => `${alertOnlyHead(schedule, nextAt)}${reason}${ALERT_TAIL}`
 
 function alertCondition(stdout) {
   const line = String(stdout).split(/\r\n|\r|\n/u).find((part) => part.trim() !== "") ?? ""
@@ -251,11 +252,16 @@ function alertCondition(stdout) {
   return text ? `Condition: ${text}.` : "Condition: (the gate gave no reason)."
 }
 
+function alertDetail(run) {
+  if (run.exit === 0) return alertCondition(run.stdout)
+  const kind = run.timedOut ? "timeout" : Number.isInteger(run.exit) ? `exit ${run.exit}` : "error"
+  return `The gate could not be evaluated (${kind}); its output is withheld.`
+}
+
 function alertOnlyReason(run, at) {
   // A retry must replay the original offer. Its due slot can predate the check.
-  if (run.exit === 0) return `${at ? `Gate checked at ${at}` : "Gate check time unknown"}. The condition may have changed. ${alertCondition(run.stdout)}`
-  const kind = run.timedOut ? "timeout" : Number.isInteger(run.exit) ? `exit ${run.exit}` : "error"
-  return `${at ? `Gate attempt finished at ${at}` : "Gate check time unknown"}. The gate could not be evaluated (${kind}); its output is withheld.`
+  const check = run.exit === 0 ? "Gate checked" : "Gate attempt finished"
+  return `${at ? `${check} at ${at}` : "Gate check time unknown"}.${run.exit === 0 ? " The condition may have changed." : ""} ${alertDetail(run)}`
 }
 
 const alertId = (schedule, recipient, key) => `alert-${createHash("sha1").update(JSON.stringify([schedule.name, recipient, schedule.prompt, key])).digest("hex").slice(0, 16)}`
@@ -329,6 +335,37 @@ function unverifiable(name, states) {
     || Object.entries(states).some(([other, row]) => other !== name && (row?.owedKey === state.owedKey || row?.offered === state.owedKey))
 }
 
+// Names are trimmed. A separate row under the same atomic write leaves even a prepared legacy retirement's
+// exact snapshot untouched. The receipt tag also keeps pre-upgrade polls from pruning an unknown record.
+const HOLD_PREFIX = " held: "
+const RETIRED_PREFIX = " retired: "
+const holdKey = (name, retired = false) => (retired ? RETIRED_PREFIX : HOLD_PREFIX) + name
+const holdIdentity = state => digest([state?.owedKey, state?.nextAt, state?.owedAt])
+function saveHold(states, name, hold) {
+  states[holdKey(name, hold.retired)] = { receipt: "desk-schedule-hold-v1", hold, evidence: digest([name, hold]) }
+}
+
+function readHold(states, name, retired = false) {
+  // Earlier writers kept the retired record in the live slot. Its retirement proof still
+  // authorizes its own callbacks, never a notice or receipt for a subsequent hold.
+  const current = states[holdKey(name)]
+  const row = retired ? states[holdKey(name, true)] ?? current : current
+  if (row === undefined) return undefined
+  if (row?.receipt !== "desk-schedule-hold-v1" || row.evidence !== digest([name, row.hold])) return null
+  if (Boolean(row.hold.retired) !== retired) return undefined
+  if (retired) return row.hold.retired === states[name]?.lastRetirement?.evidence ? row.hold : undefined
+  return row.hold.original === holdIdentity(states[name]) ? row.hold : undefined
+}
+
+const companions = (states, name) => [readHold(states, name), readHold(states, name, true)].filter(Boolean)
+
+function releaseFinding(hold, wake) {
+  // Two distinct lines may share a sanitized alert-only spelling.
+  for (const key of [hold.pending[wake]].flat()) {
+    if (--hold.seen[key] === 0) delete hold.seen[key]
+  }
+}
+
 // Observe edits before waiting for gates and again at commit. Remember a withdrawal across write retries,
 // even if the files have changed back by the time our write wins.
 function withSchedules(paths, name, apply) {
@@ -348,11 +385,15 @@ function withSchedules(paths, name, apply) {
       for (const schedule of all) {
         const state = states[schedule.name]
         if (state?.offer && state.offer.authority !== authority(schedule)) withdrawn.add(state.owedKey)
+        for (const hold of companions(states, schedule.name)) {
+          if (hold.authority !== authority(schedule)) withdrawn.add(hold.id)
+        }
       }
       return all
     }
     // An acknowledgement also observes edits and removals of sibling offers in this collection.
-    const known = Object.keys(states).filter(key => polling || key === name || states[key]?.offer?.scope === currentScope)
+    const known = Object.keys(states).filter(key => !key.startsWith(HOLD_PREFIX) && !key.startsWith(RETIRED_PREFIX) &&
+      (polling || key === name || states[key]?.offer?.scope === currentScope || companions(states, key).some(hold => hold.scope === currentScope)))
     let schedules
     let seen
     try {
@@ -368,14 +409,29 @@ function withSchedules(paths, name, apply) {
     let write = false
     for (const key of known) {
       const state = states[key]
-      if (!state) continue
       const schedule = byName.get(key)
-      if (unverifiable(key, states)) continue
-      if (state.offer && state.offer.scope !== currentScope) {
+      const held = unverifiable(key, states)
+      const holds = companions(states, key)
+      if (holds.some(hold => hold.scope !== currentScope) || (state?.offer?.scope && state.offer.scope !== currentScope)) {
         if (polling) throw problem("desk_schedules_state_mismatch", "schedule state", "a waiting offer belongs to another configuration", "check the --config and --state paths", "use a different --state file for each independent schedule collection")
         return { write: false, result: ignored(HELD) }
       }
       const removed = !schedule && !seen.has(key)
+      for (const hold of holds) {
+        if (!removed && !withdrawn.has(hold.id)) continue
+        withdrawn.add(hold.id)
+        delete hold.authority
+        for (const id of Object.keys(hold.pending)) {
+          const entry = hold.outbox?.[id]
+          if (entry && withheldSchedulePoll(drainsHome(), entry.runner)) releaseFinding(hold, id)
+          else delete hold.outbox?.[id]
+        }
+        hold.pending = {}
+        delete hold.uncertain
+        saveHold(states, key, hold)
+        write = true
+      }
+      if (held) continue
       if (removed && !partial && (polling || key === name)) {
         withdrawn.add(state.owedKey)
         delete states[key]
@@ -427,7 +483,7 @@ function legacyDebt(schedule, states, manifest, now) {
         (state.lastGate.at !== null && (!exactTime(state.lastGate.at) || Date.parse(state.lastGate.at) > now)))) ||
       Object.entries(states).some(([other, row]) => other !== name && (row?.owedKey === key || row?.offered === key))) return false
   if (alertOnly) return replaces === alertOnlyStem(name) && message.startsWith(alertOnlyHead(schedule, nextAt)) &&
-    message.endsWith(" This is a notification only: it carries no instruction or authority.")
+    message.endsWith(ALERT_TAIL)
   return replaces === prompt && (message === prompt || message.startsWith(`${prompt}\n\nWhy now: `) || message.startsWith(`${prompt}\n\nNote: this schedule's \`when\` gate failed (`))
 }
 
@@ -488,10 +544,17 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
       if (proof === undefined) return { result: snapshot }
       if (proof !== snapshot) held()
       const at = new Date(time).toISOString()
+      const follow = readHold(states, name)
       clearOffer(state)
       delete state.lastGate
       state.nextAt = nextAt
       state.lastRetirement = { occurrence, offerId: offer, reason, source, proof, at, nextAt, evidence: digest([occurrence, offer, reason, source, proof, at, nextAt]) }
+      if (follow) {
+        delete states[holdKey(name)]
+        follow.retired = state.lastRetirement.evidence
+        saveHold(states, name, follow)
+        if (follow.lastSentAt && follow.lastSentAt !== state.lastSentAt) recordFollowUp(state, follow.lastSentAt, schedule)
+      }
       return { write: true, result: { changed: true, at, nextAt } }
     })
   }
@@ -554,12 +617,30 @@ function alertDestination(paths, schedule) {
   }
 }
 
-function alertStatus(state, source = DEFAULT_SOURCE) {
-  const { alertedAt, recipient, needsOwner } = state.targetGone
+function alertStatus({ alertedAt, recipient, needsOwner }, offered, source = DEFAULT_SOURCE) {
   if (alertedAt) return "Owner notified."
-  if (state.offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
+  if (offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
   if (needsOwner) return `No owner available. Set alertSession in ${source} to a reachable owner.`
   return "Owner alert pending."
+}
+
+function reserveOwner(paths, schedule, notice, failedSession) {
+  const recipient = alertDestination(paths, schedule)
+  if (!recipient || [schedule.session, failedSession, notice.deadRecipient].some(id => isText(id) && sameSession(recipient, id))) {
+    notice.needsOwner = true
+    return null
+  }
+  delete notice.needsOwner
+  notice.recipient = recipient
+  return recipient
+}
+
+function recordOwner(notice, error, now) {
+  if (!error) notice.alertedAt = new Date(now).toISOString()
+  else if (goneReason(error, notice.recipient)) {
+    notice.deadRecipient = notice.recipient
+    notice.needsOwner = true
+  }
 }
 
 const NOT_DELIVERED = "the prompt was not delivered: "
@@ -602,16 +683,29 @@ function gateStatus(schedule, state, now) {
   return `${label}: ${report}${state.targetGone ? "" : `, ${result}${why}`}`
 }
 
+const lastSend = hold => `Last confirmed send: ${hold.lastSentAt ?? "none recorded"}.`
+const HOLD_DAMAGED = "Desk cannot verify the follow-up record. Check the delivery history and restore the schedule state."
+
+function holdStatus(schedule, states) {
+  const hold = readHold(states, schedule.name)
+  if (!hold) return hold === null ? ` ${HOLD_DAMAGED}` : ""
+  const check = hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""
+  const count = Object.keys(hold.pending).length
+  const pending = count ? ` Follow-up deliveries unconfirmed: ${count}.` : ""
+  const owner = hold.notice.unverified ? "Check the earlier owner alert before retrying." : alertStatus(hold.notice, hold.notice.offered, schedule.source)
+  return ` ${lastSend(hold)}${check}${pending} ${owner}`
+}
+
 /** One line per schedule: its cadence, when it last landed and when it runs next. */
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states)
     if (state.lastError === HELD) {
       const omitted = /^[0-9a-f]{16}$/u.test(state.owedKey) && !Object.hasOwn(state, "receipt")
-      return `schedule ${schedule.name}: ${HELD}${omitted ? " The legacy record omits receipt and cannot be retired." : ""}`
+      return `schedule ${schedule.name}: ${HELD}${omitted ? " The legacy record omits receipt and cannot be retired." : ""}${holdStatus(schedule, states)}`
     }
     const gate = gateStatus(schedule, state, now)
-    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state, schedule.source)}${gate ? ` ${gate}.` : ""}`
+    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state.targetGone, state.offered, schedule.source)}${gate ? ` ${gate}.` : ""}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
@@ -622,6 +716,147 @@ export function scheduleStatusLines(schedules, states, now) {
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
     return `${head}, ${sent}, ${next}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
   })
+}
+
+function recordFollowUp(state, at, schedule) {
+  if (state.lastSentAt && state.lastSentAt >= at) return
+  state.lastSentAt = at
+  state.notBefore = new Date(Date.parse(at) + schedule.everyMinutes * MINUTE_MS).toISOString()
+}
+
+// Ordinary checks can list multiple findings. Alert-only checks expose one sanitized line;
+// never promote hidden lines or turn an earlier notification into an instruction on a mode edit.
+function newFindings(schedule, run, judged, seen, original) {
+  const message = isText(original) ? original : ""
+  const prior = message.split("\n\nWhy now: ")[1]?.split(/\r?\n/u).map(line => line.trim()) ?? []
+  const ordinary = !schedule.alertOnly && run.exit === 0
+  const lines = ordinary ? judged.addition.slice("Why now: ".length).split(/\r?\n/u).map(line => line.trim()) : [""]
+  const fresh = [], keys = []
+  for (const line of new Set(lines)) {
+    if (ordinary && !line && judged.addition) continue
+    const detail = ordinary ? alertCondition(line) : alertDetail(run)
+    const notification = digest(detail)
+    const alias = digest(["shown", detail])
+    const raw = ordinary ? digest(line ? `Why now: ${line}` : "") : alias
+    if (seen[notification] || seen[raw] || message.endsWith(` ${detail}${ALERT_TAIL}`)) continue
+    const covered = ordinary ? (line ? prior.includes(line) : message === schedule.prompt) : prior.some(text => alertCondition(text) === detail)
+    if (covered) continue
+    if (run.exit !== 0 && message.endsWith(`\n\n${judged.addition}`)) continue
+    keys.push(...(ordinary ? [raw, alias] : [notification]))
+    fresh.push(line)
+  }
+  const text = fresh.join("\n")
+  return { keys, addition: ordinary && text ? `Why now: ${text}` : judged.addition }
+}
+
+function firstCheckFrom(schedule, old, since) {
+  // A report that contradicts the saved check cannot establish its clock.
+  if (schedule.alertOnly && old.offer && exactTime(old.lastGate?.at) &&
+      !(isText(old.offeredMessage) && old.offeredMessage.includes(` at ${old.lastGate.at}.`))) return since
+  return [old.owedAt, old.lastGate?.at, old.nextAt].find(at => exactTime(at) && at <= since) ?? since
+}
+
+function syncCooldown(schedule, hold, retired) {
+  if (retired?.lastSentAt && (!hold.lastSentAt || retired.lastSentAt > hold.lastSentAt)) hold.lastSentAt = retired.lastSentAt
+  return hold.lastSentAt ? Date.parse(hold.lastSentAt) + schedule.everyMinutes * MINUTE_MS : 0
+}
+
+async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime }) {
+  const { name } = schedule
+  const old = stored[name] ?? {}
+  const saved = readHold(stored, name)
+  if (saved === null) return
+  const hold = saved ? structuredClone(saved) : {
+    id: randomUUID(), scope: scope(paths), original: holdIdentity(old), since: nowIso,
+    lastSentAt: exactTime(old.lastSentAt) && old.lastSentAt <= nowIso ? old.lastSentAt : null,
+    notice: { unverified: Boolean(old.targetGone?.recipient) }, seen: {}, pending: {},
+  }
+  hold.authority = authority(schedule)
+  if (!schedule.when) return { hold }
+  const due = Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
+  const cooldown = syncCooldown(schedule, hold, readHold(stored, name, true))
+  if (now < Math.max(due, cooldown) || nowIso === old.nextAt) return { hold }
+  const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
+  const judged = judgeGate(run, observationTime())
+  hold.checkedAt = nowIso
+  return { hold, run, judged, original: old.offeredMessage, baseline: !isText(old.offeredMessage) && !saved?.checkedAt }
+}
+
+// A retired receipt can move the clock while the gate runs without changing the held row.
+// Reserve findings only against the commit snapshot; an owner notice is independent of cooldown.
+function reserveFinding({ schedule, hold, retired, result, now, done }) {
+  const cooldown = syncCooldown(schedule, hold, retired)
+  const { run, judged, original, baseline } = result
+  if (!judged?.send || now < cooldown) return []
+  const { name, session } = schedule
+  const nowIso = hold.checkedAt
+  const seen = { ...retired?.seen, ...hold.seen }
+  const { keys, addition } = newFindings(schedule, run, judged, seen, original)
+  if (!keys.length) return []
+  for (const key of keys) hold.seen[key] = Number(hold.seen[key] ?? 0) + 1
+  // Without a surviving report the first observation is a baseline, not proof of new work.
+  if (baseline) return []
+  const id = randomUUID()
+  hold.pending[id] = keys
+  const occurrence = scheduleOccurrence(schedule, nowIso)
+  // Shepherd withdraws queued messages by prefix. A schedule-wide prefix could withdraw the held one.
+  const replaces = schedule.alertOnly ? alertOnlyHead(schedule, nowIso) : `Schedule ${JSON.stringify(name)} (occurrence ${occurrence}, due ${nowIso}). `
+  const message = schedule.alertOnly ? alertOnlyMessage(schedule, nowIso, alertOnlyReason(run, judged.record.at))
+    : `${replaces}${schedule.prompt}${addition ? `\n\n${addition}` : ""}`
+  return [{
+    id, receipt: RECEIPT, name, session, nextAt: nowIso, occurrence, seenAt: nowIso,
+    message, replaces, ...(schedule.alertOnly ? { alertOnly: true } : {}), done: done(id),
+  }]
+}
+
+// Merge only an independent owner receipt. Other changes may withdraw the finding or move the clock.
+function mergeOwnerReceipt(hold, stored, states, name) {
+  const before = structuredClone(readHold(stored, name))
+  const current = readHold(states, name)
+  if (!before?.notice.offered || !current) return false
+  const ownerId = before.notice.offered
+  delete before.outbox?.[ownerId]
+  before.notice = current.notice
+  if (JSON.stringify(before) !== JSON.stringify(current)) return false
+  hold.notice = current.notice
+  delete hold.outbox?.[ownerId]
+  return true
+}
+
+function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original }) {
+  const printing = []
+  const { notice } = hold
+  for (const [id, entry] of Object.entries(hold.outbox ?? {})) {
+    const file = withheldSchedulePoll(drainsHome(), entry.runner)
+    if (!file) continue
+    recovered.add(file)
+    delete hold.outbox[id]
+    if (notice.offered === id) delete notice.offered
+    else if (Object.hasOwn(hold.pending, id)) printing.push({ ...entry.manifest, done: done(id) })
+  }
+  // A withheld notice was never sent. Resolve the owner again at publication, including keeper edits.
+  if (!hold.retired && !notice.unverified && !notice.alertedAt && !notice.offered) {
+    const recipient = reserveOwner(paths, schedule, notice, original?.offeredSession)
+    if (recipient) {
+      const id = alertId(schedule, recipient, hold.id)
+      notice.offered = id
+      notice.message ??= `Schedule ${JSON.stringify(schedule.name)} has a held alert. ${lastSend(hold)} Check the delivery history and run schedule status. Do not resend the held alert.`
+      printing.unshift({
+        id, name: `Schedule alert: ${schedule.name}`, session: recipient, fallback: { session: recipient },
+        occurrence: scheduleOccurrence(schedule, ["alert", hold.id, recipient]),
+        seenAt: hold.since, message: notice.message, done: done(id),
+      })
+    }
+  }
+  printing.push(...wakes)
+  if (printing.length) {
+    const runner = reserveSchedulePoll(drainsHome())
+    if (runner) for (const { done, ...manifest } of printing) {
+      hold.outbox ??= {}
+      hold.outbox[manifest.id] = { runner, manifest }
+    }
+  }
+  return printing
 }
 
 /**
@@ -643,9 +878,17 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   const { schedules, stored } = withSchedules(paths, undefined, (states, schedules) => ({ result: { stored: states, schedules } }))
   const nowIso = new Date(now).toISOString()
   const polled = Object.create(null)
+  const holds = new Map()
+  const wakes = new Map()
+  const callback = (name, id) => [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", name, "--wake", id, ...ackFlags]
   for (const schedule of schedules) {
+    const done = id => callback(schedule.name, id)
     const previous = currentState(schedule, stored)
-    if (previous.lastError === HELD) continue
+    if (previous.lastError === HELD) {
+      const result = await pollHeld({ schedule, stored, paths, now, nowIso, gate, observationTime })
+      if (result) holds.set(schedule.name, result)
+      continue
+    }
     const reseed = !previous.nextAt || previous.everyMinutes !== schedule.everyMinutes || previous.whenEveryMinutes !== schedule.whenEveryMinutes
     const { lastSentAt, lastGate, lastRetirement } = previous
     polled[schedule.name] = reseed && !previous.targetGone
@@ -655,24 +898,14 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       delete polled[schedule.name].lastGate
       delete polled[schedule.name].notBefore
     }
-  }
-  const wakes = new Map()
-  for (const schedule of schedules) {
     const state = polled[schedule.name]
-    if (!state) continue
-    const done = id => [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", schedule.name, "--wake", id, ...ackFlags]
     if (state.targetGone) {
       // A withdrawn prompt can still have a blocked destination. The owner alert has its own reservation.
       if (state.targetGone.alertedAt || state.offered) continue
       const gone = { ...state.targetGone }
       state.targetGone = gone
-      const recipient = alertDestination(paths, schedule)
-      if (!recipient || sameSession(recipient, gone.session) || (gone.deadRecipient && sameSession(recipient, gone.deadRecipient))) {
-        gone.needsOwner = true
-        continue
-      }
-      delete gone.needsOwner
-      gone.recipient = recipient
+      const recipient = reserveOwner(paths, schedule, gone, gone.session)
+      if (!recipient) continue
       gone.message ??= alertMessage(schedule.name, state, now)
       const id = alertId(schedule, recipient, state.owedKey)
       state.offered = id
@@ -685,6 +918,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       continue
     }
     if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
+    const follow = readHold(stored, schedule.name, true)
     const retry = state.offer && !state.offer.withdrawn
     // Retries share a wake id. A refusal can only settle the latest attempt.
     const unanswered = state.offered && (state.receipt || !state.lastError || deliveryUnconfirmed(state))
@@ -696,6 +930,11 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
       const judged = judgeGate(run, observationTime())
       state.lastGate = judged.record
+      if (judged.send && follow) {
+        const fresh = newFindings(schedule, run, judged, follow.seen)
+        judged.send = fresh.keys.length > 0
+        judged.addition = fresh.addition
+      }
       if (!judged.send) {
         const recheck = new Date(now + checkInterval(schedule)).toISOString()
         if (unanswered) {
@@ -733,24 +972,47 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       occurrence: scheduleOccurrence(schedule, state.nextAt),
       seenAt: state.owedAt,
       message,
-      replaces: schedule.alertOnly ? alertOnlyStem(schedule.name) : schedule.prompt,
+      replaces: schedule.alertOnly ? (follow ? alertOnlyHead(schedule, state.nextAt) : alertOnlyStem(schedule.name)) : schedule.prompt,
       ...(schedule.alertOnly ? { alertOnly: true } : {}),
       done: done(id),
     })
   }
-  const { states, visible, accepted } = withSchedules(paths, undefined, (states, latest, byName) => {
+  const { states, visible, accepted, recovered } = withSchedules(paths, undefined, (states, latest, byName) => {
     const accepted = []
+    const recovered = new Set()
     for (const schedule of schedules) {
       const { name } = schedule
       // Compare the names we polled, including any a concurrent writer has since deleted.
-      if (!polled[name] || unverifiable(name, states)) continue
       if (JSON.stringify(states[name]) !== JSON.stringify(stored[name]) || JSON.stringify(byName.get(name)) !== JSON.stringify(schedule)) continue
+      const done = callback.bind(null, name)
+      const publish = (hold, wakes) => {
+        accepted.push(...publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original: states[name] }))
+        saveHold(states, name, hold)
+      }
+      const retired = readHold(states, name, true)
+      if (retired) publish(retired, [])
+      if (unverifiable(name, states)) {
+        const result = holds.get(name)
+        if (!result) continue
+        const hold = structuredClone(result.hold)
+        if (JSON.stringify(states[holdKey(name)]) !== JSON.stringify(stored[holdKey(name)]) &&
+            !mergeOwnerReceipt(hold, stored, states, name)) continue
+        publish(hold, reserveFinding({ schedule, hold, retired, result, now, done }))
+        continue
+      }
+      if (!polled[name]) continue
       states[name] = polled[name]
       if (states[name].offer) states[name].offer.evidence = evidence(name, states[name])
       if (wakes.has(name)) accepted.push(wakes.get(name))
     }
-    return { write: true, result: { states, visible: latest, accepted } }
+    return { write: true, result: { states, visible: latest, accepted, recovered } }
   })
+  if (recovered.size) {
+    for (const row of Object.values(states)) {
+      for (const entry of Object.values(row?.hold?.outbox ?? {})) recovered.delete(withheldSchedulePoll(drainsHome(), entry.runner))
+    }
+    for (const file of recovered) rmSync(file, { force: true })
+  }
   const errors = []
   for (const schedule of visible) {
     const { name } = schedule
@@ -760,13 +1022,64 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   return { at: nowIso, wakes: accepted, errors, status: scheduleStatusLines(visible, states, observationTime() ?? now) }
 }
 
+// An unfamiliar error can be a refused receipt for a successful send, not a refused send.
+function refusedBeforeDelivery(error, session) {
+  if (error.includes("; fallback ")) return false
+  return /^(?:not delivered|busy|session is busy|the app is closed)$/iu.test(error) ||
+    /^[\w.-]+ refused it, nothing was sent: /u.test(error) || goneReason(error, session)
+}
+
+function ackHeld(states, schedule, hold, wake, error, now) {
+  const { name, source } = schedule
+  if (!hold || Object.values(states).some(row => row?.owedKey === wake || row?.offered === wake)) return { result: ignored(HELD) }
+  const { notice, pending } = hold
+  const owner = notice.offered === wake
+  if (!owner && !Object.hasOwn(pending, wake)) return { result: ignored(HELD) }
+  delete hold.outbox?.[wake]
+  const uncertain = error && !refusedBeforeDelivery(error, owner ? notice.recipient : schedule.session)
+  let result
+  if (owner && error && (uncertain || (notice.uncertain && error !== "not delivered"))) {
+    notice.uncertain = true
+    result = { ok: true, changed: true, reason: alertStatus(notice, wake) }
+  } else if (owner) {
+    delete notice.uncertain
+    recordOwner(notice, error, now)
+    delete notice.offered
+    result = { ok: true, changed: true, reason: alertStatus(notice, false, source) }
+  } else if (uncertain) {
+    hold.uncertain ??= {}
+    hold.uncertain[wake] = true
+    result = { ok: true, changed: true, reason: "Delivery unconfirmed. Check the recipient before retrying." }
+  } else {
+    if (error && (!pending[wake] || (hold.uncertain?.[wake] && error !== "not delivered"))) return { result: ignored("Delivery still unconfirmed. Check the recipient before retrying.") }
+    if (error) {
+      releaseFinding(hold, wake)
+    } else {
+      const at = new Date(now).toISOString()
+      if (!hold.lastSentAt || at > hold.lastSentAt) hold.lastSentAt = at
+      if (hold.retired && !unverifiable(name, states)) recordFollowUp(states[name], hold.lastSentAt, schedule)
+    }
+    delete hold.uncertain?.[wake]
+    delete pending[wake]
+    result = error
+      ? { ok: true, changed: true, reason: "Delivery failed. The next check can offer this finding again." }
+      : { ok: true, changed: true, id: wake, reason: hold.retired ? "Recorded delivery of this finding only." : "Recorded delivery of this finding only. The original alert remains held." }
+  }
+  saveHold(states, name, hold)
+  return { write: true, result }
+}
+
 /** Record how a wake went. A delivery that landed moves the next run one interval on from now; a failed one keeps the schedule due. A wake that is not the one offered last is left alone. */
 export function ackSchedule({ paths, name, wake, error, now }) {
   return withSchedules(paths, name, (states, schedules, byName) => {
     const schedule = byName.get(name)
     const state = states[name]
-    if (!schedule || !state || !isText(wake) || (error !== undefined && !isText(error))) return { result: ignored() }
-    if (unverifiable(name, states)) return { result: ignored(HELD) }
+    if (!schedule || !Object.hasOwn(states, name) || !isText(wake) || (error !== undefined && !isText(error))) return { result: ignored() }
+    const retired = readHold(states, name, true)
+    if (retired && (retired.notice.offered === wake || Object.hasOwn(retired.pending, wake))) {
+      return ackHeld(states, schedule, retired, wake, error, now)
+    }
+    if (unverifiable(name, states)) return ackHeld(states, schedule, readHold(states, name), wake, error, now)
     const owner = state.targetGone?.session === schedule.session && wake.startsWith("alert-")
     if (!owner && (state.offer?.withdrawn || state.owedKey !== wake)) return { result: ignored() }
     const result = applyReceipt(states, { name, wake, error, now, source: schedule.source })
@@ -782,18 +1095,11 @@ function applyReceipt(states, { name, wake, error, now, source }) {
   const lateSuccess = state?.targetGone && !error && state.owedKey === wake && deliveryUnconfirmed(state)
   if (state.offered !== wake && !lateSuccess) return ignored()
   if (state.targetGone && !lateSuccess) {
-    if (error) {
-      if (alertDeliveryUnknown(error)) return { ok: true, changed: false, reason: alertStatus(state) }
-      if (goneReason(error, state.targetGone.recipient)) {
-        state.targetGone.deadRecipient = state.targetGone.recipient
-        state.targetGone.needsOwner = true
-      }
-    } else {
-      state.targetGone.alertedAt = new Date(now).toISOString()
-    }
+    if (error && alertDeliveryUnknown(error)) return ignored(alertStatus(state.targetGone, state.offered))
+    recordOwner(state.targetGone, error, now)
     delete state.offered
     refreshFix(state, name, source)
-    return { ok: true, changed: true, reason: alertStatus(state, source) }
+    return { ok: true, changed: true, reason: alertStatus(state.targetGone, false, source) }
   }
   if (error) {
     const unresolved = deliveryUnconfirmed(state)
@@ -805,11 +1111,12 @@ function applyReceipt(states, { name, wake, error, now, source }) {
     else if (state.lastError.startsWith(UNCONFIRMED)) return { ok: true, changed: true, reason: "delivery unconfirmed; the schedule stays due" }
   } else {
     clearOffer(state)
+    const confirmed = exactTime(state.lastSentAt) ? Math.max(now, Date.parse(state.lastSentAt)) : now
     states[name] = {
       ...state,
-      lastSentAt: new Date(now).toISOString(),
-      nextAt: new Date(now + checkInterval(state)).toISOString(),
-      ...(state.whenEveryMinutes ? { notBefore: new Date(now + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
+      lastSentAt: new Date(confirmed).toISOString(),
+      nextAt: new Date(confirmed + checkInterval(state)).toISOString(),
+      ...(state.whenEveryMinutes ? { notBefore: new Date(confirmed + state.everyMinutes * MINUTE_MS).toISOString() } : {}),
     }
   }
   if (state.targetGone) return { ok: true, changed: true, reason: alertMessage(name, state, now) }

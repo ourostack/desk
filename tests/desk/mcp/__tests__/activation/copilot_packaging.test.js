@@ -75,12 +75,6 @@ function parseScalar(raw) {
   return raw
 }
 
-function marketplacePlugin(name) {
-  return loadJson(".claude-plugin", "marketplace.json")
-    .plugins
-    .find((plugin) => plugin.name === name)
-}
-
 function splitMarkdownRow(row) {
   return row.trim().replace(/^\|/u, "").replace(/\|$/u, "")
     .split("|")
@@ -233,7 +227,7 @@ test("Copilot root plugin metadata exposes Desk worker and MCP without manual re
 
   assert.equal(deskPlugin.name, "desk")
   assert.equal(deskPlugin.version, activation.version)
-  assert.equal(deskPlugin.version, marketplacePlugin("desk").version)
+  assert.equal(deskPlugin.version, loadJson("plugins", "desk", ".claude-plugin", "plugin.json").version)
   assert.equal(deskPlugin.agents, "./agents/")
   assert.equal(deskPlugin.skills, "./skills/")
   assert.equal(deskPlugin.mcpServers, "./.mcp.copilot.json")
@@ -437,7 +431,7 @@ test("Copilot packaging validation rejects missing root surfaces and stale versi
   staleDeskVersion.deskPlugin.version = "1.7.2"
   assert.deepEqual(
     validateCopilotPackagingContract(staleDeskVersion),
-    ["Copilot root Desk version must match activation version 3.2.1524"],
+    ["Copilot root Desk version must match activation version 3.2.1545"],
   )
 
   const staleWorkSuiteVersion = clone(currentCopilotPackagingInput())

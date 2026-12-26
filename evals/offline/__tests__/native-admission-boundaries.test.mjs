@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import { isSuccessfulIdle, normalizeJudgeObservations, reconcileJudgeHistory } from "../admission.mjs";
 import { heldOutChecks, requireTrustedChecker } from "../check-executor.mjs";
@@ -7,7 +8,12 @@ import { validReport } from "./helpers/native-sdk.mjs";
 import { testCheckerPreflight } from "./helpers/checker-preflight.mjs";
 
 const qualified = /NATIVE_QUALIFICATION_REQUIRED/u;
-test("a fully exercised parent preflight is the only route to conditional checker admission", () => {
+test("repeated synthetic checker admission does not read the host runtime binary", t => {
+  const read = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (filename, ...args) => {
+    assert.notEqual(filename, process.execPath, "Use the fixture's runtime identity, not the host executable, at each admission");
+    return read(filename, ...args);
+  });
   const f = testCheckerPreflight();
   assert.equal(requireTrustedChecker({ preflight: f.receipt, expected: f.expected }), true);
   assert.equal(heldOutChecks.assertAvailable({ preflight: f.receipt, expected: f.expected }), true);
@@ -45,6 +51,7 @@ for (const [label, mutate] of [
 for (const [label, mutate] of [
   ["a changed candidate source manifest", f => f.mutateSource()],
   ["a changed held-out controller manifest", f => f.mutateController()],
+  ["a changed runtime", f => f.mutateRuntime()],
   ["a changed launcher", f => f.mutateLauncher()],
 ]) test(`checker admission refuses ${label} observed after the receipt`, () => {
   const f = testCheckerPreflight();

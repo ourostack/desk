@@ -15,9 +15,9 @@ import { createMcpServer } from "../../../../../plugins/desk/mcp/src/server.js"
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const pluginRoot = path.join(repoRoot, "plugins", "desk")
 const mcpRoot = path.join(pluginRoot, "mcp")
-const expectedPluginVersion = "3.2.1524"
+const expectedPluginVersion = "3.2.1545"
 const expectedMcpVersion = "1.4.0-alpha.6"
-const expectedReleaseDate = "2026-12-25"
+const expectedReleaseDate = "2026-12-26"
 
 function readJson(...segments) {
   return JSON.parse(readFileSync(path.join(repoRoot, ...segments), "utf8"))
@@ -33,13 +33,12 @@ function recordMismatch(errors, label, actual, expected) {
   }
 }
 
-test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", async () => {
+test("Desk 3.2.1545 and MCP 1.4.0-alpha.6 candidate surfaces move together", async () => {
   const errors = []
   const deskPlugin = readJson("plugins", "desk", "plugin.json")
   const claudePlugin = readJson("plugins", "desk", ".claude-plugin", "plugin.json")
   const openclawPlugin = readJson("plugins", "desk", "openclaw.plugin.json")
   const portablePlugin = readJson("plugins", "desk", "com.github.copilot", "plugin.portable.json")
-  const marketplace = readJson(".claude-plugin", "marketplace.json")
   const activation = readJson("plugins", "desk", "activation", "desk.activation.json")
   const bundle = readJson(
     "plugins",
@@ -49,7 +48,6 @@ test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", asy
   )
   const packageJson = readJson("plugins", "desk", "mcp", "package.json")
   const packageLock = readJson("plugins", "desk", "mcp", "package-lock.json")
-  const marketplaceDesk = marketplace.plugins.find((plugin) => plugin.name === "desk")
   const activationDesk = activation.dependencies.find((dependency) => dependency.id === "desk")
   const bundleDesk = bundle.dependency_closure.find((dependency) => dependency.id === "desk")
 
@@ -58,7 +56,6 @@ test("Desk 3.2.1524 and MCP 1.4.0-alpha.6 candidate surfaces move together", asy
     ["plugins/desk/.claude-plugin/plugin.json", claudePlugin.version],
     ["plugins/desk/openclaw.plugin.json", openclawPlugin.version],
     ["plugins/desk/com.github.copilot/plugin.portable.json", portablePlugin.version],
-    [".claude-plugin/marketplace.json desk entry", marketplaceDesk?.version],
     ["plugins/desk/activation/desk.activation.json", activation.version],
     ["plugins/desk/activation/desk.activation.json desk dependency", activationDesk?.version],
     ["plugins/desk/activation/desk.activation.json desk lock", activationDesk?.lock?.version],
