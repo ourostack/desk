@@ -53,6 +53,8 @@ const POLL_SLACK_MS = 10_000
 // The runner stops the launcher at two minutes. Leave time for state writes, JSON and callback protection.
 const POLL_MS = 90_000
 const REPOSITORY_MS = 40_000
+const CHECKPOINT_MS = 5_000
+const READ_PAUSE = { kind: "deferred", message: "too little time for another read", code: "drains_issues_deferred" }
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
 const QUOTA_RESERVE = 25
@@ -594,7 +596,7 @@ function canSpend(api, state, now) {
  * and an issue with a short history is settled in the first round. A scan that cannot go on keeps its progress and is deferred,
  * never settled by a guess.
  */
-async function attribute(api, drain, state, needs, now, supplement) {
+async function attribute(api, drain, state, needs, now, supplement, canRead) {
   const verdicts = new Map()
   const scans = state.scans ?? (state.scans = {})
   const wanted = new Set(needs.map(({ issue }) => String(issue.number)))
@@ -610,6 +612,10 @@ async function attribute(api, drain, state, needs, now, supplement) {
   let halted = null
   while (pending.size > 0 && !halted) {
     for (const item of [...pending].sort((a, b) => a.scan.served - b.scan.served || a.issue.number - b.issue.number)) {
+      if (!canRead()) {
+        halted = READ_PAUSE
+        break
+      }
       if (!canSpend(api, state, now)) {
         const quota = api.graphqlQuota?.() ?? state.graphqlQuota
         halted = { message: `Wait for the quota to reset: GitHub's GraphQL limit leaves ${quota.remaining}/${quota.limit} calls until ${new Date(quota.reset * 1000).toISOString()}`, code: "drains_rate_limited" }
@@ -825,7 +831,7 @@ async function includeWakeIssues(api, repo, state, listed, now, extra) {
 
 // A 304 is a statement about the listing, not the contents of a claim. A same-second edit can
 // replace the handoff or add a hold without changing the listing's timestamp or comment count.
-async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now) {
+async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead) {
   const extra = new Set(state.pending.map(event => event.number))
   const entries = Object.entries(state.seen)
   if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
@@ -836,7 +842,7 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
   deferred.push(...await includeWakeIssues(api, drain.repo, state, listed, now, extra))
   if (listed.issues.length > offset) {
     const supplement = { issues: listed.issues.slice(offset), full: false, deferred }
-    const result = await recordChanges(api, drain, state, supplement, { now, supplement: true })
+    const result = await recordChanges(api, drain, state, supplement, { now, supplement: true, canRead })
     recorded.push(...result.recorded)
   }
 }
@@ -854,8 +860,20 @@ export function quotaHold(quota, lastPollAt, now) {
   return null
 }
 
+// Budget a whole history page or pickup check at the slowest pace seen this turn. Leave time to save the result, including a journal swap.
+function readBudget(remaining) {
+  let start
+  let longest = 0
+  return () => {
+    const left = remaining()
+    if (start !== undefined) longest = Math.max(longest, start - left)
+    start = left
+    return left > longest + CHECKPOINT_MS
+  }
+}
+
 /** Poll one drain's repository and record what changed. A failure is recorded in its state and leaves every marker where it was. */
-export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin, saveSeed }) {
+export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin, saveSeed, remaining = () => REPOSITORY_MS }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
   let left = null
@@ -882,10 +900,11 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const previous = new Map(state.pending.filter(event => event.carryOn).map(event => [event.number, event]))
     const listed = await listIssues(api, drain, state, now, saveSeed)
     if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain.repo, state, listed, now)
+    const canRead = readBudget(remaining)
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
-      : await recordChanges(api, drain, state, listed, { now, pickups })
-    if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now)
+      : await recordChanges(api, drain, state, listed, { now, pickups, canRead })
+    if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
     if (!pickups || (state.seeded && !listed.untouched)) recordEvents(state, recorded, deferred, now, desk, pickups, drain.claimAs)
     if (drain.claimAs) {
@@ -1082,7 +1101,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
 }
 
 /** Freeze membership at the first listing. Only unread members can still be part of the baseline. */
-async function seedPickups(api, drain, state, issues, rules, now) {
+async function seedPickups(api, drain, state, issues, rules, now, canRead) {
   const listed = new Map(issues.filter(issue => !issue.pull_request).map(issue => [String(issue.number), issue]))
   const project = issue => seedRevision(issue, digestOf(issue, drain.ignoredBodyTrailers ?? []))
   const remaining = state.seedRemaining
@@ -1099,6 +1118,7 @@ async function seedPickups(api, drain, state, issues, rules, now) {
   for (const [key, revision] of Object.entries(remaining)) {
     const number = Number(key)
     const issue = listed.get(key)
+    if (!held && !canRead()) held = READ_PAUSE
     if (!held) {
       try {
         if (revision.held) throw seedUnknown()
@@ -1131,13 +1151,13 @@ function distinctComments(replies, since) {
   return new Set(replies.filter(c => Number.isSafeInteger(c.id) && c.id > 0 && (!since || beforeTime(since, c.created_at))).map(c => c.id)).size
 }
 
-async function recordChanges(api, drain, state, { full, issues, deferred = [] }, { now, pickups, supplement }) {
+async function recordChanges(api, drain, state, { full, issues, deferred = [] }, { now, pickups, supplement, canRead }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
   const quiet = (drain.ignoreComments ?? []).map(({ author, match }) => ({ author: author.toLowerCase(), match: match === undefined ? null : new RegExp(match, "u") }))
   const rules = { pickups, account: api.login, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
-  const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now) : null
+  const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }
   const recorded = []
@@ -1189,14 +1209,21 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
       }
     }
   }
-  const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now, supplement)
+  // After seeding, even a verified member needs a fresh read to qualify for an offer. Rotate long rechecks so the same prefix cannot use every turn.
+  if (pickups && state.nextPickup) {
+    const start = todo.findIndex(item => item.key === state.nextPickup)
+    if (start > 0) todo.push(...todo.splice(0, start))
+    delete state.nextPickup
+  }
+  const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now, supplement, canRead)
   const needsNews = item => !item.baseline && item.before && !item.edited && verdicts.get(item.issue.number)?.kind !== "news"
   const reads = pickups ? [] : todo.filter(item => verdicts.get(item.issue.number)?.kind !== "deferred" && (item.issue.comments > 0 || needsNews(item)))
   // GraphQL's `since` leaves out an item at that very second, so the read starts one second before the reach the REST reads ask for.
   const view = await newsView(api, drain.repo, reads.map(({ issue, before }) => ({ number: issue.number, since: isoSeconds(Date.parse(before?.updatedAt ?? issue.updated_at) - CLAIM_SLACK_MS - 1000) })), () => canSpend(api, state, now))
   for (const item of todo) {
     const { issue, key, before } = item
-    const verdict = verdicts.get(issue.number)
+    const verdict = pickups && !canRead() ? READ_PAUSE : verdicts.get(issue.number)
+    if (verdict === READ_PAUSE) state.nextPickup ??= key
     try {
       if (verdict?.kind === "deferred") throw Object.assign(new Error(verdict.message), { code: verdict.code })
       if (verdict?.kind === "news") item.edited = "title or body edited"
@@ -1483,7 +1510,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
           return api
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
-        const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, verifyLogin: drain.pickupJournal && pickupReceipts })
+        const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, verifyLogin: drain.pickupJournal && pickupReceipts })
         if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" } }
         if (resume?.startsWith(`${repo}#`)) delete state.syncedAt
         return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, resume, command: pickupCommand(env), signal, poll,

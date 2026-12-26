@@ -1225,6 +1225,36 @@ test("an edit inside a multi-page observation interval is not proven later by th
   assert.equal(w.current.seeded, false)
 })
 
+test("slow shared setup saves verified members for the next observer and rechecks changes before offering them", async t => {
+  const w = await localQueue()
+  w.issues = [1, 2, 3].map(number => ({ number, title: "Existing", updated_at: at(0) }))
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(3)) })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(11_000)
+    return read(...args)
+  }
+  const run = peer => pollDrains({ ...receipts, paths: peer ? { ...w.paths, state: `${w.paths.state}.peer` } : w.paths,
+    connect: async () => w.api, openPickup: w.openPickup, now: Date.now(), clock: Date.now })
+  const first = await run()
+  assert.deepEqual(first.pickups, [])
+  assert.deepEqual(Object.keys(w.current.seen), ["1"])
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["2", "3"])
+  assert.equal(w.current.seeded, false)
+  Object.assign(w.issues[1], { updated_at: at(1), title: "First change" })
+  assert.deepEqual((await run(true)).pickups, [])
+  assert.deepEqual(Object.keys(w.current.seedRemaining), ["3"])
+  Object.assign(w.issues[1], { updated_at: at(2), title: "Latest change" })
+  assert.deepEqual((await run()).pickups, [])
+  assert.equal(w.current.seeded, true)
+  assert.equal(w.current.seen[2].updatedAt, at(1))
+  const next = await run(true)
+  assert.deepEqual(next.pickups.map(item => [item.number, item.title]), [[2, "Latest change"]])
+  Object.assign(w.issues[2], { updated_at: at(3), title: "Changed at the end of the list" })
+  const tail = await run(true)
+  assert.deepEqual(tail.pickups.map(item => item.number), [3], "resume at the deferred issue without replaying an unchecked receipt")
+})
+
 for (const failure of ["failed", "timed-out"]) test(`a ${failure} membership recheck keeps the first observation through restart`, async t => {
   const w = await localQueue()
   w.set(0)

@@ -4721,6 +4721,35 @@ async function editsWorld(issues, { limit = 5000 } = {}) {
 
 const ISSUE = () => issue(1, T(0), "Health", "health: 0")
 
+test("two slow edit histories wake the drain across polls without losing a completed verdict", async t => {
+  const w = await editsWorld([issue(1, T(0)), issue(2, T(0))])
+  await w.poll()
+  const changed = NOW + 60_000
+  for (const number of [1, 2]) {
+    w.hist[number] = history(number === 1 ? 0 : 100)
+    w.change(number, changed, personEdit(`human${number}`, iso(changed)))
+  }
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: changed })
+  const read = w.api.editPage
+  w.api.editPage = async (...args) => {
+    t.mock.timers.tick(22_000)
+    return read(...args)
+  }
+  const run = () => pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  const first = await run()
+  assert.deepEqual(first.wakes[0]?.events.map(event => event.number), [1])
+  assert.equal(w.state().seen[1].updatedAt, iso(changed))
+  assert.equal(w.state().seen[2].updatedAt, T(0))
+  assert.equal(w.state().etag, undefined)
+  const second = await run()
+  assert.deepEqual(second.wakes, first.wakes)
+  assert.equal(w.state().seen[2].updatedAt, T(0))
+  const third = await run()
+  assert.deepEqual(third.wakes[0].events.map(event => event.number), [1, 2], "the first wake is still pending delivery")
+  assert.deepEqual(w.reads.map(page => [page.number, page.cursor]), [[1, null], [2, null], [2, "c99"]])
+  assert.deepEqual(third.errors, [])
+})
+
 test("a timed-out edit scan resumes at the last complete page without advancing the issue", async t => {
   const w = await editsWorld([ISSUE()])
   await w.poll()

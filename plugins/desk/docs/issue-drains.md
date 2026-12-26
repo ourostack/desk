@@ -85,7 +85,7 @@ node <desk>/plugins/desk/mcp/scripts/drains.js status
 node <desk>/plugins/desk/mcp/scripts/drains.js poll --resume example/widgets#7
 ```
 
-1. The first shared poll records each open issue’s identity, update time, comment count and fingerprints of its title, body, labels and assignees. Desk checks membership again in case issues moved between pages. If GitHub limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that first listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
+1. The first shared poll records each open issue’s identity, update time, comment count and fingerprints of its title, body, labels and assignees. Desk checks membership again in case issues moved between pages. If time or GitHub’s quota limits the initial checks, `status` shows how many are verified and how many remain. The next observer continues from that first listing. Nobody gets a pickup until every original issue has a verified baseline. Desk then offers intervening edits, replies and new issues, including changes that happened before it could read the full history.
 2. On a change, one observer gets a `pickups` entry. Follow its `message` in the [issue drain](../skills/draining-issues/SKILL.md) you are already running. Read the issue, check ownership and recheck the request before acting. A quiet poll needs no worker turn.
 3. Put `claimMarker` or `answerMarker` on a new line at the end of your visible claim or answer, using the configured account on that issue. Both include the normal drain status marker. Desk never posts a comment.
 4. Check `pickupState` in `poll` or `status`. Only a poll that reads back that change's marked comment can move `unconfirmed` to `claimed` or `answered` and report the comment ID. Delivery, `ack` and time passing cannot do that. A marked status refresh stays quiet. Each new pickup has its own markers, even for another reply in the same second. A reopen counts even when the maintainer removes a `drain:` label alongside it.
@@ -215,6 +215,8 @@ Every answer's `x-ratelimit-*` headers are kept per account. When an account has
 ## Seeing a gap
 
 `poll` saves each repository’s result before reading the next one. It allows up to 40 seconds per repository read, including a targeted `--pickup-receipts --resume` check. It reserves time for final shared pickup checks within the 90 seconds from launch, leaving time to return wakes before the runner’s two-minute limit.
+
+If another edit history page or shared issue check looks unlikely to fit, Desk saves completed checks and leaves the rest for the next poll. A shared pickup still needs a fresh check of that issue before Desk can offer it.
 
 If a repository times out, `errors` names it with `drains_poll_timeout`. Desk keeps the previous issue markers, saves progress through the last complete page of an unfinished edit history and returns the other drains’ wakes. The next poll starts with the repository that has waited longest for an attempt. Failed attempts count. Repositories the poll skipped keep their place and contribute no calls to that poll’s quota totals.
 
