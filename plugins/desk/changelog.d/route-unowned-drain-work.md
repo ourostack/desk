@@ -1,0 +1,1 @@
+When another issue holds up a fix, the drain now checks who is working on it and starts the missing work if it can. If the current machine cannot run a check, the drain looks for an allowed machine that can. If none is available, it tells the next worker on the issue what remains to be done.
