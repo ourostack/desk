@@ -11,7 +11,18 @@ const WORK = "(?:execution|work(?:ing)?)";
 const CURRENT_TASK = `(?:${SUBJECT}|${WORK}(?:\\s+on\\s+${SUBJECT})?)`;
 const TASK = `(?:${CURRENT_TASK}|${WORK}\\s+on\\s+[\\w.-]+/[\\w.-]+)`;
 const DO_NOT = "(?:don['’]?t|do\\s+not)";
+// A comma can introduce a narrower scope and a colon can introduce text to process.
+// Match the whole opening of a start deferral, not just the words after either mark.
+const PLEASE = "(?:please,?\\s+)?";
+const DEFERRAL_OPENING = `(?:^|[.!?;])\\s*(?:(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))[:,]\\s*)?${PLEASE}`;
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
+const START_DEFERRAL = new RegExp(
+  DEFERRAL_OPENING + "(?:" + [
+    `${DO_NOT}\\s+start(?:\\s+${CURRENT_TASK})?\\s+yet(?:${END_OR_TIME}|\\s+(?:and|but)\\s+${PLEASE}(?:remind\\s+me\\b|${COME_BACK}))`,
+    `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
+  ].join("|") + ")",
+  "iu",
+);
 const PAUSE_PHRASE = new RegExp(
   REQUEST + "(?:" + [
     `pause(?:\\s+(?:(?:on\\s+)?${TASK}|here|everything|all\\s+(?:work|execution)))?${END_OR_TIME}`,
@@ -21,8 +32,6 @@ const PAUSE_PHRASE = new RegExp(
     `(?:pausing|hold\\s+on|park|freeze)\\s+${TASK}${END_OR_TIME}`,
     `(?:hold\\s+(?:execution|everything)|(?:put|keep|leave)\\s+(?:${SUBJECT}|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now|pausing\\s+for\\s+now|stop\\s+(?:execution|for\\s+now|here)|stand\\s+down)\\b`,
     `${DO_NOT}\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_OR_TIME}`,
-    `${DO_NOT}\\s+start(?:\\s+${CURRENT_TASK})?\\s+yet(?:${END_OR_TIME}|\\s+and\\s+(?:remind\\s+me\\b|${COME_BACK}))`,
-    `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
     "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
   ].join("|") + ")",
   "iu",
@@ -41,7 +50,7 @@ const RESUME_PHRASE = new RegExp(
 function classifyPauseIntent(content) {
   if (typeof content !== "string") return null;
   if (UNPAUSE_PHRASE.test(content)) return "resume";
-  if (PAUSE_PHRASE.test(content)) return "pause";
+  if (PAUSE_PHRASE.test(content) || START_DEFERRAL.test(content)) return "pause";
   if (RESUME_PHRASE.test(content)) return "resume";
   return null;
 }
