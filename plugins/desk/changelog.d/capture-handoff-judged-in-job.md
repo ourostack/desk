@@ -1,0 +1,1 @@
+Added the `capture-handoff` eval: a person asks for presentation Markdown and a caption for a supplied chart, and the agent must view the chart, use it locally, flag a misleading one before handoff, and hand a sound one over without delay. The checks are settled in the job from the agent's tool calls and replies and the run's `VERIFY` line, with no retained-trace verifier.
