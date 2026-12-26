@@ -129,17 +129,16 @@ test("verify_receipts stays green for a comparison run that writes no receipt", 
   }
 })
 
-test("a receipt a passing round wrote is not offered for commit when another round failed", skipOffShell, () => {
-  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-failed-run-"))
+test("a failed suite's receipt is disqualified while a sibling suite that passed every round keeps its commit wording", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-per-suite-"))
   try {
-    const receipt = path.join(main, "evals/receipts/comparison.json")
-    // A round that wrote a receipt but failed its checks: plant the receipt and a keep artifact (so it's a failed case, not an empty
-    // setup stop), then exit non-zero. The receipt still prints, but the run does not qualify.
-    const stub = `node() { if [ "\${2:-}" = run ]; then mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; [ -n "$k" ] && : > "$k/artifact"; return 1; fi; command node -e 'process.stdout.write("")' "$@"; }`
-    const result = stepResult(main, { stub })
-    assert.equal(result.status, 1, `a run with a failed round must red:\n${result.stdout}\n${result.stderr}`)
-    assert.match(result.stdout, /receipt written this run:.*does not qualify — do not commit it/u)
-    assert.doesNotMatch(result.stdout, /commit it to the run's branch/u)
+    // One run, two suites: a.json fails a round (plant its receipt and a keep artifact so it's a failed case, not an empty setup stop),
+    // b.json passes every round (plant its receipt, exit 0). Each prints, but only a.json is disqualified.
+    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3"); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a.json ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const result = stepResult(main, { stub, env: { SUITES: "evals/a.json evals/b.json" } })
+    assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
+    assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)
+    assert.match(result.stdout, /receipt written this run: evals\/receipts\/b\.json — commit it to the run's branch/u)
   } finally {
     removeTreeSync(main)
   }

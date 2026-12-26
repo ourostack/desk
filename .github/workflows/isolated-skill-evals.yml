@@ -134,6 +134,10 @@ jobs:
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
           setup_failed=0
+          # Suites with a failed or setup-stopped round in this run (one run can cover several), by receipt basename, so the message below
+          # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
+          # and every real suite's id is its file's basename, so basename matches basename. Space-padded for whole-word match in bash 3.2.
+          failed_suites=" "
           for round in $(seq 1 "$ROUNDS"); do
             for suite in $SUITES; do
               keep="$RUNNER_TEMP/keep-r${round}-$(echo "$suite" | tr '/.' '--')"
@@ -145,9 +149,11 @@ jobs:
               elif [ -z "$(ls -A "$keep" 2>/dev/null)" ]; then
                 # An empty keep means the runner stopped before any case started (validation or setup). The line above says why.
                 setup_failed=1
+                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
               else
                 failed=1
+                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
                 echo "round $round — $suite: one or more cases failed (detail above)"
               fi
               echo "::endgroup::"
@@ -157,12 +163,8 @@ jobs:
           # repo commits receipts anyway, and a receipt holds only fingerprints, counts and model/runtime names — no paths or transcripts.
           # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
           # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file. A receipt a passing round
-          # wrote still prints, but if any round failed the whole run doesn't qualify, so say so instead of inviting the commit.
-          if [ "$failed" = 1 ] || [ "$setup_failed" = 1 ]; then
-            receipt_note="a round failed this run, so it does not qualify — do not commit it as the run's result"
-          else
-            receipt_note="commit it to the run's branch at evals/receipts/"
-          fi
+          # wrote still prints; if its own suite had a failed or setup-stopped round it doesn't qualify, so say so for that suite alone and
+          # keep the commit wording for a suite that passed every round.
           wrote=0
           verify_failed=0
           for root in "$PWD" "$second"; do
@@ -171,7 +173,12 @@ jobs:
             while IFS= read -r receipt; do
               [ -n "$receipt" ] || continue
               wrote=1
-              echo "::group::receipt written this run: ${receipt#"$PWD"/} — $receipt_note"
+              # The receipt is named for its suite (evals/receipts/<name>.json ↔ evals/<name>.json), so disqualify only a failed suite's.
+              case "$failed_suites" in
+                *" $(basename "$receipt") "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
+                *) note="commit it to the run's branch at evals/receipts/" ;;
+              esac
+              echo "::group::receipt written this run: ${receipt#"$PWD"/} — $note"
               cat "$receipt"
               echo
               if [ "$VERIFY_RECEIPTS" = "true" ]; then
