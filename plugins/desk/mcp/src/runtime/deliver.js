@@ -1828,15 +1828,15 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     let commits = pending.commits
     if (race) {
-      // Even the last rejection can be stale. Only a new low for this fixed head, with
-      // an attempted save or its exact candidate in the fetched history, earns more pushes.
-      const published = id => {
-        const proof = git(["merge-base", "--is-ancestor", id, onto], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
-        return proof.status === 0 && !proof.error && !proof.signal
-      }
-      if (commits.length < fewestPending && !commits.includes(race.first) && (published(race.first) || published(race.candidate))) {
+      // A sibling can publish the prefix on a different base: neither our candidate nor
+      // the original save IDs need be ancestors. Use the same verified pending set as replay.
+      // Only a strict reduction for this fixed head on an advancing upstream earns more tries.
+      if (commits.length < fewestPending && !activeQuarantine && !promoted && onto !== race.base &&
+          !commits.includes(race.first) && commits.every(id => race.pending.has(id))) {
         const current = upstreamOf(git)
         if (!current || ["branch", "remote", "merge", "tracking"].some(key => current[key] !== upstream[key])) return race.failure
+        const proof = git(["merge-base", "--is-ancestor", race.base, onto], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+        if (proof.status !== 0 || proof.error || proof.signal) return race.failure
         attempt = 1
       } else if (attempt > PUSH_ATTEMPTS) return race.failure
       race = undefined
@@ -2411,7 +2411,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const failed = failure(initial.pushed, "push_rejected")
     if (failed.reason === "push_rejected" && !initial.pushRefused && !activeQuarantine && !promoted && !crew.prefix &&
         candidateCommits.length && lostRefRace(initial.pushed)) {
-      race = { first: candidateCommits[0], candidate: built.head, failure: failed }
+      race = { first: candidateCommits[0], base: onto, pending: new Set(commits), failure: failed }
     }
     if (failed.reason !== "push_rejected" || (attempt >= PUSH_ATTEMPTS && !race)) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
     rejectedBase = onto

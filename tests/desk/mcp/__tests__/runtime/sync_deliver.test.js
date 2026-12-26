@@ -1809,6 +1809,63 @@ for (const race of ["prefix", "all", "conflict", "unrelated", "switched"]) test(
   assert.deepEqual(subjectsOnOrigin(origin).filter(s => s.startsWith("entry ")).reverse(), entries)
 })
 
+for (const peer of ["merge", "equivalent", "equivalent twice", "equivalent then stalled"]) test(`a smaller queue before the last rejection restarts only the remaining saves: ${peer} (#3551)`, async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const entries = logBacklog(desk, 6)
+  const tip = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(elsewhere, "other.md", "elsewhere\n", "advance")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const attempts = []
+  let pushes = 0
+  let prefixProof
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch")) attempts.push({ picks: 0 })
+    if (args.includes("--allow-empty-message")) attempts.at(-1).picks++
+    if (args.includes("push") && ++pushes <= (peer === "equivalent then stalled" ? 6 : 3)) {
+      if (pushes === 2) {
+        git(elsewhere, ["fetch", "-q", desk, "main"])
+        if (peer === "merge") git(elsewhere, ["merge", "-q", "--no-ff", "-m", "peer prefix", `${tip}~2`])
+        else {
+          // A sibling based its linear replay on another writer's commit. Neither the
+          // original IDs nor this worker's rejected candidate occur in that history.
+          git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "different base"])
+          git(elsewhere, ["cherry-pick", `${tip}~6..${tip}~2`])
+        }
+        const history = new Set(git(elsewhere, ["rev-list", "HEAD"]).trim().split("\n"))
+        prefixProof = { original: history.has(git(desk, ["rev-parse", `${tip}~2`]).trim()), candidate: history.has(args.at(-1).split(":")[0]) }
+      } else if (pushes === 3 && peer === "equivalent twice") {
+        git(elsewhere, ["cherry-pick", `${tip}~2..${tip}`])
+      } else git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "unrelated move"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("--cherry-pick") && /^[0-9a-f]{40,64}\.\.\./u.test(args.at(-1))) {
+      attempts.at(-1).listed = result.stdout.split("\n").filter(Boolean).length
+    }
+    if (args.includes("push")) attempts.at(-1).push = result.status
+    return result
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, retryDelaysMs: [], fileProblem: e => assert.fail(e.reason) })
+  t.diagnostic(JSON.stringify({ peer, prefixProof, attempts, outcome }))
+  assert.deepEqual(prefixProof, { original: peer === "merge", candidate: false })
+  assert.deepEqual(attempts.slice(0, 3).map(a => a.listed), [6, 6, 2])
+  assert.deepEqual(attempts.slice(0, 3).map(a => a.push), [1, 1, 1])
+  if (peer === "equivalent then stalled") {
+    assert.deepEqual(outcome, { result: "blocked", reason: "push_rejected", unpushed: 2 })
+    assert.equal(pushes, 5, "only three unsuccessful pushes after the reduction")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), tip)
+    assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.slice(0, 4).join("\n") + "\n")
+  } else {
+    assert.deepEqual(outcome, { result: "ok" })
+    if (peer === "equivalent twice") {
+      assert.equal(pushes, 3)
+      assert.equal(attempts[3].listed, 0)
+    }
+    assert.deepEqual(subjectsOnOrigin(origin).filter(s => s.startsWith("entry ")).reverse(), entries)
+    assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
+  }
+})
+
 test("another worker installing the same merge just before update-ref is a clean delivery (#3247)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
