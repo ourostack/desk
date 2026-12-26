@@ -1,0 +1,1 @@
+Desk now checks which files a saved change moves without waiting for Git’s file monitor. A slow monitor could hold up unrelated saves during an archive. Files still in use stay put, and the regular checkout keeps its monitor.

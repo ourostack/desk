@@ -501,7 +501,9 @@ const exactPattern = (file) => `/${file.replace(/[\\*?[\]!#]/gu, "\\$&").replace
 // diff-tree --stdin echoes non-object lines after the preceding diff. A repository-relative path cannot
 // start with "/", so this marker immediately after a NUL proves Git finished that commit's path list.
 const REPLAY_END = "/END\n"
-const REPLAY_DIFF = ["diff-tree", "--root", "--no-relative", "--always", "-r", "--no-renames", "--name-only", "-z", "--stdin"]
+// These commit-only reads run in the shared checkout, outside the private worktree's Git settings.
+// A file monitor can stall both the batch and the individual live-reader checks.
+const REPLAY_DIFF = ["-c", "core.fsmonitor=false", "diff-tree", "--root", "--no-relative", "--always", "-r", "--no-renames", "--name-only", "-z", "--stdin"]
 
 function replayPathFields(result, commits) {
   if (result.status !== 0 || result.error || result.signal || result.stderr || result.stdout.includes("\uFFFD")) return null
