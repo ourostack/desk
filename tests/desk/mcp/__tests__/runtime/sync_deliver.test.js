@@ -981,6 +981,17 @@ test("#3593: unrelated notes merge around an untouched unreadable table, but two
   }
 })
 
+test("#3593: a final unreadable Steps table leaves the next step and trailing prose free to merge", async () => {
+  const union = stepUnion(await mkTempRoot("desk-step-tail-"))
+  const row = "| ui | — | — | pending | — |"
+  const base = stepsCard("08", `${row}\n${row}`).replace("## Progress log\n\n- Started.", "**Next step:** Review.\n\nPrior note.")
+  const ours = base.replace("Review.", "Test the change.")
+  const theirs = `${base}\nThe reviewer is available.\n`
+  assert.equal(mergeDeskText({ base, ours, theirs, union }), `${ours}\nThe reviewer is available.\n`)
+  const broken = base.replace("|---|---|---|---|---|", "broken separator")
+  assert.equal(mergeDeskText({ base: broken, ours: broken.replace("pending", "blocked"), theirs: broken.replace("pending", "in progress"), union }), null)
+})
+
 test("#3593: a superseded drop cannot leave its automatic block on a dependent", async () => {
   const union = stepUnion(await mkTempRoot("desk-step-drop-"))
   const base = stepsCard("08", "| api | — | — | pending | — |\n| ui | api | — | in progress | Initial proof |")

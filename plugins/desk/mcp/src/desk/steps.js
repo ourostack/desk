@@ -106,11 +106,23 @@ const byId = (rows) => new Map(rows.map((row) => [row.id, row]))
 const droppedDependency = id => `depends on ${id}, which was dropped`
 
 function stepsText({ lines, fenced }) {
+  const pipe = index => !fenced[index] && lines[index]?.trim().startsWith("|")
   let inside = false
+  let head = -1
   return lines.filter((line, index) => {
-    if (!fenced[index] && (line.trim() === HEADING || /^## /u.test(line))) inside = line.trim() === HEADING
+    if (!fenced[index] && (line.trim() === HEADING || /^## /u.test(line))) {
+      inside = line.trim() === HEADING
+      head = -1
+      return inside
+    }
+    if (!inside) return false
+    if (head === -1 && pipe(index)) head = index
+    if (head === -1) return false
+    // A damaged separator between the header and the rows is still part of the table.
+    if (index === head + 1 && (SEPARATOR.test(line.trim()) || pipe(index + 1))) return true
+    inside = pipe(index)
     return inside
-  }).join("\n").trimEnd()
+  }).join("\n")
 }
 
 // Git's line union can keep two versions of one step, or repeat an unchanged neighbour of an edit.
