@@ -304,11 +304,11 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (SHELL.has(call.name)) {
     const words = simpleCommand(call.command);
     const creation = prCreationResult(words, raw, copilotSuccess);
-    const ref = creation ? creation.url?.toLowerCase() : commitSha(words, raw);
+    const ref = creation?.created ? creation.url.toLowerCase() : commitSha(words, raw);
     if (ref && call.card) keepEvidence(s, s.produced, { ref, card: call.card });
     else if (!ref && !creation && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
     if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
-    if (words && call.card) observeShellConditions(words, raw, observe, copilotSuccess);
+    if (words && call.card) observeShellConditions(words, raw, observe, copilotSuccess, creation);
     else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) s.unrecognizedCondition = true;
   } else if (SHELL_RUNNERS.has(call.name)) {
     if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);

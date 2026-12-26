@@ -608,16 +608,24 @@ function prCreationResult(words, raw, copilotSuccess) {
   const ouro = words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"));
   if (!ouro && !(words[1] === "pr" && words[2] === "create")) return null;
   const source = ouro ? "gh ouro-pr" : "gh pr create";
-  if (!text(raw) || words.some(word => ["--dry-run", "--web", "-w", "--help", "-h"].includes(word))) return { source, url: null };
+  const result = { source, url: null, created: false };
+  for (let i = ouro ? 2 : 3; i < words.length; i++) {
+    if (["--title", "-t", "--body", "-b", "--body-file", "-F"].includes(words[i])) { i++; continue; }
+    if (/^(?:--dry-run|--web|-w|--help|-h)(?:=|$)/u.test(words[i])) return result;
+  }
+  if (!text(raw)) return result;
   const output = copilotSuccess ? raw.replace(COPILOT_SHELL_END, "") : raw;
-  if (/already exists|<shellId:/iu.test(output)) return { source, url: null };
+  if (/<shellId:/iu.test(output)) return result;
   const last = lastOutputLine(output, ouro);
-  return { source, url: last && PR_CONDITION_RE.test(last) ? last : null };
+  if (last && PR_CONDITION_RE.test(last)) {
+    result.url = last;
+    result.created = !/already exists/iu.test(output);
+  }
+  return result;
 }
 
-function observeShellConditions(words, raw, observe, copilotSuccess = false) {
+function observeShellConditions(words, raw, observe, copilotSuccess = false, creation = prCreationResult(words, raw, copilotSuccess)) {
   if (!Array.isArray(words) || words[0] !== "gh") return;
-  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
   const found = new Set();
   const emit = (parsed, source) => {
     if (found.has(parsed.id)) return;
@@ -636,17 +644,17 @@ function observeShellConditions(words, raw, observe, copilotSuccess = false) {
     }
   };
 
+  if (creation) {
+    if (creation.url) add(creation.url, creation.source);
+    return;
+  }
+  if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
   if (words[1] === "api") {
     const url = ghApiConditionUrl(words, raw, copilotSuccess);
     if (url) add(url, "gh api");
     return;
   }
 
-  const creation = prCreationResult(words, raw, copilotSuccess);
-  if (creation) {
-    if (creation.url) add(creation.url, creation.source);
-    return;
-  }
   if (words[1] === "issue" && words[2] === "create") {
     const last = lastOutputLine(raw);
     if (last) add(last, "gh issue create", new Set(["github_issue"]));

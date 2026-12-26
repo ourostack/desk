@@ -289,6 +289,7 @@ test("copilot: task_focus can cite the PR just created before the shell completi
     [CREATE_PR, shipped],
     [CREATE_PR, `${shipped}\n${SHELL_END}`],
     [CREATE_PR, `${shipped}\n\n${SHELL_END}`],
+    ["gh pr create --body '--help' --title '--dry-run'", `${shipped}\n${SHELL_END}`],
     ["gh ouro-pr --draft", `ouro-pr: pushing\r\n${shipped}\r\nouro-pr: opened\r\n${SHELL_END}`],
   ]) {
     const steps = [FOCUS_STEP, ["bash", { command }, output], ["task_focus", { turn_end }, { ...focused(), turn_end }]]
@@ -311,9 +312,25 @@ test("a PR URL with a shell completion line needs a successful Copilot creation 
   ]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: done(PR), edit }))).status, "unverified")
   }
-  for (const command of ["gh pr view 1900", "gh ouro-pr --help", "gh pr create --dry-run", `env ${CREATE_PR}`, `${CREATE_PR} && true`]) {
+  for (const command of [
+    "gh pr view 1900", "gh ouro-pr --help", "gh pr create --dry-run", "gh pr create --dry-run=true",
+    "gh pr create --body '--help' --web=true", "gh ouro-pr --help=true", `env ${CREATE_PR}`, `${CREATE_PR} && true`,
+  ]) {
     const steps = [FOCUS_STEP, ["bash", { command }, output]]
     assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: done(PR) }))).status, "unverified", command)
+  }
+}))
+
+test("an existing PR reported by a create command verifies a wait but never counts as shipped (#3619)", () => scratch(async ctx => {
+  for (const command of ["gh ouro-pr", "gh pr create"]) {
+    for (const suffix of ["", `\n${SHELL_END}`]) {
+      const steps = [FOCUS_STEP, ["bash", { command }, `already exists:\n${PR}${suffix}`]]
+      assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: done(PR) }))).status, "unverified", command)
+      const reply = `${wait()}; condition: ${PR}`
+      const result = await checkTurnEnd(await fixture(ctx, "copilot", { steps: [...steps, WAKE_STEP], reply }))
+      assert.equal(result.status, "complete", result.note)
+      assert.equal((await ledger(ctx)).at(-1).ending.condition.source, command)
+    }
   }
 }))
 
