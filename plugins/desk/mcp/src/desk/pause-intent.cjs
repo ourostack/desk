@@ -54,7 +54,10 @@ const RESUME_PHRASE = new RegExp(
 // Leave pronouns, generic task references and any timing or other qualifiers with the hold.
 const OTHER_WORK = `(?!${SUBJECT}\\b)the\\s+(?!${WORK}\\b)\\p{L}[\\p{L}-]*`;
 const CONTINUE_OTHER_WORK = new RegExp(
-  `^${PLEASE}(?:(?:keep\\s+going|continue\\s+working)\\s+on|(?:continue|carry\\s+on)\\s+with)\\s+${OTHER_WORK}(?:\\s+now)?[.!]?$`,
+  `^${PLEASE}(?:` + [
+    `(?:(?:keep\\s+going|continue\\s+working)\\s+on|(?:continue|carry\\s+on)\\s+with)\\s+${OTHER_WORK}(?:\\s+now)?`,
+    `resume\\s+work\\s+on\\s+${OTHER_WORK}\\s+now`,
+  ].join("|") + ")[.!]?$",
   "iu",
 );
 

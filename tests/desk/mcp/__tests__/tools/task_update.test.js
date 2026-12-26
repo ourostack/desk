@@ -491,6 +491,7 @@ for (const operator_words of [
   "Don’t start execution yet. We’ll come back to this in March; remind me a month before.",
   "Don’t start execution yet but remind me in March.",
   "Don’t start work on this yet; resume work on it in March.",
+  "Don’t start work on it yet; resume work on the guide in March.",
   "Approved, don't start yet.",
   "“Don't start execution yet.”",
 ]) {
@@ -536,6 +537,7 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { operator_words: "Translate this sentence: don’t start execution yet." } },
     { status: "paused", pause_reason: { operator_words: "Don't start it yet; keep going on the guide." } },
     { status: "paused", pause_reason: { operator_words: "Don’t start work on it yet and keep going on the guide." } },
+    { status: "paused", pause_reason: { operator_words: "Don’t start work on it yet; resume work on the guide now." } },
     { status: "paused", pause_reason: { operator_words: "Translate this: ‘Hello. Don't start execution yet.’" } },
     { status: "paused", pause_reason: { operator_words: 'Translate this: "Hello. Don’t start execution yet."' } },
     { status: "paused", pause_reason: { operator_words: "No need right now, we'll come back to this section in March." } },
