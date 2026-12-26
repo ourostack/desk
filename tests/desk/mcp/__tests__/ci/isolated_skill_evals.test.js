@@ -47,8 +47,8 @@ function runArguments(t, { main, candidate }, suites, plugins) {
 
   // Run the shipped shell, capturing each invocation instead of starting models or verifying real receipts. A same-commit run writes a
   // receipt (noReceipt is false), so plant one on the `run` call for the find/verify step to pick up; a mixed run writes none.
-  const plant = sameCommit ? `mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}";` : ":"
-  const capture = `node() { if [ "\${2:-}" = run ]; then ${plant} fi; command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
+  const plant = sameCommit ? `mkdir -p "${path.dirname(receipt)}"; printf '{}' > "${receipt}"` : "true"
+  const capture = `node() { if [ "\${2:-}" = run ]; then ${plant}; fi; command node -e 'console.log(JSON.stringify([process.cwd(), ...process.argv.slice(1)]))' "$@"; }`
   const result = spawnSync("bash", ["-c", `${capture}\n${step.run}`], {
     cwd: main, encoding: "utf8", timeout: 10000,
     env: {
