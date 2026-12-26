@@ -627,7 +627,7 @@ test("merge-when-green: trusted waits hold every method, and resolution releases
     w.world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
     w.world.thread = [
       waitComment("No longer waiting"),
-      waitComment("  > _**WaItInG** on private approval  \r\nsecond line", "COLLABORATOR"),
+      waitComment("  _**WaItInG** on private approval  \r\nsecond line", "COLLABORATOR"),
       waitComment("No longer waiting", "CONTRIBUTOR"),
       waitComment("Other news\nNo longer waiting", "OWNER"),
     ]
@@ -646,6 +646,47 @@ test("merge-when-green: trusted waits hold every method, and resolution releases
       assert.equal(w.world.reads.some(read => comparison.test(read.route)), false)
     }
   }
+})
+
+test("merge-when-green: every gh ouro-pr hold counts until it ends, on whichever page it was put (ourostack/.github#753)", async () => {
+  const hold = (id, what) => ({ ...waitComment(`Waiting on ${what}, because it matters`), id })
+  const ended = (id) => waitComment(`No longer waiting: done\n\n<!-- ouro-hold-ended: ${id} -->`)
+  const chat = Array.from({ length: 100 }, () => waitComment("Discussion"))
+  const [a, b] = [hold(101, "the runs"), hold(102, "an answer")]
+  for (const [name, thread, merges] of [
+    ["one of two ended", [a, b, ended(102)], false],
+    ["both ended, in either order", [a, b, ended(102), ended(101)], true],
+    ["two, and an end that doesn't say which", [a, b, waitComment("No longer waiting: done")], false],
+    ["one, and an end that doesn't say which", [a, waitComment("No longer waiting: done")], true],
+    ["a second note about a hold already ended", [a, b, ended(102), waitComment("No longer waiting on an answer: yes")], false],
+    ["an end that names no standing hold", [a, ended(999)], false],
+    ["a quoted end", [a, waitComment("> No longer waiting: done")], false],
+    ["a quoted hold", [waitComment("> Waiting on the runs")], true],
+    ["holds on two pages, the later ended", [a, ...chat, b, ended(102)], false],
+    ["holds on two pages, both ended", [a, ...chat, b, ended(101), ended(102)], true],
+  ]) {
+    const w = await setup([MERGE])
+    mergeWorld(w.world)
+    w.world.thread = thread
+    assert.deepEqual((await w.poll()).errors, [], name)
+    assert.equal(prWrites(w.world).length, merges ? 1 : 0, name)
+  }
+})
+
+test("merge-when-green: a comments page saved before every hold counted is read again", async () => {
+  const w = await setup([MERGE])
+  mergeWorld(w.world)
+  w.world.thread = [{ ...waitComment("Waiting on review"), id: 101 }]
+  await w.poll()
+  let old = 0
+  writeFileSync(w.paths.state, JSON.stringify(JSON.parse(readFileSync(w.paths.state, "utf8")), (route, entry) => {
+    if (!route.includes("/issues/7/comments") || !entry?.value) return entry
+    old++
+    return { ...entry, value: { open: false, count: 1, more: false } }
+  }))
+  assert.equal(old, 1)
+  assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
+  assert.deepEqual(prWrites(w.world), [])
 })
 
 test("merge-when-green: a later page can open and resolve a wait beyond the status lookup limit, even with an unchanged first page", async () => {
