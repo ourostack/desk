@@ -156,7 +156,13 @@ jobs:
           # Print every receipt this run wrote (from this repo or the named checkout) so it can be committed to its branch; the public
           # repo commits receipts anyway, and a receipt holds only fingerprints, counts and model/runtime names — no paths or transcripts.
           # With verify_receipts on, verify each receipt against the checkout it was written for (the runner is main's, the corpus is that
-          # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file.
+          # checkout), and go red if a receipt fails to verify — `verify` takes a receipt file, not a suite file. A receipt a passing round
+          # wrote still prints, but if any round failed the whole run doesn't qualify, so say so instead of inviting the commit.
+          if [ "$failed" = 1 ] || [ "$setup_failed" = 1 ]; then
+            receipt_note="a round failed this run, so it does not qualify — do not commit it as the run's result"
+          else
+            receipt_note="commit it to the run's branch at evals/receipts/"
+          fi
           wrote=0
           verify_failed=0
           for root in "$PWD" "$second"; do
@@ -165,7 +171,7 @@ jobs:
             while IFS= read -r receipt; do
               [ -n "$receipt" ] || continue
               wrote=1
-              echo "::group::receipt written this run: ${receipt#"$PWD"/} — commit it to the run's branch at evals/receipts/"
+              echo "::group::receipt written this run: ${receipt#"$PWD"/} — $receipt_note"
               cat "$receipt"
               echo
               if [ "$VERIFY_RECEIPTS" = "true" ]; then
