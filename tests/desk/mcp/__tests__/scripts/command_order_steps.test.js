@@ -453,6 +453,22 @@ test("STEPS parses string arguments, reads invalid or missing arguments as an em
   ])
 })
 
+test("STEPS ignores non-array labels, malformed label entries, events without object data, and events of another type", () => {
+  // Non-array labels yield no matchers, so every call is "other".
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts"), done("c1", true)), undefined), [{ label: "other", start: 1, done: 2, outcome: "ok" }])
+  // A null entry, one with a non-string label, and one with a non-string match are all dropped; the real labels still classify.
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts")), [null, { match: "y" }, { label: "x", match: 5 }, ...LABELS]).map((s) => s.label), ["lookup"])
+  // An event with no data, array data, non-object data, or an unrelated type is skipped and doesn't advance the sequence.
+  assert.deepEqual(commandOrderSteps([
+    JSON.stringify({ type: "tool.execution_start" }),
+    JSON.stringify({ type: "tool.execution_start", data: [] }),
+    JSON.stringify({ type: "tool.execution_start", data: 5 }),
+    JSON.stringify({ type: "session.note", data: { foo: 1 } }),
+    bash("c1", "messages contacts"), done("c1", true),
+    "",
+  ].join("\n"), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
+})
+
 test("receivedRecords reads a record's from and text as null when they are not strings", () => {
   withStandIn([], [{ from: 123, text: true }], (log) => {
     assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: null, text: null }])
