@@ -811,6 +811,11 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
 // A refusal that is neither the network, the credentials, a timeout nor the remote having moved on is a hook or a remote rule.
 const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, timedOut: pushed.status === null }) === "other" && !/\[rejected\]/u.test(pushed.stderr) && !/^!\t/mu.test(pushed.stdout)
 
+function lostRefRace(pushed) {
+  if (pushed.status !== 1 || pushed.error || pushed.signal) return false
+  return /(?:\[rejected\][^\n]*\((?:fetch first|non-fast-forward)\)|\[remote rejected\][^\n]*\(failed to update ref\))\r?$/mu.test(`${pushed.stdout}\n${pushed.stderr}`)
+}
+
 // A transport failure, including a lost success reply, is not a rejection.
 function directRefusal({ pushed, pushCandidate }, upstream) {
   if (pushed.status === null || pushed.signal || pushed.error) return false
@@ -1770,6 +1775,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let linearOnly = false
   let batchSize = DIRECT_REPLAY_BATCH
   let rejectedBase
+  let race
+  let fewestPending = Infinity
   const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
   for (let attempt = 1; ; attempt += 1) {
     let fetched = fetchUpstream(fetchOptions)
@@ -1820,6 +1827,21 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       )
     }
     let commits = pending.commits
+    if (race) {
+      // Even the last rejection can be stale. Only a new low for this fixed head, with
+      // an attempted save or its exact candidate in the fetched history, earns more pushes.
+      const published = id => {
+        const proof = git(["merge-base", "--is-ancestor", id, onto], undefined, { GIT_NO_REPLACE_OBJECTS: "1" })
+        return proof.status === 0 && !proof.error && !proof.signal
+      }
+      if (commits.length < fewestPending && !commits.includes(race.first) && (published(race.first) || published(race.candidate))) {
+        const current = upstreamOf(git)
+        if (!current || ["branch", "remote", "merge", "tracking"].some(key => current[key] !== upstream[key])) return race.failure
+        attempt = 1
+      } else if (attempt > PUSH_ATTEMPTS) return race.failure
+      race = undefined
+    }
+    fewestPending = Math.min(fewestPending, commits.length)
     if (activeQuarantine === null && commits.length === 0) {
       if (promoted !== null) {
         return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: onto, delivered: promoted.delivered, skipped: [], activeQuarantine: null, promoted })
@@ -2387,7 +2409,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
     // Re-fetch and recheck policy and admission on every retry, including a confirmed linear-only branch.
     const failed = failure(initial.pushed, "push_rejected")
-    if (failed.reason !== "push_rejected" || attempt >= PUSH_ATTEMPTS) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
+    if (failed.reason === "push_rejected" && !initial.pushRefused && !activeQuarantine && !promoted && !crew.prefix &&
+        candidateCommits.length && lostRefRace(initial.pushed)) {
+      race = { first: candidateCommits[0], candidate: built.head, failure: failed }
+    }
+    if (failed.reason !== "push_rejected" || (attempt >= PUSH_ATTEMPTS && !race)) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
     rejectedBase = onto
     if (built.merged) {
       if (requiresLinearHistory(initial.pushed, `${built.head}:${upstream.merge}`)) linearOnly = true

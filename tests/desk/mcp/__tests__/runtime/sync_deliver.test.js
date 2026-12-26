@@ -1760,6 +1760,55 @@ test("after two lost races a held save does not force the entire backlog into th
   assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")
 })
 
+for (const race of ["prefix", "all", "conflict", "unrelated", "switched"]) test(`the last rejected push is checked against the original branch: ${race} (#3551)`, async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const entries = logBacklog(desk, 5)
+  const tip = git(desk, ["rev-parse", "HEAD"]).trim()
+  if (race === "conflict") await commit(desk, "held.txt", "local\n", "held")
+  await commit(elsewhere, "held.txt", "upstream\n", "advance")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const pushes = []
+  const spawnGit = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    if (pushes.length < 3) {
+      if (pushes.length === 2 && race !== "unrelated") {
+        git(elsewhere, ["fetch", "-q", desk, "main"])
+        const peer = race === "prefix" ? `${tip}~3` : tip
+        git(elsewhere, ["merge", "-q", "--no-ff", "-m", "peer publication", peer])
+      } else git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "unrelated"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+      if (race === "switched" && pushes.length === 2) git(desk, ["checkout", "-q", "-b", "other"])
+    }
+    const result = spawnSync(cmd, args, opts)
+    pushes.push(result.status)
+    return result
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, retryDelaysMs: [], fileProblem: e => assert.fail(e.reason) })
+  t.diagnostic(JSON.stringify({ race, pushes, outcome }))
+  // The first successful retry still uses the one-save window. A new round sends the last two.
+  assert.deepEqual(pushes, race === "prefix" ? [1, 1, 1, 0, 0] : [1, 1, 1])
+  if (race === "unrelated") {
+    assert.deepEqual(outcome, { result: "blocked", reason: "push_rejected", unpushed: 5 })
+    return
+  }
+  if (race === "switched") {
+    assert.notEqual(outcome.result, "ok")
+    assert.equal(git(desk, ["branch", "--show-current"]).trim(), "other")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), tip)
+    return
+  }
+  if (race === "conflict") {
+    assert.deepEqual(outcome, { result: "blocked", reason: "conflict", unpushed: 1 })
+    assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")
+  } else {
+    assert.deepEqual(outcome, { result: "ok" })
+    assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+  }
+  assert.equal(bare(origin, ["show", "main:held.txt"]), "upstream\n")
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
+  assert.deepEqual(subjectsOnOrigin(origin).filter(s => s.startsWith("entry ")).reverse(), entries)
+})
+
 test("another worker installing the same merge just before update-ref is a clean delivery (#3247)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere"] }), "elsewhere")
