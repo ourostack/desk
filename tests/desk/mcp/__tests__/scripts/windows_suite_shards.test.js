@@ -87,10 +87,10 @@ test("every file lands on exactly one shard, for the real suite at every shard c
 test("sync delivery groups run once on separate Windows shards and each fits the shard target (#3638)", () => {
   const durations = loadDurations()
   const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, durations)
-  const groups = ["sync_deliver", "sync_deliver_replay", "sync_deliver_workers", "sync_deliver_recovery"]
+  const groups = ["publication", "recovery", "replay", "workers"]
   const owners = new Set()
   for (const group of groups) {
-    const file = `runtime/${group}.test.js`
+    const file = `runtime/sync_deliver_${group}.test.js`
     const assigned = plan.filter(shard => shard.files.includes(file))
     assert.equal(assigned.length, 1, `${file} must run exactly once`)
     assert.ok(durations.files[file] <= SHARD_TARGET_SECONDS, `${file} needs a weight within the ${SHARD_TARGET_SECONDS}s shard target`)
