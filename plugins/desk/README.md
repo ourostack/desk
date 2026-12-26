@@ -54,6 +54,27 @@ Treat your desk (or your team's Crew workspace) as your **home repo** and start 
 
 An overlay that resolves its own root (a crew launcher that maps the operator's identity to a shared workspace, for example) launches the Desk MCP with `--root <workspace>` when it can, and with `--onboarding <skill>` when it cannot, optionally adding `--onboarding-reason "<what is missing>"`. Desk then starts in setup mode on that path instead of exiting or guessing a home fallback that belongs to a different desk; `desk_status` reports the skill and the reason, and the startup hook and `session-start` route to it. Failing closed leaves the operator with an unavailable Desk MCP, so launchers should prefer `--onboarding`.
 
+### Keep authorized desk writes local
+
+Desk normally pushes card changes independently of project code. If a no-push instruction covers the desk, the trusted launcher must choose the checkout and publication mode **before startup**. The standard plugin and its session-start hooks sync normally. Grant text, an inherited `DESK_PUBLICATION` variable and tool arguments cannot change that.
+
+Use a fresh disposable clone of the authorized desk, separate from every syncing checkout. For example, with `source` set to an authorized local desk and `isolated` to a new path, run these commands from `plugins/desk`:
+
+```sh
+git clone --no-local -- "$source" "$isolated"
+node mcp/bootstrap.cjs --root "$isolated" --publication deferred
+```
+
+Connect the consumer to that server over stdio. For a single card or file operation, the [local recovery client](mcp/README.md) can launch it instead: `node mcp/scripts/local-recovery.js --root "$isolated" --publication deferred --operation task_update` reads the ordinary tool arguments as JSON from stdin. Omit `desk`: deferred recovery accepts only the checkout selected by `--root`. Use the same approved identity and activation settings. If the consumer cannot select this route, skip writes to syncing desks.
+
+Keep the clone out of normal sessions, hooks and sync workers for its whole lifetime. The server passes deferral to the startup sync it launches. A host's separate session-start hook can start an ordinary sync before the first tool call. A later ordinary sync can publish every local commit and commit waiting logs. Verify the exact files at `HEAD` and check `git status --short` for queued entries. Preserve the isolated clone until authorized handoff or disposal.
+
+Deferred sessions refuse to send notes and team lessons because each requires a pull request. System friction stays in the checkout: Desk files no public issue or kaizen card. Deferral does not disable remote reads.
+
+Read `desk_push` on a successful card or file commit, and `log.desk_push` for a log queued alongside a card. `pending` means Desk requested a background push, `deferred` means this launch left publication to the caller, `blocked` names a problem in `desk_push_blocked`, and `not_applicable` means there is no remote. A pending retry can still show the previous failure in `desk_push_blocked`. `published` confirms publication on the default branch; `pull_request` confirms the review branch only. A squash merge can give the default branch a different hash from `desk_commit`. `desk_pushed: false` alone says no push was confirmed.
+
+A log's `commit: "queued"` means the entry is written but its commit is still pending. Do not resend it. Read `committer` on that log to see whether this call started a `background_worker` or left the commit for `next_session_start`. If a card commit fails under deferred publication, follow only verified local recovery steps in the same isolated checkout.
+
 ### Missing Desk MCP and search
 
 At worker session start, missing Desk MCP is surfaced as an operator decision rather than silently falling through to local-only mode: fix/reload the host activation now, or continue without generic reminders while accepting weaker desk search, task CRUD, friction/lesson writes, and cross-session resumption.

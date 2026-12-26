@@ -8,6 +8,8 @@ import { realpathSync } from "node:fs"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { standingAuthorityLine } from "../../../../../plugins/desk/mcp/src/runtime/standing-authority.js"
 import { statusObservedSince } from "./_status_observation.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -153,6 +155,8 @@ test("commit failure remains partial and retains the real applied write", async 
   const result = await recover(root)
   assert.equal(result.exitCode, 2, JSON.stringify(result.report))
   assert.equal(result.report.effects.commit, "failed")
+  assert.equal(result.report.effects.push, "not_dispatched")
+  assert.equal(result.report.result.desk_push, undefined)
   assert.equal(result.report.result.status, "commit_failed")
   assert.match(result.report.result.commit.reason, /index\.lock/u)
   t.diagnostic(JSON.stringify({ exitCode: result.exitCode, status: result.report.result.status, commit: result.report.effects.commit }))
@@ -160,20 +164,36 @@ test("commit failure remains partial and retains the real applied write", async 
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
-test("a configured remote is pending, not blanket success", async () => {
+test("a configured remote without an upstream cannot deliver this card", async () => {
   const root = fixture()
   git(root, "remote", "add", "origin", path.join(root, "nonexistent-remote"))
   const result = await recover(root)
   assert.equal(result.exitCode, 2)
-  assert.equal(result.report.effects.push, "pending")
+  assert.equal(result.report.effects.push, "blocked")
+  assert.equal(result.report.code, "push_blocked")
+  assert.equal(result.report.result.desk_push_blocked, "no_upstream")
   assert.match(readFileSync(path.join(root, "work/one/task.md"), "utf8"), /status: processing/u)
 })
 
-// The server runs on the real process environment, as it does under bootstrap.cjs, so the tools' own push scheduling
-// sees the mode. The run without the option is the control: it proves the real worker pushes here.
+// No text on a card decides publication. The launcher carries the agreed scope into the server.
 for (const deferred of [false, true]) {
   test(`${deferred ? "deferred publication commits and leaves the remote alone" : "without deferral the same write reaches the remote"}`, async () => {
     const root = fixture()
+    const project = fixture()
+    const projectRemote = `${project}-remote`
+    git(here, "init", "--bare", "-b", "main", projectRemote)
+    git(project, "remote", "add", "origin", projectRemote)
+    git(project, "push", "--quiet", "-u", "origin", "main")
+    const refs = () => git(projectRemote, "show-ref")
+    const initialRefs = refs()
+    git(project, "commit", "--allow-empty", "-m", "Local change")
+    const grant = `From now on, update the project when I ask and commit locally. Do not push ${deferred ? "anything, including this desk" : "the project"}.`
+    writeFileSync(path.join(root, "AGENTS.md"), `## Standing authority\n\n"${grant}" (operator, chat, 2026-10-01)\n`)
+    const card = path.join(root, "work", "one", "task.md")
+    writeFileSync(card, readFileSync(card, "utf8").replace("status: drafting", `status: drafting\nrepos:\n  - name: project\n    local_path: ../${path.basename(project)}`))
+    git(root, "add", "AGENTS.md", "work/one/task.md")
+    git(root, "commit", "-m", "Standing go for project changes")
+    assert.ok(standingAuthorityLine({ root }).includes(grant))
     const remote = `${root}-remote`
     git(here, "init", "--bare", "-b", "main", remote)
     git(root, "remote", "add", "origin", remote)
@@ -199,11 +219,47 @@ for (const deferred of [false, true]) {
         landed = git(root, "--git-dir", remote, "rev-parse", "refs/heads/main")
       }
       assert.equal(landed, deferred ? before : committed)
+      assert.equal(refs(), initialRefs, "a desk write never publishes the local project commit")
+      assert.equal(result.report.result.desk_pushed, false)
+      assert.equal(result.report.result.desk_push, deferred ? "deferred" : "pending")
+      assert.equal(result.report.result.desk_commit, git(root, "rev-parse", "--short", committed))
+      assert.match(result.report.result.desk_note, deferred ? /publication is deferred/iu : /pushing it in the background/u)
     } finally {
       delete process.env.DESK_PUBLICATION
     }
   })
 }
+
+test("deferred publication keeps a feature checkout's card and next session's queued log off every remote ref", async () => {
+  const root = fixture()
+  const remote = `${root}-remote`
+  git(here, "init", "--bare", "-b", "main", remote)
+  git(root, "remote", "add", "origin", remote)
+  git(root, "push", "--quiet", "-u", "origin", "main")
+  git(root, "remote", "set-head", "origin", "main")
+  git(root, "switch", "-c", "work", "--track", "origin/main")
+  const before = git(remote, "show-ref")
+  let session
+  const result = await recover(root, { ...update, log: "Checked locally." }, ["--publication", "deferred"], options => {
+    session = options.env
+    return launch(options)
+  })
+  assert.equal(git(remote, "show-ref"), before, "a synchronous default-branch push bypassed deferral")
+  assert.equal(result.report.effects.commit, "observed", JSON.stringify(result.report))
+  assert.equal(result.report.effects.log, "queued")
+  assert.equal(result.report.effects.push, "deferred")
+  assert.equal(result.report.result.desk_pushed, false)
+  assert.equal(result.report.result.desk_push, "deferred")
+  assert.equal(result.report.result.log.desk_push, "deferred")
+  assert.match(result.report.result.desk_note, /publication is deferred/iu)
+  assert.match(result.report.result.log.desk_note, /no background commit/iu)
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  const sync = await syncWorkspace({ root, env: session, scheduleDelivery: () => assert.fail("started a background push") })
+  assert.equal(sync.unpushed.delivering, false)
+  assert.match(git(root, "show", "HEAD:work/one/log.md"), /Checked locally/u)
+  assert.equal(git(remote, "show-ref"), before)
+})
 
 test("an unknown publication mode refuses before launch", async () => {
   const root = fixture()
@@ -328,6 +384,8 @@ for (const [operation, value, expected] of [
     git(root, "add", "peer.txt")
     const result = await recover(root, value, [], launch, operation)
     assert.equal(result.exitCode, 0, JSON.stringify(result.report))
+    assert.equal(result.report.result.desk_push, "not_applicable")
+    assert.doesNotMatch(result.report.result.desk_note, /pushing .*in the background/u)
     assert.ok(readFileSync(path.join(root, expected)).length > 0)
     assert.ok(git(root, "show", "--format=", "--name-only", "HEAD").includes(expected))
     assert.equal(git(root, "diff", "--cached", "--name-only"), "peer.txt")
@@ -673,6 +731,12 @@ async function mixed(during, answer = MIXED, extra = []) {
 }
 const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
 
+test("a retained push failure does not override this log's actual worker dispatch", async () => {
+  const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
+  assert.equal(report.queued.committer, "background_worker")
+  assert.match(report.readback, /background writer/u)
+})
+
 test("a verified branch PR and the new committed log agree on successful worktree publication", async () => {
   const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true }
   const { report, exitCode } = await mixed(root => {
@@ -962,9 +1026,12 @@ test("deferred publication reports that no background commit is scheduled for a 
   const headBefore = git(root, "rev-parse", "HEAD")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
   assert.equal(result.report.queued.committer, "next_session_start")
+  assert.equal(result.report.result.desk_push, "deferred")
   assert.equal(result.report.effects.log, "queued")
   assert.equal(result.report.code, "commit_queued")
   assert.match(result.report.readback, /no background commit is scheduled/u)
+  assert.match(result.report.result.desk_note, /no background commit/iu)
+  assert.doesNotMatch(result.report.result.desk_note, /within a few seconds|pushes once/u)
   assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
 })
 
@@ -992,6 +1059,34 @@ function isolatedEnv() {
     GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   }
 }
+
+test("the real bootstrap can save locally in a disposable checkout selected before startup", async t => {
+  const source = fixture()
+  const remote = `${source}-bare`
+  const root = `${source}-isolated`
+  git(here, "clone", "--bare", "--no-local", "--", source, remote)
+  git(here, "clone", "--no-local", "--", remote, root)
+  const before = git(remote, "show-ref")
+  const config = `${root}.json`
+  writeFileSync(config, JSON.stringify({ schema_version: 1, desk: { root }, desk_runtime: { semantic: "unsupported" } }))
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { exitCode, report } = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], cwd: root,
+    env: { ...isolatedEnv(), DESK_ACTIVATION_CONFIG: config, GIT_ALLOW_PROTOCOL: "file" },
+    input: input({ ...update, log: "Save this locally." }),
+  })
+  assert.equal(report.transport.shutdown, "closed")
+  assert.equal(exitCode, 2, JSON.stringify(report))
+  assert.equal(report.code, "commit_queued")
+  assert.equal(report.result.desk_push, "deferred")
+  assert.equal(report.result.log.desk_push, "deferred")
+  assert.equal(report.queued.committer, "next_session_start")
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: processing/u)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "?? work/one/log.md")
+  assert.equal(git(remote, "show-ref"), before)
+  assert.match(git(source, "show", "HEAD:work/one/task.md"), /status: drafting/u)
+  t.diagnostic(JSON.stringify({ effects: report.effects, desk_push: report.result.desk_push, note: report.result.desk_note, log: report.result.log }))
+})
 
 test("the queued commit survives a real spawned bootstrap being closed", async () => {
   const root = fixture()

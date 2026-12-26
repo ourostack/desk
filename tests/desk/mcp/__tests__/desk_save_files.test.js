@@ -51,7 +51,8 @@ test("desk_save reports its commit as desk_commit with desk_pushed false and a n
   assert.equal(result.status, "committed")
   assert.equal(result.desk_commit, git(root, ["rev-parse", "--short", "HEAD"]).trim())
   assert.equal(result.desk_pushed, false)
-  assert.match(result.desk_note, /pushing them in the background/u)
+  assert.equal(result.desk_push, "not_applicable")
+  assert.match(result.desk_note, /no remote/u)
   assert.match(result.desk_commit_note, /new hash/u)
 })
 

@@ -241,19 +241,94 @@ test("the signoff status refresh runs after a write with the environment, the de
 test("on a Git desk the card and the track row are committed together and the answer says so", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
-  await delivered(root, "committed-no")
+  await legacyDone(root, "committed-no")
+  await fs.writeFile(path.join(root, "t", "track.md"), TRACK_CARD(["committed-no"]).replace("| processing |", "| done |"))
+  settle(root)
   const pushes = []
   const result = await sign(root, "committed-no", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { schedulePush: (options) => pushes.push(options) })
   assert.equal(git(root, "log", "-1", "--format=%s").trim(), "task_signoff: t/committed-no")
   assert.deepEqual(lastFiles(root), ["t/committed-no/task.md", "t/track.md"])
   assert.equal(result.desk_commit, git(root, "rev-parse", "--short", "HEAD").trim())
   assert.equal(result.desk_pushed, false)
-  assert.match(result.desk_note, /^Desk card only: Desk committed this card/)
+  assert.equal(result.desk_push, "not_applicable")
+  assert.match(result.desk_note, /no remote/u)
   assert.deepEqual(Object.keys(result).slice(0, 2), ["status", "desk_note"])
   assert.equal(pushes.length, 1)
   assert.equal(pushes[0].root, root)
   assert.equal("commit" in result, false)
 })
+
+for (const deferred of [false, true]) {
+  test(`a feature branch sign-off reports ${deferred ? "deferred" : "published"} against the actual remote`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    await legacyDone(root, "review")
+    settle(root)
+    const origin = await mkTempDeskRoot()
+    git(origin, "init", "--bare", "-q", "-b", "main")
+    git(root, "remote", "add", "origin", origin)
+    git(root, "push", "-qu", "origin", "main")
+    git(root, "remote", "set-head", "origin", "main")
+    git(root, "switch", "-c", "feature")
+    const before = git(origin, "show-ref")
+    assert.ok(before.includes("refs/heads/main"))
+    assert.equal(git(root, "branch", "--show-current").trim(), "feature")
+    const env = deferred ? { ...process.env, DESK_PUBLICATION: "deferred" } : process.env
+    const pushes = []
+    const result = await sign(root, "review", { outcome: "accepted" }, { env, schedulePush: args => pushes.push(args) })
+    assert.equal(result.status, "signed")
+    if (deferred) {
+      assert.equal(git(origin, "show-ref"), before)
+      assert.match(git(root, "show", "HEAD:t/review/task.md"), /state: accepted/u)
+      assert.equal(result.desk_commit, git(root, "rev-parse", "--short", "HEAD").trim())
+      assert.match(result.desk_note, /publication is deferred/iu)
+    } else {
+      assert.match(git(origin, "show", "main:t/review/task.md"), /state: accepted/u)
+      assert.equal(result.desk_commit, git(origin, "rev-parse", "--short", "main").trim())
+      assert.match(result.desk_note, /already on the remote/u)
+      assert.equal(pushes.length, 0)
+    }
+    assert.equal(result.desk_pushed, !deferred)
+    assert.equal(result.desk_push, deferred ? "deferred" : "published")
+  })
+}
+
+for (const [state, deferred] of [["failed", false], ["unknown", false], ["unknown", true]]) {
+  test(`${state === "failed" ? "a failed" : "an unknown"} unarchive commit stops the sign-off after the on-disk move${deferred ? " with publication deferred" : ""}`, async () => {
+    const root = await mkTempDeskRoot()
+    initGit(root)
+    const file = await legacyDone(root, "restore")
+    await fs.mkdir(path.join(root, "t", "_archive"))
+    await fs.rename(path.dirname(file), path.join(root, "t", "_archive", "restore"))
+    settle(root)
+    const before = headOf(root)
+    const finalize = spy()
+    const spawnGit = (cmd, args, options) => {
+      if (state === "failed" && args.includes("commit-tree")) return { status: 1, stdout: "", stderr: "commit refused" }
+      if (state === "unknown" && args.includes("update-ref")) return { status: null, signal: "SIGTERM", stdout: "", stderr: "timeout" }
+      return spawnSync(cmd, args, options)
+    }
+    const env = deferred ? { ...process.env, DESK_PUBLICATION: "deferred" } : process.env
+    const result = await sign(root, "restore", { outcome: "refused", reason: "defect", return_reason: "agent_error" }, { spawnGit, finalize: finalize.fn, env })
+    assert.equal(result.status, `commit_${state}`)
+    assert.equal(result.commit.status, state)
+    assert.ok(result.commit.route_around)
+    if (state === "unknown") {
+      assert.doesNotMatch(result.next, /not committed/iu)
+      assert.match(result.next, /^Verify whether.*commit\.route_around\.steps/iu)
+      if (deferred) assert.match(result.next, /isolated checkout.*keep publication deferred/iu)
+    } else assert.match(result.next, /not committed/iu)
+    assert.equal(result.from, "t/_archive/restore")
+    assert.equal(result.to, "t/restore")
+    assert.match(result.say, /moved.*sign-off was not recorded/iu)
+    assert.equal(result.signoff, undefined)
+    assert.equal(finalize.calls.length, 0)
+    assert.equal(headOf(root), before)
+    const { data } = await readFront(file)
+    assert.equal(data.status, "done")
+    assert.equal(data.signoff, undefined)
+  })
+}
 
 test("a commit that fails is reported and the sign-off stays written", async () => {
   const root = await mkTempDeskRoot()

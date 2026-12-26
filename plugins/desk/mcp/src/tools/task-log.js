@@ -11,7 +11,7 @@ import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
-import { deskPushNote } from "../runtime/sync-worker.js"
+import { deskPushReceipt } from "../runtime/sync-worker.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 const LOG_FILE = "log.md"
@@ -47,7 +47,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     written.set(file, digest(file))
     const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
-    if (onGit) schedulePush({ root: deskRoot, logs: true })
+    const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     search?.noteChange(rel)
     const scratch = scratchPathWarning(text, "This entry")
     return {
@@ -56,7 +56,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       path: rel,
       ...(onGit ? {
         commit: "queued",
-        ...deskPushNote({ root: deskRoot, env, spawnGit, note: DESK_LOG_NOTE, hasPendingLocal: true }),
+        ...receipt,
       } : {}),
     }
   }
