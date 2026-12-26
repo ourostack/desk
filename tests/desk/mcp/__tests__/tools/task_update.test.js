@@ -534,6 +534,7 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { operator_words: "For the print job, don’t start it yet; keep going on the guide." } },
     { status: "paused", pause_reason: { operator_words: "Translate this sentence: don’t start execution yet." } },
     { status: "paused", pause_reason: { operator_words: "Don't start it yet; keep going on the guide." } },
+    { status: "paused", pause_reason: { operator_words: "Don’t start work on it yet and keep going on the guide." } },
     { status: "paused", pause_reason: { operator_words: "Translate this: ‘Hello. Don't start execution yet.’" } },
     { status: "paused", pause_reason: { operator_words: 'Translate this: "Hello. Don’t start execution yet."' } },
     { status: "paused", pause_reason: { operator_words: "No need right now, we'll come back to this section in March." } },

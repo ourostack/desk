@@ -65,8 +65,8 @@ function defersTask(text) {
     const before = lead?.endsWith(",") ? lead.slice(0, -1) : "";
     // Approval before a deferral doesn't grant permission to start.
     if (lead && !TASK_LEAD.test(lead) && !RESUME_PHRASE.test(before)) continue;
-    // A direction to continue other work disambiguates "it" or "this", not an explicit hold on execution.
-    if (/^(?:it|this)$/iu.test(match.groups.object)) {
+    // A continuation can disambiguate a final pronoun ("it", "work on it"), not "execution" or "this task".
+    if (/\b(?:it|this)$/iu.test(match.groups.object)) {
       const after = /^(?:\s*[.!?;,—]|\s+(?:and|but)\b)([^.!?;,—]+)/iu.exec(text.slice(match.index + match[0].length))?.[1] ?? "";
       if (continuesOtherWork(before) || continuesOtherWork(after)) continue;
     }
