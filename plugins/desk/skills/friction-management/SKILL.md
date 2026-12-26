@@ -1,6 +1,6 @@
 ---
 name: friction-management
-description: Use to capture friction about how the agent worked or about Desk itself, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
+description: Use to capture friction about how the agent worked or about Desk itself, or two rules that contradict each other, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
 ---
 
 # Friction management
@@ -25,6 +25,8 @@ When the operator asks why skill-driven work omitted something, diverged from an
 ## 1. Pin a new card
 
 capture friction close to where it hurts. Pin whenever the operator teaches something about how you work, even offhand; an explicit no-write instruction for the run still wins.
+
+Pin two rules that tell you different things too: quote both, say where each one is and which you followed.
 
 When you notice a recurring rough edge:
 

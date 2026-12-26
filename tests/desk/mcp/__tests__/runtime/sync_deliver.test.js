@@ -17,76 +17,7 @@ import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/sessi
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
-
-const instantClock = { sleep: () => Promise.resolve() }
-
-function git(root, args, where = ["-C", root]) {
-  const result = spawnSync("git", [...where, ...args], { encoding: "utf8" })
-  assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`)
-  return result.stdout
-}
-
-async function write(root, name, content) {
-  await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true })
-  await fs.writeFile(path.join(root, name), content)
-}
-
-// Commits only `name`, as Desk does, so another session's staged file stays staged.
-async function commit(root, name, content, message) {
-  await write(root, name, content)
-  git(root, ["add", "--", name])
-  git(root, ["commit", "-q", "-m", message, "--", name])
-}
-
-async function clone(origin, label) {
-  const root = await mkTempRoot(`desk-deliver-${label}-`)
-  git(root, ["clone", "-q", origin, "."])
-  git(root, ["config", "user.email", "test@example.com"])
-  git(root, ["config", "user.name", "Test"])
-  git(root, ["checkout", "-q", "-B", "main", "origin/main"])
-  git(root, ["branch", "-q", "--set-upstream-to", "origin/main"])
-  return root
-}
-
-const card = ({ status, updated, progress }) => `---\ntitle: Ship it\nstatus: ${status}\nupdated: ${updated}\n---\n\n## Progress\n\n${progress.map((line) => `- ${line}`).join("\n")}\n`
-
-// A shared checkout (the desk) and another machine, both cloned from one bare origin seeded with a card.
-async function mkShared() {
-  const origin = await mkTempRoot("desk-deliver-origin-")
-  bare(origin, ["init", "--bare", "-q", "--initial-branch=main"])
-  const seed = await mkTempRoot("desk-deliver-seed-")
-  git(seed, ["init", "-q", "--initial-branch=main"])
-  git(seed, ["config", "user.email", "test@example.com"])
-  git(seed, ["config", "user.name", "Test"])
-  await commit(seed, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T10:00:00Z", progress: ["started"] }), "seed card")
-  await commit(seed, "notes/shared.md", "shared notes\n", "seed notes")
-  git(seed, ["remote", "add", "origin", origin])
-  git(seed, ["push", "-q", "-u", "origin", "main"])
-  return { origin, desk: await clone(origin, "desk"), elsewhere: await clone(origin, "elsewhere") }
-}
-
-// Other sessions' uncommitted work in the shared checkout: a modified tracked file, a staged new file and an untracked one.
-async function dirtyOtherWork(desk) {
-  await write(desk, "notes/shared.md", "shared notes\nanother session is mid-edit\n")
-  await write(desk, "drafts/staged.md", "staged by another session\n")
-  git(desk, ["add", "--", "drafts/staged.md"])
-  await write(desk, "drafts/untracked.md", "untracked work in progress\n")
-  return snapshot(desk)
-}
-
-async function snapshot(desk) {
-  const files = {}
-  for (const name of ["notes/shared.md", "drafts/staged.md", "drafts/untracked.md"]) files[name] = await fs.readFile(path.join(desk, name), "utf8")
-  const status = git(desk, ["status", "--porcelain", "--", "notes", "drafts"])
-  return { files, status }
-}
-
-// A bare repository is read through --git-dir: some hosts set safe.bareRepository=explicit.
-const bare = (origin, args) => git(origin, args, [`--git-dir=${origin}`])
-
-function subjectsOnOrigin(origin) {
-  return bare(origin, ["log", "--topo-order", "--no-merges", "--format=%s", "main"]).trim().split("\n")
-}
+import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, dirtyOtherWork, intercept, mkDiverged, requireLinear, snapshot, write, card } from "./_sync_delivery.js"
 
 test("publishing a card between two edits preserves their shared history even when the checkout cannot follow (#3171)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
@@ -220,15 +151,7 @@ test("a remote requiring linear history gets one rejected merge, then a checked 
   await commit(elsewhere, "concurrent.md", "concurrent\n", "concurrent edit")
   const advanced = git(elsewhere, ["rev-parse", "HEAD"]).trim()
   const before = await dirtyOtherWork(desk)
-  mkdirSync(path.join(origin, "hooks"), { recursive: true })
-  writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
-read old new ref
-if git rev-list --merges "$old..$new" | grep -q .; then
-  echo "error: GH013: Repository rule violations found for $ref." >&2
-  echo "- This branch must not contain merge commits." >&2
-  exit 1
-fi
-`, { mode: 0o755 })
+  requireLinear(origin)
   const pushes = []
   const watch = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
@@ -653,8 +576,6 @@ test("incident 2: a task card conflict while other files are dirty resolves itse
 // Delivery, piece by piece.
 // ---------------------------------------------------------------------------
 
-const intercept = (match, answer) => (cmd, args, opts) => (match(args) ? answer(args) : spawnSync(cmd, args, opts))
-
 async function enablePullRequests(shared, policy = { schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] }) {
   await commit(shared.elsewhere, ".desk/publication.json", JSON.stringify(policy), "require checked pull requests")
   git(shared.elsewhere, ["push", "-q", "origin", "main"])
@@ -944,15 +865,6 @@ test("publication refusal before PR creation and legacy missing-receipt status r
   assert.equal(note.desk_publication, null)
   assert.match(note.desk_note, /not merged/u)
 })
-
-// The desk is behind its remote and has its own commit: delivery has to replay, not fast-forward.
-async function mkDiverged({ deskFile = "tasks/mine.md", deskContent = "mine\n" } = {}) {
-  const shared = await mkShared()
-  await commit(shared.elsewhere, "notes/remote.md", "remote\n", "elsewhere: remote change")
-  git(shared.elsewhere, ["push", "-q", "origin", "main"])
-  await commit(shared.desk, deskFile, deskContent, "desk: local change")
-  return shared
-}
 
 test("blockedWords names each recorded reason in plain words, with the paths it concerns", () => {
   assert.equal(blockedWords("auth_failed"), "the remote refused this machine's credentials")
@@ -1693,6 +1605,42 @@ test("both saves reach the remote once when a private pick times out with change
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
+  const root = await mkTempRoot("desk-replay-phase-")
+  const local = "a".repeat(40)
+  const upstream = "b".repeat(40)
+  const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
+  let timeouts = 0
+  const spawnGit = (cmd, args) => {
+    assert.equal(cmd, "git")
+    if (args.includes("push")) assert.fail("no push from an interrupted replay")
+    if (args.includes("remote") || args.includes("branch.main.remote")) return ok("origin")
+    if (args.includes("symbolic-ref")) return ok("main")
+    if (args.includes("branch.main.merge")) return ok("refs/heads/main")
+    if (args.includes("rev-list")) return ok(args.includes("--count") ? "1\n" : `${local}\n`)
+    if (args.includes("rev-parse")) {
+      if (args.includes("@{u}")) return ok("refs/remotes/origin/main")
+      if (args.includes("--show-toplevel")) return ok(root)
+      if (args.includes("--show-prefix")) return ok()
+      if (args.includes("info/sparse-checkout")) return ok(path.join(root, "sparse-checkout"))
+      return ok(args.includes("refs/remotes/origin/main") ? upstream : local)
+    }
+    if (args.includes("merge-base")) return { status: 1 }
+    if (args.includes("show")) return ok("1\n")
+    if (args.includes("diff-tree")) return ok(`${local}\0note.md\0/END\n`)
+    if (args.includes("--cached")) return { status: phase === "skip" ? 0 : 1 }
+    if (!args.includes("cherry-pick")) return ok()
+    if (args.at(-1) !== (phase === "apply" ? local : `--${phase}`)) return { status: 1 }
+    timeouts++
+    return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stderr: `fatal: bad object ${local}` }
+  }
+  const reports = []
+  const result = await runPushWorker({ root, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 1 })
+  assert.equal(timeouts, 2)
+  assert.deepEqual(reports, [`replay_failed: ${phase}: git cherry-pick failed (ETIMEDOUT, signal SIGTERM, retried once): fatal: bad object <oid>`])
+})
+
 test("a second timeout anywhere in the same replay leaves the entire batch pending (#3454)", async () => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "notes/remote.md", "local\n", "second")
@@ -1714,7 +1662,7 @@ test("a second timeout anywhere in the same replay leaves the entire batch pendi
   assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 3 })
   assert.deepEqual(steps, [])
   assert.equal(reports.length, 1)
-  assert.match(reports[0], /replay_failed: git cherry-pick .*ETIMEDOUT.*retried once/u)
+  assert.match(reports[0], /replay_failed: skip \(first timeout: continue\): git cherry-pick exited 0 .*ETIMEDOUT.*retried once/u)
   assert.equal(bare(origin, ["rev-parse", "main"]), before)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
@@ -1761,7 +1709,7 @@ test("a timeout aborting a conflict on the retry cannot publish earlier saves (#
   assert.deepEqual(steps, [])
   assert.equal(bare(origin, ["rev-parse", "main"]), before)
   assert.equal(result.reason, "replay_failed")
-  assert.match(result.error, /ETIMEDOUT.*retried once/u)
+  assert.match(result.error, /^abort \(first timeout: apply\): git cherry-pick failed .*ETIMEDOUT.*retried once/u)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })

@@ -1,5 +1,61 @@
 # desk plugin — changelog
 
+## 3.2.1554 — 2026-12-26
+
+One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.
+
+Busy personal desks now publish older saves in small batches so a new commit on the remote no longer sends the whole backlog back to the start.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1553 — 2026-12-26
+
+**Agents fix the line, and know why.** When something you asked for is late or broken, an agent used to go round the app itself, write the list of fixes and push them through. The always-on foundation now tells it to first change what should have caught the problem without anyone, and to count the real case turning green as the proof. Someone being harmed still gets help first, by hand, and a typo, or a review or bug hunt you asked for, is just done. It also says why: when anyone wishes something existed, it should, done well, and that takes a system that can make it.
+
+What a model keeps finding becomes a check in code. A tool made for agents shows what matters and lets them choose, instead of stopping them; decisions that belong to a person still do. The foundation is no longer than before.
+
+**"Where are we on X" is answered about X.** [`session-start`](skills/session-start/SKILL.md) now tells an agent to answer first about the last thing you asked it for on that subject, an open conversation or decision included, before any card of the same name. "Status" still gives the whole list.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1552 — 2026-12-26
+
+Session sync now delivers a waiting task archive after the last reader clears. If Desk cannot load its card parser, it reports the missing dependency instead of a reader conflict and keeps the archive local.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1551 — 2026-12-26
+
+When Git’s `HEAD` moves during a boot check, Desk now reports how many new staged differences also changed in the index. A change to `HEAD` alone no longer looks like someone staged a file. Desk leaves the work untouched and points to `git diff --cached` for inspection.
+
+When sync cannot replay a save, its error report now says which cherry-pick step failed: apply, continue, skip or abort. If a retry stops at a different step, the report also names the step that timed out first.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1550 — 2026-12-26
+
+When a transcript is replaced while Desk reads it, Desk now records the ending as unverified even if the two Windows file IDs round to the same number. Previously, Desk could mark the work done.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1549 — 2026-12-26
+
+The [Epoch 3 RFC](docs/agentic-engineering-v3-rfc.md) clarifies when to ask for help, why Desk protects other people's work, who supervises execution, what deleting tooling saves, when to push straight to `main` and how persistent agents hold each other accountable.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1548 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1389, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1547 — 2026-12-26
+
+An issue drain now looks up what a person has already said before it leaves an issue waiting for them or decides how something should behave, and puts a real question where they'll see it. It never waits on a person for a rule it can meet itself, and it looks again at issues left for a person earlier.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1546 — 2026-12-26
 
 Named issue drains can [carry on their own claims](docs/issue-drains.md#carry-on-before-taking-new-work) before new work. Set `claimAs` and `account` to see the quiet time and source on each wake. An explicit review handoff wakes the drain once. Shared pickups point back to the existing owner when the claimed issue changes.

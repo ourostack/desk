@@ -1435,7 +1435,7 @@ test("root host verifier reports each startup-composition drift and hook failure
         /Copilot hook must not scan workspace or task files/u,
         /Copilot hook must not read onboarding, migration, session-start, or RFC files/u,
         /startup-composition copilot must include the canonical using-desk body exactly once; found 0/u,
-        /startup-composition copilot must include "The human supplies intent" exactly once; found 0/u,
+        /startup-composition copilot must include "Within the human's intent" exactly once; found 0/u,
         /startup-composition copilot must carry one Desk RFC line naming the installed RFC that exists; found \[\]/u,
       ],
     },

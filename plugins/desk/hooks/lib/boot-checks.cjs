@@ -18,13 +18,10 @@
 // built before the registry ran.
 //
 // Index tracing (spec.md §3): none of the checks below is designed to touch
-// the Git index, so a `git diff --cached --name-only` snapshot taken
-// immediately before and after each `check.run(...)` call — against the same
-// desk root `deskHealthCheck` already resolves, only when it is
-// itself a Git repository — catches a check that stages a path it never
-// should. A drift appends a `Desk problem: index-drift — ...`
-// block (`mcp/src/runtime/index-drift.js`) to the same output; it names the
-// check and the exact paths, never undoes the staging, and never blocks.
+// the Git index. Compare cached diffs before and after each check against
+// the bound root, distinguishing HEAD movement from changed index entries.
+// A drift appends a `Desk problem: index-drift — ...` block to the same
+// output; it never undoes the staging.
 //
 // The registry, in order:
 //   1. desk-health: the bound root's last Desk start, and a detached
@@ -340,7 +337,7 @@ async function runBootChecks(options = {}) {
   // Index tracing (spec.md §3): resolved once, the same way
   // `deskHealthCheck` resolves its own desk root, and only watched when it
   // is itself a Git repository.
-  const { snapshotStagedPaths, diffStagedPaths, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
+  const { traceBootIndex, formatIndexDriftProblem, formatDeskProblem } = await import("../../mcp/src/runtime/index-drift.js");
   const driftRoot = await boundRoot({ env, host: options.host, sessionFolder: options.sessionFolder, shared });
   const tracksIndex = typeof driftRoot === "string";
   // A failure's raw text (a staged path, an error message) never becomes an
@@ -376,7 +373,7 @@ async function runBootChecks(options = {}) {
     }
     const cancellation = new AbortController();
     // Snapshots share the registry deadline without consuming the check's own work allowance.
-    const beforeStaged = tracksIndex ? snapshotStagedPaths({ root: driftRoot, spawnGit, timeoutMs: remaining() }) : null;
+    const finishTrace = tracksIndex ? traceBootIndex({ root: driftRoot, spawnGit, remaining }) : null;
     budget = Math.min(budget, remaining());
     if (budget < 1) {
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));
@@ -400,13 +397,8 @@ async function runBootChecks(options = {}) {
     // check's own elapsed time is already settled, and only when the before-
     // snapshot itself succeeded: a failed or timed-out "before" makes any
     // diff meaningless, and trying again risks the same hang twice.
-    if (tracksIndex && beforeStaged !== null && remaining() >= 1) {
-      const afterStaged = snapshotStagedPaths({ root: driftRoot, spawnGit, timeoutMs: remaining() });
-      if (afterStaged !== null) {
-        const drift = diffStagedPaths(beforeStaged, afterStaged);
-        if (drift.length > 0) lines.push(await formatIndexDriftProblem({ kind: "boot check", label: check.id, drift, env, host: options.host, fileProblem: indexDriftFileProblem }));
-      }
-    }
+    const change = finishTrace?.();
+    if (change?.drift.length) lines.push(await formatIndexDriftProblem({ kind: "boot check", label: check.id, ...change, env, host: options.host, fileProblem: indexDriftFileProblem }));
     if (outcome.overrun || elapsed > budget || remaining() < 1) {
       cancellation.abort();
       if (check.budgetLine) lines.push(oneLine(check.budgetLine));

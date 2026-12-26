@@ -652,6 +652,8 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
 // Neither another delivery nor a checkout update may follow a different branch.
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
   let target
+  const patchIds = new Map()
+  const held = new Map()
   const acceptsUpstream = ({ branch, remote, merge, tracking }) => {
     const current = { branch, remote, merge, tracking }
     target ??= current
@@ -667,7 +669,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const delivered = Array.isArray(statusBefore?.delivered) ? statusBefore.delivered : []
     const head = target ? `refs/heads/${target.branch}` : "HEAD"
     const upstream = target?.tracking ?? null
-    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream })
+    const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
     if (read.ok) return { ...read, statusBefore, delivered, head, upstream }
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
     const detail = scrubGitFailureDetail({ command: "git rev-list", ...read.failure })
@@ -697,7 +699,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
     })
   }
-  return { acceptsUpstream, onOriginalBranch, pending, get started() { return Boolean(target) } }
+  return { acceptsUpstream, onOriginalBranch, pending, patchIds, held, get started() { return Boolean(target) } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
@@ -752,9 +754,15 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     return behind && crew ? { result: "behind", reason: checkout.reason, unpushed: 0,
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
+  let fewestPending = Infinity
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const pending = delivery.pending(pushedAt)
     if (!pending.ok) return pending
+    // Count rounds without progress, not successful batches. New saves cannot reset this bound.
+    if (pending.commits.length < fewestPending) {
+      fewestPending = pending.commits.length
+      round = 0
+    }
     const { statusBefore, delivered } = pending
     const quarantine = statusBefore?.quarantine ?? null
     if (pending.commits.length === 0) {
@@ -807,7 +815,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held })
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -833,6 +841,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (deliveredNow.length > 0) {
       deliveredCount += deliveredNow.length
       pushedAt = new Date().toISOString()
+    }
+    if (outcome.more) {
+      // Only the delivered IDs are settled. A sibling's block or quarantine may still apply to the tail.
+      for (const skip of outcome.skipped) delivery.held.set(skip.commit, skip)
+      updateSyncStatus(root, env, current => ({ delivered: deliveredWith(current, deliveredNow), last_push_at: pushedAt }))
+      continue
     }
     let partialPaths = []
     if (outcome.state === "partial") {
@@ -934,12 +948,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const blocking = outcomeBlocking.length > 0 ? outcomeBlocking : (clearedQuarantine ? [] : fallbackBlocking)
     const finalDeliveredPathsCount = deliveredPathsCount > 0 ? deliveredPathsCount : (retainPriorPartial ? (statusBefore?.last_delivered_paths_count ?? 0) : 0)
     const finalDeliveredCount = deliveredCount > 0 ? deliveredCount : (retainPriorPartial ? (statusBefore?.last_delivered_count ?? 0) : 0)
+    const archiveFailure = outcome.state === "delivered" ? outcome.skipped.find(skip => skip.error) : null
     return recordBlocked({
       root, env, spawnGit, fileProblem, pushedAt, observedDelivery,
-      reason: outcome.state === "failed" ? outcome.reason : "conflict",
+      reason: outcome.state === "failed" ? outcome.reason : archiveFailure?.reason ?? "conflict",
       paths,
       blocking,
-      error: outcome.error ?? null,
+      error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
