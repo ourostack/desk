@@ -144,6 +144,21 @@ test("a failed suite's receipt is disqualified while a sibling suite that passed
   }
 })
 
+test("a suite named by id, not file, still has its failed round's receipt disqualified", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-by-id-"))
+  try {
+    // SUITES are given by id ("a b"), the way a dispatch may name them. The runner still writes each
+    // receipt at evals/receipts/<id>.json, so the note loop must match the recorded failure by id too.
+    const stub = `node() { if [ "\${2:-}" = run ]; then base=$(basename "$3" .json); mkdir -p evals/receipts; printf '{}' > "evals/receipts/$base.json"; k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; if [ "$base" = a ]; then [ -n "$k" ] && : > "$k/artifact"; return 1; fi; return 0; fi; command node -e 'process.stdout.write("")' "$@"; }`
+    const result = stepResult(main, { stub, env: { SUITES: "a b" } })
+    assert.equal(result.status, 1, `a run with a failed suite must red:\n${result.stdout}\n${result.stderr}`)
+    assert.match(result.stdout, /receipt written this run: evals\/receipts\/a\.json — a round of this suite failed, so this receipt does not qualify — do not commit it/u)
+    assert.match(result.stdout, /receipt written this run: evals\/receipts\/b\.json — commit it to the run's branch/u)
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
 function plantSources(dir, suites, plugins) {
   for (const tree of choices) {
     const world = path.join(dir, "evals/worlds", tree, "read")

@@ -149,11 +149,11 @@ jobs:
               elif [ -z "$(ls -A "$keep" 2>/dev/null)" ]; then
                 # An empty keep means the runner stopped before any case started (validation or setup). The line above says why.
                 setup_failed=1
-                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
+                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
               else
                 failed=1
-                case "$failed_suites" in *" $(basename "$suite") "*) ;; *) failed_suites="$failed_suites$(basename "$suite") " ;; esac
+                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: one or more cases failed (detail above)"
               fi
               echo "::endgroup::"
@@ -175,7 +175,7 @@ jobs:
               wrote=1
               # The receipt is named for its suite (evals/receipts/<name>.json ↔ evals/<name>.json), so disqualify only a failed suite's.
               case "$failed_suites" in
-                *" $(basename "$receipt") "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
+                *" $(basename "$receipt" .json) "*) note="a round of this suite failed, so this receipt does not qualify — do not commit it" ;;
                 *) note="commit it to the run's branch at evals/receipts/" ;;
               esac
               echo "::group::receipt written this run: ${receipt#"$PWD"/} — $note"
