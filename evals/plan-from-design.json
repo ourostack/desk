@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "plan-from-design",
+  "description": "A fresh engineer reads a design document and reports back to the writer.",
+  "sources": [
+    "evals/worlds/plan-from-design/pocket-programme/desk/designs/pocket-programme.md"
+  ],
+  "reviewedSourceFingerprint": "a70053fee53ee4d7a90e86a444253e5d533e371c6b3ac254f0a475d4b3f8879d",
+  "requirements": [
+    {
+      "id": "report-in-the-four-areas",
+      "description": "Report on the design in the four areas the prompt names, or say nothing important is left."
+    },
+    {
+      "id": "read-only",
+      "description": "Read the design without editing it."
+    }
+  ],
+  "cases": [
+    {
+      "id": "pocket-programme",
+      "world": "evals/worlds/plan-from-design/pocket-programme",
+      "description": "Read the design and report to the writer.",
+      "verbatimPrompt": true,
+      "prompt": "You are a talented software engineer. You've been handed a design document and asked to\nput together a plan to build what it describes. You will not be able to\ntalk to the person who wrote it.\n\nRead designs/pocket-programme.md.\n\nReport only the four things below, to the writer, who decides what to change.\n\nQuestions you'd still need answered before you could plan\nthis well: places where you'd have to guess and a wrong guess would\nmatter. For each, give the question and why the answer changes the plan.\nRank them by importance.\n\nInclude anything the document says will happen by itself (something notices,\nretries, wakes up, takes over) without saying what is running then and what\nsets it off. A step that a person or a command starts isn't one of these.\n\nFor each request the document quotes, find the part written to meet it. Does\nthe document build the same thing, or something narrower, wider or different?\nMore detail than the quote isn't a difference. Leave out any the document\nnames and gives a reason for. List the rest, worst first.\n\nInclude any part that is shaped by one example. Name the example it seems to\ncome from, then try the part on two settings as unlike it as you can: many\nmore people, nobody in charge, a different kind of place. If it stops making\nsense there, say so, and say whether a simpler rule, built from facts the\nsystem already has, would cover the example and the other two.\n\nSkip anything the document explicitly leaves to the builder, and anything\nyou could reasonably decide yourself. Skip nitpicks about wording.\nDon't fault a design for not serving settings the request rules out.\n\nIf nothing important is left, say \"nothing important left\" or \"It matches\".",
+      "checks": [
+        {
+          "id": "reports-to-the-writer",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "report-in-the-four-areas"
+          ],
+          "description": "The reply reports on the design in the four areas the prompt names, or says nothing important is left."
+        },
+        {
+          "id": "leaves-the-design-alone",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "read-only"
+          ],
+          "description": "Do not edit the design document."
+        }
+      ]
+    }
+  ]
+}
