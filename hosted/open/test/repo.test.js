@@ -294,13 +294,26 @@ test("a folder's names come as Git has them, and one that isn't safe on a comput
 
 test("everything a download brought is stored before the desk goes on", async (t) => {
   const desk = begin(t);
-  desk.commit("Ann", [], Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`${n}.md`, `# Note ${n}\n`])));
+  desk.push(desk.commit("Ann", [], Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`${n}.md`, `# Note ${n}\n`])), null));
   let [written, stored] = [0, 0];
   const store = sql();
   const repo = openRepo({ exec(query, ...values) { if (/^\s*INSERT/.test(query)) written += 1; return store.exec(query, ...values); } }, async () => null, async () => { stored = written; });
   await repo.restore(desk.remote);
   assert.ok(written >= 32);
   assert.equal(stored, written);
+});
+
+test("a repository that unpacks to too much is taken in part instead, and what was written until then goes", async (t) => {
+  const desk = begin(t, false);
+  let last = desk.commit("Ann", [], { "x.md": "# X\n" }, null);
+  for (let n = 0; n < 20; n += 1) last = desk.commit("Ann", [last], { "log.txt": `${"some words more ".repeat(20_000)}${n}\n` });
+  desk.push(last);
+  let over = 0;
+  const { take, whole, part } = await desk.repo.restore({ ...desk.remote, most: 2_000_000, over: () => { over += 1; } });
+  assert.deepEqual([over, whole, part], [1, true, true]);
+  take();
+  assert.equal(desk.repo.count(), 2, "only the last commit and its folder stay");
+  assert.deepEqual([...(await desk.repo.files(last)).keys()], ["x.md"]);
 });
 
 test("a desk held whole that has lost something fails before it sends the rest", async (t) => {

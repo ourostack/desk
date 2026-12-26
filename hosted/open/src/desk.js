@@ -5,7 +5,7 @@ import git from "isomorphic-git";
 import { count } from "./accounts.js";
 import { githubRemote } from "./github.js";
 import { cardOf, cardTime, changed, contentOf, dated, marked, marksOf, nextOf, statusOf, titleOf, undone } from "./notes.js";
-import { BATCH, FULL, MAIN, openRepo } from "./repo.js";
+import { BATCH, FULL, MAIN, openRepo, UNPACKED } from "./repo.js";
 import { zip } from "./zip.js";
 
 // Where new notes go in a place. A note there is called what follows this, without .md; any other Markdown file is called by its path in the place.
@@ -156,10 +156,17 @@ export class Desk extends DurableObject {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (this.#due() && !(await this.#goesOn())) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
     if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
-    if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
+    const part = Boolean(this.#fact("part"));
+    if (note && this.#due(pathOf(note.normalize("NFC"), root))) try {
+      await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
+    } catch (error) {
+      if (!part) throw error;
+      console.error(error);
+      return { state: "away", notes: [], others: [], total: 1 };
+    }
     const filling = this.sql.exec("SELECT count(*) AS n FROM due WHERE substr(path, 1, length(?1)) = ?1", root).one().n;
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
-    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), filling, unsent: this.#fact("sent") !== this.#fact("indexed") };
+    return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), part, filling, unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
 
   #forThem(root, shared, me = null) {
@@ -212,12 +219,12 @@ export class Desk extends DurableObject {
     for (const [path, read] of history) yield [`Desk/history.git/${path}`, read()];
   }
 
-  /** Whether one of someone's GitHub repositories can take this desk: an empty one that no other desk is in, the one it is in, or one with nothing but this desk in it, as after a move that stopped halfway. */
+  /** Whether one of someone's GitHub repositories can take this desk: an empty one that no other desk is in, the one it is in, or one with nothing but this desk in it, as after a move that stopped halfway. "part" when only part of this desk is here, which can't fill another one. */
   fits(github) {
     return this.#next(async () => {
       await this.#ready();
-      // One held in part can't fill another repository.
-      return this.#isIn(github) || (!this.#fact("part") && this.#fits(github, await githubRemote(this.env, github)));
+      if (this.#isIn(github)) return true;
+      return this.#fact("part") ? "part" : this.#fits(github, await githubRemote(this.env, github));
     });
   }
 
@@ -237,16 +244,16 @@ export class Desk extends DurableObject {
     });
   }
 
-  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, or false when the new one has something else in it. */
+  /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, false when the new one has something else in it, or "part" when only part of this desk is here. */
   move(github) {
     return this.#next(async () => {
       await this.#ready();
       // Desk was taken off their repository and put back on it.
       const same = github && this.#isIn(github);
+      if (!same && this.#fact("part")) return "part";
       // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
       const read = same || (await this.#look());
       if (!same) {
-        if (this.#fact("part")) throw new Error("Only part of that repository is here");
         if (!read && !this.#fact("github")) throw new Error("Our repository can't be read");
         // Whichever way this ends, the alarm reads where the desk is, and erases ours if it is on GitHub.
         this.#fact("left", "1");
@@ -333,7 +340,13 @@ export class Desk extends DurableObject {
   // Its answer when nothing changed, or else what says how it ended once it is `sent`.
   async #save({ title, text, note, version, forget, find, add, marks = {}, folder, who = null, by = null, known, root = "", shared, tracked }) {
     await this.#ready(known);
-    if (note) await this.#fill(pathOf(note.normalize("NFC"), root));
+    if (note) try {
+      await this.#fill(pathOf(note.normalize("NFC"), root));
+    } catch (error) {
+      if (!this.#fact("part")) throw error;
+      console.error(error);
+      return { state: "away" };
+    }
     let old = note && this.#note(pathOf(note.normalize("NFC"), root));
     // The first thing they say about how they like things starts that note, as a small change like the ones after it.
     const first = !old && !shared && add && note === LIKES;
@@ -570,9 +583,8 @@ export class Desk extends DurableObject {
     const remote = await this.#remote();
     this.#fact("taking", String(stops + 1));
     this.#fact("tried", String(Date.now()));
-    // Once held in part, it stays so.
-    const part = remote.part || this.#fact("part");
-    const { head, take, whole } = await this.repo.restore({ ...remote, part }, from).catch((error) => {
+    // Once held in part, it stays so, and once it is known to be too big it is asked for that way. Nobody can stop halfway in our own store, which is full long before that.
+    const { head, take, whole, part } = await this.repo.restore({ ...remote, part: remote.part || this.#fact("part") || this.#fact("big"), most: this.#fact("github") ? UNPACKED : Infinity, over: () => this.#fact("big", "1") }, from).catch((error) => {
       // It failed without being stopped, so it says nothing about how big it is.
       this.#fact("taking", "1");
       throw error;
@@ -585,6 +597,7 @@ export class Desk extends DurableObject {
       take();
       for (const oid of landed) this.sql.exec("DELETE FROM again WHERE oid = ?", oid);
       this.#fact("taking", null);
+      this.#fact("big", null);
       // How much there is of it when nothing is old.
       if (part && (whole || !this.#fact("part"))) this.#fact("part", String(this.repo.count()));
       if (head) this.#fact("sent", head);

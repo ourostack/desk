@@ -9,6 +9,9 @@ import { joined } from "./zip.js";
 const gitdir = "/git";
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23). On GitHub a bigger one is held in part: the folders and the Markdown files as they are now, without its history and other files.
 export const FULL = 50_000_000;
+// Bytes of what a repository on GitHub unpacks to. Past this it is held in part too, however small it comes: many versions of one big file made 500 MB of 41, and Cloudflare stopped every try (measured 2026-12-26).
+export const UNPACKED = 100_000_000;
+const TOO_MUCH = new Error("That is too much to hold whole");
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
 // Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,150 commits, where both take as long (measured 2026-12-25): Desk doesn't say who made the ones it left out.
@@ -525,24 +528,38 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     },
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there. */
+     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`, once `remote.over` has noted that. The `part` it answers says which it was. */
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
-      const download = async (from) => unpack(await packOf(remote, [there], { part: remote.part, from }), async (...one) => { objects.add(await keep(...one)); });
+      let { part } = remote;
+      const download = async (from, most = Infinity) => {
+        let size = 0;
+        await unpack(await packOf(remote, [there], { part, from }), async (...one) => {
+          if ((size += one[2].byteLength) > most) throw TOO_MUCH;
+          objects.add(await keep(...one));
+        });
+      };
       // A repository that can't send only a part is asked for all of it.
       if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
       const whole = !(there && from && (await reaches(there, from)));
-      if (there && whole) {
+      const all = async (most) => {
         objects.clear();
         this.rest();
-        await download();
-      }
+        await download(null, most);
+      };
+      if (there && whole) await all(part ? Infinity : remote.most).catch(async (error) => {
+        if (error !== TOO_MUCH) throw error;
+        remote.over();
+        part = true;
+        await all();
+      });
       // The folders that an undo brings back, before anything changes: without them the desk couldn't open.
       else if (there && remote.part) await inTime(UNDO, () => differ(from, there));
       return {
         head: there,
         whole,
+        part,
         take() {
           if (!there) return;
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);

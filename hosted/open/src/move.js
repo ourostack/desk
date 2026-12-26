@@ -45,8 +45,9 @@ export async function fromGithub(request, env) {
   // The smallest and newest, because an empty one is what we look for, and the one the desk is in.
   const likely = theirs.filter(({ id }, number) => number < 10 || id === here.github?.id);
   const answers = await Promise.all(likely.map((one) => desk.fits(one).catch(() => null)));
-  const fits = likely.filter((_one, number) => answers[number]);
+  const fits = likely.filter((_one, number) => answers[number] === true);
   if (!fits.length && answers.includes(null)) return how(env, here, "Nothing moved. GitHub didn't let Desk look at what you chose, so try again in a minute.");
+  if (answers.includes("part") && !fits.some(({ id }) => id === here.github?.id)) return how(env, here, STAYS);
   if (!fits.length) return how(env, here, theirs.length ? `Nothing moved. ${theirs.length === 1 ? `${escapeHtml(theirs[0].name)} isn't` : "None of the repositories you chose is"} empty, and your desk needs one that is.` : "Nothing moved. Desk can't open a private repository of yours yet.");
   const next = await env.OAUTH_PROVIDER.beginUpstream(null, { data: { desk: here.id, repositories: fits }, headers });
   return show(
@@ -71,9 +72,11 @@ export function askToMove(env, here, github, yes, headers) {
   );
 }
 
+const STAYS = "Nothing moved. Your desk is too big for us to hold all of it, so we can't move it. Everything is safe in the repository it's in, and it goes on working there.";
 /** Moves the desk to `github`, or back to us when that is null. */
 export async function move(env, person, github) {
   const moved = await env.DESK.getByName(person.id).move(github).catch((error) => { console.error(error); return null; });
+  if (moved === "part") return show("Nothing moved", `<p>${STAYS}</p>${form(ACCOUNT, [], back)}`, { status: 409 });
   await count(env, person.ours, moved ? (github ? "moved_to_github" : "moved_back") : "move_failed");
   if (moved) return go(`${ACCOUNT}?${github ? "moved" : "back"}${moved.read ? "" : "&behind"}`);
   return show("Nothing moved", `<p>Your desk is still where it was, with everything on it. ${moved === false ? "That repository isn't empty any more." : `Something went wrong on the way${github ? " to GitHub" : ""}.`}</p>${form(ACCOUNT, [], (github ? again : button("Try again", "ours")) + back)}`, { status: moved === false ? 409 : 503 });
