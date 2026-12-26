@@ -20,7 +20,7 @@ orca automations create --name "Issues: owner/name" --trigger '3,18,33,48 * * * 
   --prompt 'You are the issue drain for owner/name. Use the desk:draining-issues skill, in a worktree of your own. Start with what hurts people most. Claim each issue as you start it, with `gh ouro-pr claim <number> --as name-drain`. Before you leave anything for a person to decide, look up what they have already said: desk_recall, the cards for this product, and the agent who talks with them. If they have asked for it, quote them on the issue and build it. If they do have to decide, ask them where they will see it, then label the issue `waiting`. Check the issues already labelled `waiting` the same way. Label anything held up elsewhere `blocked`, and say what it waits for. Keep going until every open issue has someone on it or one of those labels.'
 ```
 
-The search costs no model turn. The check exits 1 when it finds nothing and 2 when the search failed, so neither starts an agent, and the run's history shows GitHub's error. An assigned issue comes back after a day or two without activity, in case its agent is gone. `date -v-1d` is the Mac form; on Linux use `date -d yesterday`. Orca keeps one session per repository, starts another if it closes, and skips a run while it is busy (`orca automations runs --id <id>` shows each one). Remove `waiting` to give the go.
+The search costs no model turn. The check exits 1 when it finds nothing and 2 when the search failed, so neither starts an agent, and the run's history shows GitHub's error. An assigned issue comes back after a day or two without activity. **Age never releases a claim.** Check the claim, existing work and writer before assigning anything. Carry on your own work and leave another drain's work with its owner. `date -v-1d` is the Mac form; on Linux use `date -d yesterday`. Orca keeps one session per repository, starts another if it closes, and skips a run while it is busy (`orca automations runs --id <id>` shows each one). Remove `waiting` to give the go.
 
 To see what nobody is on, search GitHub issues for `(repo:owner/one OR repo:owner/two) is:issue is:open no:assignee -label:waiting -label:blocked`.
 
@@ -54,7 +54,7 @@ Both live in Desk's state folder, `$XDG_STATE_HOME/ouroboros-skills/desk/drains/
 
 For a named session, only `repo` and `session` are required. `session` is opaque to Desk: the runner decides what it means. `account` picks the `gh` login whose token the poll uses; without it the active account is used. `everySeconds` (a whole number, 60 or more) polls a busy repository no more often than that; the launcher's own cadence applies without it. An invalid entry fails the command with the reason; it is never dropped, because a dropped drain would stop watching its repository.
 
-`state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. A first poll on a repository only records what is open. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
+`state.json` holds, per repository, the revision last recorded for each issue, the events not yet delivered, and the last poll, wake and error. The first poll records existing issues without treating them as new. [Explicit handoffs](#carry-on-before-taking-new-work) and [overdue reviews](#review-a-wait) still count. A closed issue's record is kept for 30 days, so one that returns unchanged is not new. A repository dropped from the config loses its state.
 
 ## Shared pickup
 
@@ -93,7 +93,7 @@ node <desk>/plugins/desk/mcp/scripts/drains.js poll --resume example/widgets#7
 
 Keep the observer's state, the verified heads beside it (`<state>.pickup-heads.json`) and its clone's `refs/desk-journal-seen/` ref. Repository names share one lowercase identity. A replacement clone must agree with the observer's last verified head. Desk refuses missing history, rollbacks and merges in a pickup journal. Restore the verified linear history at the original origin before polling again. Never initialize a replacement to clear an error.
 
-An unchanged listing (HTTP 304) costs one GitHub request with a cached login. For listed issues, shared pickup checks the edit history against the issue's actual content and reads the comments, events and timeline. It verifies changes again before accepting them. The journal stores identifiers and fingerprints, not titles, bodies or comment text. Two reopens in the same second have different event IDs. If a comment changes from A to B and back to A, both edits count when a poll sees B in between.
+A quiet poll (HTTP 304) costs one GitHub request with a cached login. For listed issues, shared pickup checks the edit history against the issue's actual content and reads the comments, events and timeline. It verifies changes again before accepting them. A [review coming due](#review-a-wait) also requires this check, even when the issue is absent from the change list. The journal stores identifiers, fingerprints and review times, not titles, bodies or comment text. Two reopens in the same second have different event IDs. If a comment changes from A to B and back to A, both edits count when a poll sees B in between.
 
 When a bot edits its own report, shared pickup compares it with the previous version of that comment. A new run number or duration stays quiet. A change from passing to failing, or back again, counts. Human edits still count even when only a number changes.
 
@@ -146,6 +146,50 @@ When tracking is on and GitHub limits how many edit-history pages Desk can read,
 Polling with tracking disabled leaves the tracking file in place. Re-enabling tracking, re-adding a removed drain or changing the configured account or session starts a new inventory. If the saved list fails its consistency check or the file version is unsupported, Desk reports unknown coverage, leaves the file untouched and continues delivering ordinary wakes.
 
 ## What wakes a drain
+
+### Carry on before taking new work
+
+For a named session, set `account` to its GitHub login and `claimAs` to the exact name it uses with `gh ouro-pr claim --as`. A login alone cannot distinguish two drains. For example:
+
+```json
+{ "repo": "example/widgets", "session": "widgets-session", "account": "maintainer", "claimAs": "widget-drain" }
+```
+
+The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news.
+
+1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped.
+2. Keep the same task and writer. Review the saved change. If accepted, deliver it through the repository's usual process. If blocked, say `Blocked: <reason and who can clear it>` on the claim. If relinquishing the work, preserve it and release the claim explicitly. A label or a status refresh alone does not advance the work.
+3. Before a worker goes idle, verify a durable copy outside its disposable checkout. If allowed, read back the remote branch and match its commit and tree. Otherwise have the coordinator save the transfer in approved storage, read it back and acknowledge the matching SHA-256. If neither works, report what prevented preservation and who can fix it. Keep private material, session IDs and paths off the issue.
+
+For a verified handoff, end the existing claim comment with these three lines, substituting the actual commit URL and drain name:
+
+```text
+Ready for review: https://github.com/example/widgets/commit/0123456789abcdef0123456789abcdef01234567
+<!-- ouro-claim: widget-drain -->
+<!-- ouro-drain-status -->
+```
+
+For a transfer use `Ready for review: coordinator verified transfer <64 lowercase hex digits>` instead, only if the digest can be shared. Otherwise keep the evidence private and use the ordinary claim. Desk checks that the named commit exists in the same repository. For a transfer it relies on the coordinator's acknowledgement; it cannot inspect the private copy. Remove the ready line when the handoff is settled. Record a blocker, `Review accepted at …`, or the pull request on the claim as appropriate.
+
+An explicit handoff wakes the owner once per checkpoint. Other status edits stay quiet. Before offering work, Desk checks the GitHub viewer, open issue revision and linked closing pull requests. Record the fix as `Pull request: <URL>` on the claim. A link to a dependency in the discussion does not count as the fix.
+
+On a wake or retry, Desk rechecks claims and pending assignments missing from the change list, even on a 304. A failed read holds just that item. If the reason for the wake disappears, accompanying claims alone do not wake the drain. A live wait keeps its own review-only wake. Shared pickup uses the journal instead of `claimAs`: a status update cannot assign a peer's work. Each subsequent change points to the last confirmed claimant until the issue records a new claim or answer.
+
+An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
+
+### Review a wait
+
+Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. **The time calls for review, not permission to lift the hold.** Check the evidence and who can lift it. Remove the line when the wait ends, or edit it in place and explain why you chose a new time.
+
+Each distinct time on an open issue counts once. Multiple times due together share an event (`lookAgain` lists them); a later comment never hides an older live line. Quotes and code blocks do not count. `status` names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time. Ordinary issue changes can still wake the drain independently.
+
+The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
+
+A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain without `claimAs` can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
+
+Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
+
+### Other issue changes
 
 An issue is news when something other than the drain changed it since the revision last recorded: a new issue, a title or body edit, a comment, a reopen, an assignment change, or a label change. These are not news:
 

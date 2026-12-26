@@ -39,6 +39,18 @@ function sharedFolder() {
   return directory;
 }
 
+// Let the subject traverse to each directory and the binaries in it. The harness and Node are execed by absolute path, and on a hosted
+// runner both sit under the runner's home, which is `drwxr-x---`: `nobody` cannot pass through it, whatever the sandbox profile allows.
+// Grant search down the ancestor chain, the same `chmod +a` `sharedFolder` uses. Search only, never read, so the profile stays the sole
+// gate on which files the subject reads and every login and home under a granted ancestor stays hidden. Best effort: a chain already
+// world-searchable, or one whose root dirs the runner does not own, needs no grant and the ACL add is harmless.
+/* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+function reachableBySubject(directories) {
+  const ancestors = new Set();
+  for (const directory of directories) for (let at = directory; at !== path.dirname(at); at = path.dirname(at)) ancestors.add(at);
+  for (const directory of ancestors) spawnSync("/bin/chmod", ["+a", `user:${account} allow search,readattr,readextattr,readsecurity`, directory], { encoding: "utf8" });
+}
+
 // Everything the subject starts inherits this, and what it does not allow is denied: the keychain, the clipboard, other apps, launchd
 // and every port but the model's and the one loopback port it may serve its own preview on. It writes only in its case, and of the
 // folders people, services and other sessions keep files in, it reads only that one. The two rules on
@@ -48,6 +60,12 @@ function sharedFolder() {
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function profile(caseDirectory, readable, port, previewPort) {
   const paths = (list) => list.map((entry) => `(subpath ${JSON.stringify(entry)})`).join(" ");
+  // Node resolves the harness and Node by realpath, which lstats every ancestor of a readable path, so allow metadata — never content —
+  // up each chain. A hosted runner's home stays denied for reading, so this reveals only that the binary directories above it exist,
+  // never a login or a home's contents.
+  const metadata = new Set(["/Users", "/private/tmp", "/private/var", path.dirname(caseDirectory)]);
+  for (const entry of readable) for (let at = entry; at !== path.dirname(at); at = path.dirname(at)) metadata.add(at);
+  const literals = (list) => [...list].map((entry) => `(literal ${JSON.stringify(entry)})`).join(" ");
   return `(version 1)
 (deny default)
 (allow process-exec* process-fork pseudo-tty file-ioctl ipc-posix* ipc-sysv* system-info system-sched user-preference-read)
@@ -55,7 +73,7 @@ function profile(caseDirectory, readable, port, previewPort) {
 (allow file-read* file-map-executable)
 (deny file-read* ${paths(["/Users", "/Volumes", "/private/tmp", "/private/var", "/Library/Keychains", "/Library/Application Support", "/opt/homebrew/etc", "/opt/homebrew/var"])})
 (allow file-read* ${paths(["/private/var/db/timezone", "/private/var/select", "/opt/homebrew/etc/openssl@3"])})
-(allow file-read-metadata (literal "/Users") (literal "/private/tmp") (literal "/private/var") (literal ${JSON.stringify(path.dirname(caseDirectory))}))
+(allow file-read-metadata ${literals(metadata)})
 (allow file-read* ${paths(readable)})
 (allow file-read* file-write* ${paths([caseDirectory])})
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
@@ -220,4 +238,4 @@ if (require.main === module && process.argv.length > 2) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };

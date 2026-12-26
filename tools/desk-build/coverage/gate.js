@@ -11,10 +11,10 @@ const REQUIRED_ROOT_VALIDATION_SCRIPTS = new Set([
   "scripts/test-desk-generated-artifacts.cjs",
   "scripts/test-desk-host-manifests.cjs",
 ])
-// The maintained offline evaluation implementation the root gate must exercise: its top-level ESM leaves, the source-pinned vendor TypeScript beneath them, and the root CommonJS scripts that scripts/test-skill-evals.cjs covers: the bridge that routes the CLI into them, the runner and its isolation. A script missing here is measured without its test when it changes alone.
+// The maintained offline evaluation implementation the root gate must exercise: its top-level ESM leaves, the source-pinned vendor TypeScript beneath them, and the root CommonJS scripts that scripts/test-skill-evals.cjs covers. A script missing here is measured without its test when it changes alone.
 const OFFLINE_EVALUATION_ROOT = "evals/offline"
 const OFFLINE_PINNED_VENDOR_ROOT = "evals/offline/vendor/gauntlet"
-const OFFLINE_EVALUATION_BRIDGES = new Set(["scripts/skill-evals.cjs", "scripts/skill-evals-run.cjs", "scripts/skill-evals-isolation.cjs"])
+const OFFLINE_EVALUATION_BRIDGES = new Set(["scripts/skill-evals.cjs", "scripts/skill-evals-run.cjs", "scripts/skill-evals-isolation.cjs", "scripts/skill-evals-scratch.cjs"])
 const DEFAULT_THRESHOLDS = {
   lines: 100,
   branches: 100,
