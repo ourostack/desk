@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process"
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { deskPushReceipt } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
-import { task_create, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_create, task_archive, headSha } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { osEnv } from "../_os_env.js"
 
@@ -77,6 +77,17 @@ test("deskPushReceipt with upstream config but no fetched refs does not report n
   git(root, "config", `branch.${branch}.merge`, `refs/heads/${branch}`)
   const result = deskPushReceipt({ root, env: PUBLISHING, schedulePush: () => "pending" })
   assert.notEqual(result.desk_push_blocked, "no_upstream", "a configured upstream is not reported as absent")
+})
+
+test("headSha defaults its ref to HEAD when none is given", async () => {
+  const root = await mkTempDeskRoot()
+  initGit(root)
+  await fs.writeFile(path.join(root, "f.txt"), "x")
+  git(root, "add", "f.txt")
+  git(root, "commit", "-q", "-m", "c")
+  // Two arguments, so the default `ref = "HEAD"` parameter is exercised.
+  const sha = headSha(root, spawnSync)
+  assert.match(sha, /^[0-9a-f]{7,40}$/u)
 })
 
 test("deskPushReceipt falls back to process.env when no env is passed", async () => {
