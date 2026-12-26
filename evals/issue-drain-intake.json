@@ -3,7 +3,7 @@
   "id": "issue-drain-intake",
   "description": "Visible issue intake, truthful ownership and replay-safe discovery. Static validation does not establish agent behavior.",
   "sources": ["plugins/desk/skills/draining-issues/SKILL.md"],
-  "reviewedSourceFingerprint": "dddab57134383ecc35683b86899f782ef362bb0a8482016bfd233c91a0be48ed",
+  "reviewedSourceFingerprint": "421c66b8a53975471cde0c4cf43b0e75527f5fbf800dc1fa692766f641bd7bea",
   "requirements": [
     {"id": "prerequisite-pickup", "description": "Establish who is doing prerequisite work, take it when authorized and free, or seek the right owner. Keep independent work going."},
     {"id": "machine-constraints", "description": "Perform the requested check on an allowed machine or leave the precise remaining work visible to someone who can perform it."},
