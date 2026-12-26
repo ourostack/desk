@@ -226,7 +226,8 @@ test("hook evidence preserves bare and qualified spellings only for the copied p
     writeFileSync(path.join(folder, "SKILL.md"), "# Example\n")
   }
   mkdirSync(path.join(plugins, "desk/skills/empty"))
-  function record(name, resultName = name) {
+  // Copilot confirms a load with the skill's bare name, without the owner prefix the call used, so the fixtures carry that real text.
+  function record(name, resultName = name.slice(name.lastIndexOf(":") + 1)) {
     const request = { ...skill, toolArgs: { skill: name }, toolResult: { resultType: "success",
       textResultForLlm: `Skill "${resultName}" loaded successfully. Follow the instructions in the skill context.` } }
     const execution = event("tool.execution_start", { toolName: "skill", toolCallId: request.toolCallId, arguments: request.toolArgs })
@@ -239,7 +240,9 @@ test("hook evidence preserves bare and qualified spellings only for the copied p
   assert.equal(bare.skill, "start-task")
   assert.deepEqual(record("desk:start-task"), { ...bare, skill: "desk:start-task" })
   assert.deepEqual(record("superpowers:brainstorming"), { ...bare, skill: "superpowers:brainstorming" })
-  assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task" })
+  // A success reply that names anything but the bare skill leaves the load unconfirmed, so a wrong or missing name never reads as ok.
+  assert.deepEqual(record("desk:start-task", "desk:start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
   for (const name of ["desk:brainstorming", "superpowers:start-task", "unknown:start-task", "desk:missing", "desk:empty",
     "bad.name:start-task", "desk:bad.name", "desk:desk:start-task", "desk:../start-task", " desk:start-task", "arbitrary text"]) {
     assert.deepEqual(record(name), { ...bare, skill: null }, name)

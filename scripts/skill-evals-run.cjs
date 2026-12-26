@@ -1316,7 +1316,11 @@ function hookEvents({ directory, cwd, authority }, readable) {
           const result = input.toolResult;
           row.skillSuccess = null;
           if (result?.resultType === "failure") row.skillSuccess = false;
-          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${args.skill}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
+          // Copilot confirms a load with the skill's bare name, without the owner prefix the call used: a `desk:visual-proof`
+          // call is answered `Skill "visual-proof" loaded successfully…`. Match on the name after the last `:` so a real load is
+          // read as success; a reply that names anything else, or no success reply at all, still leaves the load unconfirmed.
+          const loadedName = args.skill.slice(args.skill.lastIndexOf(":") + 1);
+          if (result?.resultType === "success" && result.textResultForLlm === `Skill "${loadedName}" loaded successfully. Follow the instructions in the skill context.`) row.skillSuccess = true;
           if (call) {
             if (call.hookResult !== undefined && call.hookResult !== row.skillSuccess) return ambiguous("conflicting_skill_for_call");
             call.hookResult = row.skillSuccess;
@@ -1874,6 +1878,11 @@ async function runCommand(args, api) {
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);
     entries = [{ file, suite, fingerprint }];
+    // A run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot: a stale
+    // sibling suite (e.g. one whose shared source this commit changed) fails there, after every case has already run. Validate
+    // the whole tree now, before any model starts, so that stops the run in seconds. The inputRoot === root branch above already
+    // does this via validateRepo; only the named-suite path skipped it.
+    if (!options.noReceipt) api.validateRepo(inputRoot);
   }
   if (entries.length === 0) {
     log(`No suites changed from ${options.base ?? "main"}; nothing to run.`);

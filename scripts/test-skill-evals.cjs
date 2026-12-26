@@ -2441,7 +2441,7 @@ isolation.confined = (command, { env }) => {
       validateReasoningEffort: () => {},
       readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
       validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
-      validateRepo: () => { throw new Error("validateRepo must not run with --input-root"); },
+      validateRepo: () => { throw new Error("validateSuite stops this run before the whole-tree pre-check"); },
       contractFingerprint: () => "",
       recordResult: () => {},
     };
@@ -2453,6 +2453,30 @@ isolation.confined = (command, { env }) => {
     runCommand(["suite.json", "--input-root", secondCheckout, "--plugins-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[1], path.resolve(secondCheckout),
       "--plugins-root points validation at the named checkout, matching where the subject then loads the plugins");
+  }
+
+  {
+    // #3457 follow-up: a run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot;
+    // a stale sibling suite (one whose shared source this commit changed) fails there only after every case has run. runCommand must
+    // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
+    // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
+    tempDirs.push(checkout);
+    const api = (receiptRoots) => ({
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: () => ({ fingerprint: "f" }),
+      validateRepo: (repoRoot) => { receiptRoots.push(repoRoot); throw new Error("whole-tree pre-check"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    });
+    const earns = [];
+    // Plugins and suite from the same checkout earns a receipt, so the whole-tree check runs against that checkout before any model.
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout], api(earns)).catch(() => {});
+    assert.deepEqual(earns, [path.resolve(checkout)],
+      "a could-earn-receipt --input-root run validates the whole input tree before any model, the way its receipt later will");
   }
 
   {
