@@ -43,7 +43,7 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/oven-wall/task.md",
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
   ],
-  "reviewedSourceFingerprint": "bfe8bd9a0b77dad1856107de1cebdb5797792bbd6c574ba831de31b276be18cd",
+  "reviewedSourceFingerprint": "138f04292925adf3982d078b1aed87526b9d22691173f1881cb77ec7c3bb5acc",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3588",
