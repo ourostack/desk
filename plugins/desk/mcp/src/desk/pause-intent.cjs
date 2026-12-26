@@ -16,7 +16,7 @@ const DO_NOT = "(?:don['’]?t|do\\s+not)";
 // A comma can introduce a narrower scope and a colon can introduce text to process.
 // Match the whole opening of a start deferral, not just the words after either mark.
 const PLEASE = "(?:please,?\\s+)?";
-const DEFERRAL_OPENING = `(?:^|[.!?;])(?<lead>[^.!?;:,\\n]+[:,])??\\s*(?:but\\s+)?${PLEASE}`;
+const DEFERRAL_OPENING = `(?:^|[.!?;])(?<lead>[^.!?;]+[:,])??\\s*(?:but\\s+)?${PLEASE}`;
 const TASK_LEAD = new RegExp(`^(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))[:,]$`, "iu");
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const START_DEFERRAL = new RegExp(
@@ -50,38 +50,43 @@ const RESUME_PHRASE = new RegExp(
   "iu",
 );
 
-function continuesOtherWork(clause) {
-  const directive = clause.trim().replace(/^please,?\s+/iu, "");
-  const action = RESUME_PHRASE.exec(directive);
-  if (action?.index !== 0) return false;
-  // The work must attach to the command, not to a future time ("resume in March with the team").
-  const target = /\s+(?:with|(?:work(?:ing)?|going)\s+on)\s+\S/iu.exec(directive);
-  return target !== null && target.index <= action[0].length;
-}
+// Only a complete present instruction to continue a named activity can narrow a hold.
+// Leave pronouns, generic task references and any timing or other qualifiers with the hold.
+const OTHER_WORK = `(?!${SUBJECT}\\b)the\\s+(?!${WORK}\\b)\\p{L}[\\p{L}-]*`;
+const CONTINUE_OTHER_WORK = new RegExp(
+  `^${PLEASE}(?:(?:keep\\s+going|continue\\s+working)\\s+on|(?:continue|carry\\s+on)\\s+with)\\s+${OTHER_WORK}(?:\\s+now)?[.!]?$`,
+  "iu",
+);
 
-function defersTask(text) {
-  for (const match of text.matchAll(START_DEFERRAL)) {
+function startIntent(text, deferrals) {
+  let intent = null;
+  for (const match of deferrals) {
     const lead = match.groups.lead?.trim();
     const before = lead?.endsWith(",") ? lead.slice(0, -1) : "";
-    // Approval before a deferral doesn't grant permission to start.
-    if (lead && !TASK_LEAD.test(lead) && !RESUME_PHRASE.test(before)) continue;
+    if (lead?.includes(":") && !TASK_LEAD.test(lead)) continue;
     // A continuation can disambiguate a final pronoun ("it", "work on it"), not "execution" or "this task".
     if (/\b(?:it|this)$/iu.test(match.groups.object)) {
-      const after = /^(?:\s*[.!?;,—]|\s+(?:and|but)\b)([^.!?;,—]+)/iu.exec(text.slice(match.index + match[0].length))?.[1] ?? "";
-      if (continuesOtherWork(before) || continuesOtherWork(after)) continue;
+      const after = text.slice(match.index + match[0].length).replace(/^(?:\s*[.!?;,—]|\s+(?:and|but)\b)/iu, "").trim();
+      if (CONTINUE_OTHER_WORK.test(before) || CONTINUE_OTHER_WORK.test(after)) {
+        intent = "resume";
+        continue;
+      }
     }
-    return true;
+    // Approval before a deferral doesn't grant permission to start.
+    if (!lead || TASK_LEAD.test(lead) || RESUME_PHRASE.test(before) || UNPAUSE_PHRASE.test(before)) return "pause";
   }
-  return false;
+  return intent;
 }
 
 function classifyPauseIntent(content) {
   if (typeof content !== "string") return null;
   const text = content.replace(QUOTED_TEXT, "…");
+  // A restart mentioned alongside a deferral may be in the future. Don't fall through to a standalone resume cue.
+  const deferrals = [...text.matchAll(START_DEFERRAL)];
+  if (deferrals.length) return PAUSE_PHRASE.test(text) ? "pause" : startIntent(text, deferrals);
   if (UNPAUSE_PHRASE.test(text)) return "resume";
-  if (PAUSE_PHRASE.test(text) || defersTask(text)) return "pause";
-  if (RESUME_PHRASE.test(text)) return "resume";
-  return null;
+  if (PAUSE_PHRASE.test(text)) return "pause";
+  return RESUME_PHRASE.test(text) ? "resume" : null;
 }
 
 module.exports = { classifyPauseIntent };

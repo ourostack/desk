@@ -490,6 +490,7 @@ for (const operator_words of [
   "hold off on this",
   "Don’t start execution yet. We’ll come back to this in March; remind me a month before.",
   "Don’t start execution yet but remind me in March.",
+  "Don’t start work on this yet; resume work on it in March.",
   "Approved, don't start yet.",
   "“Don't start execution yet.”",
 ]) {
