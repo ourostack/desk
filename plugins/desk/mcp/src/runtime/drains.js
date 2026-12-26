@@ -1459,8 +1459,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
+    const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed
     const done = [...ackCommand, "ack", "--repo", drain.repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
-    return { id, repo: drain.repo, session, message: `${wakeMessage(drain.repo, events, drain.claimAs)}${unconfirmed}`, replaces: wakePrefix(drain.repo), events, done }
+    return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done }
   })
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo]?.calls?.total ?? 0), 0)
