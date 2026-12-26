@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1544 — 2026-12-26
+
+Desk now checks which files a saved change moves without waiting for Git’s file monitor. A slow monitor could hold up unrelated saves during an archive. Files still in use stay put, and the regular checkout keeps its monitor.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1543 — 2026-12-26
 
 Desk's MCP server now vendors Ouro UI v1.3.1387, moved by Ouro Current.
