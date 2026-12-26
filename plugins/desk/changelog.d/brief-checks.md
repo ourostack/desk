@@ -1,0 +1,1 @@
+[Start a task](skills/start-task/SKILL.md) now asks agents to put checks in the builder's brief as well as on the card, so the builder can tell from the brief alone whether the result meets each part of the request.
