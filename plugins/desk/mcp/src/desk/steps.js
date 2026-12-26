@@ -103,76 +103,6 @@ export function readSteps(body, { truncated = false } = {}) {
 }
 
 const byId = (rows) => new Map(rows.map((row) => [row.id, row]))
-const droppedDependency = id => `depends on ${id}, which was dropped`
-
-function stepsText({ lines, fenced }) {
-  const pipe = index => !fenced[index] && lines[index]?.trim().startsWith("|")
-  let inside = false
-  let head = -1
-  return lines.filter((line, index) => {
-    if (!fenced[index] && (line.trim() === HEADING || /^## /u.test(line))) {
-      inside = line.trim() === HEADING
-      head = -1
-      return inside
-    }
-    if (!inside) return false
-    if (head === -1 && pipe(index)) head = index
-    if (head === -1) return false
-    // A damaged separator between the header and the rows is still part of the table.
-    if (index === head + 1 && (SEPARATOR.test(line.trim()) || pipe(index + 1))) return true
-    // A contiguous row can still carry all the step cells after losing its opening pipe.
-    inside = pipe(index) || (!fenced[index] && !line.trim().startsWith("**Next step:**") && splitCells(line).length >= COLUMNS.length)
-    return inside
-  }).join("\n")
-}
-
-// Git's line union can keep two versions of one step, or repeat an unchanged neighbour of an edit.
-// Merge the raw rows by name and let Git merge only the surrounding prose. Re-read the result because
-// two valid edits can together introduce a dependency cycle.
-export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
-  const bodies = [base, ours, theirs]
-  const sides = bodies.map(body => readSteps(body))
-  const tables = sides.filter(side => side.found)
-  const ambiguous = side => side.lines.filter((line, index) => !side.fenced[index] && line.trim() === HEADING).length !== 1
-  // An unreadable table is ordinary prose when the edits are elsewhere on the card.
-  if (!tables.length || tables.some(side => !side.rows || ambiguous(side))) {
-    if (new Set(sides.map(stepsText)).size !== 1) return null
-    return { body: union(base, ours, theirs), earlier: [] }
-  }
-  const header = side => side.lines[side.table.head]
-  const columns = splitCells(header(tables[0]).toLowerCase())
-  if (new Set(columns).size !== columns.length || tables.some(side => header(side) !== header(tables[0]))) return null
-  const [before, left, right] = sides.map(side => new Map((side.rows ?? []).map(row => [row.id, side.lines[row.line]])))
-  const [newer, older] = newerIsOurs ? [left, right] : [right, left]
-  // Step writes never remove a row. A missing row might mean a hand deletion or rename.
-  for (const id of before.keys()) if (!newer.has(id) || !older.has(id)) return null
-  const rows = new Map(newer)
-  const earlier = []
-  for (const [id, line] of older) {
-    if (!newer.has(id) || newer.get(id) === before.get(id)) rows.set(id, line)
-    else if (line !== before.get(id) && line !== newer.get(id)) earlier.push(line)
-  }
-  const prose = sides.map(({ lines, table, rows, eol }, index) => {
-    if (!table) return bodies[index]
-    lines.splice(table.head + 2, rows.length)
-    return lines.join(eol)
-  })
-  const merged = readSteps(union(...prose))
-  if (merged.rows?.length !== 0 || ambiguous(merged) || header(merged) !== header(tables[0])) return null
-  merged.lines.splice(merged.table.end, 0, ...rows.values())
-  const body = merged.lines.join(merged.eol)
-  const result = readSteps(body).rows
-  if (!result) return null
-  // A drop can also block its dependents. Never take that block alone when a different edit won the dependency.
-  const final = byId(result)
-  const earlierSide = newerIsOurs ? sides[2] : sides[1]
-  for (const { id, state } of earlierSide.rows ?? []) {
-    if (state !== "dropped" || final.get(id).state === "dropped") continue
-    if (result.some(row => row.state === "blocked" && row.depends_on.includes(id) && rows.get(row.id) !== before.get(row.id)
-      && row.evidence === withReason(droppedDependency(id), evidenceBehind(row)))) return null
-  }
-  return { body, earlier }
-}
 
 /** The ids of the pending steps whose every dependency is delivered or dropped. */
 export function readyOf(rows) {
@@ -293,7 +223,7 @@ export function applyStep(body, input, tool, repos, prVerdict) {
     const stillValid = input.dependents_ok === undefined ? [] : names(input.dependents_ok, "dependents_ok")
     for (const [index, item] of next.entries()) {
       if (!item.depends_on.includes(id) || !["pending", "in progress"].includes(item.state) || stillValid.includes(item.id)) continue
-      next[index] = { ...item, state: "blocked", evidence: withReason(droppedDependency(id), evidenceBehind(item)) }
+      next[index] = { ...item, state: "blocked", evidence: withReason(`depends on ${id}, which was dropped`, evidenceBehind(item)) }
       blocked.push(item.id)
     }
   }
