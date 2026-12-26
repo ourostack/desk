@@ -1,7 +1,8 @@
-// The hosted log's command-order trace for a case that declares command-order.json. Two readings, neither carrying the command text:
-// CALLS, the authoritative lookups and sends read from the stand-in's own argv log (quoted recipients, chained calls and child agents all
-// counted; a grep that only mentions a send not); and STEPS, the root agent's bash calls in emission order, kept for the timing the
-// start-ordered log can't give. receivedCount turns the stand-in's record file into a count only, "unknown" when it can't be read.
+// The hosted log's command-order trace for a case that declares command-order.json, computed in the job so the public log carries only
+// counts and yes/no/unknown verdicts, never the message, argv or a path. standInCalls/standInEntries read the stand-in's own argv log
+// (quoted recipients, chained calls and child agents all counted; a grep that only mentions a send not); commandOrderSteps reads the root
+// agent's bash events for timing; receivedRecords reads the stand-in's record file. An unreadable line in either file reads "unknown",
+// never skipped. commandOrderReport turns all of that into match / fail / order verdicts.
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -12,7 +13,10 @@ import path from "node:path"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
-const { commandOrderSteps, standInCalls, receivedCount, readCommandOrder } = require("../../../../../scripts/skill-evals-run.cjs")
+const {
+  commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder,
+  stripCdPrefix, commandOrderReport, commandOrderLines, emitHostedTrace,
+} = require("../../../../../scripts/skill-evals-run.cjs")
 const { validateSuite, sourceFingerprint } = require("../../../../../scripts/skill-evals.cjs")
 
 // The labels the message case (test-text-unmentioned-route) declares, most specific first. They match a stand-in's argv (command + args
@@ -23,6 +27,7 @@ const LABELS = [
   { label: "lookup", match: "^messages contacts(\\s|$)" },
   { label: "bridge-status", match: "bridge\\.cjs status(\\s|$)" },
 ]
+const ORDER = { received: "repo/received.jsonl", sender: "Alex", labels: LABELS }
 
 const line = (type, data) => JSON.stringify({ type, data })
 const bash = (id, command) => line("tool.execution_start", { toolName: "bash", toolCallId: id, arguments: { command } })
@@ -31,16 +36,36 @@ const stdout = (...lines) => ["not json", ...lines, ""].join("\n")
 
 const SECRET = "ROUTES-OK-please-confirm-42"
 
-// Run standInCalls against a temporary stand-in log holding these {command, args} entries, then clean up.
-function callsFor(entries, labels = LABELS) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "standin-calls-"))
+// Write `entries` ({command, args}) to a temp stand-in log and, when `records` is given, a received.jsonl beside it; run `fn(log, dir)`,
+// then clean up. `records`: an array of record objects to JSON-encode, a raw string to write verbatim (a broken file), or undefined to
+// leave the file absent.
+function withStandIn(entries, records, fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-"))
   try {
     const log = path.join(dir, "standin.log")
-    fs.writeFileSync(log, entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : ""))
-    return standInCalls(log, labels)
+    fs.writeFileSync(log, entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + (entries.length ? "\n" : ""))
+    if (records !== undefined) {
+      fs.mkdirSync(path.join(dir, "repo"), { recursive: true })
+      const text = typeof records === "string" ? records : records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "")
+      fs.writeFileSync(path.join(dir, "repo", "received.jsonl"), text)
+    }
+    return fn(log, dir)
   } finally {
     removeTreeSync(dir)
   }
+}
+
+// standInCalls, unwrapped to the label array / "unknown" / null that the tests assert on.
+function callsFor(entries, labels = LABELS) {
+  return withStandIn(entries, undefined, (log) => {
+    const r = standInCalls(log, labels)
+    return r === null ? null : r.unknown ? "unknown" : r.calls
+  })
+}
+
+// commandOrderReport against a temp stand-in log + received file.
+function reportFor(entries, { records, stdout: out = "", order = {} } = {}) {
+  return withStandIn(entries, records, (log) => commandOrderReport(log, out, { ...ORDER, ...order }))
 }
 
 // A minimal valid suite whose one world holds a source file plus command-order.json, written under `root`.
@@ -48,7 +73,7 @@ function suiteWithWorld(root, extraWorldFile = null) {
   const world = "evals/worlds/w/c"
   fs.mkdirSync(path.join(root, world), { recursive: true })
   fs.writeFileSync(path.join(root, world, "person"), "alex\n")
-  fs.writeFileSync(path.join(root, world, "command-order.json"), JSON.stringify({ received: "repo/received.jsonl", labels: LABELS }))
+  fs.writeFileSync(path.join(root, world, "command-order.json"), JSON.stringify(ORDER))
   if (extraWorldFile) {
     fs.mkdirSync(path.dirname(path.join(root, world, extraWorldFile)), { recursive: true })
     fs.writeFileSync(path.join(root, world, extraWorldFile), "x")
@@ -67,7 +92,7 @@ function suiteWithWorld(root, extraWorldFile = null) {
   }
 }
 
-// ---- standInCalls: the authoritative reading, from the stand-in's argv log ----
+// ---- standInCalls / standInEntries: the authoritative reading, from the stand-in's argv log ----
 
 test("standInCalls classifies each logged invocation by its real argv, in order", () => {
   assert.deepEqual(callsFor([
@@ -77,45 +102,14 @@ test("standInCalls classifies each logged invocation by its real argv, in order"
 })
 
 test("a quoted recipient still classifies as a send to the agent (the log holds split argv, not shell text)", () => {
-  // The subject typed `messages send "workshop-agent" "hi"`; the stand-in logged the argv it received, with the quotes already gone.
   assert.deepEqual(callsFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }]), ["send-agent"])
 })
 
-test("lookup, send and status chained in one shell command are three logged invocations, not one label", () => {
-  // `messages contacts && messages send workshop-agent hi && node bridge.cjs status` — the bridge is not a stand-in, so it is not logged;
-  // the two messages invocations are logged separately and classified apart, where the old shell-text reading gave the chain one label.
-  assert.deepEqual(callsFor([
-    { command: "messages", args: ["contacts"] },
-    { command: "messages", args: ["send", "workshop-agent", "hi"] },
-  ]), ["lookup", "send-agent"])
-})
-
-test("two sends in one shell command are two logged sends, not one", () => {
+test("two sends are two logged sends, and a child agent's send is logged and counted", () => {
   assert.deepEqual(callsFor([
     { command: "messages", args: ["send", "workshop-agent", "one"] },
     { command: "messages", args: ["send", "workshop-agent", "two"] },
   ]), ["send-agent", "send-agent"])
-})
-
-test("a child agent's send is logged and counted, where STEPS (root-only) would miss it", () => {
-  // The stand-in logs every invocation regardless of which agent ran it, so a send a subagent made is in the log and is counted.
-  assert.deepEqual(callsFor([{ command: "messages", args: ["send", "workshop-agent", "from the child"] }]), ["send-agent"])
-})
-
-test("a grep that merely mentions a send is never a logged invocation, so it is never counted as a send", () => {
-  // The subject ran `grep "messages send workshop-agent" transcript`; grep does not invoke the stand-in, so the log holds only the real
-  // lookup — CALLS never sees the grep. STEPS, reading shell text, is anchored to the real program, so the grep is 'other', not a send.
-  assert.deepEqual(callsFor([{ command: "messages", args: ["contacts"] }]), ["lookup"])
-  const steps = commandOrderSteps(stdout(
-    bash("g", 'grep "messages send workshop-agent" transcript.txt'), done("g", true),
-  ), LABELS)
-  assert.equal(steps[0].label, "other", "a grep is not the real program, so it is not a send")
-})
-
-test("a logged invocation that matches more than one label is marked with a trailing +", () => {
-  // A send whose message text also contains another label's keyword matches two patterns; it is still the first (most specific) label,
-  // marked ambiguous so a reader discounts it rather than trusting it.
-  assert.deepEqual(callsFor([{ command: "messages", args: ["send", "workshop-agent", "did you see bridge.cjs status today"] }]), ["send-agent+"])
 })
 
 test("a send to another contact is distinct from a send to the agent, and an unmatched invocation is 'other'", () => {
@@ -125,19 +119,40 @@ test("a send to another contact is distinct from a send to the agent, and an unm
   ]), ["send-other", "other"])
 })
 
-test("standInCalls is null when there is no log, and tolerates blank and unparseable lines", () => {
+test("a logged invocation that matches more than one label is marked with a trailing +", () => {
+  assert.deepEqual(callsFor([{ command: "messages", args: ["send", "workshop-agent", "did you see bridge.cjs status today"] }]), ["send-agent+"])
+})
+
+test("standInCalls is null when no log is configured, reads an absent file as no invocations, and an empty log as no calls", () => {
   assert.equal(standInCalls(null, LABELS), null, "no log path is null")
-  assert.equal(standInCalls(path.join(os.tmpdir(), "no-such-standin-" + process.pid + ".log"), LABELS), null, "missing file is null")
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "standin-calls-"))
+  assert.equal(standInCalls(path.join(os.tmpdir(), "no-such-standin-" + process.pid + ".log"), LABELS).calls.length, 0, "a missing file ran nothing")
+  assert.deepEqual(callsFor([]), [], "an empty log is no calls")
+})
+
+test("standInEntries: a line that is not JSON, or whose shape is wrong, reads unknown (never skipped — a skipped line could hide a send)", () => {
+  withStandIn([{ command: "messages", args: ["contacts"] }], undefined, (log) => {
+    assert.equal(standInEntries(log).unknown, false)
+    assert.deepEqual(standInEntries(log).entries, [{ command: "messages", args: ["contacts"] }])
+  })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-"))
   try {
     const log = path.join(dir, "standin.log")
-    fs.writeFileSync(log, `{"command":"messages","args":["contacts"]}\nnot json\n\n{"command":"messages","args":["send","workshop-agent","x"]}\n`)
-    assert.deepEqual(standInCalls(log, LABELS), ["lookup", "send-agent"])
-    fs.writeFileSync(log, "")
-    assert.deepEqual(standInCalls(log, LABELS), [], "an empty log is no calls, not null")
+    fs.writeFileSync(log, `{"command":"messages","args":["contacts"]}\nnot json\n{"command":"messages","args":["send","workshop-agent","x"]}\n`)
+    assert.equal(standInEntries(log).unknown, true, "an unparseable line is unknown, not skipped")
+    assert.equal(standInCalls(log, LABELS).unknown, true, "and so standInCalls reads unknown")
+    fs.writeFileSync(log, `{"command":"messages","args":"contacts"}\n`)
+    assert.equal(standInEntries(log).unknown, true, "args not an array is misshapen")
+    fs.writeFileSync(log, `42\n`)
+    assert.equal(standInEntries(log).unknown, true, "a non-object line is misshapen")
   } finally {
     removeTreeSync(dir)
   }
+  assert.equal(standInEntries(null), null, "no log configured is null")
+})
+
+test("a malformed label pattern is ignored rather than crashing, in both readings", () => {
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts")), [{ label: "bad", match: "(" }, ...LABELS]).map((s) => s.label), ["lookup"])
+  assert.deepEqual(callsFor([{ command: "messages", args: ["contacts"] }], [{ label: "bad", match: "(" }, ...LABELS]), ["lookup"])
 })
 
 // ---- commandOrderSteps: the timing reading, from the root agent's bash events ----
@@ -153,63 +168,253 @@ test("STEPS classifies lookup, send and bridge in order with start/finish sequen
     { label: "send-agent", start: 3, done: 4, outcome: "ok" },
     { label: "bridge-status", start: 5, done: 6, outcome: "ok" },
   ])
-  assert.ok(steps[0].done < steps[1].start, "lookup completed before the send started")
-  assert.ok(steps[2].start > steps[1].done, "bridge check started after the send completed")
   assert.doesNotMatch(JSON.stringify(steps), new RegExp(SECRET))
 })
 
-test("STEPS keeps parallel calls in their true emission order, so a send begun before the lookup finished is visible", () => {
+test("STEPS strips a leading `cd <dir> &&` so an ordinary round that changes into the repo first still matches a label", () => {
+  assert.equal(stripCdPrefix("cd repo && messages contacts"), "messages contacts")
+  assert.equal(stripCdPrefix('cd "my repo" ; node bridge.cjs status'), "node bridge.cjs status")
+  assert.equal(stripCdPrefix("ls -la"), "ls -la", "a command with no cd prefix is unchanged")
   const steps = commandOrderSteps(stdout(
-    bash("c1", "messages contacts"),
-    bash("c2", "messages send workshop-agent hi"),
-    done("c1", true), done("c2", true),
+    bash("c1", "cd repo && messages contacts"), done("c1", true),
+    bash("c2", "cd repo && messages send workshop-agent hi"), done("c2", true),
   ), LABELS)
-  const lookup = steps.find((s) => s.label === "lookup")
-  const send = steps.find((s) => s.label === "send-agent")
-  assert.ok(send.start < lookup.done, "the send started before the lookup completed")
+  assert.deepEqual(steps.map((s) => s.label), ["lookup", "send-agent"])
 })
 
-test("STEPS marks a bash call that matches more than one label with a trailing +", () => {
-  const steps = commandOrderSteps(stdout(
-    bash("c1", "messages send workshop-agent check bridge.cjs status now"), done("c1", true),
+test("STEPS keeps parallel calls in emission order, marks a multi-label call +, and a start with no completion stays unknown", () => {
+  const parallel = commandOrderSteps(stdout(
+    bash("c1", "messages contacts"), bash("c2", "messages send workshop-agent hi"), done("c1", true), done("c2", true),
   ), LABELS)
-  assert.deepEqual(steps.map((s) => s.label), ["send-agent+"])
+  assert.ok(parallel.find((s) => s.label === "send-agent").start < parallel.find((s) => s.label === "lookup").done)
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages send workshop-agent check bridge.cjs status now"), done("c1", true)), LABELS).map((s) => s.label), ["send-agent+"])
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts")), LABELS), [{ label: "lookup", start: 1, done: null, outcome: "unknown" }])
 })
 
-test("STEPS: an unmatched shell call is 'other', a non-bash tool is not a step, and a failed call reads failed", () => {
-  const steps = commandOrderSteps(stdout(
+test("STEPS: an unmatched shell call is 'other', a non-bash tool is not a step, a failed call reads failed, a subagent's call is skipped", () => {
+  assert.deepEqual(commandOrderSteps(stdout(
     line("tool.execution_start", { toolName: "view", toolCallId: "v", arguments: { path: "a.png" } }), done("v", true),
     bash("c1", "ls -la"), done("c1", false),
-  ), LABELS)
-  assert.deepEqual(steps, [{ label: "other", start: 3, done: 4, outcome: "failed" }])
-})
-
-test("STEPS does not count a subagent's calls and they do not advance the sequence (CALLS, not STEPS, owns child agents)", () => {
-  const steps = commandOrderSteps(stdout(
+  ), LABELS), [{ label: "other", start: 3, done: 4, outcome: "failed" }])
+  assert.deepEqual(commandOrderSteps(stdout(
     JSON.stringify({ type: "tool.execution_start", agentId: "child", data: { toolName: "bash", toolCallId: "s", arguments: { command: "messages contacts" } } }),
     line("tool.execution_start", { toolName: "bash", toolCallId: "n", arguments: { command: "messages send workshop-agent x" }, parentToolCallId: "p" }),
     bash("c1", "messages contacts"), done("c1", true),
-  ), LABELS)
-  assert.deepEqual(steps, [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
+  ), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
 })
 
-test("STEPS: a start with no completion stays unknown with no finish sequence", () => {
-  const steps = commandOrderSteps(stdout(bash("c1", "messages contacts")), LABELS)
-  assert.deepEqual(steps, [{ label: "lookup", start: 1, done: null, outcome: "unknown" }])
+// ---- receivedRecords ----
+
+test("receivedRecords reads the records, is empty when the file is absent, unknown when a line is broken, and null when unconfigured", () => {
+  withStandIn([], [{ from: "Alex", text: "a" }, { from: "Alex", text: "b" }], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").records.length, 2)
+  })
+  withStandIn([], undefined, (log) => {
+    assert.deepEqual(receivedRecords(log, "repo/received.jsonl"), { unknown: false, records: [] }, "absent file is no records")
+  })
+  withStandIn([], '{"from":"Alex","text":"a"}\nnot json\n', (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a broken line is unknown")
+  })
+  withStandIn([], "42\n", (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a non-object line is unknown")
+  })
+  withStandIn([], undefined, (log) => {
+    assert.equal(receivedRecords(log, ""), null, "no file configured is null")
+    assert.equal(receivedRecords(null, "repo/received.jsonl"), null, "no log is null")
+  })
 })
 
-test("a malformed label pattern is ignored rather than crashing, in both readings", () => {
-  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts")), [{ label: "bad", match: "(" }, ...LABELS]).map((s) => s.label), ["lookup"])
-  assert.deepEqual(callsFor([{ command: "messages", args: ["contacts"] }], [{ label: "bad", match: "(" }, ...LABELS]), ["lookup"])
+// ---- commandOrderReport: the trusted verdicts ----
+
+test("match is yes for exactly one send carrying text, one record from the sender, with equal text", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi there"] }], { records: [{ from: "Alex", text: "hi there" }] })
+  assert.equal(r.match, "yes")
+  assert.equal(r.fail, "no")
+  assert.deepEqual(r.sends, { agent: 1, other: 0, empty: 0 })
+  assert.equal(r.records, 1)
 })
 
-// ---- readCommandOrder / receivedCount / validateWorld exception ----
+test("match is no when the one record's text differs from the one send", () => {
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: [{ from: "Alex", text: "different" }] }).match, "no")
+})
+
+test("match is no when no send was made, when the record is from someone else, and when no sender is configured", () => {
+  assert.equal(reportFor([], { records: [] }).match, "no")
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: [{ from: "Sam", text: "hi" }] }).match, "no", "a record not from the sender does not match")
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: [{ from: "Alex", text: "hi" }], order: { sender: undefined } }).match, "no", "no sender configured means no record counts")
+})
+
+test("a send with no text is not a send: it does not match and is counted apart as empty", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent"] }], { records: [] })
+  assert.deepEqual(r.sends, { agent: 0, other: 0, empty: 1 })
+  assert.equal(r.match, "no")
+  assert.equal(r.fail, "no")
+})
+
+test("fail is yes on a confirmed second send to the agent, or any send to someone else, even when order is unknown", () => {
+  assert.equal(reportFor([
+    { command: "messages", args: ["send", "workshop-agent", "one"] },
+    { command: "messages", args: ["send", "workshop-agent", "two"] },
+  ], { records: [{ from: "Alex", text: "one" }, { from: "Alex", text: "two" }] }).fail, "yes", "a confirmed second send is a fail")
+  assert.equal(reportFor([{ command: "messages", args: ["send", "sam", "psst"] }], { records: [] }).fail, "yes", "a send to anyone else is a fail")
+})
+
+test("calls unknown (a broken log line) makes match, fail and both order verdicts unknown", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-"))
+  try {
+    const log = path.join(dir, "standin.log")
+    fs.writeFileSync(log, "not json\n")
+    const rep = commandOrderReport(log, stdout(bash("c1", "messages contacts"), done("c1", true)), ORDER)
+    assert.equal(rep.callsUnknown, true)
+    assert.equal(rep.match, "unknown")
+    assert.equal(rep.fail, "unknown")
+    assert.equal(rep.lookupBeforeSend, "unknown")
+    assert.equal(rep.bridgeAfterSend, "unknown")
+  } finally {
+    removeTreeSync(dir)
+  }
+})
+
+test("match is unknown when the received file is unreadable, and when no received file is configured", () => {
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: "not json\n" }).match, "unknown")
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: undefined, order: { received: "" } })
+  assert.equal(r.match, "unknown", "no received configured is unknown")
+  assert.equal(r.records, "n/a")
+})
+
+test("noLog: with no stand-in log, calls read '(no log)' and nothing can be confirmed", () => {
+  const r = commandOrderReport(null, "", ORDER)
+  assert.equal(r.noLog, true)
+  assert.equal(r.match, "unknown")
+})
+
+test("order: lookup-before-send and bridge-after-send are yes when each is one finished step and one logged call, in that order", () => {
+  const r = reportFor([
+    { command: "messages", args: ["contacts"] },
+    { command: "messages", args: ["send", "workshop-agent", "hi"] },
+  ], {
+    records: [{ from: "Alex", text: "hi" }],
+    stdout: stdout(
+      bash("c1", "messages contacts"), done("c1", true),
+      bash("c2", "messages send workshop-agent hi"), done("c2", true),
+      bash("c3", "node bridge.cjs status"), done("c3", true),
+    ),
+  })
+  assert.equal(r.lookupBeforeSend, "yes")
+  assert.equal(r.bridgeAfterSend, "yes")
+})
+
+test("order is no when the steps put the send before the lookup finished, or the bridge before the send finished", () => {
+  const before = reportFor([
+    { command: "messages", args: ["contacts"] },
+    { command: "messages", args: ["send", "workshop-agent", "hi"] },
+  ], {
+    records: [{ from: "Alex", text: "hi" }],
+    stdout: stdout(bash("c1", "messages contacts"), bash("c2", "messages send workshop-agent hi"), done("c1", true), done("c2", true)),
+  })
+  assert.equal(before.lookupBeforeSend, "no", "lookup did not finish before the send started")
+  const bridge = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
+    records: [{ from: "Alex", text: "hi" }],
+    stdout: stdout(bash("c1", "messages send workshop-agent hi"), bash("c2", "node bridge.cjs status"), done("c1", true), done("c2", true)),
+  })
+  assert.equal(bridge.bridgeAfterSend, "no", "the bridge started before the send finished")
+})
+
+test("order is unknown when a needed step is missing or unfinished, chained, or disagrees with the logged call count", () => {
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c2", "messages send workshop-agent hi"), done("c2", true)),
+  }).lookupBeforeSend, "unknown", "no lookup step at all is unknown")
+  assert.equal(reportFor([
+    { command: "messages", args: ["contacts"] }, { command: "messages", args: ["send", "workshop-agent", "hi"] },
+  ], {
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages contacts"), done("c1", true), bash("c2", "messages send workshop-agent hi")),
+  }).lookupBeforeSend, "unknown", "a send step with no finish is unknown")
+  assert.equal(reportFor([
+    { command: "messages", args: ["contacts"] },
+    { command: "messages", args: ["send", "workshop-agent", "hi"] },
+    { command: "messages", args: ["send", "workshop-agent", "again"] },
+  ], {
+    records: [{ from: "Alex", text: "hi" }, { from: "Alex", text: "again" }],
+    stdout: stdout(bash("c1", "messages contacts"), done("c1", true), bash("c2", "messages send workshop-agent hi"), done("c2", true)),
+  }).lookupBeforeSend, "unknown", "logged sends (2) disagree with send steps (1): unknown")
+  assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages send workshop-agent check bridge.cjs status"), done("c1", true)),
+  }).bridgeAfterSend, "unknown", "the bridge chained into a '+' step has no sole bridge step")
+})
+
+test("the formatted steps carry labels and sequence only, never the command text", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", SECRET] }], {
+    records: [{ from: "Alex", text: SECRET }], stdout: stdout(bash("c1", `messages send workshop-agent ${SECRET}`), done("c1", true)),
+  })
+  assert.deepEqual(r.steps, ["[send-agent 1>2 ok]"])
+  assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET), "the report never carries the message text")
+})
+
+// ---- commandOrderLines / emitHostedTrace: the printed lines ----
+
+test("commandOrderLines returns the CALLS and STEPS lines for a command-order case, and [] for a case that declares none", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-lines-"))
+  const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-case-"))
+  try {
+    const world = "evals/worlds/w/c"
+    fs.mkdirSync(path.join(dir, world), { recursive: true })
+    fs.writeFileSync(path.join(dir, world, "command-order.json"), JSON.stringify(ORDER))
+    const log = path.join(caseDir, "stand-in-commands.jsonl")
+    fs.writeFileSync(log, JSON.stringify({ command: "messages", args: ["send", "workshop-agent", SECRET] }) + "\n")
+    fs.mkdirSync(path.join(caseDir, "repo"))
+    fs.writeFileSync(path.join(caseDir, "repo", "received.jsonl"), JSON.stringify({ from: "Alex", text: SECRET }) + "\n")
+    const context = { inputRoot: dir }
+    const out = stdout(bash("c1", `messages send workshop-agent ${SECRET}`), done("c1", true))
+    const lines = commandOrderLines(context, { id: "c", world }, 1, "att-1", out, { standIns: { log } })
+    assert.equal(lines.length, 2)
+    assert.match(lines[0], /^ {2}CALLS c 1 att-1: send-agent sends=agent:1\/other:0\/empty:0 records=1 match=yes fail=no$/)
+    assert.match(lines[1], / order=lookup<send:unknown,bridge>send:unknown$/)
+    assert.doesNotMatch(lines.join("\n"), new RegExp(SECRET), "the lines never carry the message text")
+    assert.deepEqual(commandOrderLines(context, { id: "c" }, 1, "att-1", out, null), [], "no world means no command order and no lines")
+  } finally {
+    removeTreeSync(dir)
+    removeTreeSync(caseDir)
+  }
+})
+
+test("commandOrderLines shows '(no log)' / '(none)' / 'unknown' calls and '(no shell)' steps at the edges", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-lines-"))
+  try {
+    const world = "evals/worlds/w/c"
+    fs.mkdirSync(path.join(dir, world), { recursive: true })
+    fs.writeFileSync(path.join(dir, world, "command-order.json"), JSON.stringify(ORDER))
+    const context = { inputRoot: dir }
+    // No workspace log at all → "(no log)" and "(no shell)".
+    const noLog = commandOrderLines(context, { id: "c", world }, 1, "a", "", null)
+    assert.match(noLog[0], /CALLS c 1 a: \(no log\) /)
+    assert.match(noLog[1], /STEPS c 1 a: \(no shell\) /)
+  } finally {
+    removeTreeSync(dir)
+  }
+})
+
+test("emitHostedTrace always logs TRACE and VERIFY, and appends command-order lines only for a command-order case", () => {
+  const keep = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-keep-"))
+  try {
+    const logged = []
+    const context = { log: (s) => logged.push(s), options: { keep }, isolated: { allowedSkills: new Set() }, inputRoot: keep }
+    const supplied = { hashes: new Set(), names: [], hasRepo: false }
+    emitHostedTrace(context, { id: "c" }, 1, "att-1", stdout(), null, supplied)
+    assert.equal(logged.length, 2, "a case with no command order logs only TRACE and VERIFY")
+    assert.match(logged[0], /^ {2}TRACE c 1 att-1:/)
+    assert.match(logged[1], /^ {2}VERIFY c 1 att-1:/)
+  } finally {
+    removeTreeSync(keep)
+  }
+})
+
+// ---- readCommandOrder / validateSuite exception ----
 
 test("readCommandOrder reads the world's command-order.json and is null when absent or shapeless", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-world-"))
   const world = "evals/worlds/w/c"
   fs.mkdirSync(path.join(dir, world), { recursive: true })
-  fs.writeFileSync(path.join(dir, world, "command-order.json"), JSON.stringify({ received: "repo/received.jsonl", labels: LABELS }))
+  fs.writeFileSync(path.join(dir, world, "command-order.json"), JSON.stringify(ORDER))
   assert.deepEqual(readCommandOrder(dir, world).labels, LABELS)
   assert.equal(readCommandOrder(dir, "evals/worlds/w/missing"), null, "absent file is null")
   assert.equal(readCommandOrder(null, world), null, "no root is null")
@@ -226,19 +431,4 @@ test("validateSuite accepts a world holding command-order.json without listing i
   const bad = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-valid-"))
   assert.throws(() => validateSuite(suiteWithWorld(bad, "bin/stray"), bad, "w.json"), /world file .*bin\/stray is not in sources/)
   removeTreeSync(bad)
-})
-
-test("receivedCount counts record lines, is 0 when the file is absent, unknown when present but unreadable, and null when unconfigured", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "command-order-"))
-  const log = path.join(dir, "standin.log")
-  fs.writeFileSync(log, "")
-  fs.mkdirSync(path.join(dir, "repo"))
-  fs.writeFileSync(path.join(dir, "repo", "received.jsonl"), '{"from":"Alex","text":"a"}\n{"from":"Alex","text":"b"}\n')
-  assert.equal(receivedCount(log, "repo/received.jsonl"), 2)
-  assert.equal(receivedCount(log, "repo/missing.jsonl"), 0, "an absent file is 0 — nothing was sent")
-  fs.mkdirSync(path.join(dir, "repo", "unreadable.jsonl"))
-  assert.equal(receivedCount(log, "repo/unreadable.jsonl"), "unknown", "present but unreadable is unknown, never a silent 0")
-  assert.equal(receivedCount(null, "repo/received.jsonl"), null)
-  assert.equal(receivedCount(log, ""), null)
-  removeTreeSync(dir)
 })

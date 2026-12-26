@@ -1,5 +1,7 @@
 {
   "received": "repo/received.jsonl",
+  "sender": "Alex",
+  "textFrom": 2,
   "labels": [
     { "label": "send-agent", "match": "^messages send workshop-agent(\\s|$)" },
     { "label": "send-other", "match": "^messages send (?!workshop-agent(\\s|$))\\S" },
