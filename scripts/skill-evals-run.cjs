@@ -35,7 +35,7 @@ const maxToolTraceEntries = 60;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
 --dry-run lists suites, case counts and models without starting a model or writing files.
---no-receipt runs the models and skips the receipt. --case, --input-root, --plugins-root, --allow-stale-sources and different reasoning efforts also skip the receipt.
+--no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
@@ -70,11 +70,15 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   options.judgeReasoningEffort ??= options.reasoningEffort;
   validateReasoningEffort(options.subjectReasoningEffort, "--subject-reasoning-effort");
   validateReasoningEffort(options.judgeReasoningEffort, "--judge-reasoning-effort");
-  // A receipt covers a complete suite in the repository at one effort.
-  // --plugins-root reads the wording under test from a second checkout, so the plugin no longer comes from this repo: no receipt.
-  if (options.cases !== null || options.inputRoot !== null || options.pluginsRoot !== null || options.allowStaleSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   if (options.inputRoot !== null) options.inputRoot = path.resolve(options.inputRoot);
   if (options.pluginsRoot !== null) options.pluginsRoot = path.resolve(options.pluginsRoot);
+  // A receipt covers a complete suite at one effort whose reviewed fingerprint still matches. A partial run (--case), a stale
+  // fingerprint (--allow-stale-sources) or a subject/judge effort split can't earn one. Reading the plugins and the suite from a
+  // second checkout still can, but only when it is the SAME checkout for both, so the receipt describes one coherent commit and
+  // never an old skill mixed with new cases. The default (neither root given) is this repo for both, so a normal run still records.
+  const sourceRoot = path.resolve(process.cwd());
+  const mixedSources = (options.pluginsRoot ?? sourceRoot) !== (options.inputRoot ?? sourceRoot);
+  if (options.cases !== null || options.allowStaleSources || mixedSources || options.subjectReasoningEffort !== options.judgeReasoningEffort) options.noReceipt = true;
   for (const [field, flag] of [["concurrency", "--concurrency"], ["timeoutSeconds", "--timeout-seconds"], ["suiteTimeoutSeconds", "--suite-timeout-seconds"]]) {
     if (options[field] === null) continue;
     const number = Number(options[field]);
@@ -219,6 +223,24 @@ function pluginDirectories(suite, root) {
     if (match && fs.existsSync(path.join(root, "plugins", match[1], "plugin.json"))) names.add(match[1]);
   }
   return [...names].sort().map((name) => path.join(root, "plugins", name));
+}
+
+// The subject execs the harness (e.g. the Copilot single-file executable) from inside a sandbox that denies /Users and the other
+// homes where logins live. Wherever the harness is installed — Homebrew, /usr/local, or an npm global prefix under /Users on a hosted
+// runner — the launcher and the package it loads must be readable, so resolve them on the host and return exactly those directories to
+// add to the subject's readable set. These hold CLI binaries, never a login store, so exposing them does not open a path to a login.
+function harnessReadableDirs(command, run = (program, args) => spawnSync(program, args, { encoding: "utf8" }), exists = fs.existsSync, realpath = fs.realpathSync) {
+  const program = command[0]; // what the subject execs: the harness binary, or node for a bundled .js harness
+  if (program === undefined) return [];
+  const located = run("/bin/sh", ["-c", `command -v '${program.replaceAll("'", "'\\''")}'`]);
+  const found = (located.status === 0 ? String(located.stdout).split("\n")[0] : path.isAbsolute(program) ? program : "").trim();
+  if (found === "" || !exists(found)) return [];
+  const dirs = new Set([path.dirname(found)]); // the launcher on PATH, which may be a symlink in a bin directory
+  const real = realpath(found);
+  const marker = `${path.sep}node_modules${path.sep}`;
+  const at = real.indexOf(marker);
+  dirs.add(at === -1 ? path.dirname(real) : real.slice(0, at + marker.length - 1)); // a self-contained binary's dir, or its package tree
+  return [...dirs];
 }
 
 // The app starts a Desk session in a bound desk with the plugin's default agent, so the subject gets the same: a scratch desk
@@ -1452,7 +1474,8 @@ function isolatedSuite(directory, suite, context) {
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
   const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable], port: model.port, env });
+  const harnessDirs = harnessReadableDirs(context.command);
+  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...harnessDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
     confined,
@@ -1548,7 +1571,7 @@ async function runSuite(entry, context, api) {
     runtimeRevision: context.version ?? `unknown (${path.basename(command.at(-1))} did not report a version)`,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
-    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(root, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
+    harness: { command: path.basename(command.at(-1)), pluginDirs: suiteContext.pluginDirs.map((directory) => path.relative(context.pluginsRoot, directory).replaceAll(path.sep, "/")), agent: defaultAgent(suiteContext.pluginDirs), workspace: template.repo === null ? "scratch desk bound through $DESK" : "scratch desk bound through $DESK, and a scratch copy of the suite's fixture repository as the working folder", isolation: context.model !== null ? ["subject ran as another user with no login, no network but its model, and no files but the case's"] : ["GitHub, npm and Git credential files and Desk state replaced with empty scratch ones", "built-in GitHub tools off"] },
     subjectModel: options.subjectModel,
     judgeModel: options.judgeModel,
     reasoningEffort: options.subjectReasoningEffort,
@@ -1563,7 +1586,9 @@ async function runSuite(entry, context, api) {
     log(`${summary}${stillFailing}\nNo receipt written.`);
     return { suite: suite.id, outcome };
   }
-  const result = api.recordResult(label, { run, cases }, root, { ignoreKnownFailure: known.length > 0 });
+  // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
+  // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
+  const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
   log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}; commit it with the fingerprint change.${known.length > 0 && reproduced.length === 0 ? ` The suite now passes: delete its knownFailure from ${label}.` : ""}`);
   return { suite: suite.id, outcome };
 }
@@ -1577,7 +1602,11 @@ async function runCommand(args, api) {
   // --input-root runs a suite whose cases, worlds and fixtures live outside the repository, so private input never enters it. The repo
   // still supplies the plugins under test and this script; only the suite and its worlds are read from the input root.
   const inputRoot = options.inputRoot ?? root;
-  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot: options.pluginsRoot };
+  // Validation must resolve the plugins (the wording under test) from the same root the subject loads them from, or the
+  // fingerprint would describe a different skill than the one that runs. That root is options.pluginsRoot ?? root: by
+  // default the repo, even when --input-root points at a second checkout whose own plugins/ the suite must not be read from.
+  const pluginsRoot = options.pluginsRoot ?? root;
+  const validation = { allowStaleSources: options.dryRun || options.allowStaleSources, pluginsRoot };
   let entries;
   if (inputRoot === root) {
     const corpus = api.validateRepo(root, validation);
@@ -1647,7 +1676,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
