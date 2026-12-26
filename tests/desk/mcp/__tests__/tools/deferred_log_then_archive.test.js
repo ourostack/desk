@@ -10,8 +10,13 @@ import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
-import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
+
+// A spawnGit that runs git for real but makes the branch-moving `update-ref` look cut off (it never dispatches, so the
+// branch stays put): the commit object is made but the branch does not hold it, which is exactly the uncertain outcome
+// commitDeskLogLocally must report as unknown rather than turn into a false "queued" (fault 3).
+const cutOffUpdateRef = (cmd, args, opts) =>
+  args.includes("update-ref") ? { status: null, signal: "SIGTERM", stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
 
 const CARD = "---\nschema_version: 1\ntitle: Existing work\nstatus: done\ncreated: 2026-01-01\nupdated: 2026-01-01\nevidence:\n  kind: pr\n  ref: https://github.com/example-org/example-repo/pull/7\n  recorded_at: 2026-01-01T00:00:00.000Z\n---\n\n# Existing work\n\n**Next step:** Keep going.\n"
 const deferredEnv = { ...process.env, DESK_PUBLICATION: "deferred" }
@@ -118,23 +123,101 @@ test("logAlreadyDirty: a failed status read, or any porcelain output, is dirty; 
   assert.equal(logAlreadyDirty("/r", "x", status("")), false, "no output means clean")
 })
 
-test("commitDeskLogLocally commits only the one log locally; an active deferred store runs it directly", async () => {
+// Fault 2 (#3460): a desk whose `status.showUntrackedFiles=no` hid an untracked `log.md` from `git status`, so Desk read it
+// as clean and adopted the operator's draft into its own commit. logAlreadyDirty now passes `--untracked-files=all`.
+test("an untracked log hidden by status.showUntrackedFiles=no is still read as dirty, not adopted", async () => {
   const shared = await fixture()
-  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nentry\n")
-  // publicationDeferred() reads the live store with no argument, so set it: this takes the direct run() branch.
-  // Omit env so the `env = process.env` default is exercised (the run() branch ignores env anyway).
-  const ok = withPublicationMode(deferredEnv, () => commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync))
-  assert.equal(ok, true)
-  assert.equal(dirty(shared.root, "track/existing/log.md"), "", "the log is committed")
-  assert.equal(git(shared.root, ["rev-parse", "HEAD:track/existing/log.md"]).length, 40, "the log blob is at HEAD")
+  git(shared.root, ["config", "status.showUntrackedFiles", "no"])
+  const log = path.join(shared.root, "track/existing/log.md")
+  writeFileSync(log, "# Log: track/existing\n\nhand-written draft\n") // untracked; the config hides it from a bare status
+  assert.equal(logAlreadyDirty(shared.root, "track/existing/log.md", spawnSync), true, "the untracked draft reads as dirty")
+  const logged = await update(shared.root, { log: "Desk note." })
+  assert.notEqual(logged.committer, "this_session", "Desk did not adopt the hidden draft into a commit")
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the draft is left in the working tree")
+  await assert.rejects(archive(shared.root), "archive refuses a log it cannot prove is clean")
+  assert.match(await fs.readFile(log, "utf8"), /hand-written draft/u, "the operator's bytes are intact")
+})
+
+// Fault 1 (#3460): Desk used to `git add` the live log file, so a concurrent writer's edit landing between Desk's append and
+// the stage rode into Desk's commit. Desk now commits HEAD's log plus its own entry as an explicit blob, never the live file.
+test("a concurrent edit landing between Desk's append and its commit never enters Desk's commit", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed log"])
+  const log = path.join(shared.root, "track/existing/log.md")
+  // Simulate another writer appending to the live file just before Desk stages/commits it (first `add` on main, first
+  // `hash-object` on the fix). `git show` for HEAD's bytes runs before the append, so it is not disturbed.
+  let injected = false
+  const spawnGit = (cmd, args, opts) => {
+    if (!injected && (args.includes("add") || args.includes("hash-object"))) {
+      injected = true
+      appendFileSync(log, "\nconcurrent writer line\n")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit })
+  assert.equal(logged.committer, "this_session", "Desk committed its own entry")
+  const committed = git(shared.root, ["show", "HEAD:track/existing/log.md"])
+  assert.doesNotMatch(committed, /concurrent writer line/u, "the other writer's line never entered Desk's commit")
+  assert.match(committed, /Desk note\./u, "Desk's own entry is committed")
+  assert.match(await fs.readFile(log, "utf8"), /concurrent writer line/u, "the other writer's line stays on disk")
+  await assert.rejects(archive(shared.root), "the on-disk edit now shows as its own change, so archive refuses it")
+})
+
+// Fault 3 (#3460): when the commit's outcome was uncertain, commitDeskLogLocally turned it into `false` and the caller said
+// "queued", though the entry may already be committed. The uncertain outcome is now reported as `unknown`.
+test("an uncertain commit outcome is reported as commit:unknown on a log alone, never a false 'queued'", async () => {
+  const shared = await fixture()
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: cutOffUpdateRef })
+  assert.equal(logged.commit, "unknown", "an uncertain outcome is surfaced as unknown")
+  assert.notEqual(logged.commit, "queued", "it is not reported as cleanly queued")
+})
+
+test("an uncertain commit outcome is reported as commit:unknown on a log with a card update too", async () => {
+  const shared = await fixture()
+  const result = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note.", next_step: "Carry on." }, schedulePush() {}, env: deferredEnv, spawnGit: cutOffUpdateRef })
+  assert.equal(result.log.commit, "unknown", "the log's uncertain outcome rides out as unknown on a combined update")
+  assert.notEqual(result.log.commit, "queued", "it is not reported as cleanly queued")
+})
+
+test("commitDeskLogLocally commits the given content as its own blob, locally, never the live file", async () => {
+  const shared = await fixture()
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n")
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed log"])
+  // A stray edit on disk must not ride along: commit exactly the content passed, not what the working tree holds.
+  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nseed\n\nstray on-disk edit\n")
+  const answer = commitDeskLogLocally(shared.root, "track/existing/log.md", "# Log: track/existing\n\nseed\n\n## stamp\n\nDesk entry\n", spawnSync)
+  assert.equal(answer.ok, true)
+  const committed = git(shared.root, ["show", "HEAD:track/existing/log.md"])
+  assert.match(committed, /Desk entry/u, "the passed content is committed")
+  assert.doesNotMatch(committed, /stray on-disk edit/u, "the live file's bytes were not committed")
   assert.equal(git(shared.origin, ["rev-parse", "HEAD"]), shared.originHead, "nothing was pushed")
 })
 
-test("commitDeskLogLocally returns false when staging is refused, committing nothing", async () => {
+test("commitDeskLogLocally reports a clean failure on a detached HEAD, committing nothing", async () => {
   const shared = await fixture()
   git(shared.root, ["checkout", "-q", "--detach", "HEAD"])
-  await fs.writeFile(path.join(shared.root, "track/existing/log.md"), "# Log: track/existing\n\nentry\n")
-  // A detached HEAD refuses staging through stagePaths, so the commit is never attempted and the entry stays uncommitted.
-  assert.equal(commitDeskLogLocally(shared.root, "track/existing/log.md", spawnSync, deferredEnv), false)
-  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the entry is left for a later session, not committed")
+  // A detached HEAD refuses a branch-moving commit, so the commit never lands and the outcome is a clean, certain failure.
+  const answer = commitDeskLogLocally(shared.root, "track/existing/log.md", "# Log: track/existing\n\nentry\n", spawnSync)
+  assert.equal(answer.ok, false, "nothing was committed")
+  assert.notEqual(answer.readback, "unknown", "a refusal is a certain failure, not an uncertain outcome")
+})
+
+test("commitDeskLogLocally reports a clean failure when the content blob cannot be written", () => {
+  const spawnGit = (cmd, args, opts) => args.includes("hash-object") ? { status: 1, stdout: "", stderr: "hash-object refused" } : spawnSync(cmd, args, opts)
+  const answer = commitDeskLogLocally("/nonexistent/root", "track/x/log.md", "content\n", spawnGit)
+  assert.equal(answer.ok, false, "a blob that cannot be written is a failure")
+  assert.notEqual(answer.readback, "unknown", "no commit was attempted, so the outcome is certain")
+})
+
+// A commit cleanly refused (here the branch-moving update-ref fails outright, as when another writer moved the branch)
+// is a certain failure, not an uncertain one: the deferred log falls back to the batched queue, never a false "committed".
+test("a deferred commit that is cleanly refused falls back to the batched queue, not a false 'committed'", async () => {
+  const shared = await fixture()
+  const refuseUpdateRef = (cmd, args, opts) => args.includes("update-ref") ? { status: 1, stdout: "", stderr: "refused" } : spawnSync(cmd, args, opts)
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: refuseUpdateRef })
+  assert.equal(logged.commit, "queued", "a certain commit failure falls back to queued")
+  assert.notEqual(logged.committer, "this_session")
 })
