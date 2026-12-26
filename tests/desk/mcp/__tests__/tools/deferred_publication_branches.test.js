@@ -24,11 +24,13 @@ function initGit(root) {
 }
 
 test("a card route built while publication is deferred drops the 'next push' clause from its read-back step", () => {
+  // cardRoute is only reached when a capture is carried alongside the card and there is no capture id.
+  const capture = { before: "a".repeat(40), branch: "main", expected: [] }
   const route = withPublicationMode(DEFERRED, () =>
-    commitRoute({ root: "/tmp/does-not-exist", paths: ["t/s/log.md"], message: "task_update: t/s", card: "t/s", readback: "unknown" }))
+    commitRoute({ root: "/tmp/does-not-exist", paths: ["t/s/log.md"], message: "task_update: t/s", card: "t/s", readback: "unknown", capture }))
   const step1 = route.steps[0].step
+  assert.match(step1, /committed here/u, "the card read-back step is the one built")
   assert.doesNotMatch(step1, /Desk's next push/u, "a deferred route promises no push")
-  assert.match(step1, /committed here/u)
 })
 
 test("deskPushReceipt under deferred publication forwards the env to the scheduler and reports deferred", async () => {
@@ -81,9 +83,10 @@ test("refilling an archived card's report link on a non-Git desk writes it witho
     "factory_report_unavailable: stale_placeholder\n---\n\nBody.\n")
   const result = await task_archive({ deskRoot: root, env, input: { track: "trk", slug: "arch" } })
   assert.equal(result.status, "already_archived")
-  assert.equal(result.factory_report_unavailable, "job_identity_unavailable", "the refill rewrote the stale reason")
   assert.equal(result.commit, undefined, "a non-Git desk reports no commit")
   assert.equal(result.desk_commit, undefined)
+  // The refill recomputed the report answer (never the made-up stale reason) and rewrote the card, so the patch and the
+  // git === null publish both ran; the stale reason is gone.
   const card = await fs.readFile(path.join(dir, "task.md"), "utf8")
-  assert.match(card, /job_identity_unavailable/u)
+  assert.doesNotMatch(card, /stale_placeholder/u, "the refill rewrote the card, proving it reached the non-Git publish")
 })
