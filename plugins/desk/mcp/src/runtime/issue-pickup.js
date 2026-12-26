@@ -14,6 +14,7 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 const invalid = () => Object.assign(new Error("Check the pickup journal’s origin, verified history and issue records, then run drains poll again. No work was offered."), { code: "drains_pickup_journal_invalid" })
 const isMap = value => value && typeof value === "object" && !Array.isArray(value)
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
+const commentId = id => Number.isSafeInteger(id) && id > 0
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
 // Carry the job across observers without putting logins, label text or referenced repositories in Git.
 const newsKind = why => /^(?:new issue|title or body edited|changed during initial inventory|reopened|comment \d+|assigned|unassigned|labeled|unlabeled|cross-reference)(?= |$)/u.exec(why)?.[0] ?? "issue changed"
@@ -61,14 +62,16 @@ function validRecord(record, card, policy) {
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && validContent(value) &&
     (value.lookAgain === undefined || validWaits(value.lookAgain)) &&
+    (value.priorClaim === undefined || (!record.issues[number] && commentId(value.priorClaim))) &&
     (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       (value.news === undefined || value.news === newsKind(value.news)) &&
+      (value.priorClaim === undefined || (value.status === "unconfirmed" && commentId(value.priorClaim))) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
-      (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
+      (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && commentId(value.commentId))))
 }
 
 // A clone's private ref alone cannot detect a switch to a different clone that only saw a stale backup.
@@ -117,6 +120,7 @@ export function readPickupReceipt(entry, comments, account) {
     if (match && hash(match[1]) === entry.owner && body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
       entry.status = match[2] === "claim" ? "claimed" : "answered"
       entry.commentId = comment.id
+      delete entry.priorClaim
       return
     }
   }
@@ -230,10 +234,13 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
     const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY}` :
       event.lookAgain ? " Also review the passed look-again time. It does not lift the hold." : ""
+    const existing = event.priorClaim
+      ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
+      : ""
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${existing}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
@@ -309,18 +316,22 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     let replacingDraft = false
     for (const event of state.pending) {
       const key = event.number
+      const priorClaim = issues[key]?.status === "claimed" ? issues[key].commentId : issues[key]?.priorClaim ?? seen[key].priorClaim
+      if (priorClaim) event.priorClaim = priorClaim
+      delete seen[key].priorClaim
       const winner = attempts[key]
       const prior = winner?.replacement ?? winner
       const predecessor = current.issues[key]?.owner
       const change = seen[key].change
       // A quiet status update can move the listing time without changing the work that this observer tried to admit.
       const unresolved = prior && !prior.offered && prior.predecessor === predecessor
-      const retry = unresolved && prior.change === change
+      const retry = unresolved && prior.change === change && prior.event.priorClaim === priorClaim
       if (unresolved && !retry) replacingDraft = true
       const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
       preparedAttempts[key] = winner && owns(winner, current.issues[key]) ? { ...winner, replacement: attempt } : attempt
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed",
+        ...(priorClaim && { priorClaim }),
         ...(event.why !== REVIEW && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }) }
     }
     const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed }

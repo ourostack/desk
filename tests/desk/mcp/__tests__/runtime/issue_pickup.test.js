@@ -615,6 +615,40 @@ test("a peer confirming a marked claim during a receipt poll does not block the 
   assert.notEqual(next.pickups[0].pickupId, offer.pickupId)
 })
 
+test("a shared observer gets no new assignment from a peer's finished claim, even after a day", async () => {
+  const { w, offer } = await pendingPickup()
+  assert.equal((await w.ack(offer.pickupId)).reason, "saved")
+  const peer = { ...receipts, peer: true }
+  w.comments = [{ id: 61, user: { login: "maintainer" }, updated_at: at(2),
+    body: `Ready for review: coordinator verified transfer ${"a".repeat(64)}\n${offer.claimMarker}` }]
+  w.set(2)
+  assert.equal((await w.poll(2, peer)).pickupState[repo][0].status, "claimed")
+  w.issues.push({ number: 8, title: "New", state: "open", created_at: at(1500), updated_at: at(1500) })
+  const next = await w.poll(1500, peer)
+  assert.deepEqual(next.pickups.map(pickup => pickup.number), [8])
+  assert.doesNotMatch(next.pickups[0].message, /issuecomment-61/u)
+  assert.deepEqual((await w.poll(1500, receipts)).pickups, [])
+  w.issues[0].title = "New information"
+  w.issues[0].updated_at = at(1501)
+  const changed = (await w.poll(1501, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.match(changed.message, /https:\/\/github.com\/example\/widgets\/issues\/7#issuecomment-61/u)
+  assert.match(changed.message, /existing owner.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1502, peer)).pickups.find(pickup => pickup.number === 7), changed)
+  assert.deepEqual((await w.poll(1502, receipts)).pickups, [])
+  w.issues[0].title = "More information before confirmation"
+  w.issues[0].updated_at = at(1503)
+  const [replacement] = (await w.poll(1503, receipts)).pickups
+  assert.notEqual(replacement.pickupId, changed.pickupId)
+  assert.match(replacement.message, /existing owner.*issuecomment-61.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1504, receipts)).pickups, [replacement])
+  assert.equal((await w.poll(1504, { ...peer, resume: check.resume })).resumed, undefined)
+  w.comments.push({ id: 62, user: { login: "maintainer" }, updated_at: at(1505), body: `Answered.\n${replacement.answerMarker}` })
+  w.issues[0].updated_at = at(1505)
+  w.issues[0].title = "Another question after the answer"
+  const answered = (await w.poll(1505, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.doesNotMatch(answered.message, /issuecomment-61/u)
+})
+
 test("receipt checks hold on a changed binding, unreadable journal, torn state or concurrent verification", async () => {
   const { w, offer } = await pendingPickup()
   const original = readFileSync(w.paths.state)
@@ -1983,6 +2017,32 @@ test("a confirmed ordinary pickup does not return with a later look-again review
   w.set(4)
   w.comments = []
   assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+})
+
+test("withdrawing the last unconfirmed review preserves the original claimant for the next observer", async () => {
+  const { w, offer } = await pendingPickup()
+  const peer = { ...receipts, peer: true }
+  w.set(2)
+  w.comments = [
+    { id: 71, user: { login: "maintainer" }, body: `Working.\n${offer.claimMarker}`, updated_at: at(2) },
+    { id: 72, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:03Z\n<!-- ouro-drain-status -->", updated_at: at(2) },
+  ]
+  assert.equal((await w.poll(2, receipts)).pickupState[repo][0].status, "claimed")
+  const [review] = (await w.poll(3, peer)).pickups
+  assert.equal(review.why, "look-again time passed")
+  assert.match(review.message, /issuecomment-71/u)
+  w.comments.pop()
+  w.set(4)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(4, { ...check, peer: true })).resumed, undefined)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+  w.set(6)
+  w.issues[0].title = "Reader revision"
+  const [changed] = (await w.poll(6, peer)).pickups
+  assert.match(changed.message, /existing owner.*issuecomment-71.*do not start another writer/iu)
+  assert.equal(changed.lookAgain, undefined)
+  assert.deepEqual((await w.poll(7, peer)).pickups, [changed])
+  assert.deepEqual((await w.poll(7, receipts)).pickups, [])
 })
 
 test("look-again pickup backfills an older journal and cannot wake a closed issue or consume an unverified time", async () => {
