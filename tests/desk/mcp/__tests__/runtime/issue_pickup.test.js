@@ -2156,6 +2156,35 @@ test("a shared pickup marker confirms ownership but a live look-again time still
   assert.doesNotMatch(cleared.status.join(" "), /unanswered/iu)
 })
 
+for (const kind of ["claim", "answer"]) test(`a legacy look-again ${kind} retries one turn after its marked comment across quiet and deferred polls`, async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.issues[0].body = "Look again by: 2026-12-01T01:00Z"
+  const [first] = (await w.poll(0)).pickups
+  const reply = { id: 71, user: { login: "maintainer" }, updated_at: at(89), body: `Checked.\n${first[`${kind}Marker`]}` }
+  w.comments = [reply]
+  w.issues[0].updated_at = at(89)
+  assert.equal((await w.poll(89)).pickupState[repo][0].commentId, 71)
+  delete w.current.reviewOffers
+
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(89)).pickups, [])
+  const comments = w.api.comments
+  w.api.comments = async () => []
+  assert.equal((await w.poll(90)).errors[0]?.code, "drains_pickup_snapshot_incomplete")
+  w.api.comments = comments
+  w.comments.unshift({ ...reply, id: 72, updated_at: at(91) })
+  w.issues[0].updated_at = at(91)
+  const peer = { peer: true }
+  assert.deepEqual((await w.poll(91, peer)).pickups, [])
+  w.issues[0].updated_at = w.comments[0].updated_at = at(178)
+  assert.deepEqual((await w.poll(178, peer)).pickups, [])
+  const due = await w.poll(179, peer)
+  assert.deepEqual(due.pickups.map(event => event.lookAgain), [first.lookAgain])
+  assert.deepEqual((await w.poll(179)).pickups, [])
+  assert.deepEqual((await w.poll(180, peer)).pickups, [])
+})
+
 test("look-again pickup survives a lost push reply and unsaved retries, not removal or stale resume", async () => {
   const w = await localQueue()
   w.set(0)

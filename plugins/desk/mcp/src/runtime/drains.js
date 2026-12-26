@@ -1117,9 +1117,13 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   if (why && seed) marker.seedPending = true
   // A receipt may settle the previous admission in the very read that brings the next change.
   const pickup = rules.pickups[key]
-  const confirmedAt = readPickupReceipt(pickup, evidence.comments, api.login)
-  // A late claim is the first delivery evidence visible to other observers.
-  if (confirmedAt !== undefined && pickup.lookAgain) recordReviewOffer(state, key, pickup.lookAgain, confirmedAt)
+  const unconfirmed = pickup?.status === "unconfirmed"
+  const reviews = unconfirmed ? pickup.lookAgain : pickup?.lookAgain?.filter(time => state.reviewOffers?.[key]?.[time] === undefined)
+  if (unconfirmed || reviews?.length) {
+    // A legacy confirmation must predate the snapshot that recorded it. Later edits cannot reset the clock.
+    const confirmedAt = readPickupReceipt(pickup, evidence.comments, api.login, Math.min(now, Date.parse(before?.updatedAt)))
+    if (confirmedAt !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, confirmedAt)
+  }
   seen[key] = marker
   return why
 }

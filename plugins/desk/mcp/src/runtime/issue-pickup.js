@@ -114,15 +114,19 @@ export async function openPickupJournal(drain, env, continuation, stateFile, sig
 
 // Only a digest travels through the shared journal. Another observer using the same login cannot take over an uncertain offer.
 const marker = (token, kind) => `<!-- ouro-drain-status -->\n<!-- ouro-pickup ${token} ${kind} -->`
-export function readPickupReceipt(entry, comments, account) {
-  if (entry?.status !== "unconfirmed") return
+export function readPickupReceipt(entry, comments, account, recoverThrough) {
+  const confirmed = entry?.status !== "unconfirmed"
+  if (confirmed && !Number.isFinite(recoverThrough)) return
   for (const comment of comments) {
+    if (confirmed && (comment.id !== entry.commentId || Date.parse(comment.updated_at) > recoverThrough)) continue
     if (comment.user?.login?.toLowerCase() !== account.toLowerCase() || !Number.isSafeInteger(comment.id) || comment.id <= 0 ||
         !timestamp(comment.updated_at) || Date.parse(comment.updated_at) < Math.max(Date.parse(entry.updatedAt), Math.floor(Date.parse(entry.offeredAt) / 1000) * 1000)) continue
     const body = comment.body?.replace(/\r\n/gu, "\n").trim()
     const match = body?.match(/\n<!-- ouro-drain-status -->\n<!-- ouro-pickup ([0-9a-f-]{36}) (claim|answer) -->$/u)
     if (match && hash(match[1]) === entry.owner && body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
-      entry.status = match[2] === "claim" ? "claimed" : "answered"
+      const status = match[2] === "claim" ? "claimed" : "answered"
+      if (confirmed) return status === entry.status ? Date.parse(comment.updated_at) : undefined
+      entry.status = status
       entry.commentId = comment.id
       delete entry.priorClaim
       return Date.parse(comment.updated_at)

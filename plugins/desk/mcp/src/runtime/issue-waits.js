@@ -64,7 +64,8 @@ export function recoverReviewOffers(state, pickups, now) {
       for (const time of Object.keys(offers)) if (!live?.includes(time)) delete offers[time]
       if (!Object.keys(offers).length) delete state.reviewOffers[number]
     }
-    const missing = live?.filter(time => offers?.[time] === undefined && reviewed.includes(time))
+    // Only a verified read of the pickup's marked comment can recover its confirmation time.
+    const missing = live?.filter(time => offers?.[time] === undefined && reviewed.includes(time) && !pickups?.[number]?.lookAgain?.includes(time))
     if (!missing?.length) continue
     const at = Date.parse(pickups?.[number]?.offeredAt ?? state.lastWakeAt)
     recordReviewOffer(state, number, missing, Number.isFinite(at) ? at : now)
