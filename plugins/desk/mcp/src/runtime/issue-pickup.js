@@ -5,7 +5,7 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
-import { REVIEW, REVIEW_ONLY, validTimes, validWaits } from "./issue-waits.js"
+import { REVIEW, REVIEW_ACTION, REVIEW_ONLY, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
@@ -57,6 +57,9 @@ function validRecord(record, card, policy) {
   if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
   if (record.reviewed !== undefined && (!isMap(record.reviewed) ||
     !Object.entries(record.reviewed).every(([key, times]) => /^[1-9]\d*$/u.test(key) && validTimes(times)))) return false
+  if (record.reviewOffers !== undefined && (!isMap(record.reviewOffers) ||
+    !Object.entries(record.reviewOffers).every(([key, offers]) => /^[1-9]\d*$/u.test(key) && isMap(offers) && Object.entries(offers).every(([time, at]) =>
+      record.reviewed?.[key]?.includes(time) && Number.isSafeInteger(at))))) return false
   if (record.seeded === false) {
     if (Object.keys(record.issues).length || !isMap(record.seedRemaining) ||
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
@@ -111,18 +114,22 @@ export async function openPickupJournal(drain, env, continuation, stateFile, sig
 
 // Only a digest travels through the shared journal. Another observer using the same login cannot take over an uncertain offer.
 const marker = (token, kind) => `<!-- ouro-drain-status -->\n<!-- ouro-pickup ${token} ${kind} -->`
-export function readPickupReceipt(entry, comments, account) {
-  if (entry?.status !== "unconfirmed") return
+export function readPickupReceipt(entry, comments, account, recoverThrough) {
+  const confirmed = entry?.status !== "unconfirmed"
+  if (confirmed && !Number.isFinite(recoverThrough)) return
   for (const comment of comments) {
+    if (confirmed && (comment.id !== entry.commentId || Date.parse(comment.updated_at) > recoverThrough)) continue
     if (comment.user?.login?.toLowerCase() !== account.toLowerCase() || !Number.isSafeInteger(comment.id) || comment.id <= 0 ||
         !timestamp(comment.updated_at) || Date.parse(comment.updated_at) < Math.max(Date.parse(entry.updatedAt), Math.floor(Date.parse(entry.offeredAt) / 1000) * 1000)) continue
     const body = comment.body?.replace(/\r\n/gu, "\n").trim()
     const match = body?.match(/\n<!-- ouro-drain-status -->\n<!-- ouro-pickup ([0-9a-f-]{36}) (claim|answer) -->$/u)
     if (match && hash(match[1]) === entry.owner && body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
-      entry.status = match[2] === "claim" ? "claimed" : "answered"
+      const status = match[2] === "claim" ? "claimed" : "answered"
+      if (confirmed) return status === entry.status ? Date.parse(comment.updated_at) : undefined
+      entry.status = status
       entry.commentId = comment.id
       delete entry.priorClaim
-      return
+      return Date.parse(comment.updated_at)
     }
   }
 }
@@ -160,6 +167,13 @@ function receiptOffer(context, attempt) {
 
 const pending = attempt => attempt.receipt?.saved === false
 const owns = (attempt, entry) => entry?.owner === hash(attempt.token) && entry.status === "unconfirmed" && entry.updatedAt === attempt.event.updatedAt
+
+// Peers cannot tell whether the winner printed the pickup or is still waiting for its runner.
+export function retryPickupReview(attempt, entry, cutoff) {
+  if (!attempt?.offered || !owns(attempt, entry) || pending(attempt)) return false
+  return (attempt.receipt?.savedAt ?? attempt.releasedAt ?? Date.parse(entry.offeredAt)) <= cutoff
+}
+
 const refused = reason => ({ ok: false, changed: false, reason })
 const unverified = () => refused("unverified")
 const stale = () => refused("stale_or_wrong_observer")
@@ -174,7 +188,7 @@ function localOffer(context, state, key) {
 }
 
 /** A save applies to exactly one verified local offer. It cannot update the shared claim or select a worker. */
-export async function ackPickup({ paths, repo, wake, session, error, configured, openPickup, env, command }) {
+export async function ackPickup({ paths, repo, wake, session, error, now, configured, openPickup, env, command }) {
   try {
     if (session !== undefined || error !== undefined || !paths.config) return unverified()
     const drain = configured()
@@ -193,6 +207,7 @@ export async function ackPickup({ paths, repo, wake, session, error, configured,
       if (!same(configured(), drain) || state.pickupPin !== prior.pickupPin || localOffer(context, state, key).pickupId !== wake) return { result: unverified() }
       if (state.pickupAttempts[key].receipt.saved) return { result: { ok: true, changed: false, reason: "already_saved" } }
       state.pickupAttempts[key].receipt.saved = true
+      if (attempt.event.lookAgain) state.pickupAttempts[key].receipt.savedAt = now
       state.pickupState.find(entry => entry.number === attempt.event.number).runnerSave = "saved"
       return { write: true, result: { ok: true, changed: true, reason: "saved" } }
     })
@@ -237,8 +252,8 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const status = state.pickupState.find(item => item.number === event.number)
     if (!attempt.receipt) status.resume = !offered && pickupReceipts ? receiptResume(context, key) : ["poll", "--resume", issue]
     if (offered && (!verified.has(event.number) || (issue !== resume && !(pickupReceipts && pending(attempt))))) continue
-    const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY}` :
-      event.lookAgain ? " Also review the passed look-again time. It does not lift the hold." : ""
+    const review = event.why === REVIEW ? ` The ${REVIEW}. ${REVIEW_ONLY} ${REVIEW_ACTION}` :
+      event.lookAgain ? ` Also review the passed look-again time. It does not lift the hold. ${REVIEW_ACTION}` : ""
     const existing = event.priorClaim
       ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
       : ""
@@ -249,6 +264,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
+      if (event.lookAgain) next.releasedAt = context.now
       if (pickupReceipts) {
         next.receipt = { id: pickupId(context, attempt, body), body, saved: false }
         status.runnerSave = "pending"
@@ -275,7 +291,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
   const { repo } = drain
   const pin = pickupPin(drain)
   const previous = stored[repo]
-  const context = { drain, paths, command, pickupReceipts }
+  const context = { drain, paths, command, pickupReceipts, now }
   const eligible = attempt => !attempt.offered || (pickupReceipts && pending(attempt))
   const failed = (lastError, lastErrorCode) => noOffer({
     ...(stored[repo] ?? { seeded: false, seen: {}, pending: [] }), lastError, lastErrorCode,
@@ -299,6 +315,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     const issues = structuredClone(current.issues)
     Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, seedWindow: current.seedWindow, pending: [] })
     state.reviewed = current.reviewed && { ...current.reviewed }
+    state.reviewOffers = structuredClone(current.reviewOffers)
     if (current.seedRemaining) state.seedRemaining = { ...current.seedRemaining }
     else delete state.seedRemaining
     const attempts = { ...previous?.pickupAttempts }
@@ -361,7 +378,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
         ...(priorClaim && { priorClaim }),
         ...(event.why !== REVIEW && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }) }
     }
-    const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed }
+    const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed, reviewOffers: state.reviewOffers }
     const pickupWriter = state.pending.length ? await claim() : undefined
     signal.throwIfAborted()
     if (!same(drain, configured())) throw invalid()
@@ -383,7 +400,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
         const latest = await journal.read()
         if (!validRecord(latest, current.card, policy) || (!latest.seeded && !latest.seedRemaining)) throw invalid()
         const retained = lostFence ? previous.pickupAttempts : preparedAttempts
-        Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, reviewed: latest.reviewed, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
+        Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, reviewed: latest.reviewed, reviewOffers: latest.reviewOffers, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
         if (!latest.seeded) {
           delete state.lastOkAt
           const error = inventoryDeferred()

@@ -278,6 +278,75 @@ const SHA = "1a2b3c4d5e6f"
 const done = ref => `Ending: done; shipped: ${ref}`
 const wait = (id = WAKE_ID) => `Ending: waiting; on: CI; wake: ${id}; expires: ${future(2)}; blocks: merge`
 
+const CREATE_PR = "gh pr create --title sample --body sample"
+const SHELL_END = "<shellId: 1 completed with exit code 0>"
+const creationEvent = lines => lines.find(line => line.type === "tool.execution_complete" && line.data.toolCallId === "c1").data
+
+test("copilot: task_focus can cite the PR just created before the shell completion line (#3619)", () => scratch(async ctx => {
+  const shipped = "https://github.com/owner/repo/pull/42"
+  const turn_end = { kind: "done", shipped }
+  for (const [command, output] of [
+    [CREATE_PR, shipped],
+    [CREATE_PR, `${shipped}\n${SHELL_END}`],
+    [CREATE_PR, `${shipped}\n\n${SHELL_END}`],
+    ["gh pr create --body '--help' --title '--dry-run'", `${shipped}\n${SHELL_END}`],
+    ["gh ouro-pr --draft", `ouro-pr: pushing\r\n${shipped}\r\nouro-pr: opened\r\n${SHELL_END}`],
+  ]) {
+    const steps = [FOCUS_STEP, ["bash", { command }, output], ["task_focus", { turn_end }, { ...focused(), turn_end }]]
+    const result = await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: "Opened the PR.", edit(lines) { creationEvent(lines).result.isError = false } }))
+    assert.equal(result.status, "complete", result.note)
+    assert.deepEqual((await ledger(ctx)).at(-1).ending, turn_end)
+  }
+}))
+
+test("a PR URL with a shell completion line needs a successful Copilot creation on this card (#3619)", () => scratch(async ctx => {
+  const output = `${PR}\n${SHELL_END}`
+  const create = ["bash", { command: CREATE_PR }, output]
+  for (const [host, steps, edit] of [
+    ["claude", [FOCUS_STEP, ["Bash", { command: CREATE_PR }, output]]],
+    ["copilot", [FOCUS_STEP, ["powershell", { command: CREATE_PR }, output]]],
+    ["copilot", [create, FOCUS_STEP]],
+    ["copilot", [FOCUS_STEP, create], lines => { delete creationEvent(lines).success }],
+    ["copilot", [FOCUS_STEP, create], lines => { creationEvent(lines).success = false }],
+    ["copilot", [FOCUS_STEP, create], lines => { creationEvent(lines).result.isError = true }],
+  ]) {
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: done(PR), edit }))).status, "unverified")
+  }
+  for (const command of [
+    "gh pr view 1900", "gh ouro-pr --help", "gh pr create --dry-run", "gh pr create --dry-run=true",
+    "gh pr create --body '--help' --web=true", "gh ouro-pr --help=true", `env ${CREATE_PR}`, `${CREATE_PR} && true`,
+  ]) {
+    const steps = [FOCUS_STEP, ["bash", { command }, output]]
+    assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: done(PR) }))).status, "unverified", command)
+  }
+}))
+
+test("an existing PR reported by a create command verifies a wait but never counts as shipped (#3619)", () => scratch(async ctx => {
+  for (const command of ["gh ouro-pr", "gh pr create"]) {
+    for (const suffix of ["", `\n${SHELL_END}`]) {
+      const steps = [FOCUS_STEP, ["bash", { command }, `already exists:\n${PR}${suffix}`]]
+      assert.equal((await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: done(PR) }))).status, "unverified", command)
+      const reply = `${wait()}; condition: ${PR}`
+      const result = await checkTurnEnd(await fixture(ctx, "copilot", { steps: [...steps, WAKE_STEP], reply }))
+      assert.equal(result.status, "complete", result.note)
+      assert.equal((await ledger(ctx)).at(-1).ending.condition.source, command)
+    }
+  }
+}))
+
+test("invalid PR creation output stays unverified without blaming a simple command (#3619)", () => scratch(async ctx => {
+  for (const output of [
+    `${PR}\n<shellId: 1 completed with exit code 1>`, `${PR}\n<shellId: x completed with exit code 0>`,
+    `${PR}${SHELL_END}`, `${PR}\n${SHELL_END}\n${SHELL_END}`, `${PR}\nextra\n${SHELL_END}`, `${PR}\n${SHELL_END}\nextra`,
+    `${PR}\n${SHELL_END}\n${PR}`, `A pull request already exists:\n${PR}\n${SHELL_END}`,
+  ]) {
+    const steps = [FOCUS_STEP, ["bash", { command: CREATE_PR }, output]]
+    const result = await checkTurnEnd(await fixture(ctx, "copilot", { steps, reply: done(PR) }))
+    assert.equal(result.status, "unverified", output)
+    assert.doesNotMatch(result.note, /single simple command|wrapper/u)
+  }
+}))
+
 for (const host of ["copilot", "claude"]) {
   const verdict = async (ctx, steps, reply, extra = {}) => (await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ...steps], reply, ...extra }))).status
   test(`${host}: read-only output and unrecognized shell shapes are never produced work`, () => scratch(async ctx => {
