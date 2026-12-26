@@ -47,6 +47,8 @@ const LONGEST = 1_000_000;
 export const TOO_LONG = "too-long";
 const COPYING = 30 * RETRY;
 const DAY = 86_400_000;
+// Characters of notes that go in search at once, or 4,000 notes when they are short. Ordinary desks are done in one go.
+const PORTION = 16_000_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
 const OLD = 20_000;
 // Cloudflare stops a desk that has used five minutes of processor time or all of its memory. When that has cut this many tries at taking a repository short, it is too big, and one try a day is enough.
@@ -292,7 +294,7 @@ export class Desk extends DurableObject {
       let sent = false;
       try {
         // What is due can be gone from the repository by now.
-        if (this.#due()) await this.#look();
+        if (this.#fact("part") && this.#due()) await this.#look();
         await this.#ready();
         if (this.#fact("left")) {
           await this.#remote();
@@ -500,29 +502,28 @@ export class Desk extends DurableObject {
 
   #due = (path = null) => this.sql.exec("SELECT path FROM due WHERE ?1 IS NULL OR path = ?1 LIMIT 1", path).toArray()[0];
 
-  // Puts what is due in search, or only the note at the path or with the content `one`. A desk held in part asks GitHub for some of it now, and the alarm goes on, so nobody waits for all of it.
+  // Puts what is due in search, or only the note at the path or with the content `one`. It does some of it now and the alarm goes on, so nobody waits for all of it and Cloudflare never stops it for taking too long.
   async #fill(one = null) {
     const some = () => this.sql.exec("SELECT path, oid FROM due WHERE ?1 IS NULL OR ?1 IN (path, oid) ORDER BY path LIKE '%AGENTS.md' DESC LIMIT ?2", one, BATCH).toArray().map(({ path, oid }) => [path, oid]);
     const part = this.#fact("part");
-    const put = (path, oid, body) => {
-      const [title, long] = [titleOf(body), body.length > LONGEST];
-      this.ctx.storage.transactionSync(() => {
-        this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
-        this.sql.exec("DELETE FROM due WHERE path = ?", path);
-      });
-    };
-    // One at a time, so a large desk never sits in memory whole.
-    if (!part) for (let next = some(); next.length; next = some()) for await (const read of this.#bodies(next)) put(...read);
-    else if (some().length) {
-      await this.ctx.storage.setAlarm(Date.now() + RETRY);
-      try {
-        for await (const read of this.#bodies(some())) put(...read);
-        if (this.#due()) await this.ctx.storage.setAlarm(Date.now());
-      } catch (error) {
-        // Search still works without them, and the alarm asks again.
-        if (one) throw error;
-        console.error(error);
+    let next = some();
+    if (!next.length) return;
+    await this.ctx.storage.setAlarm(Date.now() + RETRY);
+    try {
+      // A desk held in part asks GitHub for these, so it takes one lot.
+      for (let room = part ? 0 : PORTION; next.length; next = room > 0 ? some() : []) for await (const [path, oid, body] of this.#bodies(next)) {
+        const [title, long] = [titleOf(body), body.length > LONGEST];
+        this.ctx.storage.transactionSync(() => {
+          this.#index(path, { title, body: long ? `# ${title}\n\nThis note is too long to read or change here. All of it is in the desk's repository${this.#fact("github") ? "" : ", and in a copy downloaded from the account page"}.\n` : body, version: long ? TOO_LONG : oid.slice(0, 12) });
+          this.sql.exec("DELETE FROM due WHERE path = ?", path);
+        });
+        if ((room -= body.length + 4000) <= 0 && !part) break;
       }
+      if (this.#due()) await this.ctx.storage.setAlarm(Date.now());
+    } catch (error) {
+      // Search still works without them, and the alarm asks again. What is damaged here comes from the repository again.
+      if (one || !part) throw error;
+      console.error(error);
     }
   }
 

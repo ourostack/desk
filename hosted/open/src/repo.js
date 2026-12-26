@@ -24,6 +24,8 @@ const UNSEEN = /[\u200C-\u200F\u202A-\u202E\u206A-\u206F\uFEFF]/g;
 const KEPT = 12_000_000;
 const BOTH = 30_000_000;
 const MOST = 1_000_000;
+// Bytes of a download that are written before waiting for what was written earlier.
+const LOT = 4_000_000;
 // How many commits are read to find who changed what.
 const FAR = 2000;
 // Milliseconds in all that GitHub gets to send what is missing on the way there. Someone is waiting, and what isn't found by then only goes without a name.
@@ -270,11 +272,12 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // Calls `each(oid, type, object, packed)` for every object in `pack`.
   async function unpack(pack, each) {
     room = Math.min(room, BOTH - pack.byteLength);
-    let done = 0;
+    let size = 0;
     let before;
     for (const one of objectsIn(pack, KEPT / 2)) {
       await each(...one);
-      if ((done += 1) % 200) continue;
+      if ((size += one[2].byteLength + EACH) < LOT) continue;
+      size = 0;
       // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
       await new Promise((next) => setTimeout(next));
       await before;

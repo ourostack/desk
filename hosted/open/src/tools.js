@@ -219,7 +219,7 @@ async function search({ words, note, status, space: called }, context) {
     space && about(env, account, space),
     ...down.map(({ place }) => `Desk couldn't look in ${place.title} just now.`),
     ...answers.filter(({ long }) => words?.trim() && long?.length).map(({ place, long }) => `Too long to look inside, so these may have it too:\n${lines(place, long)}`),
-    ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"} from GitHub, so it didn't look in all of them. Search again in a minute.`),
+    ...answers.filter(({ filling }) => filling).map(({ place, filling }) => `Desk is still reading ${filling} of the notes ${place.handle ? `in ${place.title}` : "on their desk"}, so it didn't look in all of them. Search again in a minute.`),
     ...answers.filter(({ unsent }) => unsent).map(({ place }) => `The newest change ${place.handle ? `in ${place.title}` : "on their desk"} isn't safely saved yet. Desk is still sending it.`),
     ...forThem(answers),
   ];
