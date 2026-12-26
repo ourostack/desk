@@ -26,6 +26,7 @@ const PR_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9.
 const RUN_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?$/u;
 const ISSUE_CONDITION_RE = /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/(\d+)$/u;
 const GH_API_RESOURCE = /^(?:https:\/\/api\.github\.com\/|\/?)repos\/([A-Za-z0-9_-]+\/[A-Za-z0-9._-]+)\/(pulls|issues|actions\/runs|actions\/jobs)\/([1-9]\d*)$/u;
+const COPILOT_SHELL_END = /\r?\n<shellId: \d+ completed with exit code 0>$/u;
 const REGISTRY_POINTER = /Canonical registry\s*(?:→|->)\s*`([^`]+)`/u;
 const OBSERVABLE_CONDITION_TOOLS = new Set(["create_pull_request", "create_issue", "open_pr_session", "open_issue_session"]);
 const GH_VALUE_FLAGS = new Set([
@@ -527,7 +528,7 @@ function parseGhArgs(args) {
 
 function tryJson(raw, copilotApiSuccess = false) {
   if (!text(raw) || raw.length > 512 * 1024) return null;
-  if (copilotApiSuccess) raw = raw.replace(/\r?\n<shellId: \d+ completed with exit code 0>$/u, "");
+  if (copilotApiSuccess) raw = raw.replace(COPILOT_SHELL_END, "");
   const trimmed = raw.trim();
   if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
   try { return JSON.parse(trimmed); } catch { return null; }
@@ -601,6 +602,19 @@ function lastOutputLine(raw, skipOuro = false) {
   return last;
 }
 
+// A recognized command can still lack a creation receipt. Keep that distinct from a wrapper.
+function prCreationResult(words, raw, copilotSuccess) {
+  if (words?.[0] !== "gh") return null;
+  const ouro = words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"));
+  if (!ouro && !(words[1] === "pr" && words[2] === "create")) return null;
+  const source = ouro ? "gh ouro-pr" : "gh pr create";
+  if (!text(raw) || words.some(word => ["--dry-run", "--web", "-w", "--help", "-h"].includes(word))) return { source, url: null };
+  const output = copilotSuccess ? raw.replace(COPILOT_SHELL_END, "") : raw;
+  if (/already exists|<shellId:/iu.test(output)) return { source, url: null };
+  const last = lastOutputLine(output, ouro);
+  return { source, url: last && PR_CONDITION_RE.test(last) ? last : null };
+}
+
 function observeShellConditions(words, raw, observe, copilotSuccess = false) {
   if (!Array.isArray(words) || words[0] !== "gh") return;
   if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
@@ -628,15 +642,9 @@ function observeShellConditions(words, raw, observe, copilotSuccess = false) {
     return;
   }
 
-  // gh ouro-pr / gh pr create
-  if (words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-"))) {
-    const last = lastOutputLine(raw, true);
-    if (last) add(last, "gh ouro-pr", new Set(["github_pr"]));
-    return;
-  }
-  if (words[1] === "pr" && words[2] === "create") {
-    const last = lastOutputLine(raw);
-    if (last) add(last, "gh pr create", new Set(["github_pr"]));
+  const creation = prCreationResult(words, raw, copilotSuccess);
+  if (creation) {
+    if (creation.url) add(creation.url, creation.source);
     return;
   }
   if (words[1] === "issue" && words[2] === "create") {
@@ -778,7 +786,7 @@ module.exports = {
   personSourceSummary,
   parseConditionUrl,
   outputLines,
-  lastOutputLine,
+  prCreationResult,
   observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
