@@ -72,6 +72,7 @@ function runArguments(t, { main, candidate }, suites, plugins) {
       SUBJECT_MODEL: "subject", JUDGE_MODEL: "judge", REASONING_EFFORT: "medium",
       CONCURRENCY: "1", ROUNDS: "1", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "30",
       ALLOW_STALE: String(workflow.on.workflow_dispatch.inputs.allow_stale_sources.default), VERIFY_RECEIPTS: "true",
+      PRINT_REPLIES: String(workflow.on.workflow_dispatch.inputs.print_replies.default),
     },
   })
   assert.ifError(result.error)
@@ -99,7 +100,7 @@ function stepResult(main, { stub, env = {} }) {
       REF: "example", SUITES: file, SUITES_FROM: "main", PLUGINS_FROM: "main",
       SUBJECT_MODEL: "subject", JUDGE_MODEL: "judge", REASONING_EFFORT: "medium",
       CONCURRENCY: "1", ROUNDS: "1", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "30",
-      ALLOW_STALE: "false", VERIFY_RECEIPTS: "true", ...env,
+      ALLOW_STALE: "false", VERIFY_RECEIPTS: "true", PRINT_REPLIES: "false", ...env,
     },
   })
   assert.ifError(result.error)
