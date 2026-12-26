@@ -469,8 +469,10 @@ export async function runRecovery({
         ? logState === "committed" && headChanged ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"
         : logState === "committed" && headChanged ? "observed" : "unknown"
-      // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
-      if (!committedLog) {
+      // The entry's path and state are always recorded, so an uncertain or already-committed entry is tracked, not dropped.
+      report.log = { path: queuedPath, state: logState }
+      // Only a genuinely queued entry — still pending and waiting — records who commits it later; an unknown or committed entry names no future committer.
+      if (report.effects.log === "queued") {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
         report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
       }

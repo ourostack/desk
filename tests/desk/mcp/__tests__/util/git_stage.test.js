@@ -1700,7 +1700,7 @@ echo theirs > a.txt && git add a.txt && git commit -q -m theirs && echo latest >
   await fs.writeFile(file, "ours\n")
   git(root, ["add", "a.txt"])
   const committed = commitPaths(root, ["a.txt"], "ours", spawnSync)
-  assert.equal(committed.ok, true, committed.stderr)
+  assert.deepEqual(committed, { ok: true, stderr: "" })
   assert.equal(git(root, ["log", "--format=%s"]), "ours\ntheirs\nbase\n")
   assert.equal(git(root, ["show", "HEAD^:a.txt"]).trim(), "theirs")
   assert.equal(git(root, ["show", "HEAD:a.txt"]).trim(), "latest")
@@ -1796,7 +1796,7 @@ test("refreshIndexEntry keeps a stage that lands between the commit and the inde
   let raced = false
   const racingStage = (cmd, args, opts) => {
     const out = spawnSync(cmd, args, opts)
-    if (!raced && args.includes("rev-parse")) { // the first call of the index update; the stage lands right after it
+    if (!raced && args.includes("rev-list")) { // the first call of the index update (the base lookup); the stage lands right after it
       raced = true
       spawnSync("git", ["-C", root, "update-index", "--cacheinfo", `100644,${theirs},log.md`], { encoding: "utf8" })
     }
@@ -1838,9 +1838,31 @@ test("refreshIndexEntry handles an initial commit with no parent, through the em
 
 test("refreshIndexEntry gives up when Git cannot even name the empty tree", () => {
   const fn = (_cmd, args) => {
-    if (args.includes("rev-parse")) return { status: 128, stdout: "" }
+    if (args.includes("rev-list")) return { status: 0, stdout: "deadbeef\n" } // a confirmed root commit: just the commit, no parents
     if (args.includes("mktree")) return { status: 128, stdout: "" }
     return assert.fail("no read-tree once the base tree is unknown")
   }
   refreshIndexEntry("/r", "deadbeef", fn)
+})
+
+test("refreshIndexEntry leaves the index alone when the commit lookup fails, never wiping a staged deletion through the empty tree", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "keep.md"), "keep\n")
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "keep.md", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["rm", "--cached", "-q", "keep.md"]) // another writer staged a deletion of a different file than the log
+  let readTree = false
+  const lookupFails = (cmd, args, opts) => {
+    if (args.includes("rev-list")) return { status: 128, stdout: "", stderr: "could not read the commit" }
+    if (args.includes("read-tree")) readTree = true
+    return spawnSync(cmd, args, opts)
+  }
+  refreshIndexEntry(root, c1, lookupFails)
+  assert.equal(readTree, false, "a failed lookup runs no read-tree, so no empty-tree base is used")
+  assert.equal(git(root, ["ls-files", "--", "keep.md"]).trim(), "", "the staged deletion of another file is kept, not wiped")
 })

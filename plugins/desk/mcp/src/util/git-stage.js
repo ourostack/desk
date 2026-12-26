@@ -326,7 +326,8 @@ function afterFailedCommit(stderr, root, relPaths, message, before, expected, sp
   const { readback, landed, commit } = answer
   if (readback === "committed") {
     recordToolCommit(root, process.env, commit)
-    return { ok: true, stderr, readback }
+    // `commit` lets the caller refresh the real index to the entry that landed; the public callers (commitPaths, commitFileContent) strip it so their result is unchanged.
+    return { ok: true, stderr, readback, commit }
   }
   const capture = before !== null && expected !== null && branch ? { before, branch, expected } : null
   return { ok: false, stderr, readback: made && readback === "absent" ? "unknown" : readback, ...(landed ? { landed } : {}), ...(capture ? { capture } : {}) }
@@ -411,11 +412,18 @@ function emptyTree(root, spawnGit) {
  * from the parent at any changed path (another writer staged that path, its mode included), so a concurrent stage is never
  * overwritten and the index is left for archive to refuse. `-i` leaves the working tree, and because the merge reads trees, no
  * on-disk line is ever re-added. `--refresh` (no path, so it still never re-adds from disk) then restores stat for entries that
- * match the working tree and leaves one that differs — a line appended after the commit — as its own change. Never throws.
+ * match the working tree and leaves one that differs — a line appended after the commit — as its own change.
+ *
+ * The base is read with `rev-list --parents -n 1 <newCommit>`, which lists the commit and its parents in one read. Only a commit
+ * Git confirms has no parents is a root commit merged against the empty tree; a lookup that fails (Git could not read the commit)
+ * leaves the index untouched, never falling back to the empty tree — doing so would let the two-way merge drop a staged deletion
+ * of some other file. Never throws.
  */
 export function refreshIndexEntry(root, newCommit, spawnGit) {
-  const parent = run(spawnGit, root, ["rev-parse", "-q", "--verify", `${newCommit}^`])
-  const base = parent?.status === 0 ? String(parent.stdout).trim() : emptyTree(root, spawnGit)
+  const parents = run(spawnGit, root, ["rev-list", "--parents", "-n", "1", newCommit])
+  if (parents?.status !== 0) return
+  const ids = String(parents.stdout).trim().split(/\s+/u)
+  const base = ids.length > 1 ? ids[1] : emptyTree(root, spawnGit)
   if (base === null) return
   const merged = run(spawnGit, root, ["read-tree", "-i", "-m", base, newCommit])
   if (merged?.status !== 0) return
@@ -441,7 +449,8 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   const entries = [{ mode, sha, stage: "0", path: rel }]
   const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
   if (answer.ok) refreshIndexEntry(root, answer.commit, spawnGit)
-  return answer
+  const { commit, ...result } = answer // the commit id was only for the index refresh; callers see the same `{ ok, ... }` as before
+  return result
 }
 
 /**
@@ -567,7 +576,9 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
+      if (answer.overtaken && again < QUALIFY_AGAIN) return commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 })
+      const { commit, ...result } = answer // commitIndexPaths carries the commit id only for commitFileContent's index refresh; commitPaths' result is unchanged
+      return result
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
@@ -590,5 +601,6 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     recordToolCommit(root)
     return { ok: true, stderr: result.stderr }
   }
-  return afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
+  const { commit, ...answer } = afterFailedCommit(commitFailureReason(result, retried), root, relPaths, message, before, expected, spawnGit, branch)
+  return answer // a read-back-confirmed commit carries its id for an index refresh; commitPaths does not refresh and returns the result unchanged
 }

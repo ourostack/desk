@@ -372,7 +372,8 @@ test("a deferred log reported with an uncertain commit is surfaced, not dropped 
     launch: fakeServer(root, { onDispatch() {}, updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } }),
   })
   assert.notEqual(result.report.code, "unexpected_tool_result", JSON.stringify(result.report))
-  assert.equal(result.report.queued.path, "work/one/log.md", "the uncertain entry is tracked, not dropped")
+  assert.equal(result.report.log.path, "work/one/log.md", "the uncertain entry is tracked, not dropped")
+  assert.equal(result.report.queued, undefined, "an unknown entry names no future committer")
   assert.equal(result.report.effects.log, "unknown")
   assert.equal(result.exitCode, 2, "an uncertain log does not exit 0 completed")
   assert.equal(result.report.status, "partial")
@@ -399,7 +400,8 @@ test("an uncertain commit then a later edit to the log stays unknown, not queued
   const root = fixture()
   const result = await uncertainThenEdited(root, { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" })
   assert.equal(result.report.effects.log, "unknown", "a bare mismatch after an uncertain commit is not proof the entry is pending")
-  assert.equal(result.report.queued.path, "work/one/log.md", "the entry is still surfaced, not dropped")
+  assert.equal(result.report.log.path, "work/one/log.md", "the entry is still surfaced, not dropped")
+  assert.equal(result.report.queued, undefined, "an uncertain entry names no future committer")
   assert.equal(result.exitCode, 2)
   assert.match(result.report.readback, /Do not resend/u)
   assert.doesNotMatch(result.report.readback, /later session can commit/u, "it is never reported as queued for a later committer")
@@ -409,7 +411,8 @@ test("an uncertain commit then a later edit to the log stays unknown, not queued
   const root = fixture()
   const result = await uncertainThenEdited(root, { status: "updated", commit: { status: "committed" }, log: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
   assert.equal(result.report.effects.log, "unknown", "the log carried on a card update is held inconclusive too")
-  assert.equal(result.report.queued.path, "work/one/log.md")
+  assert.equal(result.report.log.path, "work/one/log.md")
+  assert.equal(result.report.queued, undefined, "an uncertain entry names no future committer")
   assert.equal(result.exitCode, 2)
   assert.doesNotMatch(result.report.readback, /later session can commit/u, "it is never reported as queued for a later committer")
 })
@@ -693,7 +696,7 @@ const logOnly = { track: "work", slug: "one", log: "Diagnosed: the P0 cause is t
 function assertQueuedOrObserved(result, rel, headBefore, root) {
   const { report } = result
   assert.equal(report.effects.mutation, "reported_applied", JSON.stringify(report))
-  assert.equal(report.queued.path, rel)
+  assert.equal(report.log.path, rel)
   assert.match(readFileSync(path.join(root, rel), "utf8"), /stale index/u, "the entry is in the log whichever moment this reads")
   assert.notEqual(report.code, "unexpected_tool_result")
   if (report.effects.log === "queued") {
@@ -755,7 +758,7 @@ test("a mixed update keeps the observed card commit and the queued log separate,
   // Under heavy host load the real card commit can exhaust its own time budget; recovery then correctly says commit_unknown, and the deterministic cases below cover the observed path.
   if (report.result.commit?.status === "unknown") return assert.equal(report.code, "commit_unknown")
   assert.equal(report.effects.commit, "observed", JSON.stringify(report))
-  assert.equal(report.queued.path, "work/one/log.md")
+  assert.equal(report.log.path, "work/one/log.md")
   assert.ok(["queued", "observed"].includes(report.effects.log), JSON.stringify(report))
   assert.equal(result.exitCode, report.effects.log === "queued" ? 2 : 0)
   if (report.effects.log === "queued") assert.equal(report.code, "commit_queued")
