@@ -183,10 +183,41 @@ async function wallsHold() {
   }
 }
 
+// #3540: the subject execs the real harness and Node by absolute path, and on a hosted runner both live under the runner's home
+// (`/Users/runner/hostedtoolcache/...`). The checks above only ever exec `/bin/sh`, which is in a world-traversable `/bin`, so they
+// never test whether `nobody` can traverse a `drwxr-x---` home to the real binaries. This does, resolved the way the runner resolves
+// them. No login: `--version` is past the fault, which is at execvp.
+async function harnessRunsInsideTheWalls() {
+  const runner = require("./skill-evals-run.cjs");
+  const [copilot] = runner.harnessProgram(["copilot"]);
+  assert.ok(copilot !== undefined && path.isAbsolute(copilot), "the walls test needs the Copilot CLI installed and on PATH");
+  const dirs = [...new Set([...runner.harnessReadableDirs(["copilot"]), ...runner.harnessReadableDirs([process.execPath])])];
+  const folder = isolation.sharedFolder();
+  const caseDirectory = path.join(folder, "run");
+  fs.mkdirSync(caseDirectory);
+  try {
+    if (typeof isolation.reachableBySubject === "function") isolation.reachableBySubject(dirs);
+    const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
+    const run = (command) => {
+      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: dirs, port: isolation.freeLoopbackPort(), env });
+      return spawnSync(program, args, { cwd: caseDirectory, encoding: "utf8" });
+    };
+    for (const [label, command] of [["the Copilot CLI", [copilot, "--no-auto-update", "--version"]], ["Node", [process.execPath, "--version"]]]) {
+      const result = run(command);
+      if (result.status !== 0) for (const dir of dirs) for (let at = dir; at !== path.dirname(at); at = path.dirname(at)) {
+        const mode = fs.lstatSync(at); console.error(`${(mode.mode & 0o777).toString(8).padStart(4, "0")} uid=${mode.uid} ${at}`);
+      }
+      assert.equal(result.status, 0, `an isolated subject execs ${label}: ${`${result.stderr || ""}`.trim().slice(-200)}`);
+    }
+  } finally {
+    isolation.removeShared(folder);
+  }
+}
+
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
-  if (reason === null) await wallsHold();
+  if (reason === null) { await wallsHold(); await harnessRunsInsideTheWalls(); }
   else if (process.argv.includes("--require-walls")) throw new Error(reason);
   console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
 })();

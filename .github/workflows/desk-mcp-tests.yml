@@ -558,6 +558,14 @@ jobs:
           tests/desk/mcp/__tests__/factory/os_protect.test.js
           tests/desk/mcp/__tests__/factory/marker_identity.test.js
 
+      # The walls test runs the real harness and Node inside the walls, so it needs the Copilot CLI present and resolved exactly as
+      # isolated-skill-evals.yml installs it. No login: the walls test only reaches `copilot --version`, which the fault precedes.
+      - name: Install the Copilot CLI for the walls test
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
+
       # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
       - name: Try to get a planted login out of an isolated eval subject
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
