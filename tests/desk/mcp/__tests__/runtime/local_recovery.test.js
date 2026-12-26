@@ -1088,16 +1088,19 @@ test("a log that was already dirty still queues, so Desk never commits foreign b
   assert.notEqual(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
 })
 
-test("a detached HEAD cannot commit the log locally, so it queues and loses nothing", async () => {
+test("a detached HEAD refuses the whole deferred write at admission, so nothing is written or lost", async () => {
   const root = fixture()
   git(root, "checkout", "--detach", "HEAD")
   const headBefore = git(root, "rev-parse", "HEAD")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
-  assert.equal(result.report.effects.log, "queued", JSON.stringify(result.report))
-  assert.equal(result.report.code, "commit_queued")
+  // Desk refuses the write before the log is written, so there is no entry to commit or lose.
+  assert.equal(result.report.status, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.code, "tool_error")
+  assert.equal(result.report.result.code, "write_branch_detached")
+  assert.equal(result.report.effects.mutation, "unknown")
   assert.equal(result.exitCode, 2)
   assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
-  assert.match(result.report.readback, /no background commit is scheduled/u)
+  assert.equal(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
 })
 
 test("a log refused for a missing card changes nothing", async () => {
