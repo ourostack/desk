@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1555 — 2026-12-26
+
+The [merge-when-green relay](docs/relays.md#merge-when-green) now pauses a squash when any branch commit credits Copilot and links [ourostack/.github#749](https://github.com/ourostack/.github/issues/749) in its status comment. All merge methods honor `gh ouro-pr` waits. Resolving a wait leaves the squash hold in place.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1554 — 2026-12-26
 
 One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.
