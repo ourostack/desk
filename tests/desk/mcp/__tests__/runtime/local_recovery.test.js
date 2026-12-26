@@ -43,10 +43,11 @@ const env = () => ({
   GIT_AUTHOR_NAME: "Fixture", GIT_COMMITTER_NAME: "Fixture",
   GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
 })
-// A log entry the way task-log.js writes it: a `## <stamp>` heading, then the entry text. Recovery's R4.1 count (#3460) reads only
-// whole entries of this shape, so fixtures that mean to be "observed" must commit the text as its own entry, not as loose log prose.
-const logEntry = (text) => `\n## 2026-12-26T12:00:00Z\n\n${text.trim()}\n`
-const logDoc = (...texts) => `# Log: work/one\n${texts.map(logEntry).join("")}`
+// A log entry the way task-log.js writes it: a `## YYYY-MM-DD HH:MM` heading (the real stamp format recovery matches on), then the entry
+// text. Recovery's R4.1 count (#3460) reads only whole entries under that heading, so fixtures that mean to be "observed" must commit the
+// text as its own real entry. Successive entries get distinct minutes so each is its own heading.
+const logEntry = (text, minute = 0) => `\n## 2026-12-26 12:${String(minute).padStart(2, "0")}\n\n${text.trim()}\n`
+const logDoc = (...texts) => `# Log: work/one\n${texts.map((text, i) => logEntry(text, i)).join("")}`
 // Delete a loose Git object so a specific rev can no longer be read. Fresh fixtures keep objects loose (no gc), so this is the
 // deterministic way to make `git show`/`git ls-tree` fail at an otherwise valid rev (R4.1's unreadable-headBefore branch, #3460).
 function deleteLooseObject(root, sha) {
@@ -686,6 +687,91 @@ test("the headBefore read fails with the whole tree unreadable is unknown, not o
   assert.equal(result.exitCode, 2)
 })
 
+// R4.1 (#3460): our entry text carries its own Markdown `## ` subheading. An entry runs from one real `## <stamp>` heading to the next, so
+// the subheading is part of the body, not a boundary, and the text lands as one whole entry — observed/exit 0. Red on 6a1063666, which
+// split at every `## ` line, cut the entry in two, matched neither half, and read a landed entry as unknown.
+test("our entry text with its own ## subheading, and it lands, is observed", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "Intro\n\n## Results\n\nthe body" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("Intro\n\n## Results\n\nthe body"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "our entry with a subheading")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", "the ## subheading is part of our one whole entry, so the count rose from 0 to 1")
+  assert.equal(result.report.status, "completed")
+  assert.equal(result.exitCode, 0)
+})
+
+// R4.1 (#3460): the same subheading-bearing text is already one whole entry, and the only entry that lands is another session's. The count
+// stays at 1 (ours is unchanged; the newcomer is a different entry), so recovery reads unknown/exit 2 rather than crediting the prior copy.
+test("our ## -bearing text already present and only another writer's entry lands is unknown", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), logDoc("Intro\n\n## Results\n\nthe body"))
+  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log seed")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "Intro\n\n## Results\n\nthe body" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("Intro\n\n## Results\n\nthe body", "another session's own entry"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "another session")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", "our subheading-bearing text was already present, so no rise means no fresh landing")
+  assert.equal(result.report.status, "partial")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+// R4.1 (#3460): the call passed child_session, so task-log.js writes a `Child session: <id>` line above the text. Recovery reconstructs that
+// exact block from the call's own child_session and counts it, so a delegated entry reads observed/exit 0. It also means text that itself
+// begins "Child session: …" is not mistaken for the owner line, since the owner line is built from the call, not stripped from the body.
+test("an entry sent with child_session that lands is observed", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root,
+    input: input({ ...update, log: "the delegated entry", child_session: "lane-abc-123" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), `# Log: work/one\n\n## 2026-12-26 12:00\n\nChild session: lane-abc-123\n\nthe delegated entry\n`)
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "delegated entry")
+      },
+      updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "committed", desk_push: "deferred" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", "the Child session line is part of the reconstructed entry, so the count rose to 1")
+  assert.equal(result.report.status, "completed")
+  assert.equal(result.exitCode, 0)
+})
+
+// R4.1 (#3460): a failed headBefore read whose stdout still holds a matching old copy must not be counted. ownEntriesAt reads show's stdout
+// only when it exits 0, so a non-zero exit sends it to ls-tree regardless of what printed; with the path still listed there the count is null
+// and recovery reads unknown. The object-deletion tests above exercise a failed read that prints nothing; this covers one that prints our
+// text, driven directly with an injected spawn since real git does not fail a read and print the blob at once.
+test("a failed headBefore read that still prints our old copy is not counted", async () => {
+  const { ownEntriesAt } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const printsOldCopyThenFails = (cmd, cmdArgs) =>
+    cmdArgs.includes("show")
+      ? { status: 128, stdout: "# Log: work/one\n\n## 2026-12-26 12:00\n\nour entry\n", stderr: "fatal: unable to read tree" }
+      : { status: 0, stdout: "100644 blob 0123456789abcdef0123456789abcdef01234567\twork/one/log.md\n" } // ls-tree: the path is still listed
+  assert.equal(
+    ownEntriesAt("/anywhere", {}, "work/one/log.md", "HEADBEFORE", "our entry", undefined, printsOldCopyThenFails),
+    null,
+    "show exited non-zero, so its printed copy is ignored and ls-tree listing the path yields null — not a count of the printed text",
+  )
+})
+
 // R4.1 (#3460): with no sent entry text to confirm, a changed log at HEAD is not proof our entry landed. Empty text is not a distinct
 // whole entry, so its count is 0 at every rev and never rises — the entry stays unknown rather than reading a moved HEAD as ours.
 test("a committed log whose sent entry text is empty is unknown, not observed", async () => {
@@ -1104,7 +1190,7 @@ async function mixed(during, answer = MIXED, extra = []) {
   })
   return { root, ...result }
 }
-const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`) // the committed log holds the sent entry text, so an observed read confirms it
+const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n`) // the committed log holds the sent entry text as its own real entry, so an observed read confirms it
 
 test("a retained push failure does not override this log's actual worker dispatch", async () => {
   const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
@@ -1114,8 +1200,8 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    // the sent entry is its own whole entry, and a separate later entry carries the fixture's marker, so counting whole entries still finds ours
-    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\n## note\n\ncommitted by the fixture\n`)
+    // the sent entry is its own whole entry, and a separate later real entry carries the fixture's marker, so counting whole entries still finds ours
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n\n## 2026-12-26 12:01\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -1219,7 +1305,7 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
 // The log lives in a directory literally named "[ab]"; an unrelated dirty file matches that name as a glob.
 const globFixture = (root) => {
   mkdirSync(path.join(root, "work/[ab]"), { recursive: true })
-  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
+  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n`)
 }
 const globAnswer = { ...MIXED, log: { path: "work/[ab]/log.md", commit: "queued" } }
 const dirtyGlobMatch = (root) => {

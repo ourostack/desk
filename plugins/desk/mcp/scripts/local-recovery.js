@@ -268,29 +268,39 @@ function indexReadyToArchive(root, env, rel, head) {
   return diff.status === 0 ? "ready" : diff.status === 1 ? "differs" : "unreadable"
 }
 
-// R4.1 (#3460): the number of whole log entries at `rev` whose body is exactly this run's sent entry text. A whole entry is one the way
-// task-log.js writes it — a `## <stamp>` heading, an optional `Child session: <id>` line, then the entry text (`text.trim()`) — so a
-// longer entry that merely contains the text is not counted, and neither is the text sitting under no heading. The caller takes
-// "observed" only from a rise in this count across the commit, so an entry already present before the run, or another session's own
-// entry, never passes as ours. `git show <rev>:<rel>` reads the committed bytes. When that read fails the path is either absent or
-// unreadable: `git ls-tree <rev> -- <rel>` exiting 0 with no output confirms it is absent there (0 entries); any other failure returns
-// null, so the caller never lets a read error pass an old copy off as new. Empty sent text counts 0 at every rev (it is not a distinct
-// entry), which the caller reads as no rise. Line endings normalized; literal pathspec.
-function ownEntriesAt(root, env, rel, rev, text) {
-  const needle = String(text).replace(/\r\n/gu, "\n").trim()
-  if (needle === "") return 0
-  const shown = spawnSync("git", ["--literal-pathspecs", "show", `${String(rev)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+// A log entry's own heading, the way task-log.js stamps it: `## YYYY-MM-DD HH:MM`. An entry runs from one such heading to the next or to
+// the end of the file, so a `## ` line inside the text (a Markdown subheading) is part of the entry, not a boundary.
+const ENTRY_HEADING = /^## \d{4}-\d\d-\d\d \d\d:\d\d\s*$/u
+// R4.1 (#3460): the number of whole log entries at `rev` that are exactly this run's entry. task-log.js writes an entry as a
+// `## <stamp>` heading, a blank line, the `Child session: <id>` line when this call passed `child_session`, then the text (`text.trim()`)
+// — so recovery reconstructs that block (`want`) and counts the entries whose body equals it, matching the real heading rather than every
+// `## ` line. A longer entry that merely contains the text does not count, nor does the text under a Markdown `## ` subheading get split
+// apart, nor does a `Child session:` line in the text itself get mistaken for the owner line. The caller takes "observed" only from a rise
+// in this count across the commit, so an entry already present before the run, or another session's, never passes as ours. `git show
+// <rev>:<rel>` reads the committed bytes; its stdout is read only when it exits 0, so a failed read that still prints matching text is
+// never counted. When the read fails the path is absent or unreadable: `git ls-tree <rev> -- <rel>` exiting 0 with no output confirms it
+// absent (0 entries); any other failure returns null, so a read error never passes an old copy off as new. Empty sent text counts 0 at
+// every rev. Line endings normalized; literal pathspec. `spawn` is injectable for tests.
+function ownEntriesAt(root, env, rel, rev, text, childSession, spawn = spawnSync) {
+  const body = String(text).replace(/\r\n/gu, "\n").trim()
+  if (body === "") return 0
+  const want = `${childSession === undefined || childSession === null ? "" : `Child session: ${childSession}\n\n`}${body}`
+  const shown = spawn("git", ["--literal-pathspecs", "show", `${String(rev)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
   if (shown.status !== 0) {
-    const listed = spawnSync("git", ["--literal-pathspecs", "ls-tree", String(rev), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
+    const listed = spawn("git", ["--literal-pathspecs", "ls-tree", String(rev), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
     return listed.status === 0 && String(listed.stdout).trim() === "" ? 0 : null
   }
+  const lines = String(shown.stdout).replace(/\r\n/gu, "\n").split("\n")
+  const heads = []
+  for (let i = 0; i < lines.length; i += 1) if (ENTRY_HEADING.test(lines[i])) heads.push(i)
   let count = 0
-  for (const block of String(shown.stdout).replace(/\r\n/gu, "\n").split(/\n## /u).slice(1)) {
-    const body = block.replace(/^[^\n]*\n/u, "").replace(/^\n/u, "").replace(/^Child session: [^\n]*\n\n/u, "")
-    if (body.trim() === needle) count += 1
+  for (let h = 0; h < heads.length; h += 1) {
+    const chunk = lines.slice(heads[h] + 1, h + 1 < heads.length ? heads[h + 1] : lines.length).join("\n")
+    if (chunk.replace(/^\n/u, "").replace(/\n+$/u, "") === want) count += 1
   }
   return count
 }
+export { ownEntriesAt }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
 function qualifyLog(root, rel) {
@@ -511,10 +521,10 @@ export async function runRecovery({
       // counted, since only a whole entry equal to the text counts). When the headBefore side cannot be read the count is null and the
       // rise is never claimed, so a read error never passes an old copy off as new; a null headAfter count likewise cannot exceed a
       // number. The same gate guards the committed-marker and the uncertain/fall-through branches.
-      const entriesBefore = ownEntriesAt(root, env, queuedPath, report.git.headBefore, payload.log)
+      const entriesBefore = ownEntriesAt(root, env, queuedPath, report.git.headBefore, payload.log, payload.child_session)
       const landed = logState === "committed" &&
         entriesBefore !== null &&
-        ownEntriesAt(root, env, queuedPath, report.git.headAfter, payload.log) > entriesBefore
+        ownEntriesAt(root, env, queuedPath, report.git.headAfter, payload.log, payload.child_session) > entriesBefore
       report.effects.log = committedLog
         ? landed ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"
