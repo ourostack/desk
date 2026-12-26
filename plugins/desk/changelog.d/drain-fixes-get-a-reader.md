@@ -1,1 +1,0 @@
-- **Drains get someone else to read a fix before publishing it.** The pull request says who read it and what they found, or that nobody but its writer has. A fix still ships when no reader can run.
