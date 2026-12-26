@@ -399,7 +399,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 }
 
 /** `commit`'s one blob entry for `rel` as `{ mode, sha }`, `"absent"` when that tree has no such path (an unborn HEAD included), or null when Git could not say. A read. */
-function treeEntryOf(root, commit, rel, spawnGit) {
+export function treeEntryOf(root, commit, rel, spawnGit) {
   if (commit === "") return "absent"
   const relFwd = rel.split(path.sep).join("/")
   const result = run(spawnGit, root, ["ls-tree", "-z", commit, "--", relFwd])
@@ -417,7 +417,7 @@ function treeEntryOf(root, commit, rel, spawnGit) {
  * if another writer staged `rel` meanwhile, the index is left as it is and archive refuses it, which is safe. A Git call that
  * cannot say leaves the index as it is too. Never throws.
  */
-function refreshIndexEntry(root, rel, mode, sha, head, spawnGit) {
+export function refreshIndexEntry(root, rel, mode, sha, head, spawnGit) {
   if (head === undefined) return
   const was = treeEntryOf(root, head, rel, spawnGit)
   if (was === null) return

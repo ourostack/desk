@@ -9,7 +9,7 @@ import * as path from "node:path"
 import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { logAlreadyDirty, commitDeskLogLocally } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
+import { logAlreadyDirty, commitDeskLogLocally, headSha, headLogAt, logIgnored } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { mkTempDeskRoot, exists } from "./_helpers.js"
 
 // A spawnGit that runs git for real but makes the branch-moving `update-ref` look cut off (it never dispatches, so the
@@ -261,6 +261,50 @@ test("a commit built on a now-stale HEAD is refused, leaving a later writer's co
   assert.doesNotMatch(head, /our entry/u, "our stale content did not replace theirs")
 })
 
+// Branch coverage for the read helpers these faults turn on. A stub spawnGit answers each git call, so every outcome is deterministic.
+test("headSha returns HEAD's sha, empty for an unborn branch, and null when Git cannot say", () => {
+  assert.equal(headSha("/r", () => ({ status: 0, stdout: "abc123\n" })), "abc123", "the sha is trimmed")
+  assert.equal(headSha("/r", () => ({ status: 1, stdout: "\n" })), "", "an unborn branch is empty, not null")
+  assert.equal(headSha("/r", () => ({ status: 128, stdout: "", stderr: "boom" })), null, "any other failure is null")
+})
+
+test("headLogAt distinguishes absent, a read error, and the log's content with its mode", () => {
+  assert.deepEqual(headLogAt("/r", "", "track/x/log.md", () => assert.fail("no Git for an unborn head")), { absent: true }, "an unborn head has no log")
+  const lsFails = (_cmd, args) => (args.includes("ls-tree") ? { status: 128, stdout: "" } : assert.fail("show must not run after ls-tree fails"))
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", lsFails), { error: true }, "an ls-tree error is not a new log")
+  const lsEmpty = (_cmd, args) => (args.includes("ls-tree") ? { status: 0, stdout: "" } : assert.fail("show must not run when the tree lacks the path"))
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", lsEmpty), { absent: true }, "a tree without the path is absent")
+  const showFails = (_cmd, args) =>
+    args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 128, stdout: "" }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", showFails), { error: true }, "a failed show is a read error, not a new log")
+  const ok = (_cmd, args) =>
+    args.includes("ls-tree") ? { status: 0, stdout: "100755 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: "the log bytes" }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", ok), { content: "the log bytes", mode: "100755" }, "the content keeps the file's own mode")
+})
+
+test("logIgnored is true only on a confirmed ignore", () => {
+  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 0 })), true, "exit 0 means Git ignores the path")
+  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 1 })), false, "any other status leaves the normal path")
+})
+
+// Fault 3 guard (#3460): if Git cannot read HEAD, Desk cannot parent a commit on a known commit, so it leaves the entry to the
+// batched queue rather than guess a parent. It never commits against an unknown HEAD.
+test("a HEAD that Git cannot read leaves the entry queued, not committed against an unknown parent", async () => {
+  const shared = await fixture()
+  let failed = false
+  const headUnreadable = (cmd, args, opts) => {
+    if (!failed && args.includes("rev-parse") && args.includes("--verify") && args.at(-1) === "HEAD") {
+      failed = true
+      return { status: 128, stdout: "", stderr: "fatal: bad revision 'HEAD'" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: headUnreadable })
+  assert.equal(logged.commit, "queued", "an unreadable HEAD is not committed against")
+  assert.notEqual(logged.committer, "this_session")
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the entry waits in the working tree")
+})
+
 // Fault 5 (#3460): an ignored log.md is not listed by `git status`, so it reads as clean, but `git add` on main refuses it.
 // Desk must not hash-object-and-commit a file Git is told to ignore; it queues instead and leaves the file alone.
 test("a log that .gitignore excludes is not committed, and the session does not archive over it", async () => {
@@ -270,5 +314,5 @@ test("a log that .gitignore excludes is not committed, and the session does not 
   git(shared.root, ["commit", "-q", "-m", "ignore the log"])
   const logged = await update(shared.root, { log: "Desk note." })
   assert.notEqual(logged.committer, "this_session", "Desk did not commit a file Git is told to ignore")
-  assert.equal(spawnSync("git", ["-C", shared.root, "cat-file", "-e", "HEAD:track/existing/log.md"], { encoding: "utf8" }).status, 1, "the ignored log never entered a commit")
+  assert.notEqual(spawnSync("git", ["-C", shared.root, "cat-file", "-e", "HEAD:track/existing/log.md"], { encoding: "utf8" }).status, 0, "the ignored log never entered a commit")
 })

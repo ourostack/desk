@@ -42,7 +42,7 @@ export function commitDeskLogLocally(root, rel, content, spawnGit, { mode = "100
 }
 
 // HEAD's own sha, `""` for an unborn branch, or null when Git could not say. Read once so the local commit is parented on exactly it. Reads only.
-function headSha(root, spawnGit) {
+export function headSha(root, spawnGit) {
   const result = spawnGit("git", ["-C", root, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   if (result.status === 0) return String(result.stdout).trim()
   return result.status === 1 && String(result.stdout ?? "").trim() === "" ? "" : null
@@ -51,7 +51,7 @@ function headSha(root, spawnGit) {
 // The log at commit `head` (a sha, or `""` for an unborn branch): `{ content, mode }` keeping the file's own mode, `{ absent: true }`
 // when Git confirms `head`'s tree has no such path, or `{ error: true }` when Git could not say — never silently a new log, so a
 // transient Git error cannot drop every earlier entry. `rel` is forward-slashed for Git. Reads only.
-function headLogAt(root, head, rel, spawnGit) {
+export function headLogAt(root, head, rel, spawnGit) {
   if (head === "") return { absent: true }
   const relFwd = rel.split(path.sep).join("/")
   const tree = spawnGit("git", ["-C", root, "ls-tree", "-z", head, "--", relFwd], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
@@ -66,7 +66,7 @@ function headLogAt(root, head, rel, spawnGit) {
 
 // True when an ignore rule covers the log, so `git add` would refuse it: a local commit must not force it in through `hash-object`
 // where `git add` would not. Only a confirmed ignore (exit 0) blocks the commit; any other status leaves the normal path to report.
-function logIgnored(root, rel, spawnGit) {
+export function logIgnored(root, rel, spawnGit) {
   const result = spawnGit("git", ["-C", root, "check-ignore", "-q", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
   return result.status === 0
 }
@@ -118,7 +118,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // writer's edit to log.md around this commit then stays on disk, out of the commit, and archive refuses it. `commit:
     // "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with no
     // `commit` to just its path), so task.js needs no change.
-    if (commitNow && head !== null && prior !== null && !prior.error) {
+    if (commitNow && head !== null && !prior.error) {
       const content = `${prior.absent ? header : prior.content}${entry}`
       const answer = commitDeskLogLocally(deskRoot, rel, content, spawnGit, { mode: prior.absent ? "100644" : prior.mode, head })
       if (answer.ok) return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }

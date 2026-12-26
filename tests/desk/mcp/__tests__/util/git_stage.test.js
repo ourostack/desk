@@ -27,6 +27,8 @@ import {
   releaseFromCheckout,
   YIELD_ENV,
   keepsUnstagedWork,
+  treeEntryOf,
+  refreshIndexEntry,
 } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
@@ -1723,4 +1725,68 @@ test("a commit's tree is the one Git's own index writes, whichever folders its f
   const none = commitIndexPaths(root, paths, [], "nothing left", spawnSync)
   assert.equal(none.ok, true, none.stderr)
   assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), git(root, ["write-tree"]))
+})
+
+// #3460: commitFileContent reads HEAD's blob entry through treeEntryOf and, after a confirmed commit, refreshes the real index
+// entry so the clean file can still archive this session — but only while the index still holds what HEAD held. A stub spawnGit
+// answers each git call so every branch is deterministic. (The success paths also run through the deferred-log integration tests.)
+test("treeEntryOf: an empty commit is absent, a failed ls-tree is null, an empty tree is absent, an entry gives mode and sha", () => {
+  assert.equal(treeEntryOf("/r", "", "track/x/log.md", () => assert.fail("no Git for an empty commit")), "absent")
+  assert.equal(treeEntryOf("/r", "head1", "track/x/log.md", () => ({ status: 128, stdout: "" })), null, "a failed read is null, never a dropped entry")
+  assert.equal(treeEntryOf("/r", "head1", "track/x/log.md", () => ({ status: 0, stdout: "" })), "absent", "a tree without the path is absent")
+  assert.deepEqual(treeEntryOf("/r", "head1", "track/x/log.md", () => ({ status: 0, stdout: "100755 blob cafe\ttrack/x/log.md\0" })), { mode: "100755", sha: "cafe" })
+})
+
+test("refreshIndexEntry leaves the index alone when it cannot prove it still matches HEAD", () => {
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", undefined, () => assert.fail("no Git without a head"))
+  const staged = () => { let hit = false; return { saw: () => hit, fn: (_cmd, args) => {
+    if (args.includes("update-index")) { hit = true; return { status: 0 } }
+    if (args.includes("ls-tree")) return { status: 128, stdout: "" }
+    return assert.fail("index read after ls-tree failed")
+  } } }
+  const t = staged()
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", "head1", t.fn)
+  assert.equal(t.saw(), false, "a failed HEAD read never writes the index")
+  let wrote = false
+  const indexUnreadable = (_cmd, args) => {
+    if (args.includes("update-index")) { wrote = true; return { status: 0 } }
+    if (args.includes("ls-tree")) return { status: 0, stdout: "100644 blob was\ttrack/x/log.md\0" }
+    if (args.includes("ls-files")) return { status: 128, stdout: "" }
+    return assert.fail("unexpected git")
+  }
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", "head1", indexUnreadable)
+  assert.equal(wrote, false, "an unreadable index is left alone")
+  let overwrote = false
+  const otherWriter = (_cmd, args) => {
+    if (args.includes("update-index")) { overwrote = true; return { status: 0 } }
+    if (args.includes("ls-tree")) return { status: 0, stdout: "100644 blob was\ttrack/x/log.md\0" }
+    if (args.includes("ls-files")) return { status: 0, stdout: "100644 theirs 0\ttrack/x/log.md\0" }
+    return assert.fail("unexpected git")
+  }
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", "head1", otherWriter)
+  assert.equal(overwrote, false, "another writer's staged blob is never overwritten")
+})
+
+test("refreshIndexEntry restages the committed blob and refreshes stat, but skips the refresh when staging fails", () => {
+  const seen = []
+  const absentThenAdd = (_cmd, args) => {
+    seen.push(args)
+    if (args.includes("ls-tree")) return { status: 0, stdout: "" }
+    if (args.includes("ls-files")) return { status: 0, stdout: "" }
+    return { status: 0, stdout: "" }
+  }
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", "head1", absentThenAdd)
+  const added = seen.find((a) => a.includes("update-index") && !a.includes("--refresh"))
+  assert.ok(added && added.includes("--add"), "an absent path is added")
+  assert.ok(seen.some((a) => a.includes("update-index") && a.includes("--refresh")), "stat is refreshed after a successful add")
+  const seen2 = []
+  const stageFails = (_cmd, args) => {
+    seen2.push(args)
+    if (args.includes("ls-tree")) return { status: 0, stdout: "100644 blob was\ttrack/x/log.md\0" }
+    if (args.includes("ls-files")) return { status: 0, stdout: "100644 was 0\ttrack/x/log.md\0" }
+    if (args.includes("update-index")) return { status: 1, stderr: "locked" }
+    return { status: 0 }
+  }
+  refreshIndexEntry("/r", "track/x/log.md", "100644", "newsha", "head1", stageFails)
+  assert.ok(!seen2.some((a) => a.includes("--refresh")), "a failed restage does not refresh")
 })
