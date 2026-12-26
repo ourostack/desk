@@ -14,6 +14,7 @@ const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 const invalid = () => Object.assign(new Error("Check the pickup journal’s origin, verified history and issue records, then run drains poll again. No work was offered."), { code: "drains_pickup_journal_invalid" })
 const isMap = value => value && typeof value === "object" && !Array.isArray(value)
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
+const commentId = id => Number.isSafeInteger(id) && id > 0
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
 // Carry the job across observers without putting logins, label text or referenced repositories in Git.
 const newsKind = why => /^(?:new issue|title or body edited|changed during initial inventory|reopened|comment \d+|assigned|unassigned|labeled|unlabeled|cross-reference)(?= |$)/u.exec(why)?.[0] ?? "issue changed"
@@ -61,15 +62,16 @@ function validRecord(record, card, policy) {
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && validContent(value) &&
     (value.lookAgain === undefined || validWaits(value.lookAgain)) &&
+    (value.priorClaim === undefined || (!record.issues[number] && commentId(value.priorClaim))) &&
     (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       (value.news === undefined || value.news === newsKind(value.news)) &&
-      (value.priorClaim === undefined || (value.status === "unconfirmed" && Number.isSafeInteger(value.priorClaim) && value.priorClaim > 0)) &&
+      (value.priorClaim === undefined || (value.status === "unconfirmed" && commentId(value.priorClaim))) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
-      (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
+      (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && commentId(value.commentId))))
 }
 
 // A clone's private ref alone cannot detect a switch to a different clone that only saw a stale backup.
@@ -314,8 +316,9 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     let replacingDraft = false
     for (const event of state.pending) {
       const key = event.number
-      const priorClaim = issues[key]?.status === "claimed" ? issues[key].commentId : issues[key]?.priorClaim
+      const priorClaim = issues[key]?.status === "claimed" ? issues[key].commentId : issues[key]?.priorClaim ?? seen[key].priorClaim
       if (priorClaim) event.priorClaim = priorClaim
+      delete seen[key].priorClaim
       const winner = attempts[key]
       const prior = winner?.replacement ?? winner
       const predecessor = current.issues[key]?.owner

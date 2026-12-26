@@ -12,7 +12,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { dueTimes, issueWaits, REVIEW, REVIEW_ONLY, waitWarnings } from "./issue-waits.js"
@@ -330,17 +330,6 @@ const restUser = (who) => (who ? { login: who.__typename === "Bot" ? `${who.logi
 const EVENT_NAMES = { LabeledEvent: "labeled", UnlabeledEvent: "unlabeled", ReopenedEvent: "reopened", AssignedEvent: "assigned", UnassignedEvent: "unassigned" }
 const validTime = (value) => typeof value === "string" && Number.isFinite(Date.parse(value))
 const beforeTime = (a, b) => validTime(a) && validTime(b) && Date.parse(a) < Date.parse(b)
-
-/** Alias names targeted by GraphQL errors under `repository.i<N>`, or null when any error is not scoped to a single issue alias. */
-function aliasFailures(errors) {
-  const failed = new Set()
-  for (const error of errors) {
-    const alias = Array.isArray(error?.path) && error.path[0] === "repository" && typeof error.path[1] === "string" && /^i\d+$/u.test(error.path[1]) ? error.path[1] : null
-    if (!alias) return null
-    failed.add(alias)
-  }
-  return failed
-}
 
 function applyCommentsPage(slot, conn) {
   const nodes = Array.isArray(conn?.nodes) ? conn.nodes : null
@@ -1055,6 +1044,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
     snapshot: evidence.snapshot, lookAgain: issueWaits(issue, evidence.comments, api.login),
     ...(before?.change && { change: before.change }),
+    ...(before?.priorClaim && { priorClaim: before.priorClaim }),
   }
   let why = null
   if (issue.state === "closed") marker.goneAt = before?.goneAt ?? now
@@ -1213,7 +1203,9 @@ async function recordChanges(api, drain, state, { full, issues, deferred = [] },
           replies = await view.comments(drain.repo, issue.number, ALL_COMMENTS_SINCE)
           whole = true
         }
-        if (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments)) {
+        const unreadClaim = drain.claimAs && replies.some(reply => typeof reply.body !== "string" || !isText(reply.user?.login) ||
+          !validTime(reply.updated_at) || beforeTime(issue.updated_at, reply.updated_at))
+        if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login)
@@ -1294,6 +1286,8 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, claimAs) {
     const reviews = [...live, ...times]
     const ordinary = prior?.news ?? (prior && !prior.lookAgain ? "issue changed" : undefined)
     if (!reviews.length && !ordinary && !news.has(number)) {
+      // Withdrawing a review fences its offer, not the last confirmed claimant.
+      if (prior.priorClaim) marker.priorClaim = prior.priorClaim
       delete pickups[key]
       continue
     }

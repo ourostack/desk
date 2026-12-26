@@ -2019,6 +2019,32 @@ test("a confirmed ordinary pickup does not return with a later look-again review
   assert.deepEqual((await w.poll(4, receipts)).pickups, [])
 })
 
+test("withdrawing the last unconfirmed review preserves the original claimant for the next observer", async () => {
+  const { w, offer } = await pendingPickup()
+  const peer = { ...receipts, peer: true }
+  w.set(2)
+  w.comments = [
+    { id: 71, user: { login: "maintainer" }, body: `Working.\n${offer.claimMarker}`, updated_at: at(2) },
+    { id: 72, user: { login: "maintainer" }, body: "Look again by: 2026-12-01T01:03Z\n<!-- ouro-drain-status -->", updated_at: at(2) },
+  ]
+  assert.equal((await w.poll(2, receipts)).pickupState[repo][0].status, "claimed")
+  const [review] = (await w.poll(3, peer)).pickups
+  assert.equal(review.why, "look-again time passed")
+  assert.match(review.message, /issuecomment-71/u)
+  w.comments.pop()
+  w.set(4)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(4, { ...check, peer: true })).resumed, undefined)
+  assert.deepEqual((await w.poll(5, receipts)).pickups, [])
+  w.set(6)
+  w.issues[0].title = "Reader revision"
+  const [changed] = (await w.poll(6, peer)).pickups
+  assert.match(changed.message, /existing owner.*issuecomment-71.*do not start another writer/iu)
+  assert.equal(changed.lookAgain, undefined)
+  assert.deepEqual((await w.poll(7, peer)).pickups, [changed])
+  assert.deepEqual((await w.poll(7, receipts)).pickups, [])
+})
+
 test("look-again pickup backfills an older journal and cannot wake a closed issue or consume an unverified time", async () => {
   const w = await localQueue()
   w.issues = [7, 8].map(number => ({ number, title: "Review", updated_at: at(0), body: "Look again by: 2026-12-01T01:01Z" }))

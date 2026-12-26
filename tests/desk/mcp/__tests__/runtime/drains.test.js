@@ -1526,6 +1526,97 @@ test("an unread assignment stays pending while a sibling lands; a peer claim rep
   assert.deepEqual(w.state().pending, [])
 })
 
+test("a counted comment without readable claim evidence cannot release a pending assignment", async () => {
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  w.issues.push({ ...issue(7, T(0)), comments: 0 })
+  const [original] = (await w.run("poll", 1)).wakes
+  const peer = claim(71, "Working.", T(1), "peer")
+  w.issues[0].comments = 1
+  w.issues[0].updated_at = T(1)
+  for (const incomplete of [{ body: undefined }, { body: null }, { user: null }, { updated_at: undefined }]) {
+    w.comments = async () => [{ ...peer, ...incomplete }]
+    const out = await w.run("poll", 2)
+    assert.deepEqual(out.wakes.map(wake => wake.events.map(event => event.number)), [])
+    assert.equal(out.errors[0].code, "drains_comments_incomplete")
+    assert.equal(w.state().seen[7].updatedAt, T(0))
+    assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: original.id, now: NOW }).changed, false)
+  }
+  w.comments = async () => [peer]
+  const read = await w.run("poll", 3)
+  assert.deepEqual(read.errors, [])
+  assert.deepEqual(read.wakes, [])
+  assert.deepEqual(w.state().pending, [])
+})
+
+test("a reader reply survives a closing PR and still brings the other quiet claim first", async () => {
+  const w = await world([7, 8].map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
+  const notes = { 7: [claim(71, "Working.")], 8: [claim(81, `Tested on ${work}.`)] }
+  w.comments = async (_, n) => notes[n]
+  w.api.claimChecks = async () => new Map([[7, true], [8, false]])
+  await w.poll()
+  notes[7].push({ ...statusComment(72, T(1), "reader"), body: "Another case." })
+  w.issues[0].comments = 2
+  w.issues[0].updated_at = T(1)
+  const [wake] = (await w.poll()).wakes
+  assert.deepEqual(wake.events.map(event => [event.number, event.why]), [[8, "carry on"], [7, "comment 72 by reader"]])
+  assert.deepEqual((await w.poll()).wakes, [])
+})
+
+for (const failure of ["alias", "batch", "account", "unauthorized"]) test(`claim batch two: ${failure} failure preserves only verified work`, async t => {
+  const numbers = Array.from({ length: 21 }, (_, i) => i + 1)
+  const w = await world(numbers.map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
+  w.comments = async (_, n) => [claim(n, "Implementation in progress.")]
+  const calls = []
+  const api = await connectGithub(owner.account, {
+    login: owner.account, spawn: () => ({ status: 0, stdout: "synthetic" }), env: {},
+    fetchImpl: async (_, init) => {
+      const batch = [...JSON.parse(init.body).query.matchAll(/i(\d+): issue/gu)].map(match => Number(match[1]))
+      calls.push(batch)
+      const last = batch.includes(21)
+      if (last && failure === "batch") return new Response(null, { status: 403 })
+      if (last && failure === "unauthorized") return new Response(null, { status: 401 })
+      const login = last && failure === "account" ? "stranger" : owner.account
+      const repository = Object.fromEntries(batch.map(number => [`i${number}`, {
+        number, updatedAt: T(0), state: "OPEN", closedByPullRequestsReferences: { totalCount: 0 },
+      }]))
+      const errors = last && failure === "alias" ? [{ path: ["repository", "i21", "closedByPullRequestsReferences"], message: "inaccessible" }] : []
+      return Response.json({ data: { viewer: { login }, repository }, errors })
+    },
+  })
+  w.api.claimChecks = api.claimChecks
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.issues.unshift(issue(22, T(1)))
+  const out = await w.poll()
+  assert.deepEqual(calls, [numbers.slice(0, 20), [21]])
+  assert.equal(out.errors.length, 1)
+  if (failure === "account" || failure === "unauthorized") {
+    assert.deepEqual(out.wakes.map(wake => wake.events.map(event => event.number)), [])
+    assert.match(out.errors[0].error, /account|401/u)
+  } else {
+    assert.deepEqual(out.wakes[0].events.map(event => event.number), [...numbers.slice(0, 20), 22])
+    assert.match(out.errors[0].error, /1 issue\(s\).*#21 /u)
+  }
+  t.diagnostic(`${failure}: ${calls.length} batches; offered ${out.wakes.flatMap(wake => wake.events.map(event => event.number)).join(", ") || "nothing"}`)
+  w.api.claimChecks = async () => new Map(numbers.map(n => [n, false]))
+  const retry = await w.poll()
+  assert.deepEqual(retry.errors, [])
+  assert.deepEqual(retry.wakes.flatMap(wake => wake.events.map(event => event.number)), failure === "account" || failure === "unauthorized" ? [...numbers, 22] : [])
+})
+
+test("a first sighting of legacy work survives a refused identity check without becoming a new assignment", async () => {
+  const w = await world([], { drain: owner })
+  await w.poll()
+  w.issues.push({ ...issue(7, T(0)), comments: 1 })
+  w.comments = async () => [claim(71, `Replay passed on ${work}.`)]
+  w.api.claimChecks = async () => { throw Object.assign(new Error("wrong viewer"), { code: "drains_claim_account" }) }
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const retry = await w.poll()
+  assert.deepEqual(retry.wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])), [[7, "carry on"]])
+  assert.deepEqual((await w.poll()).wakes, [])
+})
+
 for (const stop of ["withdrawn", "closed"]) test(`a ${stop} trigger cannot wake for its context alone`, async () => {
   const w = await causeWorld([7, 8].map(number => ({ ...issue(number, T(0)), comments: 1 })), owner)
   const notes = { 7: claim(71, `Ready for review: ${work}`), 8: claim(81, "Work in progress.") }
