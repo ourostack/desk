@@ -1756,6 +1756,56 @@ test("refreshIndexEntry fast-forwards the real index to the committed log and ke
   assert.equal(git(root, ["show", ":other.txt"]), "o1\n", "unrelated staged work is kept")
 })
 
+// The three cases below each fail on the previous head's `update-index --refresh -- <log>`, which re-added the working file and
+// compared only the blob: (a) a line appended after the commit was re-staged, (b) a mode-only stage was overwritten, (c) a stage
+// landing during the two-call update was lost. The tree-based merge reads the index once and compares whole entries, so each holds.
+async function stagedLogFixture() {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "log.md"), "v0\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c0"])
+  const c0log = git(root, ["rev-parse", "HEAD:log.md"]).trim()
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\n")
+  git(root, ["add", "log.md"])
+  git(root, ["commit", "-qm", "c1"])
+  const c1 = git(root, ["rev-parse", "HEAD"]).trim()
+  git(root, ["update-index", "--cacheinfo", `100644,${c0log},log.md`]) // the real index left at the old HEAD's blob
+  return { root, c1 }
+}
+
+test("refreshIndexEntry keeps a line appended after the commit out of the index, so it stays the writer's own unstaged change", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  writeFileSync(path.join(root, "log.md"), "v0\nentry\nanother writer's line\n") // appended after Desk's commit, unstaged
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["show", ":log.md"]), "v0\nentry\n", "the index holds only the committed log, not the later unstaged line")
+  assert.match(await fs.readFile(path.join(root, "log.md"), "utf8"), /another writer's line/u, "the line stays on disk")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--quiet", "--", "log.md"]).status, 0, "it shows as the writer's own unstaged change, which archive refuses")
+})
+
+test("refreshIndexEntry keeps another writer's mode-only stage of the log, which a blob-only check would miss", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  git(root, ["update-index", "--chmod=+x", "log.md"]) // same blob as the parent, only the mode differs
+  refreshIndexEntry(root, c1, spawnSync)
+  assert.equal(git(root, ["ls-files", "-s", "log.md"]).split(" ")[0], "100755", "the mode-only stage is left in place, not overwritten by the committed entry")
+})
+
+test("refreshIndexEntry keeps a stage that lands between the commit and the index update", async () => {
+  const { root, c1 } = await stagedLogFixture()
+  writeFileSync(path.join(root, "scratch"), "a racing writer's staged log\n")
+  const theirs = git(root, ["hash-object", "-w", "scratch"]).trim()
+  let raced = false
+  const racingStage = (cmd, args, opts) => {
+    const out = spawnSync(cmd, args, opts)
+    if (!raced && args.includes("rev-parse")) { // the first call of the index update; the stage lands right after it
+      raced = true
+      spawnSync("git", ["-C", root, "update-index", "--cacheinfo", `100644,${theirs},log.md`], { encoding: "utf8" })
+    }
+    return out
+  }
+  refreshIndexEntry(root, c1, racingStage)
+  assert.equal(git(root, ["show", ":log.md"]), "a racing writer's staged log\n", "the stage that landed during the update is kept, never overwritten")
+})
+
 test("refreshIndexEntry leaves the index when another writer has staged the log, so archive still refuses it", async () => {
   const root = await mkTempRepo()
   writeFileSync(path.join(root, "log.md"), "v0\n")

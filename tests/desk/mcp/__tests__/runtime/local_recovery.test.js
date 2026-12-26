@@ -369,7 +369,7 @@ test("a deferred log reported with an uncertain commit is surfaced, not dropped 
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
-    launch: fakeServer(root, { onDispatch() {}, result: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } }),
+    launch: fakeServer(root, { onDispatch() {}, updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } }),
   })
   assert.notEqual(result.report.code, "unexpected_tool_result", JSON.stringify(result.report))
   assert.equal(result.report.queued.path, "work/one/log.md", "the uncertain entry is tracked, not dropped")
@@ -391,7 +391,7 @@ async function uncertainThenEdited(root, result) {
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   return runRecovery({
     argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
-    launch: fakeServer(root, { onDispatch() {}, result }),
+    launch: fakeServer(root, { onDispatch() {}, updateDelayMs: 0, result }),
   })
 }
 
