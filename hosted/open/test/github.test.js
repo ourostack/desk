@@ -615,7 +615,8 @@ test("a desk held whole that grows past what can be stays whole until it is load
   await service.stop();
   assert.equal(seen("gecko").part ?? null, null, "it is still held whole");
   const tree = git(repository.at, "rev-parse", "main:track-7/task-7");
-  service.damage("gecko", (db) => db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`));
+  const lose = () => service.damage("gecko", (db) => db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`));
+  lose();
   github.state.down = false;
   // Stopped once while all of it comes, and once more after it was found to be too much.
   let begun;
@@ -635,6 +636,8 @@ test("a desk held whole that grows past what can be stays whole until it is load
     await lost;
   }
   assert.equal(seen("gecko").big, "1", "it knows by now");
+  // The try that was stopped had put it back.
+  lose();
   await service.start();
   assert.match((await desk.search({ words: "tapir" })).text, /# Waiting/);
   const { text } = await desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" });
