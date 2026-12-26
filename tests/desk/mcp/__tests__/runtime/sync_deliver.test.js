@@ -1593,11 +1593,11 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
   assert.equal(first.more, true)
   assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
   assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
-  for (const step of ["diff-tree", "patch-id", "--cherry-mark"]) {
+  for (const step of ["diff-tree", "patch-id", "--left-only", "--right-only"]) {
     let cut = false
     const spawnGit = (cmd, args, opts) => {
       const result = spawnSync(cmd, args, opts)
-      if (!args.includes(step)) return result
+      if (!args.includes(step) || (step.endsWith("-only") && !args.includes("--cherry-mark"))) return result
       cut = true
       const stdout = step === "diff-tree" ? result.stdout.slice(0, result.stdout.lastIndexOf(last)) :
         result.stdout.trimEnd().split("\n").slice(0, -1).join("\n") + "\n"
@@ -1659,6 +1659,78 @@ test("unrelated edits outside the patch cannot hide or manufacture a reapplicati
   assert.deepEqual(undeliveredCommits({ root: desk }), [])
 })
 
+test("a receipt for a second identical hunk never consumes the first, conflicting save (#3551)", async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const file = "shared.txt"
+  const block = value => `one\ntwo\nthree\n${value}\nfour\nfive\nsix\n`
+  const body = (first, second) => `${block(first)}separator\n${block(second)}`
+  await commit(desk, file, body("old", "old"), "seed")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await commit(elsewhere, file, body("remote", "old"), "edit first on remote")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, file, body("new", "old"), "first location")
+  const first = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(desk, file, body("new", "new"), "second location")
+  const second = git(desk, ["rev-parse", "HEAD"]).trim()
+  logBacklog(desk, 15)
+  const original = git(desk, ["rev-parse", "HEAD"])
+  const prefix = deliver({ root: desk })
+  assert.equal(prefix.more, true)
+  assert.deepEqual(prefix.skipped, [{ commit: first, paths: [file] }])
+  assert.ok(prefix.delivered.includes(second))
+  assert.ok(undeliveredCommits({ root: desk }).includes(first), "even before the receipt, the first location is not proven")
+  updateSyncStatus(desk, process.env, { delivered: prefix.delivered })
+  const pending = undeliveredCommits({ root: desk, delivered: prefix.delivered })
+  const result = await runPushWorker({ root: desk, clock: instantClock, fileProblem: e => assert.fail(e.reason) })
+  t.diagnostic(JSON.stringify({ firstPending: pending.includes(first), result, checkoutPreserved: git(desk, ["rev-parse", "HEAD"]) === original }))
+  assert.deepEqual(result, { result: "blocked", reason: "conflict", unpushed: 1 })
+  assert.deepEqual(pending, [first, original.trim()])
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), original)
+  assert.equal(git(desk, ["show", `HEAD:${file}`]), body("new", "new"))
+  assert.equal(bare(origin, ["show", `main:${file}`]), body("remote", "new"))
+  assert.equal(subjectsOnOrigin(origin).filter(s => s === "second location").length, 1)
+})
+
+test("an entire missing pending row cannot authorize checkout or publication (#3551)", async () => {
+  const { origin, desk } = await mkDiverged()
+  const local = git(desk, ["rev-parse", "HEAD"])
+  const remote = bare(origin, ["rev-parse", "main"])
+  const cut = intercept(args => args.includes("--cherry-pick"), () => ({ status: 0, stdout: "", stderr: "" }))
+  const outcome = deliver({ root: desk, spawnGit: cut })
+  assert.equal(outcome.reason, "pending_unreadable", JSON.stringify(outcome))
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), local)
+  assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+})
+
+test("a fully held window yields to a fresh fetch and is not replayed on each lost push (#3551)", async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  for (let i = 0; i < 3; i++) {
+    await commit(elsewhere, `held-${i}.txt`, "remote\n", `remote ${i}`)
+    await commit(desk, `held-${i}.txt`, "local\n", `held ${i}`)
+  }
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  logBacklog(desk, 2)
+  const windows = []
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch")) windows.push([])
+    if (args.includes("--allow-empty-message")) windows.at(-1).push(args.at(-1))
+    if (args.includes("push") && ++pushes <= 2) {
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "advance"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, fileProblem: e => assert.fail(e.reason) })
+  t.diagnostic(JSON.stringify({ picksPerFetch: windows.map(w => w.length), pushes, outcome }))
+  assert.deepEqual(outcome, { result: "blocked", reason: "conflict", unpushed: 3 })
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), "entry 1\nentry 2\n")
+  assert.ok(windows.slice(2).every(w => w.length <= 1), "one pick per fresh base after the second rejection")
+  const after = windows.slice(2).flat()
+  assert.equal(new Set(after).size, after.length, "do not retry a whole held prefix before later pushes")
+})
+
 test("after two lost races a held save does not force the entire backlog into the next push (#3551)", async t => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "held.txt", "upstream\n", "remote")
@@ -1682,7 +1754,7 @@ test("after two lost races a held save does not force the entire backlog into th
   assert.deepEqual(outcome, { result: "blocked", reason: "conflict", unpushed: 1 })
   t.diagnostic(JSON.stringify({ attempts, published }))
   assert.equal(published[0], 1)
-  assert.equal(attempts[2], 2, "the held save and just one independent save")
+  assert.deepEqual(attempts.slice(2, 4), [1, 1], "one held save, a fresh fetch, then one independent save")
   assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
   assert.equal(bare(origin, ["show", "main:held.txt"]), "upstream\n")
   assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")

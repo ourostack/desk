@@ -653,6 +653,7 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
   let target
   const patchIds = new Map()
+  const held = new Map()
   const acceptsUpstream = ({ branch, remote, merge, tracking }) => {
     const current = { branch, remote, merge, tracking }
     target ??= current
@@ -698,7 +699,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
     })
   }
-  return { acceptsUpstream, onOriginalBranch, pending, patchIds, get started() { return Boolean(target) } }
+  return { acceptsUpstream, onOriginalBranch, pending, patchIds, held, get started() { return Boolean(target) } }
 }
 
 async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publicationClock, stderr, onHeadObserved, retryPendingRead, delivery }) {
@@ -814,7 +815,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
       return { result: "blocked", reason: "publication_blocked", unpushed }
     }
-    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds })
+    const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held })
     if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
@@ -843,6 +844,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     }
     if (outcome.more) {
       // Only the delivered IDs are settled. A sibling's block or quarantine may still apply to the tail.
+      for (const skip of outcome.skipped) delivery.held.set(skip.commit, skip)
       updateSyncStatus(root, env, current => ({ delivered: deliveredWith(current, deliveredNow), last_push_at: pushedAt }))
       continue
     }

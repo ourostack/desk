@@ -204,22 +204,26 @@ function repeatedPatches(git, omitted, cache) {
     if (diff.status !== 0 || diff.error || diff.signal || diff.stderr || diff.stdout.includes("\uFFFD") ||
         records.pop() !== "" || records.length !== batch.length || records.some((row, i) => !row.startsWith(`${batch[i]}\n`))) return { failure: readFailureOf(diff) }
     // Empty commits have no patch ID. Every other requested ID must appear once, even on a zero-exit short read.
-    const expected = batch.filter((id, i) => records[i] !== `${id}\n`)
+    const expected = records.filter((row, i) => row !== `${batch[i]}\n`)
     const ids = git(["patch-id", "--stable"], records.join(""))
     const rows = ids.stdout.split(/\r?\n/u)
     if (ids.status !== 0 || ids.error || ids.signal || ids.stderr || rows.pop() !== "" || rows.length !== expected.length) return { failure: readFailureOf(ids) }
     for (const [i, row] of rows.entries()) {
       const [patch, commit] = row.split(" ")
-      if (!OBJECT_ID.test(patch) || commit !== expected[i]) return { failure: readFailureOf(ids) }
-      patches.set(commit, patch)
+      if (!OBJECT_ID.test(patch) || !OBJECT_ID.test(commit) || !expected[i].startsWith(`${commit}\n`)) return { failure: readFailureOf(ids) }
+      // Patch IDs omit line numbers. Identical hunks in two places need separate evidence.
+      const location = expected[i].match(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/gmu)?.join(";")
+      patches.set(commit, { patch, location })
     }
   }
   const groups = new Map()
   for (const commit of omitted) {
-    const patch = patches.get(commit)
-    if (!patch) continue
-    if (!groups.has(patch)) groups.set(patch, [])
-    groups.get(patch).push(commit)
+    const entry = patches.get(commit)
+    if (!entry) continue
+    if (!groups.has(entry.patch)) groups.set(entry.patch, { copies: [], locations: new Set() })
+    const group = groups.get(entry.patch)
+    group.copies.push(commit)
+    group.locations.add(entry.location)
   }
   return { groups }
 }
@@ -233,13 +237,27 @@ function repeatedPatches(git, omitted, cache) {
 export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered = [], head = "HEAD", upstream = null, localOnly = false, patchIds }) {
   const git = runner(spawnGit, root)
   const list = (ref) => {
-    const result = pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
+    const compare = () => pendingList(spawnGit, root, ["--right-only", "--cherry-pick", `${ref}...${head}`], { localOnly })
+    let result = compare()
     if (!result.ok) return result
     const local = (args, input, original) => git(args, undefined, { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", ...(original ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, input)
     const range = `${ref}..${head}`
     const done = new Set(delivered)
     const count = local(["rev-list", "--no-merges", "--count", range])
     if (count.status !== 0 || count.error || count.signal || !/^\d+\r?\n$/u.test(count.stdout)) return { ok: false, failure: readFailureOf(count) }
+    // A successful but truncated list can be missing a whole row. Require a separate count of
+    // equivalent changes before treating even one omitted save as published.
+    if (Number(count.stdout) > result.commits.length) {
+      const marked = local(["rev-list", "--right-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${head}`])
+      const totals = /^(\d+)\t(\d+)\r?\n$/u.exec(marked.stdout)
+      if (marked.status !== 0 || marked.error || marked.signal || !totals || Number(totals[1]) + Number(totals[2]) !== Number(count.stdout)) {
+        return { ok: false, failure: readFailureOf(marked) }
+      }
+      // A writer may have moved the named branch between reads. A captured pair of IDs cannot move.
+      if (Number(totals[1]) !== result.commits.length && (!OBJECT_ID.test(ref) || !OBJECT_ID.test(head))) result = compare()
+      if (!result.ok) return result
+      if (Number(totals[1]) !== result.commits.length) return { ok: false, failure: readFailureOf(marked) }
+    }
     if (Number(count.stdout) <= result.commits.length + 1) return { ok: true, commits: result.commits.filter(id => !done.has(id)) }
     const all = pendingList(spawnGit, root, [range], { localOnly: true })
     if (!all.ok) return all
@@ -249,13 +267,17 @@ export function readUndeliveredCommits({ root, spawnGit = spawnSync, delivered =
     if (omitted.some(id => !done.has(id))) {
       const { groups, failure } = repeatedPatches(local, omitted, patchIds)
       if (failure) return { ok: false, failure }
-      for (const copies of groups.values()) {
+      for (const { copies, locations } of groups.values()) {
         if (copies.length < 2 || copies.every(id => done.has(id))) continue
         // Compare one occurrence with the upstream and ask Git for just the number of matching commits.
         const matches = local(["rev-list", "--left-only", "--cherry-mark", "--count", "--no-merges", `${ref}...${copies[0]}`, `^${copies[0]}^`])
         const counts = /^\d+\s+(\d+)\r?\n$/u.exec(matches.stdout)
         if (matches.status !== 0 || matches.error || matches.signal || !counts || !Number(counts[1])) return { ok: false, failure: readFailureOf(matches) }
-        for (const id of copies.slice(Number(counts[1]))) pending.add(id)
+        // A receipt for a later copy consumes a match before any inference about an earlier save.
+        const waiting = copies.filter(id => !done.has(id))
+        const available = Math.max(0, Number(counts[1]) - (copies.length - waiting.length))
+        const inferred = locations.size > 1 && available < waiting.length ? 0 : available
+        for (const id of waiting.slice(inferred)) pending.add(id)
       }
     }
     return { ok: true, commits: all.commits.filter(id => pending.has(id) && !done.has(id)) }
@@ -1723,7 +1745,7 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds }) {
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map() }) {
   const git = runner(spawnGit, root)
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
@@ -1880,21 +1902,26 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       else if (fastForward) built = { head, replayed: commits, skipped: [] }
       else {
         // PR, Crew and quarantine receipts describe the whole captured head. Only split an ordinary direct replay.
-        const limit = policy === null && !crewWorkspace && !promoted ? batchSize : Infinity
-        const held = []
-        do {
-          // An entirely held window changed nothing. Keep the same bound and base for the next window.
-          const batch = commits.slice(held.length, held.length + limit)
-          more = held.length + batch.length < commits.length
-          const tip = more ? batch.at(-1) : head
-          built = replay({
-            git, spawnGit, paths, onto, commits: batch, prefix, unread,
-            mergeHead: policy === null && !linearOnly && !crew.prefix && !held.length ? tip : null, originalObjects: !!crew.prefix, recordSource: !!crew.prefix,
-          })
-          if (built.error !== undefined) break
-          held.push(...built.skipped)
-        } while (more && !built.replayed.length)
-        if (held.length) built.skipped = held
+        const direct = policy === null && !crewWorkspace && !promoted && batchSize !== Infinity
+        const skipped = direct ? commits.filter(id => held.has(id)).map(id => held.get(id)) : []
+        const waiting = skipped.length ? commits.filter(id => !held.has(id)) : commits
+        if (!waiting.length) return { state: "delivered", delivered: [], skipped, checkout: { state: "behind", reason: "skipped_commits" } }
+        const batch = direct ? waiting.slice(0, batchSize) : waiting
+        more = batch.length < waiting.length
+        const tip = more ? batch.at(-1) : head
+        built = replay({
+          git, spawnGit, paths, onto, commits: batch, prefix, unread,
+          mergeHead: policy === null && !linearOnly && !crew.prefix && !skipped.length ? tip : null, originalObjects: !!crew.prefix, recordSource: !!crew.prefix,
+        })
+        if (more && built.replayed?.length === 0 && built.skipped.length === batch.length) {
+          // Each such pass sets aside a new window from this finite head. Fetch again before
+          // the next picks, without spending a push attempt or ever crediting the held saves.
+          for (const skip of built.skipped) held.set(skip.commit, skip)
+          removeWorktree(git, paths)
+          attempt -= 1
+          continue
+        }
+        if (skipped.length && built.skipped) built.skipped = [...skipped, ...built.skipped]
       }
     }
 
