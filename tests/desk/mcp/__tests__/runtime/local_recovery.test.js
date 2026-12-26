@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { copyFileSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { PassThrough } from "node:stream"
 import * as path from "node:path"
@@ -377,6 +377,41 @@ test("a deferred log reported with an uncertain commit is surfaced, not dropped 
   assert.equal(result.exitCode, 2, "an uncertain log does not exit 0 completed")
   assert.equal(result.report.status, "partial")
   assert.match(result.report.readback, /Do not resend/u)
+})
+
+// #3460 point 3: a deferred commit the tool could not confirm ("unknown"), then a later line appended to the same log, leaves the
+// working file differing from HEAD. logCommitState reads that bare mismatch as "pending", but the entry may already be committed
+// with the extra line on top of it, so the recovery keeps it inconclusive ("unknown"), never "queued" — which would name a later
+// session to commit it and so risk a duplicate. It holds for a log alone and for a log carried on a card update.
+async function uncertainThenEdited(root, result) {
+  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\nfirst entry\n")
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "add", "work/one/log.md")
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "log committed")
+  appendFileSync(path.join(root, "work/one/log.md"), "a later line from another writer\n")
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, { onDispatch() {}, result }),
+  })
+}
+
+test("an uncertain commit then a later edit to the log stays unknown, not queued (log alone)", async () => {
+  const root = fixture()
+  const result = await uncertainThenEdited(root, { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" })
+  assert.equal(result.report.effects.log, "unknown", "a bare mismatch after an uncertain commit is not proof the entry is pending")
+  assert.equal(result.report.queued.path, "work/one/log.md", "the entry is still surfaced, not dropped")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+  assert.doesNotMatch(result.report.readback, /later session can commit/u, "it is never reported as queued for a later committer")
+})
+
+test("an uncertain commit then a later edit to the log stays unknown, not queued (log with a card change)", async () => {
+  const root = fixture()
+  const result = await uncertainThenEdited(root, { status: "updated", commit: { status: "committed" }, log: { status: "logged", path: "work/one/log.md", commit: "unknown", desk_push: "deferred" } })
+  assert.equal(result.report.effects.log, "unknown", "the log carried on a card update is held inconclusive too")
+  assert.equal(result.report.queued.path, "work/one/log.md")
+  assert.equal(result.exitCode, 2)
+  assert.doesNotMatch(result.report.readback, /later session can commit/u, "it is never reported as queued for a later committer")
 })
 
 // task_update used to write such a card and skip the commit, and the recovery reported `commit_not_observed`; it now commits the card

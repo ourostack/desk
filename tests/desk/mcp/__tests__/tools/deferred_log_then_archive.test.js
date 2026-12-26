@@ -282,9 +282,11 @@ test("headLogAt distinguishes absent, a read error, and the log's content with i
   assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", ok), { content: "the log bytes", mode: "100755" }, "the content keeps the file's own mode")
 })
 
-test("logIgnored is true only on a confirmed ignore", () => {
+test("logIgnored blocks unless Git confirms the log is not ignored", () => {
   assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 0 })), true, "exit 0 means Git ignores the path")
-  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 1 })), false, "any other status leaves the normal path")
+  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 1 })), false, "exit 1 is a confirmed non-match, the one case that allows a commit")
+  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: 128 })), true, "a fatal error is not evidence the path is safe to commit")
+  assert.equal(logIgnored("/r", "track/x/log.md", () => ({ status: null })), true, "a timeout is not evidence the path is safe to commit")
 })
 
 // Fault 3 guard (#3460): if Git cannot read HEAD, Desk cannot parent a commit on a known commit, so it leaves the entry to the
@@ -315,4 +317,16 @@ test("a log that .gitignore excludes is not committed, and the session does not 
   const logged = await update(shared.root, { log: "Desk note." })
   assert.notEqual(logged.committer, "this_session", "Desk did not commit a file Git is told to ignore")
   assert.notEqual(spawnSync("git", ["-C", shared.root, "cat-file", "-e", "HEAD:track/existing/log.md"], { encoding: "utf8" }).status, 0, "the ignored log never entered a commit")
+})
+
+// Fault 2 (#3460): a failed or timed-out ignore check is not evidence the log is safe to commit. With a new log Desk must not
+// hash-object-and-commit it on no evidence; only a confirmed non-match (check-ignore exit 1) may allow the local commit.
+test("a new log whose ignore check Git cannot answer is left queued, never force-committed", async () => {
+  const shared = await fixture()
+  const ignoreUnreadable = (cmd, args, opts) =>
+    args.includes("check-ignore") ? { status: 128, stdout: "", stderr: "fatal: check-ignore failed" } : spawnSync(cmd, args, opts)
+  const logged = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit: ignoreUnreadable })
+  assert.notEqual(logged.committer, "this_session", "an unanswerable ignore check is not permission to commit")
+  assert.notEqual(dirty(shared.root, "track/existing/log.md"), "", "the entry waits in the working tree")
+  assert.notEqual(spawnSync("git", ["-C", shared.root, "cat-file", "-e", "HEAD:track/existing/log.md"], { encoding: "utf8" }).status, 0, "nothing was force-committed")
 })

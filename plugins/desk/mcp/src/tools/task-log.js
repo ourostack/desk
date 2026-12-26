@@ -64,11 +64,12 @@ export function headLogAt(root, head, rel, spawnGit) {
   return { content: show.stdout, mode }
 }
 
-// True when an ignore rule covers the log, so `git add` would refuse it: a local commit must not force it in through `hash-object`
-// where `git add` would not. Only a confirmed ignore (exit 0) blocks the commit; any other status leaves the normal path to report.
+// True unless Git confirms the log is not ignored, so the local commit does not force a blob in through `hash-object` where
+// `git add` would refuse one. `check-ignore -q` exits 1 only on a confirmed non-match; 0 is a match and any other status is a
+// timeout or fatal error, and both of those must block the commit rather than pass for "not ignored" on no evidence.
 export function logIgnored(root, rel, spawnGit) {
   const result = spawnGit("git", ["-C", root, "check-ignore", "-q", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
-  return result.status === 0
+  return result.status !== 1
 }
 
 const LOG_FILE = "log.md"

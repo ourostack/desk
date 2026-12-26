@@ -393,42 +393,33 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
-    return { ok: true, stderr: "" }
+    return { ok: true, stderr: "", commit: answer.commit }
   }
   return failed(answer.reason, answer.commit !== undefined)
 }
 
-/** `commit`'s one blob entry for `rel` as `{ mode, sha }`, `"absent"` when that tree has no such path (an unborn HEAD included), or null when Git could not say. A read. */
-export function treeEntryOf(root, commit, rel, spawnGit) {
-  if (commit === "") return "absent"
-  const relFwd = rel.split(path.sep).join("/")
-  const result = run(spawnGit, root, ["ls-tree", "-z", commit, "--", relFwd])
-  if (result?.status !== 0) return null
-  const line = nulList(result)[0]
-  if (line === undefined) return "absent"
-  const [mode, , sha] = String(line).split("\t")[0].split(" ")
-  return { mode, sha }
+/** The empty tree's object id for this repository (its own hash algorithm), or null when Git could not say. A read. */
+function emptyTree(root, spawnGit) {
+  const result = run(spawnGit, root, ["mktree"], { input: "" })
+  return result?.status === 0 ? String(result.stdout).trim() : null
 }
 
 /**
- * Refresh the real index entry for `rel` to the blob just committed, so the committed file does not keep reading as a staged
- * change and block a same-session archive — `commitIndexPaths` commits through a private index and leaves the real index
- * untouched. Only while the index still holds exactly what HEAD held at `head` before this commit (`head`'s entry for `rel`):
- * if another writer staged `rel` meanwhile, the index is left as it is and archive refuses it, which is safe. A Git call that
- * cannot say leaves the index as it is too. Never throws.
+ * Move the real index for the one path `newCommit` changed from its parent up to `newCommit`'s version, so the committed file
+ * does not keep reading as a staged change and block a same-session archive — `commitIndexPaths` commits through a private index
+ * and leaves the real index untouched. `read-tree -m <parent> <newCommit>` is a two-way merge Git refuses if the index diverged
+ * from the parent at any changed path (another writer staged that path, its mode included), so a concurrent stage is never
+ * overwritten and the index is left for archive to refuse. `-i` leaves the working tree, and because the merge reads trees, no
+ * on-disk line is ever re-added. `--refresh` (no path, so it still never re-adds from disk) then restores stat for entries that
+ * match the working tree and leaves one that differs — a line appended after the commit — as its own change. Never throws.
  */
-export function refreshIndexEntry(root, rel, mode, sha, head, spawnGit) {
-  if (head === undefined) return
-  const was = treeEntryOf(root, head, rel, spawnGit)
-  if (was === null) return
-  const current = indexEntries(root, [rel], spawnGit)
-  if (current === null) return
-  const held = current[0]
-  const unchanged = was === "absent" ? held === undefined : held !== undefined && held.sha === was.sha
-  if (!unchanged) return
-  const added = run(spawnGit, root, ["update-index", ...(was === "absent" ? ["--add"] : []), "--cacheinfo", `${mode},${sha},${rel}`])
-  // The new entry carries no stat data, which would itself read as a change; `--refresh` restores it, as `git add` leaves it.
-  if (added?.status === 0) run(spawnGit, root, ["update-index", "-q", "--refresh", "--", rel])
+export function refreshIndexEntry(root, newCommit, spawnGit) {
+  const parent = run(spawnGit, root, ["rev-parse", "-q", "--verify", `${newCommit}^`])
+  const base = parent?.status === 0 ? String(parent.stdout).trim() : emptyTree(root, spawnGit)
+  if (base === null) return
+  const merged = run(spawnGit, root, ["read-tree", "-i", "-m", base, newCommit])
+  if (merged?.status !== 0) return
+  run(spawnGit, root, ["update-index", "-q", "--refresh"])
 }
 
 /**
@@ -449,7 +440,7 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   if (sha === "") return { ok: false, stderr: `git hash-object could not write the log blob: ${blob?.stderr ?? "no output"}`, readback: "absent" }
   const entries = [{ mode, sha, stage: "0", path: rel }]
   const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  if (answer.ok) refreshIndexEntry(root, rel, mode, sha, head, spawnGit)
+  if (answer.ok) refreshIndexEntry(root, answer.commit, spawnGit)
   return answer
 }
 

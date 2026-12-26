@@ -461,9 +461,14 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
+      // A commit the tool could not confirm ("unknown") stays inconclusive: a working file that merely differs from HEAD does
+      // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
+      // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
+      const uncertain = queuedLog.commit === "unknown"
       report.effects.log = committedLog
         ? logState === "committed" && headChanged ? "observed" : "unknown"
-        : logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
+        : !uncertain && logState === "pending" ? "queued"
+        : logState === "committed" && headChanged ? "observed" : "unknown"
       // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
       if (!committedLog) {
         const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
