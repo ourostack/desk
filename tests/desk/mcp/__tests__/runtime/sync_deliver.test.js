@@ -213,13 +213,7 @@ test("losing a replacement during a timed-out pick never publishes the hidden or
   assert.match(result.error, /ETIMEDOUT/u)
 })
 
-test("a remote requiring linear history gets one rejected merge, then a checked linear delivery (#3171)", async () => {
-  const { origin, desk, elsewhere } = await mkDiverged()
-  const upstream = bare(origin, ["rev-parse", "main"]).trim()
-  const original = git(desk, ["rev-parse", "HEAD"]).trim()
-  await commit(elsewhere, "concurrent.md", "concurrent\n", "concurrent edit")
-  const advanced = git(elsewhere, ["rev-parse", "HEAD"]).trim()
-  const before = await dirtyOtherWork(desk)
+function requireLinear(origin) {
   mkdirSync(path.join(origin, "hooks"), { recursive: true })
   writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
 read old new ref
@@ -229,6 +223,16 @@ if git rev-list --merges "$old..$new" | grep -q .; then
   exit 1
 fi
 `, { mode: 0o755 })
+}
+
+test("a remote requiring linear history gets one rejected merge, then a checked linear delivery (#3171)", async () => {
+  const { origin, desk, elsewhere } = await mkDiverged()
+  const upstream = bare(origin, ["rev-parse", "main"]).trim()
+  const original = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(elsewhere, "concurrent.md", "concurrent\n", "concurrent edit")
+  const advanced = git(elsewhere, ["rev-parse", "HEAD"]).trim()
+  const before = await dirtyOtherWork(desk)
+  requireLinear(origin)
   const pushes = []
   const watch = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
@@ -1522,6 +1526,166 @@ test("push workers that run at once deliver each commit once, and every one of t
   assert.match(bare(origin, ["show", "main:tasks/ship.md"]), /- elsewhere[\s\S]*- here|- here[\s\S]*- elsewhere/u)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+})
+
+function logBacklog(desk, count) {
+  const base = git(desk, ["rev-parse", "HEAD"]).trim()
+  const entries = Array.from({ length: count }, (_, i) => `entry ${i + 1}`)
+  const input = entries.map((entry, i) => {
+    const text = entries.slice(0, i + 1).join("\n") + "\n"
+    return `commit refs/heads/main\ncommitter Test <test@example.com> ${1700000000 + i} +0000\ndata ${entry.length}\n${entry}\n${i ? "" : `from ${base}\n`}M 100644 inline tasks/log.md\ndata ${text.length}\n${text}\n`
+  }).join("")
+  const imported = spawnSync("git", ["-C", desk, "fast-import", "--quiet"], { input, encoding: "utf8" })
+  assert.equal(imported.status, 0, imported.stderr)
+  git(desk, ["read-tree", "-m", "-u", base, "HEAD"])
+  return entries
+}
+
+test("a fresh worker resumes after the published prefix even if main and the writer both moved (#3551)", async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "remote.md", "elsewhere\n", "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const entries = logBacklog(desk, 33)
+  const before = await dirtyOtherWork(desk)
+  const local = git(desk, ["rev-parse", "HEAD"])
+  const first = deliver({ root: desk })
+  const count = first.delivered.length
+  assert.ok(count > 0 && count < entries.length, `published ${count} of ${entries.length} before yielding`)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), local)
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.slice(0, count).join("\n") + "\n")
+  assert.deepEqual(await snapshot(desk), before)
+
+  // The first process ended before writing a receipt. The next push loses its race to another machine.
+  await commit(desk, "latest.md", "new save\n", "latest")
+  let moved = false
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("cherry-pick")) assert.ok(!first.delivered.includes(args.at(-1)), "already published")
+    if (args.includes("push") && !moved) {
+      moved = true
+      git(elsewhere, ["pull", "-q", "--ff-only"])
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "advance"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, fileProblem: e => assert.fail(e.reason) })
+  assert.equal(outcome.result, "ok")
+  assert.ok(moved)
+  assert.deepEqual(subjectsOnOrigin(origin).filter(s => s.startsWith("entry ")).reverse(), entries)
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
+  assert.equal(bare(origin, ["show", "main:latest.md"]), "new save\n")
+  assert.deepEqual(await snapshot(desk), before)
+  t.diagnostic(`Published ${count} of ${entries.length} before interruption. All ${entries.length} entries and the later save reached main once.`)
+})
+
+test("a linear batch cannot claim a later reapplication of the same change (#3551)", async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  requireLinear(origin)
+  await commit(elsewhere, "remote.md", "upstream\n", "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  logBacklog(desk, 14)
+  const file = "notes/shared.md"
+  await commit(desk, file, "changed\n", "apply")
+  await commit(desk, file, "shared notes\n", "undo")
+  await commit(desk, file, "changed\n", "reapply")
+  const last = git(desk, ["rev-parse", "HEAD"]).trim()
+  const first = deliver({ root: desk })
+  assert.equal(first.more, true)
+  assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
+  assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
+  for (const step of ["diff-tree", "patch-id", "--cherry-mark"]) {
+    let cut = false
+    const spawnGit = (cmd, args, opts) => {
+      const result = spawnSync(cmd, args, opts)
+      if (!args.includes(step)) return result
+      cut = true
+      const stdout = step === "diff-tree" ? result.stdout.slice(0, result.stdout.lastIndexOf(last)) :
+        result.stdout.trimEnd().split("\n").slice(0, -1).join("\n") + "\n"
+      return { ...result, stdout }
+    }
+    assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, `${step} lost a whole record`)
+    assert.ok(cut)
+  }
+  const inspected = []
+  const watch = (cmd, args, opts) => {
+    if (args.includes("patch-id")) inspected.push(...opts.input.split("\n").filter(line => /^[0-9a-f]{40,64}$/u.test(line)))
+    return spawnSync(cmd, args, opts)
+  }
+  const flush = () => runPushWorker({ root: desk, clock: instantClock, spawnGit: watch, fileProblem: e => assert.fail(e.reason) })
+  assert.deepEqual(await flush(), { result: "ok" })
+  t.diagnostic(`Compared ${inspected.length} patch records for ${new Set(inspected).size} distinct saves in the first worker.`)
+  assert.equal(inspected.length, new Set(inspected).size, "do not reread the entire published prefix after each fetch")
+  assert.deepEqual(await flush(), { result: "ok" })
+  const order = subjectsOnOrigin(origin).slice(0, 3).reverse()
+  assert.deepEqual(order, ["apply", "undo", "reapply"])
+  assert.equal(bare(origin, ["rev-list", "--merges", "main"]), "")
+  assert.equal(bare(origin, ["show", `main:${file}`]), "changed\n")
+  assert.equal(git(desk, ["show", `HEAD:${file}`]), "changed\n")
+  t.diagnostic(`Linear history: ${order.join(", ")}. Both copies contain the final edit.`)
+})
+
+test("a fresh queue needs no history of changed files or second patch walk (#3551)", async () => {
+  const { desk } = await mkShared()
+  logBacklog(desk, 3)
+  const spawnGit = (cmd, args, opts) => {
+    assert.ok(!args.includes("--raw") && !args.includes("diff-tree") && !args.includes("patch-id"))
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(undeliveredCommits({ root: desk, spawnGit, localOnly: true }).length, 3)
+})
+
+test("unrelated edits outside the patch cannot hide or manufacture a reapplication (#3551)", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  const body = (first, last) => `${first}\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n${last}\n`
+  await commit(desk, file, body("a", "x"), "base")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await commit(desk, file, body("b", "x"), "apply")
+  await commit(desk, file, body("a", "x"), "undo")
+  await commit(desk, file, body("a", "y"), "unrelated context")
+  await commit(desk, file, body("b", "y"), "reapply")
+  const last = git(desk, ["rev-parse", "HEAD"]).trim()
+  // On the other machine the context changed first, so the first application has different blob IDs.
+  await commit(elsewhere, file, body("a", "y"), "context first")
+  await commit(elsewhere, file, body("b", "y"), "first copy")
+  await commit(elsewhere, file, body("a", "y"), "undo copy")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  assert.deepEqual(undeliveredCommits({ root: desk }), [last])
+  await commit(elsewhere, file, body("b", "y"), "second copy")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+})
+
+test("after two lost races a held save does not force the entire backlog into the next push (#3551)", async t => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "held.txt", "upstream\n", "remote")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "held.txt", "local\n", "unresolved")
+  const entries = logBacklog(desk, 5)
+  const published = []
+  const attempts = []
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch")) attempts.push(0)
+    if (args.includes("--allow-empty-message")) attempts[attempts.length - 1]++
+    if (args.includes("push") && attempts.length <= 2) {
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "advance"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && result.status === 0) published.push(bare(origin, ["show", "main:tasks/log.md"]).trim().split("\n").length)
+    return result
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, fileProblem: e => assert.fail(e.reason) })
+  assert.deepEqual(outcome, { result: "blocked", reason: "conflict", unpushed: 1 })
+  t.diagnostic(JSON.stringify({ attempts, published }))
+  assert.equal(published[0], 1)
+  assert.equal(attempts[2], 2, "the held save and just one independent save")
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
+  assert.equal(bare(origin, ["show", "main:held.txt"]), "upstream\n")
+  assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")
 })
 
 test("another worker installing the same merge just before update-ref is a clean delivery (#3247)", async () => {
