@@ -137,7 +137,7 @@ Checking a page, file or capture against its source or design (layout, colours a
 
 ## Delivery receipt
 
-The `Delivered:` line of an accept-or-send-back delivery (`using-desk`, "Delivery and sign-off") is a receipt the operator can accept from. Keep the three literal lines; put in `Delivered:`, in the operator's terms:
+The `Delivered:` line of an accept-or-send-back delivery (`using-desk`, "Delivery") is a receipt the operator can accept from. Keep the three literal lines; put in `Delivered:`, in the operator's terms:
 
 1. **Acceptance checks.** Each check the operator would want, with its result (pass or fail) and its proof: a bounded capture of the real, live result where it is visible, otherwise a primary-source link. A terminal success line is not proof.
 2. **What to look at.** The one or two things the operator should check to decide.
