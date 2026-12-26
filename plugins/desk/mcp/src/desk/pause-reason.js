@@ -60,7 +60,7 @@ export function pauseReason(tool, status, input) {
     const text = line(reason.blocker?.[kind])
     if (blockerEvidence(kind, text)) return { blocker: { [kind]: text } }
   }
-  throw Object.assign(new Error(`${tool}: Pass a fresh \`pause_reason\` with \`operator_words\` quoting an explicit request to pause or \`blocker\` with one verified \`error\`, \`url\`, \`step\` or \`id\`. Nothing was written. Without either, omit the pause and keep working.`), { code: "task_pause_reason_required" })
+  throw Object.assign(new Error(`${tool}: Pass the operator’s exact words in \`pause_reason.operator_words\` if they asked to pause the whole task or not to start yet. For a verified blocker, pass one \`error\`, \`url\`, \`step\` or \`id\` in \`pause_reason.blocker\`. A reminder ID is not a blocker. Without either, omit the pause and continue authorized work. Nothing was written.`), { code: "task_pause_reason_required" })
 }
 
 export function shownPauseReason(reason) {

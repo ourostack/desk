@@ -483,6 +483,25 @@ test("task_update accepts `evidence` as a JSON string, the same tolerance `front
   assert.equal(data.evidence.ref, "https://github.com/example-org/example-repo/pull/42")
 })
 
+for (const operator_words of [
+  "don't start execution yet",
+  "don't start yet",
+  "no need right now, we'll come back to this in March",
+  "hold off on this",
+  "Don’t start execution yet. We’ll come back to this in March; remind me a month before.",
+]) {
+  test(`task_update keeps the exact request to defer the task: ${operator_words}`, async () => {
+    const deskRoot = await mkTempDeskRoot()
+    const task = { track: "ops", slug: "publish-guide" }
+    await task_create({ deskRoot, input: { ...task, title: "Publish the guide", status: "processing" } })
+    const result = await task_update({ deskRoot, input: { ...task, status: "paused", pause_reason: { operator_words } } })
+    const { data } = await readFront(path.join(deskRoot, task.track, task.slug, "task.md"))
+    assert.equal(data.status, "paused")
+    assert.deepEqual(data.pause_reason, { operator_words })
+    assert.deepEqual(result.pause_reason, { operator_words })
+  })
+}
+
 test("task_update refuses a pause without fresh evidence before changing the card, log, track or commit", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
@@ -505,6 +524,11 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused" },
     { frontmatter: { status: "paused" } },
     { frontmatter: { status: "paused", pause_reason: { operator_words: "Pause this." } } },
+    { status: "paused", pause_reason: { operator_words: "later" } },
+    { status: "paused", pause_reason: { operator_words: "eventually" } },
+    { status: "paused", pause_reason: { operator_words: "Don't start the print yet." } },
+    { status: "paused", pause_reason: { operator_words: "Don't start work on src/parser.js yet." } },
+    { status: "paused", pause_reason: { operator_words: "No need right now, we'll come back to this section in March." } },
     { status: "paused", pause_reason: { operator_words: "we'll get there eventually" } },
     { status: "paused", pause_reason: { operator_words: "Don't put this on hold" } },
     { status: "paused", pause_reason: { operator_words: "Can you pause this video?" } },
@@ -514,7 +538,10 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { blocker: { id: "later" } } },
     { status: "paused", pause_reason: { blocker: { step: "not a step" } } },
   ]) {
-    await assert.rejects(task_update({ deskRoot: root, input: { ...task, ...change, note: "Pause", log: "No progress" } }), /pause_reason/u)
+    const expected = change.pause_reason?.operator_words
+      ? { code: "task_pause_reason_required", message: /operator_words.*whole task.*not to start yet.*reminder ID is not a blocker.*omit the pause/iu }
+      : /pause_reason/u
+    await assert.rejects(task_update({ deskRoot: root, input: { ...task, ...change, note: "Pause", log: "No progress" } }), expected)
     assert.equal(await fs.readFile(file, "utf8"), before)
     assert.equal(await fs.readFile(track, "utf8"), row)
     assert.deepEqual(await fs.readdir(path.dirname(file)), ["task.md"])

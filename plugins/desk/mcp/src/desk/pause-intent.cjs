@@ -6,7 +6,12 @@ const REQUEST = "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+s
 // A complete directive can end or give its timing. A narrower object (“on launching”, “this video”) limits the hold to that activity.
 const END_OR_TIME = "(?=\\s*(?:$|[.!?;:,—])|\\s+(?:for|until|while|again|now|yet|please)\\b)";
 const SUBJECT = "(?:this|it|(?:this|the)\\s+(?:task|card|work|reminder))";
-const TASK = `(?:${SUBJECT}|(?:execution|work(?:ing)?)(?:\\s+on\\s+(?:${SUBJECT}|[\\w.-]+/[\\w.-]+))?)`;
+const WORK = "(?:execution|work(?:ing)?)";
+// Keep start deferrals scoped to the current task: a track/slug can also be a file path.
+const CURRENT_TASK = `(?:${SUBJECT}|${WORK}(?:\\s+on\\s+${SUBJECT})?)`;
+const TASK = `(?:${CURRENT_TASK}|${WORK}\\s+on\\s+[\\w.-]+/[\\w.-]+)`;
+const DO_NOT = "(?:don['’]?t|do\\s+not)";
+const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const PAUSE_PHRASE = new RegExp(
   REQUEST + "(?:" + [
     `pause(?:\\s+(?:(?:on\\s+)?${TASK}|here|everything|all\\s+(?:work|execution)))?${END_OR_TIME}`,
@@ -15,7 +20,9 @@ const PAUSE_PHRASE = new RegExp(
     `(?:hold\\s+off|stop\\s+working)(?:\\s+on\\s+${TASK})?${END_OR_TIME}`,
     `(?:pausing|hold\\s+on|park|freeze)\\s+${TASK}${END_OR_TIME}`,
     `(?:hold\\s+(?:execution|everything)|(?:put|keep|leave)\\s+(?:${SUBJECT}|execution)\\s+on\\s+hold|on\\s+hold\\s+for\\s+now|pausing\\s+for\\s+now|stop\\s+(?:execution|for\\s+now|here)|stand\\s+down)\\b`,
-    `(?:don['’]?t|do\\s+not)\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|start\\s+yet|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_OR_TIME}`,
+    `${DO_NOT}\\s+(?:continue|proceed|resume|execute|keep\\s+going|work\\s+on\\s+${SUBJECT}|run\\s+anything\\s+yet|take\\s+action\\s+yet|do\\s+anything\\s+yet)${END_OR_TIME}`,
+    `${DO_NOT}\\s+start(?:\\s+${CURRENT_TASK})?\\s+yet(?:${END_OR_TIME}|\\s+and\\s+(?:remind\\s+me\\b|${COME_BACK}))`,
+    `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
     "\\bwait\\s+(?:for\\s+my\\s+(?:go[- ]?ahead|signal|word|ok(?:ay)?)|until\\s+i\\s+(?:say|tell\\s+you|resume|unblock|confirm))\\b",
   ].join("|") + ")",
   "iu",
