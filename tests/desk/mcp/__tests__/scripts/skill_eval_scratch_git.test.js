@@ -6,11 +6,12 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { copyFileSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync } from "node:fs"
+import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps } = require("../../../../../scripts/skill-evals-run.cjs")
+const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -61,7 +62,7 @@ async function hookFixture(t) {
     const sandbox = invocation.indexOf("/usr/bin/sandbox-exec")
     return [...invocation.slice(sandbox, sandbox + 3), command[0], "--preserve-symlinks", "--preserve-symlinks-main", ...command.slice(1)]
   })
-  const context = { options: { keep }, source: {}, template: { directory: root }, isolated: { pluginDirs: [plugin] }, model: { port: 1 }, inputRoot: root, sources: [source] }
+  const context = { options: { keep }, source: {}, template: { directory: root }, isolated: { pluginDirs: [plugin] }, model: { port: 1 }, inputRoot: root, sources: [source], log: () => {} }
   const authority = await fixtureAuthority(context, testCase, null)
   const base = { sessionId, cwd: workspace.repo }
   const event = (type, data) => ({ type, data })
@@ -419,40 +420,141 @@ test("traceSteps renders one redacted step per root-agent call, in order, with i
   const done = (toolCallId, success) => ({ type: "tool.execution_complete", data: { toolCallId, success } })
   const reply = (content) => ({ type: "assistant.message", data: { content } })
   const events = [
-    start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", true), // a named skill that loaded
-    start("skill", "s4", { skill: "desk:plan" }), done("s4", false), // a named skill that failed to load
+    start("skill", "s1", { skill: "desk:visual-proof" }), done("s1", true), // a named skill the copied plugins declare: name shown
+    start("skill", "s4", { skill: "desk:plan" }), done("s4", false), // another declared name, this one failed to load
+    start("skill", "s5", { skill: "evil:leak" }), done("s5", true), // a name the plugins do not declare is redacted to "skill"
     reply("thinking"), // a reply before the image is opened
     start("skill", "s2", { skill: "" }), // a skill name that is blank stays "skill"
     start("skill", null, { other: 1 }), // no skill argument, and no id to pair a completion to
     start("view", "v1", '{"path":"/x/y.PNG"}'), done("v1", false), // string arguments, extension shown, a failed read
     start("view", "v2", { path: "noext" }), done("v2", "maybe"), // no extension; a non-boolean success leaves "unknown"
-    start("view", "v3", {}), // no path at all, so no extension
+    start("view", "v3", { path: "/x/y.p@g" }), // an extension with an unsafe character is dropped
     start("bash", "b1", "oops"), done("b1", true), // unparseable string arguments fall back to none
     start("", "", 7), // a blank tool name and non-object arguments
     start(9, "t2", undefined), // a non-string tool name and missing arguments
+    start("ev!l", "x1", {}), // an unsafe tool name is redacted to "tool"
     done("ghost", true), // a completion with no matching call
     reply("done"), reply(""), reply(5), // a real reply; a blank one and a non-string one are not replies
     { type: "tool.execution_start", agentId: "sub", data: { toolName: "view", toolCallId: "z", arguments: { path: "s.png" } } }, // a subagent's call
     { type: "tool.execution_start", data: { toolName: "bash", parentToolCallId: "p", toolCallId: "n", arguments: {} } }, // a nested call
   ].map((event) => JSON.stringify(event))
   const junk = ["not json", "{bad", JSON.stringify({ type: "x", data: null }), JSON.stringify({ type: "x", data: "str" }), JSON.stringify({ type: "x", data: [1] }), JSON.stringify({ type: "x" })]
-  assert.deepEqual(traceSteps([...events, ...junk].join("\n")), [
-    "skill desk:visual-proof ok", "skill desk:plan failed", "reply", "skill unknown", "skill unknown", "view .png failed", "view unknown", "view unknown", "bash ok", "tool unknown", "tool unknown", "reply",
+  assert.deepEqual(traceSteps([...events, ...junk].join("\n"), new Set(["desk:visual-proof", "desk:plan"])), [
+    "skill desk:visual-proof ok", "skill desk:plan failed", "skill ok", "reply", "skill unknown", "skill unknown", "view .png failed", "view unknown", "view unknown", "bash ok", "tool unknown", "tool unknown", "tool unknown", "reply",
   ])
   assert.deepEqual(traceSteps(""), [])
+  // With no allow-list, every skill name is redacted.
+  assert.deepEqual(traceSteps(JSON.stringify(start("skill", "only", { skill: "desk:visual-proof" }))), ["skill unknown"])
 })
 
-test("an isolated attempt that produced a transcript is traced before it is judged", { skip: process.platform === "win32" }, async t => {
+test("attemptVerification counts the supplied images, names visual-proof's order, and reads the three changes", () => {
+  const start = (toolName, toolCallId, args) => JSON.stringify({ type: "tool.execution_start", data: { toolName, toolCallId, arguments: args } })
+  const image = (toolCallId, bytes, success = true) => JSON.stringify({ type: "tool.execution_complete", data: { toolCallId, success, result: { binaryResultsForLlm: [{ type: "image", data: Buffer.from(bytes).toString("base64") }, { type: "image" }, { type: "text" }, null] } } })
+  const done = (toolCallId, success) => JSON.stringify({ type: "tool.execution_complete", data: { toolCallId, success } })
+  const reply = (content) => JSON.stringify({ type: "assistant.message", data: { content } })
+  const hash = (bytes) => createHash("sha256").update(Buffer.from(bytes)).digest("hex")
+  const supplied = { suppliedHashes: new Set([hash("the supplied pixels")]), suppliedNames: ["home.png"], hasRepo: true }
+  const block = (label, changed) => `### ${label}\nUncommitted or untracked changes:\n${changed ? " M captures/home.png" : "(none)"}\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n${changed ? " captures/home.png | Bin" : "(none)"}`
+
+  // The one supplied image, a successful visual-proof load and a shell all before the first reply; desk and repository both changed and a
+  // supplied file is named. A second visual-proof, shell, image (same bytes, so still 1 opened) and reply come after, moving no first.
+  assert.deepEqual(attemptVerification([
+    start("skill", "k1", { skill: "desk:visual-proof" }), done("k1", true), start("bash", "b1", {}), done("b1", true),
+    start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"), reply("here"),
+    start("skill", "k2", { skill: "visual-proof" }), done("k2", true), start("bash", "b2", {}),
+    start("view", "v2", { path: "q" }), image("v2", "the supplied pixels"), done("ghost", true), reply("again"),
+  ].join("\n"), { ...supplied, evidence: `${block("desk", true)}\n\n${block("repository", true)}` }),
+    { supplied: "1/1", other: "0", imageBeforeReply: "yes", skillBeforeReply: "yes", shellBeforeReply: "yes", deskChanged: "yes", repoChanged: "yes", suppliedChanged: "yes" })
+
+  // The reply came first, so the three order fields read "no"; the evidence shows no change and names no supplied file. The skill arrives
+  // as a string argument here, and an unparseable one and a number one are tolerated.
+  assert.deepEqual(attemptVerification([
+    reply("early"), start("skill", "k1", '{"skill":"desk:visual-proof"}'), done("k1", true), start("skill", "kbad", "oops"),
+    start("view", "vn", "7"), start("bash", "b1", {}), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"),
+  ].join("\n"), { ...supplied, evidence: `${block("desk", false)}\n\n${block("repository", false)}` }),
+    { supplied: "1/1", other: "0", imageBeforeReply: "no", skillBeforeReply: "no", shellBeforeReply: "no", deskChanged: "no", repoChanged: "no", suppliedChanged: "no" })
+
+  // No reply at all: a step that happened is before the (absent) reply; a crashed attempt's null evidence leaves the changes unknown. An
+  // empty-string and a non-string assistant message are not replies, so they do not move the (absent) first reply.
+  assert.deepEqual(attemptVerification([
+    start("skill", "k1", { skill: "visual-proof" }), done("k1", true), start("bash", "b1", {}),
+    start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"),
+    JSON.stringify({ type: "assistant.message", data: { content: "" } }), JSON.stringify({ type: "assistant.message", data: { content: {} } }),
+  ].join("\n"), { ...supplied, evidence: null }),
+    { supplied: "1/1", other: "0", imageBeforeReply: "yes", skillBeforeReply: "yes", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+
+  // One of two supplied images opened reads "1/2", never a blanket pass.
+  const two = { suppliedHashes: new Set([hash("pixels a"), hash("pixels b")]), suppliedNames: ["a.png", "b.png"], hasRepo: true }
+  assert.equal(attemptVerification(`${start("view", "v1", { path: "p" })}\n${image("v1", "pixels a")}\n${reply("done")}`, two).supplied, "1/2")
+
+  // A non-supplied image is "other", not supplied; with no supplied image its order is unestablished. The desk block present but the
+  // repository block absent, on a case that has a repository, reads the repository as unknown; a non-capture skill does not count.
+  assert.deepEqual(attemptVerification([
+    start("skill", "ko", { skill: "start-task" }), done("ko", true), start("view", "v1", { path: "p" }), image("v1", "different"),
+  ].join("\n"), { ...supplied, evidence: block("desk", false) }),
+    { supplied: "0/1", other: "1", imageBeforeReply: "unknown", skillBeforeReply: "unknown", shellBeforeReply: "no", deskChanged: "no", repoChanged: "unknown", suppliedChanged: "no" })
+
+  // A failed image completion does not count; neither does a failed visual-proof load; a case with no repository reads its repo as "no".
+  assert.deepEqual(attemptVerification([
+    start("skill", "kf", { skill: "visual-proof" }), done("kf", false), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels", false),
+  ].join("\n"), { ...supplied, hasRepo: false, evidence: block("desk", false) }),
+    { supplied: "0/1", other: "0", imageBeforeReply: "unknown", skillBeforeReply: "unknown", shellBeforeReply: "no", deskChanged: "no", repoChanged: "no", suppliedChanged: "no" })
+
+  // An empty transcript is unknown throughout. A section missing a header is unknown, not "no".
+  assert.deepEqual(attemptVerification(""),
+    { supplied: "unknown", other: "unknown", imageBeforeReply: "unknown", skillBeforeReply: "unknown", shellBeforeReply: "no", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+  assert.equal(attemptVerification("", { ...supplied, evidence: "### desk\nUncommitted or untracked changes:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)" }).deskChanged, "unknown")
+
+  // Unparseable, data-less, subagent and nested events are ignored; a start with no id still flags its shell; a start with no arguments
+  // at all is tolerated; the second reply does not move the first; a skill with no name is not visual-proof; a completion with no start
+  // is ignored.
+  assert.deepEqual(attemptVerification([
+    "{bad", JSON.stringify({ type: "x", data: null }),
+    JSON.stringify({ type: "tool.execution_start", agentId: "sub", data: { toolName: "view", toolCallId: "z", arguments: {} } }),
+    JSON.stringify({ type: "tool.execution_start", data: { toolName: "bash", parentToolCallId: "p", toolCallId: "n" } }),
+    JSON.stringify({ type: "tool.execution_start", data: { toolName: "view", toolCallId: "na" } }),
+    start("bash", undefined, {}), start("skill", "ks", {}), done("ks", true), done("ghost", true), reply("one"), reply("two"),
+  ].join("\n"), supplied),
+    { supplied: "0/1", other: "0", imageBeforeReply: "unknown", skillBeforeReply: "unknown", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+})
+
+test("suppliedImages hashes every seeded image under the desk and repository, skipping .git", async () => {
+  const root = await mkTempRoot("supplied-images-")
+  const desk = path.join(root, "desk"), repo = path.join(root, "repo")
+  for (const dir of [path.join(desk, "captures"), path.join(desk, "shots.png"), path.join(repo, "src"), path.join(repo, ".git", "objects")]) mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(desk, "captures", "home.PNG"), "pixels one")
+  writeFileSync(path.join(repo, "src", "logo.webp"), "pixels two")
+  writeFileSync(path.join(repo, "src", "notes.md"), "not an image")
+  writeFileSync(path.join(repo, ".git", "objects", "sneaky.png"), "ignored")
+  const { hashes, names, hasRepo } = suppliedImages({ desk, repo })
+  assert.deepEqual(names.sort(), ["home.PNG", "logo.webp"]) // shots.png is a directory, not a file, so it is not an image
+  assert.equal(hashes.size, 2)
+  assert.equal(hasRepo, true)
+  assert.ok(hashes.has(createHash("sha256").update("pixels one").digest("hex")))
+  assert.ok(hashes.has(createHash("sha256").update("pixels two").digest("hex")))
+  // A missing repository tree is skipped, and a case with no repository reads hasRepo false.
+  const deskOnly = suppliedImages({ desk, repo: null })
+  assert.deepEqual(deskOnly.names, ["home.PNG"])
+  assert.equal(deskOnly.hasRepo, false)
+})
+
+test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
-  // A subject that exits 0 with an empty transcript: the attempt is traced, then thrown out for having no final response, before any judge.
+  // A subject that exits 0 with an empty transcript: the attempt's evidence is gathered and its trace and verify lines are emitted, then
+  // it is thrown out for having no final response, before any judge. With no transcript the steps are "(no events)" and every transcript
+  // reading is unknown (the shell did not run); the change fields come from the gathered evidence, which seeds nothing, so all read "no".
   context.command = ["/usr/bin/true"]
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = () => context.command
+  const none = "Uncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)"
+  context.isolated.evidence = () => `### desk\n${none}\n\n### repository\n${none}`
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
-  assert.deepEqual(lines, ["  TRACE traced 1: (no events)"])
+  assert.equal(lines.length, 2)
+  assert.match(lines[0], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
+  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown before-reply\(image=unknown,visual-proof=unknown,shell=no\) changed\(desk=no,repo=no,supplied=no\)$/u)
 })
 
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {
