@@ -26,11 +26,12 @@ import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { readTextSync, updateFileSync } from "../util/update-file.js"
 import { hasUnstagedWork, isGitRepository, keepsUnstagedWork } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { publicationDeferred } from "../runtime/publication-mode.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { improvementPerson } from "../desk/improvement-person.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { stageAndCommitFiles } from "./_card-commit.js"
-import { commitFailureWords, heldFileRouteFor, UNFINISHED, unfinishedNext, withNext } from "../util/route-around.js"
+import { commitFailureWords, heldFileRouteFor, localHold, UNFINISHED, unfinishedNext, withNext } from "../util/route-around.js"
 import { factoryPluginScan } from "./factory-context.js"
 import { friction_add } from "./friction.js"
 import { activeDeskRepository, installedPlugins } from "./lesson-owners.js"
@@ -75,6 +76,7 @@ function ownerOf(owner, { env, scan }) {
   const plugins = installedPlugins(env, scan)
   const plugin = plugins.get(skill[1])
   if (plugin === undefined) {
+    if (publicationDeferred(env)) throw Object.assign(new Error(`lesson_add: Keep the lesson locally. The ${skill[1]} plugin is not installed and publication is deferred. Nothing was written.`), { code: "lesson_add_no_plugin_named_is_installed" })
     throw Object.assign(new Error(`lesson_add: Install the plugin for any host and record the lesson again: no plugin named ${skill[1]} is installed for any host on this machine (installed: ${[...plugins.keys()].sort().join(", ")}). If ${skill[1]} is a real plugin, install it here for any host and record the lesson again, or file the lesson in that plugin's own repository, through its pull requests or issues.`), { code: "lesson_add_no_plugin_named_is_installed" })
   }
   if (!existsSync(path.join(plugin.dir, "skills", skill[2], "SKILL.md"))) throw Object.assign(new Error(`lesson_add: Name a skill the plugin has: the ${skill[1]} plugin has no skill named ${skill[2]}`), { code: "lesson_add_the_plugin_has_no_skill" })
@@ -224,7 +226,8 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     lesson: { owner: target.owner, topic },
   })
   const opened = ["opened", "duplicate", "reopened"].includes(added.improvement)
-  const route = routeOf(target.repository)
+  const deferred = publicationDeferred(env)
+  const route = opened && !deferred ? routeOf(target.repository) : null
   const result = {
     status: "routed",
     scope: "desk",
@@ -232,11 +235,13 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
     path: added.path,
     improvement: added.improvement,
     in_effect: false,
-    ...(opened ? { route } : {}),
-    message: opened
+    ...(route ? { route } : {}),
+    message: deferred
+      ? `Not in effect. Publication is deferred. Keep the note at ${added.path} in this isolated checkout. ${opened ? "The improvement card is open locally." : `No improvement card opened (${added.improvement}).`}`
+      : opened
       ? `Not in effect yet. ${added.improvement_path === undefined ? "An improvement card" : `Improvement card ${added.improvement_path}`} is open against ${target.owner}; the lesson takes effect when the change it asks for ships.${handoffWords(route)}`
       : `Not in effect, and no improvement card opened (${added.improvement}), so nothing will act on this lesson yet. The note is in ${added.path}.`,
-    ...(opened ? {} : { route_around: notOpenedRoute(added, target, topic, body) }),
+    ...(opened ? {} : { route_around: deferred ? localHold() : notOpenedRoute(added, target, topic, body) }),
   }
   for (const field of ["improvement_key", "improvement_path", "commit", "improvement_commit", "improvement_route_around"]) if (added[field] !== undefined) result[field] = added[field]
   if (result.improvement_route_around !== undefined) return { next: unfinishedNext(result.improvement_route_around, "improvement_route_around"), ...result }

@@ -66,7 +66,7 @@ const tooLongForArgv = (capture) => capture.expected.reduce((total, line) => tot
 const READS_ONLY = "It changes nothing."
 const STOP = "On exit 4 (held) or 5 (unknown): stop, change nothing, and report its JSON reason together with the tool's failure; only a person can settle it."
 
-function localHold() {
+export function localHold() {
   const summary = "Publication is deferred. Preserve the changes in this isolated checkout and report the failure. Do not retry in another session."
   return { held: true, publication_deferred: true, summary, steps: [{ step: summary }] }
 }

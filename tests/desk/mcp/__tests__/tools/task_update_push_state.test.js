@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { promises as fs, mkdirSync } from "node:fs"
 import { EventEmitter } from "node:events"
 import * as os from "node:os"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { defaultSpawnWorker, deskPushNote, readSyncStatus, runPushWorker, schedulePush, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -240,6 +240,24 @@ test("an unreadable pending list keeps the recorded cause, paths and error, and 
   assert.equal(status.unpushed, null, "the old count is marked unknown, not kept as current")
   assert.deepEqual(status.paths, ["notes.txt"])
   assert.equal(status.error, "could not resolve host")
+})
+
+test("a worker with no PID leaves the log for session start and records the async error", async () => {
+  const { root } = await fixture()
+  let failed
+  const spawnImpl = () => {
+    const child = spawn(path.join(root, "missing-worker"), [], { stdio: "ignore" })
+    failed = new Promise(resolve => child.once("error", resolve))
+    return child
+  }
+  const reply = await update(root, { log: "Waiting." }, {
+    schedulePush: args => schedulePush({ ...args, spawnWorker: worker => defaultSpawnWorker({ ...worker, spawnImpl }) }),
+  })
+  assert.equal((await failed).code, "ENOENT")
+  assert.equal(readSyncStatus({ root, env: process.env }).reason, "push_not_started")
+  assert.equal(reply.desk_push, "blocked")
+  assert.equal(reply.desk_push_blocked, "push_not_started")
+  assert.equal(reply.committer, "next_session_start")
 })
 
 test("a spawn that fails after scheduling is in the next reply, with the recovery command", async () => {

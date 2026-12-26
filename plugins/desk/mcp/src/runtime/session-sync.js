@@ -215,7 +215,8 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   const recorded = readSyncStatus({ root, env })
   // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
   const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
-  if (canDeliver && (left === null || left.length > 0 || waiting())) scheduleDelivery({ root, env, debounceMs: 0 })
+  const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
+    ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
   if (left === null || left.length === 0) return result
   const reason = recorded?.blocked === true ? recorded.reason ?? null : offline ? result.cause : null
   const paths = recorded?.blocked === true && Array.isArray(recorded.paths) ? recorded.paths : []
@@ -224,7 +225,7 @@ function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spaw
   return {
     ...result,
     unpushed: {
-      count: left.length, delivering: canDeliver, reason, paths,
+      count: left.length, delivering: !["skipped", "blocked", "deferred"].includes(scheduled), reason, paths,
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(partial ? { partial_delivery: true } : {}),
     },

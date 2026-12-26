@@ -1198,6 +1198,8 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   // A spawn that fails asynchronously (EAGAIN, a missing node) never reaches schedulePush's catch, so it is recorded here.
   child.on("error", (error) => recordPushNotStarted({ root, env, error }))
   child.unref()
+  // Node exposes a missing PID before it emits the error with the cause.
+  if ("pid" in child && !child.pid) return "blocked"
   if (target !== null && child.pid) {
     debouncing.set(root, { target, env, spawnImpl, started, child })
     const clear = () => { if (debouncing.get(root)?.child === child) debouncing.delete(root) }
@@ -1223,8 +1225,7 @@ export function schedulePush({ root, env = process.env, debounceMs = DEFAULT_DEB
   // Card commits from a checkout on a feature branch were already published to the default branch when they were written; a log entry's commit is the worker's to make.
   if (!logs && deliveryIsPublication(root)) return "skipped"
   try {
-    spawnWorker({ root, env, debounceMs })
-    return "pending"
+    return spawnWorker({ root, env, debounceMs }) === "blocked" ? "blocked" : "pending"
   } catch (error) {
     // Never a failure of the write tool that asked for the push, but the next reply must not keep saying one is under way.
     recordPushNotStarted({ root, env, error })

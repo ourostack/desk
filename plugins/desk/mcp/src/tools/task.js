@@ -2036,4 +2036,4 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 }
 
 // The write, stage, commit and finalize helpers `task_signoff` uses, so a sign-off goes through the same path as `task_update`.
-export { DESK_COMMIT_NOTE, DESK_COMMIT_HASH_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize }
+export { DESK_COMMIT_NOTE, DESK_COMMIT_HASH_NOTE, commitHashAnswer, relPath, stagingAllowed, stageAndCommitCard, commitCard, cardReceipt, headSha, updateTrackRow, taskJobOrNull, requestTaskFinalize }
