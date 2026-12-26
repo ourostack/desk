@@ -1270,6 +1270,278 @@ const claim = (id, text, when = T(0), name = owner.claimAs) => ({
   body: `${text}\n<!-- ouro-claim: ${name} -->\n${DRAIN_STATUS_MARKER}`,
 })
 
+test("generic same-login updates cannot replace a named handoff, its age or its blocker", async () => {
+  const w = await world([1, 2].map(number => ({ ...issue(number, T(4)), comments: 2 })), { drain: owner })
+  w.comments = async (_, n) => [claim(n, n === 1 ? `Ready for review: ${work}` : "Blocked: owner must confirm."), statusComment(10 + n, T(4))]
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const result = await w.poll()
+  assert.deepEqual(result.wakes[0]?.events.map(event => [event.number, event.carryOn.id, event.carryOn.at]), [[1, 1, T(0)]])
+  assert.ok(result.wakes[0].message.includes(work))
+  w.issues.push(issue(3, T(5)))
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [1, 3])
+})
+
+test("dependency PR links are not a pull request for this claim", async () => {
+  const w = await world([1, 2].map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
+  w.comments = async (_, n) => [claim(n, `${n === 1 ? "Dependency" : "Pull request"}: https://github.com/acme/widgets/pull/43\nReady for review: ${work}`)]
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  assert.deepEqual((await w.poll()).wakes[0]?.events.map(event => event.number), [1])
+})
+
+test("a 304 retry verifies same-second claim edits and a hold before replaying the handoff", async () => {
+  const row = { ...issue(7, T(0)), state: "open", comments: 1, labels: [] }
+  const w = await causeWorld([row], owner)
+  let note = claim(42, `Ready for review: ${work}`)
+  w.comments = async () => [note]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const [first] = (await w.run("poll", 0)).wakes
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  const next = work.replace(revision, "c".repeat(40))
+  note = claim(42, `Ready for review: ${next}`)
+  const [retry] = (await w.run("poll", 60)).wakes
+  assert.ok(retry.message.includes(next))
+  assert.notEqual(retry.id, first.id)
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: first.id, now: NOW }).changed, false)
+  row.labels = [{ name: "blocked" }]
+  assert.deepEqual((await w.run("poll", 120)).wakes, [])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: retry.id, now: NOW }).changed, false)
+})
+
+test("a 304 cannot repeat a withdrawn wait or lose a newly due wait on the handoff", async () => {
+  const row = { ...issue(7, T(0)), comments: 1, state: "open", labels: [] }
+  const w = await causeWorld([row], owner)
+  w.comments = async () => [claim(42, `Ready for review: ${work}`)]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  assert.equal((await w.run("poll", 0)).wakes.length, 1)
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  row.body = "Look again by: 2026-11-13T06:01Z"
+  const out = await w.run("poll", 60)
+  assert.deepEqual(out.wakes[0].events.map(event => event.why), ["look-again time passed"])
+  row.body = "Look again by: 2026-11-13T07:00Z"
+  assert.deepEqual((await w.run("poll", 120)).wakes, [])
+})
+
+test("an omitted claim costs nothing on idle or routine updates and must be readable before an unrelated wake", async () => {
+  const rows = [7, 8].map(number => ({ ...issue(number, T(0)), comments: 1, state: "open", labels: [] }))
+  const w = await causeWorld(rows, owner)
+  const notes = { 7: claim(71, "Working."), 8: statusComment(81, T(0)) }
+  w.comments = async (_, n) => [notes[n]]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  await w.run("poll", 0)
+  const reads = []
+  w.api.get = async route => {
+    reads.push(route)
+    return { body: rows[0] }
+  }
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.run("poll", 60)).wakes, [])
+  rows[1].updated_at = T(1)
+  notes[8] = statusComment(81, T(1))
+  w.api.changedIssues = async () => ({ issues: [rows[1]] })
+  assert.deepEqual((await w.run("poll", 120)).wakes, [])
+  assert.deepEqual(reads, [])
+  notes[7] = claim(71, "Blocked: waiting for the release owner.")
+  w.api.changedIssues = async () => ({ issues: [issue(9, T(2))] })
+  const out = await w.run("poll", 180)
+  assert.deepEqual(out.errors, [])
+  assert.deepEqual(out.wakes[0].events.map(event => event.number), [9])
+  assert.deepEqual(reads, ["/repos/acme/widgets/issues/7"])
+})
+
+test("page two of both inventories: a legacy claim precedes a fresh issue, a reply and a timed review", async t => {
+  const rows = Array.from({ length: 102 }, (_, i) => ({ ...issue(i + 1, T(0)), state: "open", labels: [], comments: 0 }))
+  const legacy = rows[100]
+  legacy.comments = 101
+  rows[101].body = "Look again by: 2026-11-13T06:01Z"
+  const replies = Array.from({ length: 100 }, (_, i) => statusComment(i + 1, T(0), "reader"))
+  replies.push(claim(811, `Replay passed on ${work}. Review pending.`))
+  const w = await causeWorld([], owner)
+  const requests = []
+  let phase = "seed"
+  const page = (url, items) => {
+    const n = Number(url.searchParams.get("page"))
+    assert.equal(url.searchParams.get("per_page"), "100")
+    return Response.json(items.slice((n - 1) * 100, n * 100), { headers: n === 1 ? { link: '<next>; rel="next"' } : {} })
+  }
+  w.connect = () => connectGithub(owner.account, {
+    login: owner.account, spawn: () => ({ status: 0, stdout: "synthetic" }), env: {},
+    fetchImpl: async (target, init) => {
+      const url = new URL(target)
+      const route = url.pathname.replace("/repos/acme/widgets/issues", "")
+      requests.push(route || "list")
+      if (!route && url.searchParams.get("state") === "open") return page(url, rows)
+      if (!route && phase === "news") return Response.json([issue(103, T(3)), { ...rows[1], updated_at: T(2), comments: 1 }])
+      if (!route) return new Response(null, { status: 304 })
+      if (route === "/101/comments") return page(url, replies)
+      if (route === "/101" || route === "/102") return Response.json(rows[Number(route.slice(1)) - 1])
+      assert.equal(route, "/graphql")
+      const { query } = JSON.parse(init.body)
+      if (query.includes("closedByPullRequestsReferences")) {
+        return Response.json({ data: { viewer: { login: owner.account }, repository: { i101: {
+          number: 101, updatedAt: T(0), state: "OPEN", closedByPullRequestsReferences: { totalCount: 0 },
+        } } } })
+      }
+      // GitHub batched news can cover the reply but not the entire older claim history.
+      const empty = { pageInfo: { hasNextPage: false }, nodes: [] }
+      const reply = { databaseId: 42, createdAt: T(2), updatedAt: T(2), body: "Also here.", author: { login: "reader", __typename: "User" } }
+      return Response.json({ data: { repository: {
+        i101: { comments: { ...empty, totalCount: 101 }, timelineItems: empty },
+        i2: { comments: { ...empty, totalCount: 1, nodes: [reply] }, timelineItems: empty },
+      } } })
+    },
+  })
+  const seed = await w.run("poll", 0)
+  assert.deepEqual(seed.errors, [])
+  assert.deepEqual(seed.wakes, [])
+  assert.equal(seed.calls, 5)
+  phase = "news"
+  const out = await w.run("poll", 60)
+  assert.deepEqual(out.errors, [])
+  const [wake] = out.wakes
+  assert.deepEqual(wake.events.map(event => [event.number, event.why]), [
+    [101, "carry on"], [103, "new issue"], [2, "comment 42 by reader"], [102, "look-again time passed"],
+  ])
+  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*do not lift holds/u)
+  assert.ok(wake.message.includes(work))
+  assert.equal(out.calls, 8)
+  assert.equal(requests.filter(request => request === "/101/comments").length, 4)
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: wake.id, now: NOW }).changed, true)
+  phase = "idle"
+  const idle = await w.run("poll", 120)
+  assert.deepEqual(idle.errors, [])
+  assert.deepEqual(idle.wakes, [])
+  assert.equal(idle.calls, 1)
+  t.diagnostic(`102 issues, 101 comments on the claim: ${seed.calls} seed requests, ${out.calls} at delivery, ${idle.calls} on idle 304. ${wake.message}`)
+})
+
+test("a claim-only retry never revives withdrawn work when the claim comment is edited at the same second", async () => {
+  const row = { ...issue(7, T(0)), comments: 1, state: "open", labels: [] }
+  const w = await causeWorld([row], owner)
+  let note = claim(42, `Ready for review: ${work}`)
+  w.comments = async () => [note]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const [first] = (await w.run("poll", 0)).wakes
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  note = claim(42, "Working.")
+  const retry = await w.run("poll", 1)
+  assert.deepEqual(retry.errors, [])
+  assert.deepEqual(retry.wakes, [])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: first.id, now: NOW }).changed, false)
+})
+
+test("a failed unlisted issue read holds only that new assignment and cannot move the delta past other work", async () => {
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  const first = { ...issue(7, T(0)), state: "open", comments: 0 }
+  w.issues = [first]
+  await w.run("poll", 60)
+  w.api.changedIssues = async () => ({ issues: [issue(8, T(1))] })
+  w.api.get = async () => { throw new Error("unread issue") }
+  const partial = await w.run("poll", 120)
+  assert.match(partial.errors[0]?.error ?? "", /unread issue/u)
+  assert.deepEqual(partial.wakes[0].events.map(event => event.number), [8])
+  w.issues.push(issue(8, T(1)))
+  const healthy = await w.run("poll", 180)
+  assert.deepEqual(healthy.errors, [])
+  assert.deepEqual(healthy.wakes[0].events.map(event => event.number), [7, 8])
+})
+
+test("pending new work cannot be reassigned after a failed listing or incomplete current issue", async () => {
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  w.issues.push({ ...issue(7, T(0)), state: "open", comments: 0, labels: [] })
+  const [wake] = (await w.run("poll", 1)).wakes
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: { number: 7 } })
+  const incomplete = await w.run("poll", 2)
+  assert.deepEqual(incomplete.wakes, [])
+  assert.equal(incomplete.errors.length, 1)
+  const read = w.api.openIssues
+  w.api.openIssues = async () => { throw new Error("unavailable") }
+  const failed = await w.run("poll", 3)
+  assert.deepEqual(failed.wakes, [])
+  w.api.openIssues = read
+  assert.deepEqual((await w.run("poll", 4)).wakes, [wake])
+})
+
+test("a pending new assignment becomes review only when its live deadline survives a peer claim", async () => {
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  const row = { ...issue(7, T(0), "Waiting", "Look again by: 2026-11-13T06:01Z"), comments: 0 }
+  w.issues.push(row)
+  const [mixed] = (await w.run("poll", 60)).wakes
+  assert.deepEqual(mixed.events[0].lookAgain, ["2026-11-13T06:01Z"])
+  row.comments = 1
+  row.updated_at = T(1)
+  w.comments = async () => [claim(71, "Working.", T(1), "peer")]
+  const [retry] = (await w.run("poll", 120)).wakes
+  assert.deepEqual(retry?.events.map(event => event.why), ["look-again time passed"])
+  assert.match(retry.message, /Review only/u)
+  assert.notEqual(mixed.id, retry.id)
+})
+
+test("a released legacy claim drops from a failed delivery without suppressing separate feedback", async () => {
+  const w = await causeWorld([issue(8, T(0))], owner)
+  await w.run("poll", 0)
+  w.issues.push({ ...issue(7, T(0)), comments: 1 })
+  w.issues[0] = issue(8, T(1), "Revised")
+  let note = claim(71, `Progress on ${work}.`)
+  w.comments = async () => [note]
+  w.api.claimChecks = async () => new Map([[7, false]])
+  const [first] = (await w.run("poll", 60)).wakes
+  assert.deepEqual(first.events.map(event => event.number), [7, 8])
+  const open = w.api.openIssues
+  w.api.openIssues = async () => { throw new Error("listing unavailable") }
+  const [partial] = (await w.run("poll", 120)).wakes
+  assert.deepEqual(partial.events.map(event => event.number), [8])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: partial.id, now: NOW }).changed, true)
+  note = claim(71, "Claim released.")
+  w.api.openIssues = open
+  const settled = await w.run("poll", 180)
+  assert.deepEqual(settled.errors, [])
+  assert.deepEqual(settled.wakes, [])
+  assert.deepEqual(w.state().pending, [])
+})
+
+test("an unread assignment stays pending while a sibling lands; a peer claim replaces it before retry", async () => {
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  w.issues.push({ ...issue(7, T(0)), comments: 0 })
+  const [old] = (await w.run("poll", 1)).wakes
+  w.issues[0].updated_at = T(1)
+  w.issues[0].comments = 1
+  w.issues.push(issue(8, T(2)))
+  w.comments = async () => { throw new Error("read interrupted") }
+  const partial = await w.run("poll", 2)
+  assert.match(partial.errors[0].error, /read interrupted/u)
+  assert.deepEqual(partial.wakes[0].events.map(event => event.number), [8])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: old.id, now: NOW }).changed, false)
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: partial.wakes[0].id, now: NOW }).changed, true)
+  assert.deepEqual(w.state().pending.map(event => event.number), [7])
+  w.comments = async () => [claim(71, "Working.", T(1), "peer")]
+  assert.deepEqual((await w.run("poll", 3)).wakes, [])
+  assert.deepEqual(w.state().pending, [])
+})
+
+for (const stop of ["withdrawn", "closed"]) test(`a ${stop} trigger cannot wake for its context alone`, async () => {
+  const w = await causeWorld([7, 8].map(number => ({ ...issue(number, T(0)), comments: 1 })), owner)
+  const notes = { 7: claim(71, `Ready for review: ${work}`), 8: claim(81, "Work in progress.") }
+  w.comments = async (_, n) => [notes[n]]
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const [first] = (await w.run("poll", 0)).wakes
+  assert.deepEqual(first.events.map(event => event.number), [7, 8])
+  assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: first.id, error: "failed", now: NOW }).changed, true)
+  if (stop === "withdrawn") notes[7] = claim(71, "Still working.")
+  else w.issues.shift()
+  assert.deepEqual((await w.run("poll", 1)).wakes, [])
+  assert.deepEqual(w.state().pending, [])
+  w.issues.push(issue(9, T(1)))
+  assert.deepEqual((await w.run("poll", 2)).wakes[0].events.map(event => event.number), stop === "withdrawn" ? [7, 8, 9] : [8, 9])
+})
+
 test("the CLI puts prior work beyond the oldest page first, even after a day, without treating it as a new assignment", async t => {
   const old = { ...issue(65, T(0)), comments: 1 }
   const w = await causeWorld([...Array.from({ length: 64 }, (_, i) => issue(i + 1, T(0))), old], owner)
@@ -1292,6 +1564,7 @@ test("the CLI puts prior work beyond the oldest page first, even after a day, wi
   assert.equal(JSON.parse(ack.out).changed, true)
   assert.deepEqual((await w.run("poll", 86460)).wakes, [])
   w.api.changedIssues = async () => ({ issues: [issue(100, "2026-11-14T06:02:00Z")] })
+  w.api.get = async () => ({ body: { ...old, state: "open", labels: [] } })
   const again = await w.run("poll", 86520)
   assert.deepEqual(again.wakes[0].events.map(event => event.number), [65, 100])
 })
@@ -1312,6 +1585,7 @@ test("a verified handoff wakes once, survives delivery failure, and an edit of t
   const ack = error => ackWake({ paths: w.paths, repo: DRAIN.repo, session: DRAIN.session, wake: wake.id, error, now: NOW })
   assert.equal(ack("delivery failed").changed, true)
   w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: { ...w.issues[0], state: "open", labels: [] } })
   w.api.claimChecks = async () => { throw new Error("PR check failed") }
   const failed = await w.run("poll", 120)
   assert.deepEqual(failed.wakes, [])
@@ -1439,7 +1713,7 @@ test("a handoff leads new issues and keeps an external reply through a read fail
   w.api.login = "other"
   const failed = await w.run("poll", 120)
   assert.equal(failed.errors[0].code, "drains_claim_account")
-  assert.deepEqual(failed.wakes[0].events.map(event => event.number), [88])
+  assert.deepEqual(failed.wakes, [], "the wrong login cannot verify a pending assignment")
   w.api.login = "maintainer"
   w.api.quota = () => ({ limit: 5000, remaining: 10, reset: NOW / 1000 + 300 })
   const retried = await w.run("poll", 180)

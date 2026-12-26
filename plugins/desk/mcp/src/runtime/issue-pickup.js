@@ -66,6 +66,7 @@ function validRecord(record, card, policy) {
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       (value.news === undefined || value.news === newsKind(value.news)) &&
+      (value.priorClaim === undefined || (value.status === "unconfirmed" && Number.isSafeInteger(value.priorClaim) && value.priorClaim > 0)) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
       digest(record.seen[number]?.change) && Date.parse(record.seen[number].updatedAt) >= Date.parse(value.updatedAt) &&
       (value.status === "unconfirmed" || (["claimed", "answered"].includes(value.status) && Number.isSafeInteger(value.commentId) && value.commentId > 0)))
@@ -117,6 +118,7 @@ export function readPickupReceipt(entry, comments, account) {
     if (match && hash(match[1]) === entry.owner && body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
       entry.status = match[2] === "claim" ? "claimed" : "answered"
       entry.commentId = comment.id
+      delete entry.priorClaim
       return
     }
   }
@@ -312,19 +314,21 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     let replacingDraft = false
     for (const event of state.pending) {
       const key = event.number
-      if (issues[key]?.status === "claimed") event.priorClaim = issues[key].commentId
+      const priorClaim = issues[key]?.status === "claimed" ? issues[key].commentId : issues[key]?.priorClaim
+      if (priorClaim) event.priorClaim = priorClaim
       const winner = attempts[key]
       const prior = winner?.replacement ?? winner
       const predecessor = current.issues[key]?.owner
       const change = seen[key].change
       // A quiet status update can move the listing time without changing the work that this observer tried to admit.
       const unresolved = prior && !prior.offered && prior.predecessor === predecessor
-      const retry = unresolved && prior.change === change
+      const retry = unresolved && prior.change === change && prior.event.priorClaim === priorClaim
       if (unresolved && !retry) replacingDraft = true
       const attempt = retry ? prior : { event, token: randomUUID(), change, predecessor }
       preparedAttempts[key] = winner && owns(winner, current.issues[key]) ? { ...winner, replacement: attempt } : attempt
       attempts[key] = attempt
       issues[key] = { updatedAt: attempt.event.updatedAt, offeredAt: event.seenAt, owner: hash(attempt.token), status: "unconfirmed",
+        ...(priorClaim && { priorClaim }),
         ...(event.why !== REVIEW && { news: newsKind(event.why) }), ...(event.lookAgain && { lookAgain: event.lookAgain }) }
     }
     const next = { ...current, seeded: state.seeded, seedWindow: state.seedWindow, seedRemaining: state.seedRemaining, policy, seen, issues, reviewed: state.reviewed }

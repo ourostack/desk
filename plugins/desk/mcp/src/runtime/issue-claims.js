@@ -2,9 +2,10 @@ import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const CARRY = "carry on"
+export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
 const held = /^drain:\s*needs /iu
-const stopped = /^(?:blocked(?: by)?|blocker|waiting (?:on|for)|(?:pull request|PR) #\d+|review accepted|claim released)(?:[:. ]|$)/imu
+const stopped = /^(?:blocked(?: by)?|blocker|waiting (?:on|for)|(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|review accepted|claim released)(?:[:. ]|$)/imu
 const footer = /^<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
 
@@ -25,14 +26,17 @@ export function readClaim(drain, issue, comments, waits) {
   const { comment, text, name } = claims[0]
   if (claims.length !== 1 || name !== drain.claimAs || waits.times || waits.problem || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
-  // Older claims can have a separate status reply. It supplies context, never a new standalone wake.
+  if (stopped.test(text)) return assigned
+  // Only legacy claim-only footers need a separate progress report. A generic status cannot replace
+  // the named drain's own marked report, even when both were posted with the same GitHub login.
   let latest = comment
-  for (const reply of comments) {
-    if (owned(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+  if (!text.endsWith(DRAIN_STATUS_MARKER)) {
+    for (const reply of comments) {
+      if (owned(reply) && reply.body?.trimEnd().endsWith(DRAIN_STATUS_MARKER) && Date.parse(reply.updated_at) > Date.parse(latest.updated_at)) latest = reply
+    }
   }
   const body = withoutFences(latest.body)
-  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) ||
-      stopped.test(body) || /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/iu.test(body)) return assigned
+  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) || stopped.test(body)) return assigned
 
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
@@ -86,10 +90,9 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   for (const [key, marker] of Object.entries(state.seen)) {
     if (!marker.claim || marker.goneAt !== undefined) continue
     const { claim, updatedAt } = marker
-    const due = claim.handoff && !marker.notifiedHandoffs?.includes(claim.handoff)
-    claims.push({ number: Number(key), updatedAt, claim, due })
+    claims.push({ number: Number(key), updatedAt, claim, due: handoffDue(marker) })
   }
-  if (!previous.size && !state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
+  if (!state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
   const checks = claims.filter(item => !left.has(item.number))
   let linked
   if (checks.length) {
@@ -99,8 +102,10 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
       for (const { number } of checks) deferred.push({ number, message: error.message, code: error.code })
     }
   }
-  const ordinary = state.pending.some(event => !event.waitForRead && event.why !== CARRY)
-  const ready = claims.some(({ number, due }) => linked?.get(number) === false && (pending.get(number)?.why === CARRY || due))
+  // A lost delivery does not turn accompanying context into independent work. Rebuild the batch
+  // from live triggers before adding context, even when a PR has superseded the original trigger.
+  const trigger = state.pending.some(event => !event.waitForRead && !state.seen[event.number].claim) ||
+    claims.some(({ number, due }) => (due || pending.has(number)) && linked?.get(number) === false)
   const offers = []
   for (const { number, updatedAt, claim, due } of claims) {
     const hasPull = linked?.get(number)
@@ -111,13 +116,15 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     }
     const old = previous.get(number)
     const event = pending.get(number)
-    if (!old && !event && !ordinary && !ready && !due) continue
+    if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
     const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
-    const offer = current ? { ...current, carryOn }
-      : { number, title: state.seen[number].title, updatedAt, seenAt: new Date(now).toISOString(), why: CARRY, carryOn }
+    const offer = current ? { ...current }
+      : { number, title: state.seen[number].title, updatedAt, seenAt: new Date(now).toISOString(), why: CARRY }
+    if (!claim.handoff && [CARRY, "new issue"].includes(event?.why)) offer.firstClaim = true
+    offer.carryOn = carryOn
     if (hasPull !== false) offer.waitForRead = true
     else {
       delete offer.waitForRead

@@ -635,6 +635,18 @@ test("a shared observer gets no new assignment from a peer's finished claim, eve
   assert.match(changed.message, /existing owner.*do not start another writer/iu)
   assert.deepEqual((await w.poll(1502, peer)).pickups.find(pickup => pickup.number === 7), changed)
   assert.deepEqual((await w.poll(1502, receipts)).pickups, [])
+  w.issues[0].title = "More information before confirmation"
+  w.issues[0].updated_at = at(1503)
+  const [replacement] = (await w.poll(1503, receipts)).pickups
+  assert.notEqual(replacement.pickupId, changed.pickupId)
+  assert.match(replacement.message, /existing owner.*issuecomment-61.*do not start another writer/iu)
+  assert.deepEqual((await w.poll(1504, receipts)).pickups, [replacement])
+  assert.equal((await w.poll(1504, { ...peer, resume: check.resume })).resumed, undefined)
+  w.comments.push({ id: 62, user: { login: "maintainer" }, updated_at: at(1505), body: `Answered.\n${replacement.answerMarker}` })
+  w.issues[0].updated_at = at(1505)
+  w.issues[0].title = "Another question after the answer"
+  const answered = (await w.poll(1505, peer)).pickups.find(pickup => pickup.number === 7)
+  assert.doesNotMatch(answered.message, /issuecomment-61/u)
 })
 
 test("receipt checks hold on a changed binding, unreadable journal, torn state or concurrent verification", async () => {

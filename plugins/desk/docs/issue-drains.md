@@ -155,7 +155,7 @@ For a named session, set `account` to its GitHub login and `claimAs` to the exac
 { "repo": "example/widgets", "session": "widgets-session", "account": "maintainer", "claimAs": "widget-drain" }
 ```
 
-The next full poll checks all open issues. A wake puts your claims first, with the time since the claim or its latest marked status changed and a link to the work or comment. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news.
+The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news.
 
 1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped.
 2. Keep the same task and writer. Review the saved change. If accepted, deliver it through the repository's usual process. If blocked, say `Blocked: <reason and who can clear it>` on the claim. If relinquishing the work, preserve it and release the claim explicitly. A label or a status refresh alone does not advance the work.
@@ -171,7 +171,9 @@ Ready for review: https://github.com/example/widgets/commit/0123456789abcdef0123
 
 For a transfer use `Ready for review: coordinator verified transfer <64 lowercase hex digits>` instead, only if the digest can be shared. Otherwise keep the evidence private and use the ordinary claim. Desk checks that the named commit exists in the same repository. For a transfer it relies on the coordinator's acknowledgement; it cannot inspect the private copy. Remove the ready line when the handoff is settled. Record a blocker, `Review accepted at …`, or the pull request on the claim as appropriate.
 
-An explicit handoff wakes the owner once per checkpoint. Other status edits stay quiet. Before offering work, Desk checks the GitHub viewer, open issue revision and linked closing pull requests. It defers unreadable checks and reports the reason. A live wait keeps its own review-only wake. Shared pickup uses the journal instead of `claimAs`: a status update cannot assign a peer's work. A later change on a confirmed claim points the observer to the previous owner.
+An explicit handoff wakes the owner once per checkpoint. Other status edits stay quiet. Before offering work, Desk checks the GitHub viewer, open issue revision and linked closing pull requests. Record the fix as `Pull request: <URL>` on the claim. A link to a dependency in the discussion does not count as the fix.
+
+On a wake or retry, Desk rechecks claims and pending assignments missing from the change list, even on a 304. A failed read holds just that item. If the reason for the wake disappears, accompanying claims alone do not wake the drain. A live wait keeps its own review-only wake. Shared pickup uses the journal instead of `claimAs`: a status update cannot assign a peer's work. Each subsequent change points to the last confirmed claimant until the issue records a new claim or answer.
 
 An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
 
@@ -183,7 +185,7 @@ Each distinct time on an open issue counts once. Multiple times due together sha
 
 The first inventory after upgrade reads existing waits, including older comments. Desk checks comments on refreshed listings because a same-second edit can leave both the issue time and comment count unchanged. When the GitHub CLI's credential changes, Desk verifies the account again rather than waiting for the daily login check. A different account gets a fresh inventory.
 
-A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
+A quiet poll (HTTP 304) needs no extra GitHub calls. A named drain without `claimAs` can report a review straight from that unchanged listing. A failed read holds the retry until Desk can check the issue again.
 
 Shared pickup verifies the due issue before offering the review to one observer. If ordinary work and a review overlap, one pickup carries both. Removing a time replaces the old pickup with just the outstanding work, or withdraws it when nothing remains. A marked claim or answer settles the previous pickup even when new work arrives on the same poll.
 
