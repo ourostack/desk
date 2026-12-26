@@ -2486,6 +2486,16 @@ isolation.confined = (command, { env }) => {
       "an unresolvable harness returns no directories rather than guessing");
     assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
       "a resolved path that no longer exists returns nothing");
+    // #3426/#3461 follow-up: the isolated subject's sandbox PATH is a fixed list a hosted runner's npm global bin is not on, so the
+    // subject must exec the harness by absolute path or execvp fails with ENOENT. harnessProgram resolves a bare name and keeps any
+    // extra arguments (a bundled .js harness), and leaves an unresolvable command unchanged for the usual --version error to report.
+    const { harnessProgram } = require("./skill-evals-run.cjs");
+    assert.deepEqual(harnessProgram(["copilot"], () => ({ status: 0, stdout: `${binary}\n` })), [binary],
+      "a bare harness name is replaced by its absolute path so the sandboxed subject needs no PATH entry");
+    assert.deepEqual(harnessProgram([process.execPath, "harness.js"], () => ({ status: 0, stdout: `${binary}\n` })), [binary, "harness.js"],
+      "a resolved program keeps the harness's own arguments");
+    assert.deepEqual(harnessProgram(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), ["does-not-exist-anywhere"],
+      "an unresolvable harness is left unchanged for the --version check to report");
   }
 
   {
