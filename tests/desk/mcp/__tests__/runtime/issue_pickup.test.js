@@ -130,6 +130,43 @@ const repeated = { ok: true, changed: false, reason: "already_saved" }
 const stale = { ok: false, changed: false, reason: "stale_or_wrong_observer" }
 const held = { ok: false, changed: false, reason: "unverified" }
 
+test("a timed-out pickup verification leaves the first offer available to the next poll", async t => {
+  const w = await localQueue()
+  await w.poll(0)
+  w.set(1)
+  const verifying = Promise.withResolvers()
+  let opened = 0
+  const open = async () => {
+    if (++opened === 1) return w.openPickup()
+    verifying.resolve()
+    return new Promise(() => {})
+  }
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const result = w.poll(1, { open })
+  await verifying.promise
+  const checkpoint = JSON.parse(readFileSync(w.paths.state))[repo]
+  assert.equal(checkpoint.seen[7]?.updatedAt, at(1))
+  assert.equal(checkpoint.pickupAttempts[7].offered, undefined)
+  t.mock.timers.tick(45_000)
+  assert.deepEqual((await result).pickups, [])
+  const retry = await w.poll(2)
+  assert.equal(retry.pickups[0].number, 7)
+  assert.deepEqual((await w.poll(3)).pickups, [])
+})
+
+test("a named checkpoint cannot replace a damaged shared observer while another repository waits", async () => {
+  const w = await localQueue()
+  await w.poll(0, receipts)
+  w.configure(repo, w.binding, [{ repo: "example/other", session: "named", account: "other" }])
+  w.other = { login: "other", openIssues: async () => {
+    writeFileSync(w.paths.state, "{")
+    return []
+  } }
+  const result = await w.poll(1, receipts)
+  assert.equal(readFileSync(w.paths.state, "utf8"), "{")
+  assert.deepEqual(result.pickups, [])
+})
+
 async function pendingPickup() {
   const w = await localQueue()
   await w.poll(0, receipts)

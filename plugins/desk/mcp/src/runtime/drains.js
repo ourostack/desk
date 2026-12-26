@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { fileURLToPath } from "node:url"
 import * as os from "node:os"
 import * as path from "node:path"
+import { setTimeout as pause } from "node:timers/promises"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
@@ -49,6 +50,9 @@ const FULL_SYNC_MS = 3_600_000
 const DELTA_SLACK_MS = 120_000
 // A poll a little early still counts as due, so a launcher that fires every minute reaches an `everySeconds` of 180 on its third run.
 const POLL_SLACK_MS = 10_000
+// The runner stops the launcher at two minutes. Leave time for state writes, JSON and callback protection.
+const POLL_MS = 90_000
+const REPOSITORY_MS = 40_000
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
 const QUOTA_RESERVE = 25
@@ -908,17 +912,26 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastErrorCode = left.code
     }
   } catch (error) {
-    const needsRead = event => event.lookAgain || event.carryOn || (drain.claimAs && event.why === "new issue")
-    if (!pickups && state.pending.some(needsRead)) {
-      delete state.syncedAt
-      state.pending = state.pending.map(event => needsRead(event) ? { ...event, waitForRead: true } : event)
-    }
+    failedPoll(drain, state, error)
     // A failed second pass must not replace a successful first listing with a later one.
     if (pickups && !state.seeded && state.seedRemaining && state.seedWindow) observation = { cycle: "failed" }
-    state.lastError = error.message
-    if (typeof error.code === "string") state.lastErrorCode = error.code
-    else delete state.lastErrorCode
   }
+  finishPoll(state, api, now)
+  return observation
+}
+
+function failedPoll(drain, state, error) {
+  const needsRead = event => event.lookAgain || event.carryOn || (drain.claimAs && event.why === "new issue")
+  if (!drain.pickupJournal && state.pending.some(needsRead)) {
+    delete state.syncedAt
+    state.pending = state.pending.map(event => needsRead(event) ? { ...event, waitForRead: true } : event)
+  }
+  state.lastError = error.message
+  if (typeof error.code === "string") state.lastErrorCode = error.code
+  else delete state.lastErrorCode
+}
+
+function finishPoll(state, api, now) {
   const quota = api?.quota?.()
   if (quota) state.quota = lowerQuota(state.quota, quota, now)
   const graphqlQuota = api?.graphqlQuota?.()
@@ -926,7 +939,6 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   state.calls = api?.calls?.() ?? { total: 0, notModified: 0 }
   delete state.hold
   state.lastPollAt = new Date(now).toISOString()
-  return observation
 }
 
 // The first reason is for the worker. All meaningful differences, bound to the previous observation, identify the admission.
@@ -1401,12 +1413,39 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
   }
 }
 
+// Abort real requests and also stop waiting for a reader that never handles cancellation.
+function pollWindow(clock, launched) {
+  const end = clock() + POLL_MS - Math.max(0, Date.now() - Number(launched) || 0)
+  const left = () => Math.ceil(end - clock())
+  const run = async (work, started = clock()) => {
+    const timeout = Object.assign(new Error("Wait for the next poll: this repository ran out of time. Desk will check its issues again."), { code: "drains_poll_timeout" })
+    const until = Math.min(end, started + REPOSITORY_MS)
+    const ms = Math.ceil(until - clock())
+    if (ms <= 0) throw timeout
+    const remaining = () => Math.max(1, Math.ceil(until - clock()))
+    const controller = new AbortController()
+    let timer
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(timeout)
+        controller.abort(timeout)
+      }, ms)
+    })
+    try {
+      return await Promise.race([expired, work(controller.signal, remaining)])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return { left, run }
+}
+
 /**
- * Poll every configured drain once. The markers and events are written before this returns, so a wake that is never delivered
- * stays pending and comes back with the next poll. Repositories dropped from the config lose their state.
- * Each wake carries `done`, the command that reports its delivery: the runner appends `--error <text>` when delivery failed.
+ * Poll due drains oldest attempt first. Checkpoint each result, leaving events pending until their `done` command reports delivery.
+ * Repositories dropped from the config lose their state.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts, clock = () => performance.now() }) {
+  const budget = pollWindow(clock, env.DESK_DRAINS_POLL_STARTED_AT)
   const drains = readDrainConfig(paths.config)
   if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume })
   const read = () => {
@@ -1414,41 +1453,88 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     if (!states) throw problem("desk_drains_state_invalid", "drains poll", "the observer state is unreadable", "check the file selected by --state", "restore the original state and retry the poll")
     return states
   }
-  let stored = read()
-  for (const drain of drains) if (!drain.pickupJournal && stored[drain.repo]?.targetGone) {
-    recover({ paths, repo: drain.repo, now })
-    stored = read()
-  }
+  const before = read()
+  const stored = { ...before }
   for (const [repo, state] of Object.entries(stored)) {
     if (state?.pickupPin && drains.some(drain => drain.repo.toLowerCase() === repo.toLowerCase() && !drain.pickupJournal)) {
       throw problem("drains_pickup_changed", "drains poll", `${repo} was using a shared pickup journal`, "check the shared observer configuration", "restore pickupJournal before running drains poll")
     }
   }
-  const polled = Object.fromEntries(drains.map((drain) => [drain.repo, structuredClone(stored[drain.repo]) ?? blank()]))
+  const polled = Object.fromEntries(drains.map(({ repo }) => [repo, stored[repo]]))
   const skipped = new Set()
+  const unvisited = new Set()
   const observations = new Map()
   const shared = new Map()
-  for (const drain of drains) {
-    const hold = quotaHold(accountQuota(drains, polled, drain.account, now), polled[drain.repo].lastPollAt, now)
-    const last = polled[drain.repo].lastPollAt
-    // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
-    if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(drain.repo)
-    else if (hold) Object.assign(polled[drain.repo], { hold, calls: { total: 0, notModified: 0 } })
-    else if (drain.pickupJournal) {
-      if (resume?.startsWith(`${drain.repo}#`)) delete polled[drain.repo].syncedAt
-      const result = await pollPickup({ drain, state: polled[drain.repo], stored, paths, now, env, openPickup, pickupReceipts, command: pickupCommand(env),
-        poll: pickups => pollDrain(drain, polled, { connect, now, desk, pickups, verifyLogin: pickupReceipts }),
-        configured: () => readDrainConfig(paths.config).find(entry => entry.repo === drain.repo) })
-      polled[drain.repo] = result.state
-      observations.set(drain.repo, result.observation)
-      if (result.release) shared.set(drain.repo, result)
-    } else observations.set(drain.repo, await pollDrain(drain, polled, { connect, now, desk }) ?? { cycle: "failed" })
-    stampPoll(drain, polled[drain.repo], stored[drain.repo], now)
+  const configured = () => readDrainConfig(paths.config)
+  const readRepository = async (drain, state, started) => {
+    const { repo } = drain
+    let api
+    try {
+      return await budget.run(async (signal, remaining) => {
+        const open = async (account, options) => {
+          api = await connect(account, { ...options, signal, remaining })
+          signal.throwIfAborted()
+          return api
+        }
+        // A late answer can only change this private copy, never a checkpoint or a later repository.
+        const poll = pickups => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, verifyLogin: drain.pickupJournal && pickupReceipts })
+        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" } }
+        if (resume?.startsWith(`${repo}#`)) delete state.syncedAt
+        return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, command: pickupCommand(env), signal, poll,
+          configured: () => configured().find(entry => entry.repo === repo) })
+      }, started)
+    } catch (error) {
+      if (error.code !== "drains_poll_timeout") throw error
+      const prior = structuredClone(stored[repo]) ?? blank()
+      failedPoll(drain, prior, error)
+      finishPoll(prior, api, now)
+      return { state: prior, observation: { cycle: "failed" } }
+    }
   }
-  const releases = await releasePickups(shared, resume)
-  const { states, moved } = savePolled(paths.state, stored, polled)
+  const turn = Math.min(REPOSITORY_MS, budget.left())
+  const attempted = ({ repo }) => Date.parse(stored[repo]?.lastPollAt) || 0
+  for (const drain of drains.toSorted((a, b) => attempted(a) - attempted(b))) {
+    const { repo } = drain
+    const started = clock()
+    const available = budget.left()
+    // Leave the tail for the next poll rather than repeatedly charging it for a fraction of a turn.
+    if (available <= 0 || (observations.size && available < turn)) {
+      skipped.add(repo)
+      unvisited.add(repo)
+      continue
+    }
+    if (!drain.pickupJournal && stored[repo]?.targetGone) {
+      recover({ paths, repo, now, timeout: Math.min(REPOSITORY_MS, available) })
+      stored[repo] = read()[repo]
+    }
+    const state = structuredClone(stored[repo]) ?? blank()
+    polled[repo] = state
+    const last = state.lastPollAt
+    const hold = quotaHold(accountQuota(drains, polled, drain.account, now), last, now)
+    // A drain with `everySeconds` is polled no more often than that; its last answers and state stay as they were.
+    if (drain.everySeconds && last && now - Date.parse(last) < drain.everySeconds * 1000 - POLL_SLACK_MS) skipped.add(repo)
+    else if (hold) Object.assign(state, { hold, calls: { total: 0, notModified: 0 } })
+    else {
+      const result = await readRepository(drain, state, started)
+      polled[repo] = result.state
+      observations.set(repo, result.observation)
+      if (result.release) shared.set(repo, result)
+    }
+    stampPoll(drain, polled[repo], stored[repo], now)
+    const saved = savePolled(paths.state, stored, { [repo]: polled[repo] }, undefined, { partial: true, keepRemovals: true })
+    // Keep the exact checkpoint as the comparison for the final save. An intervening receipt or poll still wins.
+    if (saved.moved.has(repo)) shared.delete(repo)
+    else {
+      stored[repo] = structuredClone(polled[repo])
+      // The observation belongs to this checkpoint. Its offer deadline only starts when we return a wake.
+      if (drain.causeOfferSeconds) causeReport(paths.state, [drain], saved.states, now, FULL_SYNC_MS,
+        { observations, moved: saved.moved, stored: before, wakes: [], configured })
+    }
+  }
+  const releases = await releasePickups(shared, resume, budget.run)
+  const { states, moved } = savePolled(paths.state, stored, polled, undefined, { keepRemovals: true })
   const offered = releases.filter(batch => !moved.has(batch.repo))
-  const wakes = drains.filter((drain) => !drain.pickupJournal && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).flatMap((drain) => {
+  const wakes = drains.filter((drain) => !drain.pickupJournal && !unvisited.has(drain.repo) && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).flatMap((drain) => {
     const state = states[drain.repo]
     const events = deliverable(state)
     if (!events.length) return []
@@ -1465,7 +1551,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   })
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
   const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo]?.calls?.total ?? 0), 0)
-  const report = drainReport(paths, drains, states, now, { observations, moved, stored, wakes: [...wakes, ...offered], configured: () => readDrainConfig(paths.config) })
+  const report = drainReport(paths, drains, states, now, { observations, moved, stored: before, wakes: [...wakes, ...offered], configured })
   for (const wake of wakes) {
     const info = report.causeState?.[wake.repo]
     if (info) {
@@ -1576,13 +1662,13 @@ export function successorKickoff({ repo, predecessor, account }) {
  * Starts the successor, or carries on with the start an earlier call with this `key` began: Shepherd makes one session a key and sends its first
  * message once, however often it is asked and whoever asks. A launch is a candidate until its first reply confirms the requested setup.
  */
-export function startSuccessor({ repo, predecessor, account, key }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup } = {}) {
+export function startSuccessor({ repo, predecessor, account, key }, { spawn = spawnSync, env = process.env, homeDir = os.homedir(), readSetup = sessionSetup, timeout = SHEPHERD_MS } = {}) {
   const expected = readSetup(predecessor, env)
   if (!expected) return { ok: false, code: "drain_setup_unverified", error: "Verify the previous drain's root usage, effort and context on its host before starting a successor." }
   const [program, ...lead] = shepherdCommand({ env, homeDir })
   const result = spawn(program, [...lead, "create", "--project", repo, "--name", `Drain: ${repo}`, "--prompt", successorKickoff({ repo, predecessor, account }), "--mode", "autopilot",
     "--model", expected.model, "--reasoning-effort", expected.reasoning_effort, "--context-tier", expected.context_tier, "--idempotency-key", key,
-    "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"], { encoding: "utf8", timeout: SHEPHERD_MS, env, windowsHide: true })
+    "--why", `Desk starts the successor of the archived drain ${predecessor} for ${repo}`, "--json"], { encoding: "utf8", timeout, env, windowsHide: true })
   let out = null
   try {
     out = JSON.parse(String(result.stdout))
@@ -1601,7 +1687,7 @@ export function startSuccessor({ repo, predecessor, account, key }, { spawn = sp
  * kept in the drain's state and lapses if the configured session changes. A start that hasn't finished is carried on at every poll, by whichever
  * process gets there: `recoverAt`, saved before the first try, is when its key was made.
  */
-export function recoverDrainTarget({ paths, repo, now, start = startSuccessor }) {
+export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, timeout }) {
   const drain = paths.config && readDrainConfig(paths.config).find((entry) => entry.repo === repo)
   let state = readDrainStates(paths.state)[repo]
   if (!drain || drain.pickupJournal || !state?.targetGone) return { ok: true, changed: false, reason: "the drain's session is not known to be archived" }
@@ -1627,7 +1713,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor })
       const conflict = save()
       if (conflict) return conflict
     }
-    started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` })
+    started = start({ repo, predecessor, account: drain.account, key: `desk drain ${repo} ${predecessor} ${since}` }, { timeout })
     state = readDrainStates(paths.state)[repo]
     if (state?.recoverAt !== since) return { ok: true, changed: false, reason: "another process finished this start meanwhile" }
     prior = JSON.stringify(state)
@@ -1695,20 +1781,21 @@ export function ghCliEnv(env, platform = process.platform) {
   return cleaned
 }
 
-export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now } = {}) {
+export async function connectGithub(account, { spawn = spawnSync, fetchImpl: rawFetch = fetch, env = process.env, login: knownLogin, verifyLogin, pauseMs = TOKEN_PAUSE_MS, clock = Date.now, signal, remaining = () => TOKEN_MS } = {}) {
   const tokenArgs = ["auth", "token", "--hostname", "github.com", ...(account ? ["--user", account] : [])]
   const cleaned = ghCliEnv(env)
   let token = ""
   let transient = ""
   for (let attempt = 1; attempt <= TOKEN_TRIES && !token; attempt++) {
-    const result = spawn("gh", tokenArgs, { encoding: "utf8", timeout: TOKEN_MS, env: cleaned, windowsHide: true })
+    signal?.throwIfAborted()
+    const result = spawn("gh", tokenArgs, { encoding: "utf8", timeout: Math.min(TOKEN_MS, remaining()), env: cleaned, windowsHide: true })
     token = result.status === 0 ? String(result.stdout ?? "").trim() : ""
     if (token) break
     const said = String(result.stderr ?? "").trim().split("\n")[0]
     // Only gh's own "no oauth token" (or a clean empty answer) means the account is not signed in; a timeout, a signal, a keyring that is busy or locked, or any other message is a read that failed and is tried again.
     transient = (result.status === null && result.error?.code !== "ENOENT") || (result.status !== 0 && said && !NO_TOKEN.test(said)) ? (said || result.error?.message || `gh stopped (${result.signal ?? "no status"})`) : ""
     if (!transient) break
-    if (attempt < TOKEN_TRIES) await new Promise((resolve) => setTimeout(resolve, pauseMs * attempt))
+    if (attempt < TOKEN_TRIES) await pause(pauseMs * attempt, undefined, { signal })
   }
   if (!token && transient) throw Object.assign(new Error(`Wait for the next poll, which reads the token again: the GitHub CLI's token read for ${account ?? "its active account"} gave no answer, probably because the keyring was busy or slow (${transient.slice(0, 160)})`), { code: "drains_github_cli_token_unavailable", transient: true })
   if (!token) throw Object.assign(new Error(`Sign in the GitHub CLI: the GitHub CLI has no token for ${account ?? "its active account"} (run \`gh auth login --hostname github.com\`)`), { code: "drains_sign_in_the_github_cli" })
@@ -1717,6 +1804,11 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
   // What this connection spent and what GitHub says is left in the account's window; a 304 answer costs nothing against it.
   const meter = { total: 0, notModified: 0, quota: null, graphqlQuota: null, graphqlCost: 1 }
   // A read that GitHub answers with a 5xx is asked once more, at once: its own server failing usually clears. Only reads are repeated, never a write.
+  const readSignal = () => {
+    signal?.throwIfAborted()
+    const request = AbortSignal.timeout(30_000)
+    return signal ? AbortSignal.any([signal, request]) : request
+  }
   const readTwice = async (url, init) => {
     let response = await fetchImpl(url, init())
     meter.total += 1
@@ -1729,7 +1821,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
   const get = async (route, { etag, observe = false } = {}) => {
     const response = await readTwice(`https://api.github.com${route}`, () => ({
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", ...(etag ? { "If-None-Match": etag } : {}), ...(observe ? { "Cache-Control": "no-cache" } : {}) },
-      signal: AbortSignal.timeout(30_000),
+      signal: readSignal(),
     })).catch(heldAsRateLimit)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null && response.headers.get("x-ratelimit-resource") !== "graphql") meter.quota = lowerQuota(meter.quota, { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }, clock())
@@ -1813,7 +1905,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "desk-issue-drains", "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(30_000),
+      signal: readSignal(),
     })).catch(heldAsRateLimit)
     const remaining = response.headers.get("x-ratelimit-remaining")
     if (remaining !== null) meter.graphqlQuota = { remaining: Number(remaining), limit: Number(response.headers.get("x-ratelimit-limit")), reset: Number(response.headers.get("x-ratelimit-reset")), at: new Date().toISOString() }
