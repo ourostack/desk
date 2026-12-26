@@ -38,6 +38,29 @@ test("only a successful Copilot gh api result can end with one exact shell compl
   assert.deepEqual(observed("gh pr view --json url", `{"url":"${PR.html_url}"}\n${trailer}`, true), [])
 })
 
+test("a PR creation also verifies a wait before Copilot's shell completion line (#3619)", () => {
+  const trailer = "\n<shellId: 1 completed with exit code 0>"
+  for (const [source, output] of [["gh pr create", PR.html_url], ["gh ouro-pr", `${PR.html_url}\nouro-pr: opened`]]) {
+    assert.deepEqual(observed(source, output + trailer, true), [{ id: "github_pr:owner/repo#42", source }])
+    assert.deepEqual(observed(source, output + trailer), [])
+    assert.deepEqual(observed(source, output + trailer + trailer, true), [])
+    assert.deepEqual(observed(source, `${output}\nextra${trailer}`, true), [])
+  }
+  assert.deepEqual(observed("gh issue create", `https://github.com/owner/repo/issues/42${trailer}`, true), [])
+})
+
+test("only PR creation options, not title or body text, can rule out an observation (#3619)", () => {
+  const output = `${PR.html_url}\n<shellId: 1 completed with exit code 0>`
+  for (const source of ["gh pr create", "gh ouro-pr"]) {
+    for (const args of ["--title --web --body --dry-run", "-t -w -b --help"]) {
+      assert.deepEqual(observed(`${source} ${args}`, output, true), [{ id: "github_pr:owner/repo#42", source }])
+    }
+    for (const flag of ["--dry-run=true", "--web=true", "--help=true", "-w=1", "-h=true"]) {
+      assert.deepEqual(observed(`${source} --title=sample ${flag}`, output, true), [], flag)
+    }
+  }
+})
+
 test("gh api binds a single REST resource to its web URL and a job to its parent run", () => {
   const run = "https://github.com/Owner/Repo/actions/runs/77"
   const api = "https://api.github.com/repos/owner/repo"
