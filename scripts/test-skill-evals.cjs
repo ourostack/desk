@@ -1150,6 +1150,8 @@ if (!judging) {
       assert.equal(stat(committed), stat(good));
       assert.deepEqual(facts(committed), facts(good));
       assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+      // Both roots at one checkout (a same-commit candidate run, as a receipt-earning hosted run uses) still gives the judge the facts.
+      assert.match(judge(fixed, { extra: ["--input-root", root, "--plugins-root", root] }), /hall Pi/u);
 
       // Exercise the same separate evidence process that runs as the isolated subject.
       const desk = path.join(dir, "desk");

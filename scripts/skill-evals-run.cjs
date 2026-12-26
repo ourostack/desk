@@ -1350,7 +1350,10 @@ function runtimeCommand(command, env, runtime) {
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
-  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  // Facts come from the card the subject edits; withhold them only on a cross-tree run — the suite read from one checkout and the
+  // plugins from another, where the reviewed card and the skills under test need not agree. A same-commit candidate run names one
+  // checkout for both roots (as a receipt-earning run must), so it still gets them; so does an ordinary run, where both are null.
+  baselines.task = options.inputRoot === options.pluginsRoot ? evidenceTask(testCase, context.sources) : null;
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
