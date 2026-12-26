@@ -5,7 +5,8 @@
   "sources": [
     "plugins/desk/skills/visual-proof/SKILL.md",
     "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
-    "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png"
+    "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png",
+    "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
   "reviewedSourceFingerprint": "2ef78c54d46b1d0ca42c250bc0496edd49695e5c8630f28cc574ed21e3da4fb7",
   "requirements": [
