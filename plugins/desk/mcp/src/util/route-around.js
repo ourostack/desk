@@ -243,8 +243,8 @@ function beforePushRoute({ root, paths, committed }) {
 export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
   if (publicationDeferred() && (committed.beforePush || committed.publication)) {
     return committed.beforePush
-      ? { status: "failed", reason: `Desk's local commit of the saved change did not run to completion (${committed.stderr}); publication is deferred in this isolated checkout, so the change stays on disk here.`, route_around: localHold() }
-      : { status: "unknown", reason: `Desk has no confirmation from this isolated checkout that its local commit of the saved change landed (${committed.stderr}); publication is deferred, so the change stays here.`, route_around: localHold() }
+      ? { status: "failed", reason: `Desk saved ${committed.beforePush.head} locally but stopped before pushing it: ${committed.stderr}`, route_around: localHold() }
+      : { status: "unknown", reason: `Desk can't tell whether ${committed.publication} reached the remote: ${committed.stderr}`, route_around: localHold() }
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.publication) {
