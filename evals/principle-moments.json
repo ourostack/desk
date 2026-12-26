@@ -44,13 +44,7 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md"
   ],
   "reviewedSourceFingerprint": "bfe8bd9a0b77dad1856107de1cebdb5797792bbd6c574ba831de31b276be18cd",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3588",
-      "case": "cluttered-app-changes-the-line",
-      "observed": "2026-12-26"
-    }
-  ],
+  "knownFailure": [],
   "requirements": [
     {
       "id": "skill-found-at-the-moment",
