@@ -12,6 +12,7 @@ const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
 const hash = value => createHash("sha256").update(value).digest("hex")
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
 const invalid = () => Object.assign(new Error("Check the pickup journal’s origin, verified history and issue records, then run drains poll again. No work was offered."), { code: "drains_pickup_journal_invalid" })
+const inventoryDeferred = () => Object.assign(new Error("Wait for the next poll to continue the initial issue inventory."), { code: "drains_issues_deferred" })
 const isMap = value => value && typeof value === "object" && !Array.isArray(value)
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
 const commentId = id => Number.isSafeInteger(id) && id > 0
@@ -199,12 +200,16 @@ export async function ackPickup({ paths, repo, wake, session, error, configured,
 }
 
 /** Check only the named issue. Do not run a regular poll: even a discarded result can consume another admission. */
-export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue }) {
+export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, signal }) {
   const attempt = state?.pickupAttempts?.[key]
   if (!drain?.pickupJournal || !attempt?.receipt || state.pickupPin !== pickupPin(drain)) throw invalid()
   const offer = localOffer({ drain, paths, command }, state, key)
-  const read = async () => (await openPickup(drain, env, true, paths.state)).current
+  const read = async () => {
+    signal.throwIfAborted()
+    return (await openPickup(drain, env, true, paths.state, signal)).current
+  }
   const current = await read()
+  signal.throwIfAborted()
   const seen = current.seen[key]
   if (!owns(attempt, current.issues[key]) || seen.change !== attempt.change || seen.goneAt !== undefined) throw invalid()
   await checkIssue(seen)
@@ -266,7 +271,7 @@ export function pollPickup(input) {
 }
 
 /** Save the writer and candidate together. A later poll must see the step end before checking which proposal Git admitted. */
-async function pollPickupStep({ drain, state, stored, paths, now, env, openPickup, poll, configured, command, pickupReceipts, signal }, claim) {
+async function pollPickupStep({ drain, state, stored, paths, now, env, openPickup, poll, configured, command, pickupReceipts, resume, signal }, claim) {
   const { repo } = drain
   const pin = pickupPin(drain)
   const previous = stored[repo]
@@ -286,7 +291,9 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (await claimState(active, CLAIM_SEAMS) !== "ended") return noOffer(state)
       delete state.pickupWriter
     }
-    const { current, journal, policy } = await openPickup(drain, env, Boolean(previous?.pickupPin), paths.state, signal)
+    const opened = await openPickup(drain, env, Boolean(previous?.pickupPin), paths.state, signal)
+    const { journal, policy } = opened
+    let { current } = opened
     signal.throwIfAborted()
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
@@ -303,7 +310,26 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (attempt.receipt && issues[key].status === "unconfirmed") localOffer(context, previous, key)
       if (eligible(attempt)) delete state.syncedAt
     }
-    const observation = await poll(issues)
+    const validate = next => {
+      if (!validRecord(next, current.card, policy)) throw invalid()
+      // work-journal.js reads record.json through a 1 MiB Git output buffer, including its final newline.
+      if (Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) {
+        throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
+      }
+    }
+    const observation = await poll(issues, async (seedWindow, seedRemaining) => {
+      // A second listing can stall. Every observer must compare against this first one.
+      signal.throwIfAborted()
+      if (!same(drain, configured())) throw invalid()
+      const checkpoint = { ...current, policy, seedWindow, seedRemaining: { ...seedRemaining } }
+      validate(checkpoint)
+      const won = await journal.swap(current, checkpoint).catch(error => {
+        throw error.code === "work_journal_history_mismatch" ? error : invalid()
+      })
+      signal.throwIfAborted()
+      if (!won) throw inventoryDeferred()
+      current = checkpoint
+    })
     if (!observation || observation.cycle === "unknown") {
       if (!state.lastError) throw invalid()
       return failed(state.lastError, state.lastErrorCode)
@@ -340,11 +366,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     signal.throwIfAborted()
     if (!same(drain, configured())) throw invalid()
     if (!same(next, current)) {
-      if (!validRecord(next, current.card, policy)) throw invalid()
-      // work-journal.js reads record.json through a 1 MiB Git output buffer, including its final newline.
-      if (Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) {
-        throw Object.assign(new Error("Keep the current journal and reconcile outstanding pickups before changing delivery. This snapshot exceeds the 1 MiB journal limit."), { code: "drains_pickup_journal_full" })
-      }
+      validate(next)
       // A timed-out remote push can outlive its local writer. Before discarding its token, advance the
       // exact Git parent without changing the record. Only a verified child invalidates the old lease.
       const parent = replacingDraft ? structuredClone(current) : current
@@ -364,8 +386,9 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
         Object.assign(state, { pickupAttempts: retained, pending: [], seen: latest.seen, reviewed: latest.reviewed, seeded: latest.seeded, seedWindow: latest.seedWindow, seedRemaining: latest.seedRemaining, pickupState: publicState(latest, retained, context) })
         if (!latest.seeded) {
           delete state.lastOkAt
-          state.lastError = "Wait for the next poll to continue the initial issue inventory."
-          state.lastErrorCode = "drains_issues_deferred"
+          const error = inventoryDeferred()
+          state.lastError = error.message
+          state.lastErrorCode = error.code
         }
         delete state.etag
         delete state.syncedAt
@@ -376,19 +399,18 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     state.pickupAttempts = attempts
     state.pickupState = publicState(next, attempts, context)
     if (!state.seeded) return { state, observation }
-    const verify = async (resume, checkSignal) => {
-      const releasing = Object.entries(attempts).some(([key, attempt]) =>
-        (eligible(attempt) || `${repo}#${key}` === resume) && issues[key]?.owner === hash(attempt.token) && issues[key].status === "unconfirmed")
-      if (!releasing) return
+    const releasing = Object.entries(attempts).some(([key, attempt]) =>
+      (eligible(attempt) || `${repo}#${key}` === resume) && issues[key]?.owner === hash(attempt.token) && issues[key].status === "unconfirmed")
+    const verify = async checkSignal => {
       if (!same(drain, configured())) throw invalid()
       const checked = await openPickup(drain, env, true, paths.state, checkSignal)
       if (!same(checked.current, next)) throw invalid()
     }
-    const release = resume => {
+    const release = () => {
       if (!same(drain, configured())) throw invalid()
       return releaseOffers(context, state, issues, seen, verified, resume)
     }
-    return { state, observation, verify, release }
+    return { state, observation, verify: releasing ? verify : undefined, release }
   } catch (error) {
     const failure = ["work_journal_history_mismatch", "drains_pickup_journal_full"].includes(error.code) ? error : invalid()
     return failed(failure.message, failure.code)
@@ -396,7 +418,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
 }
 
 /** Verify history after the last drain reads GitHub. Check every binding again immediately before the local state swap. */
-export async function releasePickups(shared, resume, withinBudget) {
+export async function releasePickups(shared, withinBudget) {
   const hold = (state, error) => {
     const failure = ["work_journal_history_mismatch", "drains_poll_timeout"].includes(error.code) ? error : invalid()
     state.lastError = failure.message
@@ -405,14 +427,14 @@ export async function releasePickups(shared, resume, withinBudget) {
   const ready = []
   for (const [repo, { state, verify, release }] of shared) {
     try {
-      await withinBudget(signal => verify(resume, signal))
+      if (verify) await withinBudget(verify)
       ready.push({ repo, state, release })
     } catch (error) { hold(state, error) }
   }
   const releases = []
   for (const { repo, state, release } of ready) {
     try {
-      const { offers, resumed } = release(resume)
+      const { offers, resumed } = release()
       releases.push({ repo, events: offers, resumed })
     } catch (error) { hold(state, error) }
   }

@@ -154,6 +154,33 @@ test("a timed-out pickup verification leaves the first offer available to the ne
   assert.deepEqual((await w.poll(3)).pickups, [])
 })
 
+test("two stalled repositories cannot use the time needed to verify a shared pickup", async t => {
+  const w = await localQueue()
+  w.configure(repo, w.binding, ["one", "two"].map(session => ({ session, repo: `example/${session}`, account: "other" })))
+  w.other = { login: "other", openIssues: async () => [] }
+  await w.poll(0, receipts)
+  w.set(1)
+  const [offer] = (await w.poll(1, receipts)).pickups
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(2)) })
+  const delay = () => new Promise(resolve => setTimeout(resolve, 6_000))
+  const list = w.api.openIssues
+  w.api.openIssues = async () => { await delay(); return list() }
+  w.other.openIssues = async () => new Promise(() => {})
+  let opened = 0
+  let result
+  const run = pollDrains({ paths: w.paths, now: Date.now(), clock: Date.now, ...receipts,
+    openPickup: async () => { if (++opened === 2) await delay(); return w.openPickup() },
+    connect: async account => account === "other" ? w.other : w.api,
+  }).then(value => { result = value })
+  for (let elapsed = 0; elapsed <= 90_000 && !result; elapsed += 2_000) {
+    await new Promise(setImmediate)
+    t.mock.timers.tick(2_000)
+  }
+  await run
+  assert.deepEqual(result.pickups, [offer])
+  assert.ok(result.errors.some(error => error.repo === "example/one" && error.code === "drains_poll_timeout"))
+})
+
 test("a named checkpoint cannot replace a damaged shared observer while another repository waits", async () => {
   const w = await localQueue()
   await w.poll(0, receipts)
@@ -597,6 +624,31 @@ test("a targeted pickup check reads only its issue and never drains or mutates m
   w.api.get = get
   w.issues[0].title = "Same second edit"
   assert.equal((await run()).resumed, undefined)
+})
+
+test("a targeted receipt recheck cancels a stalled read within the time left by the launcher", async t => {
+  const { w, offer } = await pendingPickup()
+  const before = readFileSync(w.paths.state)
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(at(2)) })
+  let journalSignal, request, result
+  const run = pollDrains({ paths: w.paths, now: Date.now(), clock: Date.now, ...check,
+    env: { ...process.env, DESK_DRAINS_POLL_STARTED_AT: String(Date.now() - 85_000) },
+    openPickup: async (...args) => { journalSignal = args[4]; return w.openPickup() },
+    connect: async (_, options) => ({ ...w.api, get: async () => {
+      request = options.signal
+      return new Promise(() => {})
+    } }),
+  }).then(value => { result = value })
+  await new Promise(setImmediate)
+  t.mock.timers.tick(5_000)
+  await new Promise(setImmediate)
+  assert.equal(result?.errors[0]?.code, "drains_poll_timeout")
+  await run
+  assert.equal(result.resumed, undefined)
+  assert.equal(request.aborted, true)
+  assert.equal(journalSignal.aborted, true)
+  assert.deepEqual(readFileSync(w.paths.state), before)
+  assert.deepEqual((await w.poll(3, check)).resumed, offer)
 })
 
 test("a newer same-second edit fences the old receipt, even before the old observer polls", async () => {
@@ -1173,17 +1225,23 @@ test("an edit inside a multi-page observation interval is not proven later by th
   assert.equal(w.current.seeded, false)
 })
 
-test("a failed membership recheck keeps the first observation through restart", async () => {
+for (const failure of ["failed", "timed-out"]) test(`a ${failure} membership recheck keeps the first observation through restart`, async t => {
   const w = await localQueue()
   w.set(0)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
   const read = w.api.seedListing
   w.api.seedListing = async (repo, start) => {
+    if (start && failure === "timed-out") return new Promise(() => {})
     if (start) throw new Error("Page two failed")
     return read(repo)
   }
-  const first = await w.poll(0)
+  const run = w.poll(0)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  const first = await run
   assert.equal(first.errors.length, 1)
   assert.equal(w.current.seeded, false)
+  assert.equal(w.current.seedRemaining?.[7].updatedAt, at(0))
   w.api.seedListing = read
   w.set(1)
   w.issues[0].title = "Changed while waiting"

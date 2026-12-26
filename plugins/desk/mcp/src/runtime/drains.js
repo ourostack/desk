@@ -772,14 +772,16 @@ function checkSeedListing(page, from) {
 }
 
 /** The issues to look at this poll: all the open ones, or, between full syncs, only those updated since the last change (a 304 means none). */
-async function listIssues(api, drain, state, now) {
+async function listIssues(api, drain, state, now, saveSeed) {
   if (drain.pickupJournal && !state.seeded) {
     if (!state.seedWindow) {
       const first = await api.seedListing(drain.repo)
       checkSeedListing(first)
-      state.seedRemaining = Object.fromEntries(first.issues.map(issue =>
+      const seedRemaining = Object.fromEntries(first.issues.map(issue =>
         [String(issue.number), seedRevision(issue, digestOf(issue, drain.ignoredBodyTrailers ?? []))]))
-      state.seedWindow = { from: first.from, through: first.through }
+      const seedWindow = { from: first.from, through: first.through }
+      await saveSeed(seedWindow, seedRemaining)
+      Object.assign(state, { seedWindow, seedRemaining })
     }
     const second = await api.seedListing(drain.repo, state.seedWindow.through)
     checkSeedListing(second, state.seedWindow.through)
@@ -853,7 +855,7 @@ export function quotaHold(quota, lastPollAt, now) {
 }
 
 /** Poll one drain's repository and record what changed. A failure is recorded in its state and leaves every marker where it was. */
-export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin }) {
+export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin, saveSeed }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
   let left = null
@@ -878,7 +880,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups && (state.waitLogin !== api.login || state.claimOwner !== claimOwner(drain))) delete state.syncedAt
     const previous = new Map(state.pending.filter(event => event.carryOn).map(event => [event.number, event]))
-    const listed = await listIssues(api, drain, state, now)
+    const listed = await listIssues(api, drain, state, now, saveSeed)
     if (pickups && !listed.full) listed.deferred = await includeWakeIssues(api, drain.repo, state, listed, now)
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
@@ -1341,11 +1343,14 @@ function accountQuota(drains, states, account, now) {
 }
 
 /** One line per account: the calls left in its window, when it resets, and what the last cycle spent. */
-export function quotaLines(drains, states, now) {
+export function quotaLines(drains, states, now, observations) {
+  // Skipped entries keep their last reading. Outside a poll, the newest attempt identifies the last cycle.
+  const latest = !observations && drains.map(({ repo }) => states[repo]?.lastPollAt).filter(Boolean).sort().at(-1)
+  const attempted = drains.filter(({ repo }) => observations ? observations.has(repo) : states[repo]?.lastPollAt === latest)
   return [...new Set(drains.map((drain) => drain.account))].flatMap((account) => {
     const quota = accountQuota(drains, states, account, now)
     if (!quota) return []
-    const calls = drains.filter((drain) => drain.account === account).map((drain) => states[drain.repo]?.calls ?? { total: 0, notModified: 0 })
+    const calls = attempted.filter((drain) => drain.account === account).map((drain) => states[drain.repo]?.calls ?? { total: 0, notModified: 0 })
     const spent = calls.reduce((sum, entry) => sum + entry.total, 0)
     const free = calls.reduce((sum, entry) => sum + entry.notModified, 0)
     return [`quota ${account ?? "the active account"}: ${quota.remaining}/${quota.limit} calls left, resets ${new Date(quota.reset * 1000).toISOString()} (read ${ago(quota.at, now)}); the last cycle used ${spent} calls, ${free} of them not modified`]
@@ -1353,8 +1358,8 @@ export function quotaLines(drains, states, now) {
 }
 
 /** One line per drain: its last successful poll and how far behind that is, the last attempt, open issues, events waiting and for how long, last wake and last error. Quota lines come first. */
-export function drainStatusLines(drains, states, now, causeState = {}) {
-  return [...quotaLines(drains, states, now), ...drains.map((drain) => {
+export function drainStatusLines(drains, states, now, causeState = {}, observations) {
+  return [...quotaLines(drains, states, now, observations), ...drains.map((drain) => {
     const state = states[drain.repo]
     const session = sessionOf(drain, state)
     const unconfirmed = state?.pickupState?.filter(entry => entry.status === "unconfirmed") ?? []
@@ -1382,29 +1387,30 @@ export function drainReport(paths, drains, states, now, poll) {
   const causeState = enabled.length ? causeReport(paths.state, enabled, states, now, FULL_SYNC_MS, poll) : undefined
   const shared = drains.filter(drain => drain.pickupJournal)
   const pickupState = shared.length ? Object.fromEntries(shared.map(({ repo }) => [repo, states[repo]?.pickupState ?? []])) : undefined
-  return { status: drainStatusLines(drains, states, now, causeState), ...(causeState && { causeState }), ...(pickupState && { pickupState }) }
+  return { status: drainStatusLines(drains, states, now, causeState, poll?.observations), ...(causeState && { causeState }), ...(pickupState && { pickupState }) }
 }
 
-async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume }) {
+async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget }) {
   const [repo, key] = resume.split("#")
   const drain = drains.find(entry => entry.repo === repo)
   const states = readDrainStates(paths.state)
   const state = states[repo]
   const result = { at: new Date(now).toISOString(), wakes: [], pickups: [], status: [], errors: [] }
   try {
-    const resumed = await checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup,
+    const resumed = await budget.run((signal, remaining) => checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup, signal,
       configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo),
       checkIssue: async seen => {
         const hold = state.hold || quotaHold(accountQuota(drains, states, drain.account, now), state.lastPollAt, now)
         if (hold) throw Object.assign(new Error(`Wait for GitHub’s quota to reset, then recheck the pickup. ${hold}`), { code: "drains_rate_limited" })
-        const api = await connect(drain.account, { verifyLogin: true })
+        const api = await connect(drain.account, { verifyLogin: true, signal, remaining })
+        signal.throwIfAborted()
         if (api.login?.toLowerCase() !== drain.account.toLowerCase()) throw Object.assign(new Error("Check the shared pickup account and run drains poll again. No issue was offered."), { code: "drains_pickup_account" })
         const { body: issue } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
-        const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
+        const affordable = () => !signal.aborted && canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
         const { snapshot } = await pickupSnapshot(api, repo, issue, seen, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
         if (snapshot.proof !== seen.snapshot.proof) throw Object.assign(new Error("Run the next ordinary pickup poll to verify the changed issue before dispatch."), { code: "drains_pickup_unverified" })
       },
-    })
+    }))
     return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
   } catch (error) {
     result.resumeNote = `No pickup for ${resume} was verified. Keep the saved operation and recheck it before dispatch.`
@@ -1447,7 +1453,7 @@ function pollWindow(clock, launched) {
 export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts, clock = () => performance.now() }) {
   const budget = pollWindow(clock, env.DESK_DRAINS_POLL_STARTED_AT)
   const drains = readDrainConfig(paths.config)
-  if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume })
+  if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget })
   const read = () => {
     const states = readDrainStates(paths.state, pickupReceipts ? null : {})
     if (!states) throw problem("desk_drains_state_invalid", "drains poll", "the observer state is unreadable", "check the file selected by --state", "restore the original state and retry the poll")
@@ -1477,28 +1483,35 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
           return api
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
-        const poll = pickups => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, verifyLogin: drain.pickupJournal && pickupReceipts })
+        const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, verifyLogin: drain.pickupJournal && pickupReceipts })
         if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" } }
         if (resume?.startsWith(`${repo}#`)) delete state.syncedAt
-        return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, command: pickupCommand(env), signal, poll,
+        return pollPickup({ drain, state, stored, paths, now, env, openPickup, pickupReceipts, resume, command: pickupCommand(env), signal, poll,
           configured: () => configured().find(entry => entry.repo === repo) })
       }, started)
     } catch (error) {
       if (error.code !== "drains_poll_timeout") throw error
       const prior = structuredClone(stored[repo]) ?? blank()
+      // A scan's cursor moves only after a whole page. Keep it apart from the unfinished issue markers.
+      if (!drain.pickupJournal && Object.keys(state.scans ?? {}).length) {
+        prior.scans = { ...prior.scans, ...structuredClone(state.scans) }
+        prior.scanTurn = state.scanTurn
+        delete prior.etag
+      }
       failedPoll(drain, prior, error)
       finishPoll(prior, api, now)
       return { state: prior, observation: { cycle: "failed" } }
     }
   }
   const turn = Math.min(REPOSITORY_MS, budget.left())
+  let reserved = 0
   const attempted = ({ repo }) => Date.parse(stored[repo]?.lastPollAt) || 0
   for (const drain of drains.toSorted((a, b) => attempted(a) - attempted(b))) {
     const { repo } = drain
     const started = clock()
-    const available = budget.left()
-    // Leave the tail for the next poll rather than repeatedly charging it for a fraction of a turn.
-    if (available <= 0 || (observations.size && available < turn)) {
+    const available = budget.left() - reserved
+    // Shared pickups may need another turn for the final journal read. Leave short turns for the next poll.
+    if (available <= 0 || (observations.size && available < (drain.pickupJournal ? 2 : 1) * turn)) {
       skipped.add(repo)
       unvisited.add(repo)
       continue
@@ -1525,13 +1538,14 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     // Keep the exact checkpoint as the comparison for the final save. An intervening receipt or poll still wins.
     if (saved.moved.has(repo)) shared.delete(repo)
     else {
+      if (shared.get(repo)?.verify) reserved += turn
       stored[repo] = structuredClone(polled[repo])
       // The observation belongs to this checkpoint. Its offer deadline only starts when we return a wake.
       if (drain.causeOfferSeconds) causeReport(paths.state, [drain], saved.states, now, FULL_SYNC_MS,
         { observations, moved: saved.moved, stored: before, wakes: [], configured })
     }
   }
-  const releases = await releasePickups(shared, resume, budget.run)
+  const releases = await releasePickups(shared, budget.run)
   const { states, moved } = savePolled(paths.state, stored, polled, undefined, { keepRemovals: true })
   const offered = releases.filter(batch => !moved.has(batch.repo))
   const wakes = drains.filter((drain) => !drain.pickupJournal && !unvisited.has(drain.repo) && states[drain.repo]?.pending.length > 0 && !states[drain.repo].targetGone?.candidate).flatMap((drain) => {
@@ -1550,7 +1564,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done }
   })
   const errors = drains.filter((drain) => states[drain.repo]?.lastError).map((drain) => ({ repo: drain.repo, error: states[drain.repo].lastError, ...(states[drain.repo].lastErrorCode ? { code: states[drain.repo].lastErrorCode } : {}) }))
-  const calls = drains.reduce((sum, drain) => sum + (skipped.has(drain.repo) ? 0 : states[drain.repo]?.calls?.total ?? 0), 0)
+  const calls = drains.reduce((sum, drain) => sum + (observations.has(drain.repo) ? states[drain.repo]?.calls?.total ?? 0 : 0), 0)
   const report = drainReport(paths, drains, states, now, { observations, moved, stored: before, wakes: [...wakes, ...offered], configured })
   for (const wake of wakes) {
     const info = report.causeState?.[wake.repo]

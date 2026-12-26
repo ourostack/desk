@@ -1183,16 +1183,20 @@ test("partial polls start with the longest wait, counting failed and timed-out a
   writeFileSync(paths.config, JSON.stringify({ drains }))
   const before = Object.fromEntries(drains.map(({ repo }, i) => [repo, {
     seeded: true, seen: {}, pending: [], lastPollAt: new Date(NOW - [5, 4, 2, 3, 1][i] * 60_000).toISOString(),
+    calls: { total: 5, notModified: 3 },
   }]))
   writeFileSync(paths.state, JSON.stringify(before))
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW })
   const order = []
-  const connect = async () => ({ login: "reader", openIssues: async repo => {
-    order.push(repo)
-    if (repo === "example/fails") throw new Error("offline")
-    if (repo === "example/stuck") return new Promise(() => {})
-    return [issue(1, T(1))]
-  } })
+  const connect = async () => ({ login: "reader", calls: () => ({ total: 1, notModified: 0 }),
+    quota: () => ({ remaining: 900, limit: 5000, reset: (NOW + HOUR) / 1000, at: new Date(NOW).toISOString() }),
+    openIssues: async repo => {
+      order.push(repo)
+      if (repo === "example/fails") throw new Error("offline")
+      if (repo === "example/stuck") return new Promise(() => {})
+      return [issue(1, T(1))]
+    },
+  })
   const run = async () => {
     order.length = 0
     let result
@@ -1210,6 +1214,9 @@ test("partial polls start with the longest wait, counting failed and timed-out a
   assert.deepEqual(order, ["example/fails", "example/stuck"])
   assert.deepEqual(first.errors.map(entry => entry.repo), ["example/fails", "example/stuck"])
   const checkpoint = readDrainStates(paths.state)
+  assert.equal(first.calls, 2)
+  assert.match(first.status[0], /used 2 calls, 0 of them not modified/u)
+  assert.match(quotaLines(drains, checkpoint, Date.now())[0], /used 2 calls, 0 of them not modified/u)
   assert.deepEqual(checkpoint["example/oldest"], before["example/oldest"])
   assert.equal(checkpoint["example/stuck"].lastOkAt, undefined)
   const second = await run()
@@ -4714,6 +4721,37 @@ async function editsWorld(issues, { limit = 5000 } = {}) {
 
 const ISSUE = () => issue(1, T(0), "Health", "health: 0")
 
+test("a timed-out edit scan resumes at the last complete page without advancing the issue", async t => {
+  const w = await editsWorld([ISSUE()])
+  await w.poll()
+  const before = w.state()
+  w.hist[1] = history(200)
+  w.change(1, NOW + 60_000, personEdit("human", iso(NOW + 60_000)))
+  const read = w.api.editPage
+  const late = Promise.withResolvers()
+  w.api.editPage = async (...args) => args[2].cursor ? late.promise : read(...args)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const run = w.poll(NOW + 60_000)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  const failed = await run
+  assert.equal(failed.errors[0].code, "drains_poll_timeout")
+  assert.deepEqual(failed.wakes, [])
+  const checkpoint = w.state()
+  assert.deepEqual(checkpoint.seen, before.seen)
+  assert.equal(checkpoint.cursor, before.cursor)
+  assert.equal(checkpoint.lastOkAt, before.lastOkAt)
+  assert.equal(checkpoint.scans?.[1]?.fwd.cursor, "c99")
+  late.resolve(null)
+  await new Promise(setImmediate)
+  assert.deepEqual(w.state(), checkpoint)
+  w.api.editPage = read
+  const retry = await w.poll(NOW + 120_000)
+  assert.deepEqual(w.reads.map(page => page.cursor), [null, "c99", "c199"])
+  assert.equal(retry.wakes[0].events[0].why, "title or body edited")
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes, [])
+})
+
 test("a history of 5,001 pages (500,100 edits) is read across quota windows from where it stopped, while a bot rewrites the body every six minutes: no restart, no wake, and the next change costs a page or two", async () => {
   for (const order of ["asc", "desc"]) {
     const w = await editsWorld([ISSUE()])
@@ -5466,9 +5504,13 @@ test("a drain with everySeconds is polled no more often than that, and a bad val
   writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo: "o/r", account: "maintainer", session: "s", everySeconds: 180 }] }))
   let opened = 0
   w.api.openIssues = async () => { opened += 1; return w.issues }
+  w.api.quota = () => ({ remaining: 900, limit: 5000, reset: (NOW + HOUR) / 1000, at: new Date(NOW).toISOString() })
+  w.api.calls = () => ({ total: 1, notModified: 0 })
   await w.poll(NOW)
   assert.equal(opened, 1)
-  assert.equal((await w.poll(NOW + 60_000)).calls, 0)
+  const skipped = await w.poll(NOW + 60_000)
+  assert.equal(skipped.calls, 0)
+  assert.match(skipped.status[0], /used 0 calls/u)
   assert.equal((await w.poll(NOW + 125_000)).calls, 0)
   assert.equal(opened, 1)
   await w.poll(NOW + 175_000)
