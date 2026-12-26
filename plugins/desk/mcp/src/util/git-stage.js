@@ -399,6 +399,23 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 }
 
 /**
+ * Commit exactly `content` at one file `rel` (relative to `root`), on the HEAD it reads and by one compare-and-swap, never
+ * what the working tree or the index holds there. It writes `content` as a blob through `hash-object` (with `--path` so the
+ * path's clean filter and line-ending rules apply, matching what `git add` would store) and commits that blob with the same
+ * private-index core `commitIndexPaths` uses, so the detached-HEAD refusal, the index-lock waits and the read-back after a
+ * timeout all apply. A later edit to the working-tree file — by this process or another writer, before or after this call —
+ * can never ride along, and shows as its own change for archive to refuse. Returns `commitIndexPaths`'s `{ ok, ... }`, with
+ * `readback: "unknown"` when a cut-off branch update leaves the outcome uncertain. Never throws on a Git failure.
+ */
+export function commitFileContent(root, rel, content, message, spawnGit, stateBranch) {
+  const blob = spawnGit("git", ["-C", root, "hash-object", "-w", "--path", rel, "--stdin"], { input: content, encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
+  const sha = blob?.status === 0 ? String(blob.stdout).trim() : ""
+  if (sha === "") return { ok: false, stderr: `git hash-object could not write the log blob: ${blob?.stderr ?? "no output"}`, readback: "absent" }
+  const entries = [{ mode: "100644", sha, stage: "0", path: rel }]
+  return commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+}
+
+/**
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
  * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `GIT_TIMEOUT_MS` is
  * killed and reported as `{ ok: false, stderr: "timeout" }`.
