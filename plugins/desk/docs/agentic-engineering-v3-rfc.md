@@ -30,7 +30,7 @@ A team builds its own domain tooling on top of the shared layer and composes it 
 
 1. **Conversation.** Before an outcome is delegated, the human and agent talk until intent, constraints and a measurable, verifiable **definition of done** are clear. The agent drives it: it surfaces the decisions the work will need and asks "what have we missed?". It doesn't act until released.
 2. **Release.** From then on the agent owns execution and decides from intent when it meets the unforeseen.
-3. **Two routine signals.** Say **"ready for you, it's here, I'm continuing"** or **"done"** with **proof from primary sources**: real screenshots or direct links to the live record or surface, not prose or generated graphics. Explain how on request.
+3. **Two routine signals.** Say **"ready for you, it's here, I'm continuing"** or **"done"**. **Proof:** screenshots of live results, not prose or generated graphics. For nonvisual work, link directly to the primary source. Explain how on request.
 4. **Outcomes, not steps.** People delegate outcomes and needn't know how things get built.
 
 Otherwise, speak up only if the human must unblock you. Ask for what's needed, such as approval to contact someone. Next time, ask up front.
