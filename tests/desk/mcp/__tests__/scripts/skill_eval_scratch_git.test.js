@@ -132,8 +132,10 @@ test("hook evidence keeps six successful calls alongside one paired failure with
     const name = n === 3 ? "plain-language" : n % 2 ? "desk:start-task" : "start-task"
     lines.push(event("tool.execution_start", { toolName: "skill", toolCallId, arguments: { skill: name } }))
     if (n !== 3) {
+      // Copilot confirms a load with the skill's bare name, never the owner prefix the call used, so a prefixed call still gets bare text.
+      const bare = name.slice(name.lastIndexOf(":") + 1)
       lines.push(start(`invoke-${n}`, "postToolUse", { ...skill, toolCallId, toolArgs: { skill: name },
-        toolResult: { resultType: "success", textResultForLlm: `Skill "${name}" loaded successfully. Follow the instructions in the skill context.` } }))
+        toolResult: { resultType: "success", textResultForLlm: `Skill "${bare}" loaded successfully. Follow the instructions in the skill context.` } }))
       lines.push(end(`invoke-${n}`, "postToolUse", n === 1 ? { additionalContext: privateText } : undefined))
     }
     lines.push(event("tool.execution_complete", { toolCallId, success: n !== 3, result: { content: privateText } }))
