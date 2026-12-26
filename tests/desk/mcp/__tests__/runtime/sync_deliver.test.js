@@ -1593,6 +1593,18 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
   assert.equal(first.more, true)
   assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
   assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
+  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner"]) {
+    const spawnGit = (cmd, args, opts) => {
+      const result = spawnSync(cmd, args, opts)
+      if (args.includes("patch-id") && fault === "wrong patch owner") return { ...result, stdout: result.stdout.replace(last, "0".repeat(last.length)) }
+      if (args.at(-1) !== "@{u}..HEAD") return result
+      if (args.includes("--count")) return fault === "bad count" ? { ...result, stdout: "unknown\n" } : result
+      if (fault === "range failed") return { ...result, status: 128 }
+      if (fault === "range short") return { ...result, stdout: result.stdout.replace(`${last}\n`, "") }
+      return result
+    }
+    assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, fault)
+  }
   for (const step of ["diff-tree", "patch-id", "--left-only", "--right-only"]) {
     let cut = false
     const spawnGit = (cmd, args, opts) => {
@@ -1701,6 +1713,70 @@ test("an entire missing pending row cannot authorize checkout or publication (#3
   assert.equal(outcome.reason, "pending_unreadable", JSON.stringify(outcome))
   assert.equal(git(desk, ["rev-parse", "HEAD"]), local)
   assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+  let reads = 0
+  const unreadable = intercept(args => args.includes("--cherry-pick"), () => ({ status: ++reads === 1 ? 0 : 128, stdout: "", stderr: "" }))
+  assert.equal(undeliveredCommits({ root: desk, spawnGit: unreadable }), null)
+  assert.equal(reads, 2, "a failed second read of a moving ref is not an empty queue")
+})
+
+test("an empty save alongside a published copy cannot hide a later save (#3551)", async () => {
+  const { desk, elsewhere } = await mkShared()
+  for (const root of [desk, elsewhere]) {
+    git(root, ["commit", "--allow-empty", "-qm", root === desk ? "local empty" : "remote empty"])
+    await commit(root, "copied.md", "same\n", root === desk ? "local copy" : "remote copy")
+  }
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  await commit(desk, "later.md", "still local\n", "later")
+  assert.deepEqual(undeliveredCommits({ root: desk }), [git(desk, ["rev-parse", "HEAD"]).trim()])
+})
+
+test("a refused prefix is checked again with the repair in the final save (#3551)", async () => {
+  const { origin, desk } = await mkDiverged({ deskFile: "state.txt", deskContent: "incomplete\n" })
+  const entries = logBacklog(desk, 15)
+  await commit(desk, "state.txt", "complete\n", "repair")
+  const checked = []
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) {
+      const candidate = args.at(-1).split(":")[0]
+      const state = git(desk, ["show", `${candidate}:state.txt`]).trim()
+      checked.push(state)
+      if (state !== "complete") return { status: 1, stdout: "", stderr: "cit.context-guard.tree/1\n::error::state.txt: incomplete\n" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const outcome = deliver({ root: desk, spawnGit })
+  assert.equal(outcome.state, "delivered")
+  assert.deepEqual(checked, ["incomplete", "complete"])
+  assert.equal(bare(origin, ["show", "main:state.txt"]), "complete\n")
+  assert.equal(bare(origin, ["show", "main:tasks/log.md"]), entries.join("\n") + "\n")
+})
+
+test("a prefix with nothing left to apply cannot replace the unpublished tail (#3551)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(desk, "same.md", "already there\n", "already present")
+  await commit(desk, "later.md", "still local\n", "later")
+  const tip = git(desk, ["rev-parse", "HEAD"])
+  await write(elsewhere, "same.md", "already there\n")
+  await write(elsewhere, "extra.md", "upstream\n")
+  git(elsewhere, ["add", "same.md", "extra.md"])
+  git(elsewhere, ["commit", "-qm", "two files together"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push") && ++pushes <= 2) {
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "advance"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const prefix = deliver({ root: desk, spawnGit })
+  assert.equal(prefix.more, true)
+  assert.deepEqual(prefix.delivered, [git(desk, ["rev-parse", "HEAD^"]).trim()])
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), tip)
+  assert.equal(bare(origin, ["ls-tree", "main", "later.md"]), "")
+  assert.equal(deliver({ root: desk, delivered: prefix.delivered }).state, "delivered")
+  assert.equal(bare(origin, ["show", "main:later.md"]), "still local\n")
 })
 
 test("a fully held window yields to a fresh fetch and is not replayed on each lost push (#3551)", async t => {
@@ -1729,6 +1805,34 @@ test("a fully held window yields to a fresh fetch and is not replayed on each lo
   assert.ok(windows.slice(2).every(w => w.length <= 1), "one pick per fresh base after the second rejection")
   const after = windows.slice(2).flat()
   assert.equal(new Set(after).size, after.length, "do not retry a whole held prefix before later pushes")
+})
+
+test("a peer publishing the last clean save leaves the held window blocked (#3551)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "held.txt", "upstream\n", "remote")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "held.txt", "local\n", "unresolved")
+  await commit(desk, "clean.md", "ready\n", "local clean")
+  let fetches = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch") && ++fetches === 4) {
+      writeFileSync(path.join(elsewhere, "clean.md"), "ready\n")
+      git(elsewhere, ["add", "clean.md"])
+      git(elsewhere, ["commit", "-qm", "peer clean"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    if (args.includes("push")) {
+      assert.ok(fetches <= 2, "no retry once only the conflict is left")
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "advance"])
+      git(elsewhere, ["push", "-q", "origin", "main"])
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const outcome = await runPushWorker({ root: desk, spawnGit, clock: instantClock, retryDelaysMs: [], fileProblem: e => assert.fail(e.reason) })
+  assert.deepEqual(outcome, { result: "blocked", reason: "conflict", unpushed: 1 })
+  assert.deepEqual(readSyncStatus({ root: desk, env: process.env }).paths, ["held.txt"])
+  assert.equal(bare(origin, ["show", "main:clean.md"]), "ready\n")
+  assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")
 })
 
 test("after two lost races a held save does not force the entire backlog into the next push (#3551)", async t => {
@@ -1760,7 +1864,7 @@ test("after two lost races a held save does not force the entire backlog into th
   assert.equal(git(desk, ["show", "HEAD:held.txt"]), "local\n")
 })
 
-for (const race of ["prefix", "all", "conflict", "unrelated", "switched"]) test(`the last rejected push is checked against the original branch: ${race} (#3551)`, async t => {
+for (const race of ["prefix", "all", "conflict", "unrelated", "switched", "unverified ancestry"]) test(`the last rejected push is checked against the original branch: ${race} (#3551)`, async t => {
   const { origin, desk, elsewhere } = await mkShared()
   const entries = logBacklog(desk, 5)
   const tip = git(desk, ["rev-parse", "HEAD"]).trim()
@@ -1769,6 +1873,7 @@ for (const race of ["prefix", "all", "conflict", "unrelated", "switched"]) test(
   git(elsewhere, ["push", "-q", "origin", "main"])
   const pushes = []
   const spawnGit = (cmd, args, opts) => {
+    if (race === "unverified ancestry" && pushes.length === 3 && args.includes("--is-ancestor")) return { status: 128, stdout: "", stderr: "unreadable" }
     if (!args.includes("push")) return spawnSync(cmd, args, opts)
     if (pushes.length < 3) {
       if (pushes.length === 2 && race !== "unrelated") {
@@ -1789,6 +1894,11 @@ for (const race of ["prefix", "all", "conflict", "unrelated", "switched"]) test(
   assert.deepEqual(pushes, race === "prefix" ? [1, 1, 1, 0, 0] : [1, 1, 1])
   if (race === "unrelated") {
     assert.deepEqual(outcome, { result: "blocked", reason: "push_rejected", unpushed: 5 })
+    return
+  }
+  if (race === "unverified ancestry") {
+    assert.equal(outcome.reason, "push_rejected")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), tip)
     return
   }
   if (race === "switched") {
