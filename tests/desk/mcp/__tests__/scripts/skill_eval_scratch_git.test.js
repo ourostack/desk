@@ -448,7 +448,7 @@ test("an isolated attempt that produced a transcript is traced before it is judg
   context.isolated.confined = () => context.command
   const lines = []
   context.log = (line) => lines.push(line)
-  await assert.rejects(runCaseIn({ id: "traced" }, context, workspace), /produced no final response/u)
+  await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
   assert.deepEqual(lines, ["  TRACE traced 1: (no events)"])
 })
 
