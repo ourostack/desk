@@ -40,6 +40,8 @@ If an existing track has no scope line, write one from its tasks with `track_upd
 
 Triggers: "start a new task: …", "work on …", "I need to add X to Y", "let's track …", "new task: …".
 
+Write “Done means” (`completion_checks`) from the person's request, applying their later changes. For each outcome and constraint, say what to inspect and what to expect. If you draft a brief, put those checks **inside the brief** too. Read just the brief's checks: could any one requirement fail while they all pass? Add the check that would catch it. Name any exclusion alongside the checks and give the reason from the request or agreed scope.
+
 1. **Check it is a new task**, as above.
 2. **Name the task and route it**, as above.
 3. **Create the task** with `task_create` at `$DESK/<track>/<slug>/`, per `desk:task-card-format`, passing these fields:
