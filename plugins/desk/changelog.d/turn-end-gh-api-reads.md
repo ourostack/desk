@@ -1,1 +1,0 @@
-Desk now recognizes a plain `gh api` read of a GitHub pull request, issue, Actions run or job when verifying a wait. You can cite the matching `html_url` without repeating the lookup with a `view` command.

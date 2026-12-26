@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1559 — 2026-12-26
+
+Desk now recognizes a plain `gh api` read of a GitHub pull request, issue, Actions run or job when verifying a wait. You can cite the matching `html_url` without repeating the lookup with a `view` command.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1558 — 2026-12-26
 
 Superpowers 7.1.3: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now reports four things to the writer, not just open questions and self-starting steps. For each request the design quotes it checks whether the design builds the same thing or something narrower, wider or different, and for any part shaped by a single example it tries that part on two unlike settings and says whether a simpler rule would cover them. The prompt opens with "Report only the four things below," so a fresh reader stays on the brief instead of adding a general critique, and it still skips settings the request rules out.
