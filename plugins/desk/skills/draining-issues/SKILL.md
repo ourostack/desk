@@ -45,11 +45,16 @@ If a helper fails, use an available permitted API/CLI path for the same authoriz
 | Merged code, release pending | Follow release/install and consumer acceptance; leave open. |
 | Fixtures pass, required native sample missing | Record the missing proof; keep acceptance open and continue eligible work. |
 | Existing writer or unmet dependency | Preserve ownership/order; resume when ready. |
+| Meets a rule you can satisfy yourself, such as wording in your own unpublished commit | Satisfy it and carry on; it needs nobody. |
+| Seems to need a person's go or choice | First look up what they've already said: the product's cards, archived ones included, linked issues, `desk_recall`, and the agent who talks with them, if they have one. If they've asked for it, quote them on the issue with the source, and build it. If your own data, code or logs can answer the question, find the answer there and act on it: a change to your own team's records that can be undone then needs nobody's go. Build whatever part needs no answer. |
+| Still needs a person to decide after that search | Ask them where they'll see it; a label or an issue comment alone reaches nobody. Then label the issue as waiting, and comment with the same question, word for word, where you looked and what you found. |
+| Turns on how something should behave for a person, or on whether the product or its test is wrong | Before you choose, look up what they've said about it in the same places, archived cards included. Quote them on the issue with the source, and build that. A test changed to pass leaves the person with the same problem. |
+| Was left for a person earlier, by a label or only a comment | Look again each time you work the queue. An answer given since, a pause that ended, or something you can still measure or try first puts it back. |
 | Needs a passkey, password or MFA code only the person holds, or an irreversible destructive step | Record the blocker and the person; do everything else. |
 
 ## Watch without idle model turns
 
-For continuing discovery, use deterministic API polling, webhooks or another non-model detector. No new eligible issue/change means no model invocation, AI credits or tokens. A scheduled AI prompt that “checks first and exits quickly” still spends tokens; never use it for idle detection. Normal authorized issue work is not watcher overhead.
+For continuing discovery, use deterministic API polling, webhooks or another non-model detector. No new eligible issue/change means no model invocation, AI credits or tokens. A scheduled AI prompt that “checks first and exits quickly” still spends tokens; never use it for idle detection. Normal authorized issue work is not watcher overhead. If a scheduled job already wakes you for issues, leave no watch of your own running: a host may count it as busy and skip you every time.
 
 Desk ships this watcher: `node <desk>/plugins/desk/mcp/scripts/drains.js poll` records changes and prints the wakes for any always-on runner to deliver (see [issue drains](../../docs/issue-drains.md)).
 

@@ -1350,7 +1350,10 @@ function runtimeCommand(command, env, runtime) {
 async function runCaseIn(testCase, context, workspace) {
   const { options, command, inputRoot, pluginDirs, template } = context;
   const baselines = testCase.world === undefined ? { desk: template.deskBaseline, repo: template.repoBaseline, peers: [] } : seedWorld(workspace, testCase.world, inputRoot, template);
-  baselines.task = options.inputRoot === null ? evidenceTask(testCase, context.sources) : null;
+  // Facts come from the suite's own world (the card the subject edits, seeded into its desk) and are read back from that desk, never
+  // from the plugins tree, so every run gets them: an ordinary run, a same-commit candidate, and a cross-tree comparison arm alike.
+  // The reviewed reference is read from the suite's checkout (inputRoot), correct for any run that names one.
+  baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;

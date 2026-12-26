@@ -1149,7 +1149,10 @@ if (!judging) {
       assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
       assert.equal(stat(committed), stat(good));
       assert.deepEqual(facts(committed), facts(good));
-      assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+      // The facts come from the suite's own world and the subject's desk, never from the plugins, so every run gives them: a
+      // cross-tree comparison arm (--input-root alone, or roots differing) as well as a same-commit candidate run with both roots.
+      assert.match(judge(fixed, { extra: ["--input-root", root] }), /hall Pi/u);
+      assert.match(judge(fixed, { extra: ["--input-root", root, "--plugins-root", root] }), /hall Pi/u);
 
       // Exercise the same separate evidence process that runs as the isolated subject.
       const desk = path.join(dir, "desk");
