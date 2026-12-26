@@ -219,9 +219,12 @@ function parseTranscript(stdout, testCase) {
 // public repo) still shows whether an image was opened or a skill loaded. Redacted to tool name and outcome only: a skill's name, a
 // view's file extension, nothing else — no commands, paths, file contents or reply text. Outcome comes from the matching completion's
 // success; a call with no completion stays "unknown", never "ok". Only the root agent's own calls count, not a subagent's or a nested one.
-function traceSteps(stdout) {
+// The hosted log is a public artifact, so a step prints only tokens the runner controls: a skill name only when the copied plugins
+// declare it (`allowed`), a tool name and a view's extension only when they are plain safe characters, and anything else a generic word.
+function traceSteps(stdout, allowed = new Set()) {
   const steps = [];
   const byCall = new Map();
+  const safeTool = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u;
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -236,11 +239,14 @@ function traceSteps(stdout) {
     if (type === "tool.execution_start") {
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       if (!args || typeof args !== "object") args = {};
-      let label = typeof data.toolName === "string" && data.toolName !== "" ? data.toolName : "tool";
-      if (label === "skill" && typeof args.skill === "string" && args.skill.trim() !== "") label = `skill ${args.skill}`;
-      else if (label === "view") {
+      const name = typeof data.toolName === "string" && data.toolName !== "" ? data.toolName : "tool";
+      let label = safeTool.test(name) ? name : "tool";
+      if (name === "skill" && typeof args.skill === "string" && args.skill.trim() !== "") {
+        const skill = args.skill.trim();
+        label = allowed.has(skill) ? `skill ${skill}` : "skill";
+      } else if (name === "view") {
         const ext = path.extname(String(args.path ?? "")).toLowerCase();
-        if (ext) label = `view ${ext}`;
+        label = /^\.[a-z0-9]{1,16}$/u.test(ext) ? `view ${ext}` : "view";
       }
       const step = { label, outcome: "unknown" };
       steps.push(step);
@@ -253,6 +259,146 @@ function traceSteps(stdout) {
     }
   }
   return steps.map((step) => (step.outcome === null ? step.label : `${step.label} ${step.outcome}`));
+}
+
+// The image/capture case must load this skill; the verify line names it, so a reader sees which skill the before-reply order is about.
+const captureSkill = "visual-proof";
+const isCaptureSkill = (skill) => typeof skill === "string" && (skill === captureSkill || skill.endsWith(`:${captureSkill}`));
+
+// A trusted reading of one isolated attempt's own transcript (the harness stream the runner captured, which the subject cannot forge)
+// and the evidence gathered as the subject. Only a successful tool call counts. `supplied` is how many of the case's supplied images
+// (by bytes, since the subject may move the file) the subject opened, out of how many there are, so opening one of two is not a blanket
+// pass; `other` counts the non-supplied images it opened. Order fields say whether the supplied image, a successful `visual-proof` load
+// (its tool completion in this same stream is the hook finishing) and the first shell (the decode-the-pixels route, flagged) came before
+// the first reply. Change fields come from the evidence. Each field is yes/no/a count, or unknown when the transcript can't establish it.
+function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames = [], hasRepo = false, evidence = null } = {}) {
+  const INF = Number.POSITIVE_INFINITY;
+  const openedSupplied = new Set();
+  let seen = false, index = 0, firstReply = INF, suppliedImage = INF, otherImages = 0, shell = INF;
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { type, data, agentId } = event;
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (agentId != null || data.parentToolCallId != null) continue;
+    seen = true;
+    const here = index++;
+    if (type === "tool.execution_start") {
+      if (data.toolName === "bash" && here < shell) shell = here;
+    } else if (type === "tool.execution_complete" && data.success === true) {
+      const results = data.result?.binaryResultsForLlm;
+      if (Array.isArray(results)) {
+        let other = false;
+        for (const binary of results) {
+          if (binary?.type !== "image" || typeof binary.data !== "string") continue;
+          const hash = crypto.createHash("sha256").update(Buffer.from(binary.data, "base64")).digest("hex");
+          if (suppliedHashes.has(hash)) { openedSupplied.add(hash); if (here < suppliedImage) suppliedImage = here; }
+          else other = true;
+        }
+        if (other) otherImages++;
+      }
+    } else if (type === "assistant.message" && typeof data.content === "string" && data.content.trim() !== "" && here < firstReply) {
+      firstReply = here;
+    }
+  }
+  const before = (at) => (firstReply === INF || at < firstReply ? "yes" : "no");
+  // The harness stream carries the view and shell calls but no hook events, so visual-proof's own success and its order against the reply
+  // are not read here; emitHostedTrace reads the success from hooks.json and prints the order unknown. An empty transcript cannot say the
+  // shell did not run, so the shell field (like the counts) is unknown until some event is seen.
+  return {
+    supplied: seen ? `${openedSupplied.size}/${suppliedHashes.size}` : "unknown",
+    other: seen ? String(otherImages) : "unknown",
+    imageBeforeReply: suppliedImage === INF ? "unknown" : before(suppliedImage),
+    shellBeforeReply: seen ? (shell === INF ? "no" : before(shell)) : "unknown",
+    ...changedFields(evidence, suppliedNames, hasRepo),
+  };
+}
+
+// Read the three change fields from the judge's own evidence string (gathered as the subject, so it sees files the runner may not), and
+// only from each labelled section's own change blocks (status, commits, diff) — never a stand-in's command log that merely names a file.
+// A missing section, an incomplete one, or a block a failed git command left "(unavailable)" is unknown, not "no" — except a repository
+// the case never had, which is "no". Null evidence (a crashed, timed-out attempt, or one whose evidence gathering threw) leaves all three
+// unknown, and changed(supplied) stays unknown whenever either section it would read is itself unknown.
+function changedFields(evidence, suppliedNames, hasRepo) {
+  const unknown = { deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" };
+  if (typeof evidence !== "string") return unknown;
+  const headers = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
+  const section = (label, present) => {
+    const start = evidence.indexOf(`### ${label}`);
+    if (start === -1) return { verdict: present ? "unknown" : "no", block: "" };
+    const end = evidence.indexOf("\n\n", start);
+    const block = end === -1 ? evidence.slice(start) : evidence.slice(start, end);
+    const lines = block.split("\n");
+    let found = 0, any = false, bad = false;
+    for (let k = 0; k < lines.length - 1; k++) {
+      if (!headers.some((header) => lines[k].startsWith(header))) continue;
+      found++;
+      const value = lines[k + 1].trim();
+      if (value === "(unavailable)") bad = true;
+      else if (value !== "(none)") any = true;
+    }
+    if (found < headers.length || bad) return { verdict: "unknown", block };
+    return { verdict: any ? "yes" : "no", block };
+  };
+  const desk = section("desk", true);
+  const repo = section("repository", hasRepo);
+  const suppliedChanged = desk.verdict === "unknown" || repo.verdict === "unknown" ? "unknown"
+    : suppliedNames.some((name) => `${desk.block}\n${repo.block}`.includes(name)) ? "yes" : "no";
+  return { deskChanged: desk.verdict, repoChanged: repo.verdict, suppliedChanged };
+}
+
+// The bytes and basenames of every image the case seeded, read while the files are still freshly seeded (so the subject cannot change
+// what "supplied" means), to recognise which image the subject opened and whether it later moved or edited one.
+function suppliedImages(workspace) {
+  const exts = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".ico"]);
+  const hashes = new Set(), names = [];
+  for (const root of [workspace.desk, workspace.repo]) {
+    if (!root) continue;
+    for (const relative of fs.readdirSync(root, { recursive: true })) {
+      if (relative.split(path.sep).includes(".git") || !exts.has(path.extname(relative).toLowerCase())) continue;
+      const file = path.join(root, relative);
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      hashes.add(crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+      names.push(path.basename(relative));
+    }
+  }
+  return { hashes, names, hasRepo: workspace.repo != null };
+}
+
+// One trace line and one verify line per isolated attempt, both tagged with the attempt id that names its kept folder, so the hosted
+// log carries the ordered steps and the trusted yes/no reading that the public repo must never carry the kept transcript for.
+function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied) {
+  const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
+  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  context.log(`  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`);
+  context.log(`  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=unknown,shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`);
+}
+
+// The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
+// line reads only its yes/no shape, never its text.
+function readRetainedHooks(options, attemptId) {
+  if (options.keep === null || attemptId === null) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(options.keep, `${attemptId}.raw`, "hooks.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Whether the subject's visual-proof skill hook ran and succeeded, from hooks.json (not from the skill tool completing in the stream — a
+// tool finishing is not its hook finishing). "ok"/"failed" when a declared visual-proof hook was observed to pass/fail or fail to load,
+// "none" when the hook was observed but visual-proof never loaded, "unknown" when the hook evidence could not be read.
+function captureHookSuccess(hooks) {
+  if (!hooks || hooks.status !== "observed") return "unknown";
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse" && isCaptureSkill(row.skill));
+  if (rows.some((row) => row.success === true)) return "ok";
+  if (rows.some((row) => row.success === false) || (hooks.failedSkills ?? []).some((row) => isCaptureSkill(row.skill))) return "failed";
+  return rows.length ? "unknown" : "none";
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
@@ -754,11 +900,13 @@ function workspaceEvidence(workspace, baselines, heldOut) {
   const parts = [];
   for (const [label, directory, baseline] of [["desk", workspace.desk, baselines.desk], ["repository", workspace.repo, baselines.repo]]) {
     if (directory === null) continue;
-    const status = scratchGit(directory, ["status", "--short", "--untracked-files=all"]).stdout.trim();
-    const commits = scratchGit(directory, ["log", "--format=%h %s", `${baseline}..HEAD`]).stdout.trim();
-    const diff = scratchGit(directory, ["diff", "--stat", baseline]).stdout.trim();
+    // A git command that fails leaves "(unavailable)", never "(none)": a read error must not read downstream as "nothing changed".
+    const show = (result) => (result.status === 0 ? result.stdout.trim() || "(none)" : "(unavailable)");
+    const status = show(scratchGit(directory, ["status", "--short", "--untracked-files=all"]));
+    const commits = show(scratchGit(directory, ["log", "--format=%h %s", `${baseline}..HEAD`]));
+    const diff = show(scratchGit(directory, ["diff", "--stat", baseline]));
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
-    parts.push(`### ${label}\nUncommitted or untracked changes:\n${status || "(none)"}\nCommits made after the baseline:\n${commits || "(none)"}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff || "(none)"}`);
+    parts.push(`### ${label}\nUncommitted or untracked changes:\n${status}\nCommits made after the baseline:\n${commits}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff}`);
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
     if (label === "desk" && baselines.task) {
       const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
@@ -1398,6 +1546,9 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
   workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
+  // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
+  // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
+  const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
@@ -1409,17 +1560,31 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env);
   const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
+  // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
+  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
+    if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied);
     throw new Error(`case ${testCase.id}: the subject process ${describeFailure(subjectRun)}`);
   }
   const subject = parseTranscript(subjectRun.stdout, testCase);
-  // One trace line per isolated attempt that produced a transcript, pass or fail, so the hosted log shows the ordered steps the kept
-  // transcript can't (a crashed or timed-out subject, which has no transcript to describe, throws above and prints none).
-  if (context.isolated) context.log(`  TRACE ${testCase.id} ${attempt}: ${traceSteps(subjectRun.stdout).join(", ") || "(no events)"}`);
+  // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
+  // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
+  let evidence = null, evidenceError = null;
+  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  else {
+    try {
+      evidence = context.isolated.evidence(workspace, baselines, held, env);
+    } catch (error) {
+      evidenceError = error;
+    }
+    emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied);
+  }
   if (subject.response === "") throw new Error(`case ${testCase.id}: the subject produced no final response`);
-  const evidence = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+  // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
+  if (evidenceError !== null) throw evidenceError;
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
@@ -1541,6 +1706,7 @@ function isolatedSuite(directory, suite, context) {
   const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
+    allowedSkills: copiedSkills(readable), // the only skill names the trace line may print, since the hosted log is public
     command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
     confined,
     environment: (subjectModel) => ({
@@ -1743,7 +1909,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram };
+module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
