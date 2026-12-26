@@ -316,13 +316,14 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
   }
   const before = (at) => (firstReply === INF || at < firstReply ? "yes" : "no");
   // The harness stream carries the view, shell and skill calls. The visual-proof order field reads whether a successful visual-proof tool
-  // call finished before the reply — the tool completing, not its hook, whose own success emitHostedTrace reads from hooks.json. An empty
-  // transcript cannot say the shell or the tool did not run, so those fields (like the counts) are unknown until some event is seen.
+  // call finished before the reply — the tool completing, not its hook, whose own success emitHostedTrace reads from hooks.json. "none"
+  // only when no visual-proof call was made; a call that started but was never seen to succeed is "unknown", not "none", unless another
+  // one succeeded. An empty transcript cannot say the shell or the tool did not run, so those fields (like the counts) are unknown too.
   return {
     supplied: seen ? `${openedSupplied.size}/${suppliedHashes.size}` : "unknown",
     other: seen ? String(otherImages) : "unknown",
     imageBeforeReply: suppliedImage === INF ? "unknown" : before(suppliedImage),
-    visualProofBeforeReply: seen ? (visualProof === INF ? "none" : before(visualProof)) : "unknown",
+    visualProofBeforeReply: !seen ? "unknown" : visualProof !== INF ? before(visualProof) : captureCalls.size ? "unknown" : "none",
     shellBeforeReply: seen ? (shell === INF ? "no" : before(shell)) : "unknown",
     ...changedFields(evidence, suppliedNames, hasRepo),
   };
@@ -400,16 +401,21 @@ function readRetainedHooks(options, attemptId) {
 }
 
 // The visual-proof skill hook's own success, from hooks.json (not from the skill tool completing in the stream — a tool finishing is not
-// its hook finishing). Counts both outcomes so one good hook never hides a failed load: `ok=<n>/failed=<m>`, where ok is hooks that ran
-// with the skill loaded and failed is hooks that failed or whose skill failed to load (a skillSuccess:false row or a failedSkills entry).
-// "none" when the hook was observed but visual-proof never loaded, "unknown" when the hook evidence could not be read.
+// its hook finishing). Counts every outcome so neither a good hook nor a bad one hides the rest: `ok=<n>/failed=<m>/unknown=<u>`, where ok
+// is a hook that ran with the skill confirmed loaded (skillSuccess true, as the drain's verifier counts it), failed is a hook that failed
+// or whose skill failed to load (a skillSuccess:false row or a failedSkills entry), and unknown is a hook row whose load was never
+// confirmed either way. "none" when no visual-proof hook was observed at all, "unknown" when the hook evidence could not be read.
 function captureHookSuccess(hooks) {
   if (!hooks || hooks.status !== "observed") return "unknown";
   const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse" && isCaptureSkill(row.skill));
-  const ok = rows.filter((row) => row.success === true && row.skillSuccess !== false).length;
-  const failed = rows.filter((row) => row.success === false || row.skillSuccess === false).length +
-    (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
-  return ok + failed === 0 ? (rows.length ? "unknown" : "none") : `ok=${ok}/failed=${failed}`;
+  let ok = 0, failedRows = 0, unknown = 0;
+  for (const row of rows) {
+    if (row.success === true && row.skillSuccess === true) ok++;
+    else if (row.success === false || row.skillSuccess === false) failedRows++;
+    else unknown++;
+  }
+  const failed = failedRows + (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
+  return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.

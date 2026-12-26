@@ -519,10 +519,13 @@ test("attemptVerification counts the supplied images and the shell's order, and 
   const vp = (toolCallId) => start("skill", toolCallId, { skill: "desk:visual-proof" })
   assert.equal(attemptVerification(`${vp("c1")}\n${done("c1", true)}\n${reply("after the proof")}`, supplied).visualProofBeforeReply, "yes")
   assert.equal(attemptVerification(`${vp("c1")}\n${reply("before the proof")}\n${done("c1", true)}`, supplied).visualProofBeforeReply, "no")
-  // A non-visual-proof skill, a failed completion, and a call with no completion all read "none".
+  // A non-visual-proof skill call reads "none" (no visual-proof call was made). A visual-proof call that started but was never seen to
+  // succeed — a failed completion or none at all — reads "unknown", not "none", since we cannot say it did not finish.
   assert.equal(attemptVerification(`${start("skill", "o1", { skill: "desk:plan" })}\n${done("o1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
-  assert.equal(attemptVerification(`${vp("c1")}\n${done("c1", false)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
-  assert.equal(attemptVerification(`${vp("c1")}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
+  assert.equal(attemptVerification(`${vp("c1")}\n${done("c1", false)}\n${reply("x")}`, supplied).visualProofBeforeReply, "unknown")
+  assert.equal(attemptVerification(`${vp("c1")}\n${reply("x")}`, supplied).visualProofBeforeReply, "unknown")
+  // But a second visual-proof call that did succeed before the reply still reads "yes" even beside one that never completed.
+  assert.equal(attemptVerification(`${vp("c1")}\n${vp("c2")}\n${done("c2", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "yes")
   // A skill start whose name is not a string is not a visual-proof call.
   assert.equal(attemptVerification(`${start("skill", "c1", { skill: 5 })}\n${done("c1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
   // Arguments may arrive as a JSON string; a bare or qualified visual-proof name counts, whitespace trimmed. Unparseable arguments do not throw.
@@ -531,29 +534,31 @@ test("attemptVerification counts the supplied images and the shell's order, and 
   assert.equal(attemptVerification(`${skillStart("c1", "{bad")}\n${done("c1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
 })
 
-test("captureHookSuccess counts the visual-proof hook's successes and failures so one good hook never hides a failed load", () => {
+test("captureHookSuccess counts every visual-proof hook outcome so neither a good hook nor a bad one hides the rest", () => {
   assert.equal(captureHookSuccess(null), "unknown")
   assert.equal(captureHookSuccess({ status: "unknown", reason: "unreadable" }), "unknown")
-  // A declared visual-proof postToolUse hook that the hook.end marked successful; an undeclared (null-skill) hook beside it is not it.
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "sessionStart" }, { hook: "postToolUse", skill: null, success: true }, { hook: "postToolUse", skill: "desk:visual-proof", success: true }] }), "ok=1/failed=0")
+  // ok counts only a hook that ran with the skill confirmed loaded (skillSuccess true); an undeclared (null-skill) hook beside it is not
+  // it. A hook that ran but whose load was never confirmed (skillSuccess null) is its own unknown, not an ok, so it can't hide anything.
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "sessionStart" }, { hook: "postToolUse", skill: null, success: true }, { hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: true }] }), "ok=1/failed=0/unknown=0")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: null }] }), "ok=0/failed=0/unknown=1")
   // Observed to fail, either at the hook or as a skill that never loaded (the latter with no hooks array at all).
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: false }] }), "ok=0/failed=1")
-  assert.equal(captureHookSuccess({ status: "observed", failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=0/failed=1")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: false }] }), "ok=0/failed=1/unknown=0")
+  assert.equal(captureHookSuccess({ status: "observed", failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=0/failed=1/unknown=0")
   // A failed load no longer hides behind a later success: a hook that ran while its skill failed to load (skillSuccess false) beside a
   // clean load reads as one of each, as does a failed hook followed by a successful one, and a failedSkills entry beside a successful hook.
   assert.equal(captureHookSuccess({ status: "observed", hooks: [
     { hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: false },
     { hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: true },
-  ] }), "ok=1/failed=1")
+  ] }), "ok=1/failed=1/unknown=0")
   assert.equal(captureHookSuccess({ status: "observed", hooks: [
     { hook: "postToolUse", skill: "visual-proof", success: false },
-    { hook: "postToolUse", skill: "visual-proof", success: true },
-  ] }), "ok=1/failed=1")
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: true }], failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=1/failed=1")
-  // Observed, but visual-proof never loaded (another skill's hook), so there is nothing to count.
+    { hook: "postToolUse", skill: "visual-proof", success: true, skillSuccess: true },
+  ] }), "ok=1/failed=1/unknown=0")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: true, skillSuccess: true }], failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=1/failed=1/unknown=0")
+  // Observed, but visual-proof never loaded (another skill's hook), so there is no visual-proof hook at all.
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "start-task", success: true }] }), "none")
-  // A visual-proof row with no resolved outcome is unknown, not "none" — the hook was there but its success could not be read.
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "unknown")
+  // A visual-proof row with no resolved outcome at all is counted as unknown, not dropped.
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "ok=0/failed=0/unknown=1")
 })
 
 test("readRetainedHooks returns null without a keep dir, without an attempt id, or when the file is absent", async () => {
