@@ -525,8 +525,9 @@ function parseGhArgs(args) {
   return { repo, job, positional };
 }
 
-function tryJson(raw) {
+function tryJson(raw, copilotApiSuccess = false) {
   if (!text(raw) || raw.length > 512 * 1024) return null;
+  if (copilotApiSuccess) raw = raw.replace(/\r?\n<shellId: \d+ completed with exit code 0>$/u, "");
   const trimmed = raw.trim();
   if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
   try { return JSON.parse(trimmed); } catch { return null; }
@@ -548,14 +549,14 @@ function ghApiRead(words) {
   return endpoint;
 }
 
-function ghApiConditionUrl(words, raw) {
+function ghApiConditionUrl(words, raw, copilotSuccess) {
   const endpoint = ghApiRead(words);
   if (!endpoint) return null;
   const [, name, resource, id] = endpoint;
   const repo = name.toLowerCase();
   const [owner, project] = repo.split("/");
   if (project === "." || project === "..") return null;
-  const item = tryJson(raw);
+  const item = tryJson(raw, copilotSuccess);
   if (!plain(item)) return null;
   const condition = parseConditionUrl(item.html_url);
   if (!condition || condition.repo !== repo || condition.url !== item.html_url.toLowerCase()) return null;
@@ -600,7 +601,7 @@ function lastOutputLine(raw, skipOuro = false) {
   return last;
 }
 
-function observeShellConditions(words, raw, observe) {
+function observeShellConditions(words, raw, observe, copilotSuccess = false) {
   if (!Array.isArray(words) || words[0] !== "gh") return;
   if (words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return;
   const found = new Set();
@@ -622,7 +623,7 @@ function observeShellConditions(words, raw, observe) {
   };
 
   if (words[1] === "api") {
-    const url = ghApiConditionUrl(words, raw);
+    const url = ghApiConditionUrl(words, raw, copilotSuccess);
     if (url) add(url, "gh api");
     return;
   }

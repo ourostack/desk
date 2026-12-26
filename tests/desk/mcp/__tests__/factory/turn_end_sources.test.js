@@ -6,10 +6,10 @@ import { judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 const PR = { html_url: "https://github.com/owner/repo/pull/42", state: "closed", merged: true }
 const READ = "gh api repos/owner/repo/pulls/42"
 
-function observed(command, result) {
+function observed(command, result, copilotSuccess = false) {
   const conditions = []
   observeShellConditions(command.split(" "), typeof result === "string" ? result : JSON.stringify(result),
-    (id, source) => conditions.push({ id, source }))
+    (id, source) => conditions.push({ id, source }), copilotSuccess)
   return conditions
 }
 
@@ -23,6 +23,19 @@ test("a plain gh api read verifies a wait on an existing PR without claiming it 
     kind: "github_pr", id: "github_pr:owner/repo#42", repo: "owner/repo", number: 42, url: PR.html_url, verified: true, source: "gh api",
   })
   assert.equal(judge({ kind: "done", fields: { shipped: PR.html_url } }, evidence, now).ok, false)
+})
+
+test("only a successful Copilot gh api result can end with one exact shell completion line", () => {
+  const json = JSON.stringify(PR)
+  const trailer = "<shellId: 17 completed with exit code 0>"
+  assert.deepEqual(observed(READ, `${json}\r\n${trailer}`, true), [{ id: "github_pr:owner/repo#42", source: "gh api" }])
+  for (const suffix of [
+    trailer, `\n${trailer}\n${trailer}`, `\nextra\n${trailer}`, `\n${trailer}\nextra`,
+    "\n<shellId: x completed with exit code 0>", "\n<shellId: 17 completed with exit code 1>", "\n<shellId: 17 completed with exit code 0",
+  ]) assert.deepEqual(observed(READ, json + suffix, true), [], suffix)
+  assert.deepEqual(observed(READ, `${json.padEnd(512 * 1024)}\n${trailer}`, true), [])
+  assert.deepEqual(observed(READ, `${json}\n${trailer}`), [])
+  assert.deepEqual(observed("gh pr view --json url", `{"url":"${PR.html_url}"}\n${trailer}`, true), [])
 })
 
 test("gh api binds a single REST resource to its web URL and a job to its parent run", () => {
