@@ -38,31 +38,13 @@ Reuse the drain's existing acknowledgement when the authorized account can edit 
 
 If a helper fails, use an available permitted API/CLI path for the same authorized update. If communication is denied, report the unsent acknowledgement, boundary and required actor explicitly; keep it pending and continue safe eligible work. Do not silently substitute a local receipt, switch identity to evade refusal or grant new rights.
 
-## Who is doing the work you need?
-
-Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. Keep doing the parts of your issue that can proceed without it, even if access is denied.
-
-- **Work is underway.** Leave it with the owner, including outside your drain. Where allowed, comment on the other issue with what yours needs. Follow their work and wait only for the missing part.
-- **The work is free and in scope.** Recheck for a competing claim. Claim the other issue as you start and implement what you need there first, even if nobody watches that queue.
-- **The work is free but outside your authority.** Find the responsible maintainer or team in records you may read. Where permitted, name them on both issues and request pickup. A request is still pending until someone takes the work.
-
-If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over. If an update cannot be sent, say through a permitted channel which update is pending, why and who can send it. Share only details and links each audience may see.
-
-Where allowed, link the issues both ways. Preserve the first wait time in UTC through later edits and follow up until someone takes the work.
-
-## When the work needs a different machine
-
-Find out whether the limit applies here or to the action everywhere. For a local limit, try another allowed way to do the full task, such as a GitHub-hosted job. Check permissions, cost and capabilities first. Use a suitable route, follow it to a result and check what actually ran against the requested version and scenario. Report the outcome on the issue. Never work around a denial.
-
-If no route qualifies, say on the issue what you could not run, why and what another worker needs to do. Keep it open and verify a capable worker can find it through [the existing queue](../../docs/issue-drains.md#review-a-wait). Use a monitored hold label where required, with a UTC review time and who will check back. Do not reserve it. If you must relinquish your own claim, preserve the work first. A note in your chat alone leaves the next worker unaware. Revisit the issue when new fixes arrive, including updates from bots.
-
 ## Keep unfinished promises visible
 
 | What you have | What to do |
 | --- | --- |
 | Merged code, release pending | Follow release/install and consumer acceptance; leave open. |
 | Fixtures pass, required native sample missing | Record the missing proof; keep acceptance open and continue eligible work. |
-| Existing writer | Coordinate with that writer. If you need a change elsewhere, [check who has it](#who-is-doing-the-work-you-need). |
+| Existing writer or unmet dependency | Preserve ownership/order; resume when ready. |
 | Meets a rule you can satisfy yourself, such as wording in your own unpublished commit | Satisfy it and carry on; it needs nobody. |
 | Seems to need a person's go or choice | First look up what they've already said: the product's cards, archived ones included, linked issues, `desk_recall`, and the agent who talks with them, if they have one. If they've asked for it, quote them on the issue with the source, and build it. If your own data, code or logs can answer the question, find the answer there and act on it: a change to your own team's records that can be undone then needs nobody's go. Build whatever part needs no answer. |
 | Still needs a person to decide after that search | Ask them where they'll see it; a label or an issue comment alone reaches nobody. Then label the issue as waiting, and comment with the same question, word for word, where you looked and what you found. |
