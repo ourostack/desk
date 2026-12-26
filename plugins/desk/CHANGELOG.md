@@ -1,5 +1,17 @@
 # desk plugin — changelog
 
+## 3.2.1564 — 2026-12-26
+
+Desk now warns you about a misleading image before offering a caption: when you ask for presentation Markdown and a caption for a supplied chart, it opens the chart, flags anything the audience could misread, and holds back the caption until the image is sound. Every session's start now also points at the `visual-proof` skill before you show, caption or judge an image, so the skill loads when it matters (child agents, which skip the boot, keep their own brief and are unchanged). A new `capture-handoff` eval holds this behavior, settled in the job from the agent's tool calls and replies and the run's `VERIFY` line.
+
+When a no-push limit includes the desk, [start an isolated checkout with publication deferred](README.md#keep-authorized-desk-writes-local). Desk commits on the current branch without publishing to the default branch or starting a background push. It refuses to send notes and team lessons and keeps system friction local. Deferral applies to that launch only. Other sessions and independent startup hooks can still sync the checkout.
+
+Card, log and file replies now report `desk_push` so agents can distinguish a pending push from a deferred or blocked one, a checkout without a remote, and confirmed publication. `desk_pushed: false` alone never guarantees the change stays local.
+
+Under deferred publication a `task_update` log entry is now committed locally in the same session, the way the card already is, so a `task_archive` in that session no longer refuses `log.md` as untracked or changed. The log reply reports `commit: "committed"` with `committer: "this_session"`, and nothing is pushed. Desk commits only its own bytes: a log that was already dirty before the entry, or a checkout that cannot commit (a detached `HEAD`), still queues the entry for a later session and commits nothing foreign. Sessions without deferral keep batching log commits as before.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1563 — 2026-12-26
 
 `friction_rollup` now treats a friction entry as closed when its status line is written as a list item (`- Status: resolved`), with the colon inside bold (`**Status:** resolved`), with the word in bold, or as `fixed`, `superseded` or `applied`. Before, those entries stayed open forever, inflated `drain_due` and pulled resolved work into ready clusters. Archiving now rewrites such a status line in place instead of adding a second one ([`mcp/src/desk/friction-rollup.js`](mcp/src/desk/friction-rollup.js)).
