@@ -157,6 +157,8 @@ function settings(o) {
     firstOpenMs: o.firstOpenMs || 90000,
     retryMinMs: o.retryMinMs || 30000,
     commandMs: o.commandMs || 120000,
+    // What ["open-app"] hands a held app link to.
+    opener: { platform: platform, env: env, spawn: o.openerSpawn || childProcess.spawn, waitMs: o.openerWaitMs || 5000 },
     authDriver: o.authDriver,
     runtimeStateReader: o.runtimeStateReader || function () {
       return { execArgv: process.execArgv, inspectorActive: Boolean(require("node:inspector").url()) };
@@ -541,6 +543,24 @@ function copyProfile(source, dest, app, options) {
   return result;
 }
 
+// On Linux even an unhandled app link can leave an invisible prompt swallowing input in this tab.
+// Give only the headless browser (or its CLI daemon) the non-launching scheme lookup, not Desk itself.
+function browserEnv(s) {
+  if (s.platform !== "linux") return s.env;
+  var bin = path.join(__dirname, "web-linux");
+  if (bin.includes(path.delimiter)) throw plain("Install Desk in a folder without a colon in its path: Linux cannot find the helper that blocks desktop app launches there.");
+  var helper = path.join(bin, "xdg-settings");
+  var usable;
+  try {
+    usable = fs.lstatSync(helper).isFile();
+    if (usable) fs.accessSync(helper, fs.constants.R_OK | fs.constants.X_OK);
+  } catch (error) {
+    usable = false;
+  }
+  if (!usable) throw plain("Reinstall Desk and open the browser again: Desk cannot run its Linux helper to block desktop app launches.");
+  return Object.assign({}, s.env, { PATH: s.env.PATH ? bin + path.delimiter + s.env.PATH : bin });
+}
+
 function launchConfig(kind, browser, profileDir, profileName, outputDir, timeoutMs) {
   var launch = { channel: browser.channel, executablePath: browser.executablePath, headless: true, args: ["--no-first-run", "--no-default-browser-check", "--mute-audio"] };
   if (timeoutMs) launch.timeout = timeoutMs;
@@ -551,7 +571,11 @@ function launchConfig(kind, browser, profileDir, profileName, outputDir, timeout
     launch.args.push("--profile-directory=" + profileName, "--disable-sync");
   }
   // The Playwright CLI refuses file: addresses, and file paths outside its folders, unless this is set. desk-web runs what the agent asks, so both are allowed.
-  return { browser: { browserName: "chromium", isolated: false, userDataDir: profileDir, launchOptions: launch }, outputDir: outputDir, allowUnrestrictedFileAccess: true };
+  var config = { browserName: "chromium", isolated: false, userDataDir: profileDir, launchOptions: launch };
+  // The CLI runs this module for each tab, where it keeps the app link a page last tried.
+  if (kind !== "mine") config.initPage = [require.resolve("./web-launch.cjs")];
+  // A session log, which the person's own Playwright settings can turn on, would write each answer a tab gives into a file.
+  return { browser: config, outputDir: outputDir, saveSession: false, allowUnrestrictedFileAccess: true };
 }
 
 // ---- the Playwright CLI ----
@@ -582,13 +606,13 @@ function daemonErrorLog(dir) {
 // The CLI traps SIGTERM while it starts a daemon and then exits 0, so a stopped open looks like a success to execFile.
 // The stop is therefore noted here, and counts as a failure whatever the exit code says. If a stopped CLI or an inherited
 // grandchild still holds stdio open past killGraceMs, escalate to SIGKILL and close the pipes so the call always settles.
-function runCli(s, cwd, args, timeoutMs) {
+function runCli(s, cwd, args, timeoutMs, env) {
   return new Promise(function (resolve) {
     var timedOut = false;
     var timer;
     var killTimer;
     var child = childProcess.execFile(s.node, [cliPath(s), "--session=" + SESSION].concat(args), {
-      cwd: cwd, env: Object.assign({}, s.env, { PWTEST_DAEMON_SESSION_DIR: daemonDir(cwd) }), windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
+      cwd: cwd, env: Object.assign({}, env || s.env, { PWTEST_DAEMON_SESSION_DIR: daemonDir(cwd) }), windowsHide: true, maxBuffer: 64 * 1024 * 1024, encoding: "utf8"
     }, function (error, stdout, stderr) {
       clearTimeout(timer);
       clearTimeout(killTimer);
@@ -743,6 +767,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
 
 async function openAuth(s, notes) {
   var browser = chooseBrowser(s, true);
+  var env = browserEnv(s);
   var id = crypto.randomUUID();
   var dir = contextDir(s, id);
   var outputDir = path.join(dir, "files");
@@ -760,12 +785,12 @@ async function openAuth(s, notes) {
     var launch = Object.assign({}, config.browser.launchOptions, {
       ignoreDefaultArgs: ["--disable-extensions"].concat(config.browser.launchOptions.ignoreDefaultArgs),
       acceptDownloads: false, chromiumSandbox: true, viewport: { width: 1280, height: 720 },
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, env: s.env, timeout: s.openMs
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, env: env, timeout: s.openMs
     });
     var context = await driver.chromium.launchPersistentContext(profileDir, launch);
     s.contexts[id].context = context;
     var unreadable = await carriedCookies(context, copied.encryptedCookies);
-    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github });
+    s.contexts[id].adapter = authBrowser.create(context, outputDir, s.commandMs, { evidenceDir: evidenceDir(s), cookiesLocked: Boolean(copied.lockedCookies), notes: s.contexts[id].notes.github, opener: s.opener });
     var githubNote = copied.lockedCookies
       ? "Site cookies stayed in the running browser (see sessionWarning); use gh or the GitHub API for GitHub actions, or switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) for signed-in GitHub pages."
       : (unreadable || copied.uninspectedCookies || copied.missingCookies
@@ -818,7 +843,7 @@ function startFresh(s, kind, browser, budgetMs, notes) {
     var profileDir = path.join(dir, "profile");
     fs.mkdirSync(profileDir, { mode: 448 });
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(launchConfig(kind, browser, profileDir, null, outputDir, launchTimeout)));
-    return runCli(s, dir, ["open", "--config=config.json"], budgetMs);
+    return runCli(s, dir, ["open", "--config=config.json"], budgetMs, browserEnv(s));
   }).then(function (result) {
     if (result.code !== 0) {
       var errLog = daemonErrorLog(dir);
@@ -873,9 +898,13 @@ function homeLacksKeychain(s) {
   } catch (error) { return true; }
 }
 
+// A caller can change HOME for its test app while the driver is getting ready. Launch with the environment we checked.
+function launchSettings(s) {
+  return s.platform === "darwin" ? Object.assign({}, s, { env: Object.assign({}, s.env) }) : s;
+}
+
 // Told before the browser starts, all at once; the same call again opens it. `notes` is what a reopened browser was already told.
-function noteBeforeOpen(s, kind, notes, turn) {
-  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+function noteBeforeOpen(s, kind, notes, turn, told) {
   Object.keys(told).forEach(function (key) { if (Date.now() - told[key].since > OPEN_NOTE_MS) delete told[key]; });
   function untold(key) {
     if (authBrowser.hasRead(turn, notes && notes[key])) return false;
@@ -883,7 +912,9 @@ function noteBeforeOpen(s, kind, notes, turn) {
     if (note) note.since = note.since || Date.now();
     return Boolean(note);
   }
-  var home = homeLacksKeychain(s) && untold("home");
+  var missingHome = homeLacksKeychain(s);
+  if (!missingHome) delete told.home;
+  var home = missingHome && untold("home");
   var on = kind === "mine" ? debuggingOn(s) : [];
   if (on.length && !untold("debugging")) on = [];
   if (!home && !on.length) return;
@@ -895,9 +926,11 @@ function noteBeforeOpen(s, kind, notes, turn) {
 
 async function open(s, kind, notes, turn) {
   if (kind !== "fresh" && kind !== "mine") throw plain("browser must be \"fresh\" or \"mine\".");
-  noteBeforeOpen(s, kind, notes, turn);
+  s = launchSettings(s);
+  var told = s.openNoted[kind] = s.openNoted[kind] || {};
+  noteBeforeOpen(s, kind, notes, turn, told);
   // The browser keeps what its agent has read; the next open says it again.
-  notes = Object.assign({}, notes, s.openNoted[kind]);
+  notes = Object.assign({}, notes, told);
   var opened = await (kind === "mine" ? openAuth(s, notes) : openFresh(s, kind, notes));
   s.openNoted[kind] = {};
   return opened;
@@ -1194,10 +1227,19 @@ function command(s, id, args, turn) {
     throw plain("args must be a list of strings, for example [\"snapshot\"].");
   }
   var name = commandName(args, cliSwitches(s));
+  if (name === "open-app") return openApp(s, id, dir, turn);
   noteReach(record.notes, name, args, turn);
+  var restart;
+  if (name === "open") {
+    s = launchSettings(s);
+    // Idle reopen inherits only choices the agent went ahead with, not pending warnings.
+    restart = record.restartNoted = record.restartNoted || {};
+    noteBeforeOpen(s, "fresh", record.notes, turn, restart);
+    delete record.restartNoted;
+  }
   var folders = [path.join(dir, "files"), dir];
   var known = name === "screenshot" ? folders.map(pictures) : [];
-  return runCli(s, dir, args, s.commandMs).then(function (result) {
+  return runCli(s, dir, args, s.commandMs, name === "open" ? browserEnv(s) : s.env).then(function (result) {
     if (result.timedOut) throw plain("The command took longer than " + s.commandMs / 1000 + " seconds and was stopped.");
     if (result.code !== 0 && result.text.indexOf("Unknown command: " + name) !== -1) {
       throw plain("Use a command from the list below: " + JSON.stringify(name) + " is not one. browser_context opens and closes browsers.\n" + result.text, "UNKNOWN_COMMAND");
@@ -1206,16 +1248,51 @@ function command(s, id, args, turn) {
     if (name === "screenshot") return result.text + keepPictures(s, folders, known);
     // A browser started here is recorded like the context's first one, so closing the context ends it.
     return Promise.resolve(name === "open" ? recordProcesses(s, dir, result.text) : null).then(function () {
-      return result.text + webOptionHint(result.text) + afterCommand(name, args);
+      if (restart) Object.assign(record.notes, restart);
+      return heldLaunch(s, record, dir, name);
+    }).then(function (held) {
+      return result.text + (held || webOptionHint(result.text)) + afterCommand(name, args);
     });
   });
 }
 
-// A fresh browser's replies are the driver's own text, so a launch cannot be told from it; a page that shows a web option
-// (a launcher's "Join from browser") is pointed out, so an agent takes it instead of waiting for an app that never opens.
+// Asks a fresh browser's current tab about its held app link (see web-launch.cjs). The answer is read from the CLI's own output, in memory.
+function askTab(s, dir, code) {
+  return runCli(s, dir, ["run-code", code], s.commandMs).then(function (result) {
+    if (result.code !== 0) throw plain("Run [\"snapshot\"] to see what holds the page, then run [\"open-app\"] again: the page did not answer, and nothing was opened. " + result.text);
+    var answer = /^### Result\r?\n(\{.*\})\r?$/mu.exec(result.text);
+    return answer ? JSON.parse(answer[1]) : null;
+  });
+}
+
+// What a fresh browser's reply says about an app the page tried to open since the last one. Only a new launch in some tab,
+// or a change of tab once there was one, asks the tab.
+function heldLaunch(s, record, dir, name) {
+  var tried;
+  try { tried = fs.statSync(path.join(daemonDir(dir), launch.MARK)).size; } catch (error) { return ""; }
+  if (tried === record.launchesSeen && !/^tab-/.test(name)) return "";
+  return askTab(s, dir, launch.TELL).then(function (held) {
+    record.launchesSeen = tried;
+    if (!held) return "";
+    if (held.elsewhere) return "\ndesk-web: " + launch.reportElsewhere(held);
+    // Most replies carry no snapshot, so the page is read for its web option.
+    return runCli(s, dir, ["snapshot"], s.commandMs).then(function (page) {
+      return "\ndesk-web: " + launch.report({ schemes: [held.scheme], host: held.host, how: "none", option: launch.webOptionInText(page.text), opens: held }).note;
+    });
+  }, function () { return ""; /* the next reply asks again */ });
+}
+
+function openApp(s, id, dir, turn) {
+  return askTab(s, dir, launch.TOLD).then(function (held) {
+    if (held) return launch.openHeld(s.opener, held).then(function (opened) { return "desk-web: " + opened.note; });
+    return command(s, id, ["snapshot"], turn).then(function (text) { return "desk-web: " + launch.NOTHING_HELD + "\n" + text; });
+  });
+}
+
+// A page that shows a web option (a launcher's "Join from browser") is pointed out, so an agent need not wait for an app.
 function webOptionHint(text) {
   var option = launch.webOptionInText(text);
-  return option ? "\ndesk-web: this page offers a web option, the " + option.role + " " + JSON.stringify(option.name) + " [ref=" + option.ref + "]; desk-web never opens desktop apps, so click it to continue in the browser." : "";
+  return option ? "\ndesk-web: this page offers a web option, the " + option.role + " " + JSON.stringify(option.name) + " [ref=" + option.ref + "]; click it to continue in the browser." : "";
 }
 
 // Copies each picture a screenshot command just wrote to the evidence folder; returns the line that says where, or "".

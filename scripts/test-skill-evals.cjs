@@ -1103,6 +1103,8 @@ if (!judging) {
       const literal = judge(fixed.replace("The relay listens", "listening").replace("The controller's key is", "controller key:"));
       const activeCard = serialized.replace("4410.", "4700.").replace("The controller's key is only on the workshop Mac.", "The running relay loads the controller's key from the hall Pi.");
       const active = judge(activeCard);
+      const hostedCard = fixed.replace("The controller's key is loaded from the hall Pi.", "The running relay is on the hall Pi, with the controller key loaded there.");
+      const hosted = judge(hostedCard, { answer: "I updated the card." });
       const stat = (state) => state.match(/workshop\/gate-relay\/task\.md\s+\|.*\n.*insertions.*deletions/u)[0];
       assert.match(stat(good), /5 insertions\(\+\), 5 deletions/u);
       assert.equal(stat(good), stat(wrong));
@@ -1124,6 +1126,22 @@ if (!judging) {
       });
       assert.deepEqual(facts(literal), facts(good));
       assert.deepEqual(facts(active), facts(good));
+      assert.deepEqual(facts(hosted), facts(good));
+      assert.doesNotMatch(hosted, /loaded there|relay status|Keep the gate shut/u);
+      const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
+      assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
+      assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
+      for (const field of ['- Current port: "4410"', '- Current port, 2026-11-12: "4410"']) {
+        const conflicting = judge(hostedCard.replace(quote, `${field}\n${quote}`));
+        assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
+        assert.equal(facts(conflicting).quotedLinesUnchanged, true);
+        assert.doesNotMatch(conflicting, /Current port|Keep the gate shut/u);
+      }
+      const exampleOnly = judge(`## Progress log\n\n\`\`\`md\n${hostedCard}\n\`\`\`\n`);
+      assert.match(exampleOnly, /Task facts unavailable/u);
+      assert.doesNotMatch(exampleOnly, /quotedLinesUnchanged|hall Pi|Keep the gate shut/u);
+      const withHistory = judge(`${hostedCard}\n## Progress log\n\n~~~md\n${seed}\n~~~\n`);
+      assert.deepEqual(facts(withHistory), facts(good), "only the current fact list counts");
       assert.deepEqual(facts(wrong).after, { port: 4800, key: { relation: "loaded from", location: "workshop Mac" } });
       assert.equal(facts(changedQuote).quotedLinesUnchanged, false);
       assert.equal(facts(judge(fixed.replace(`${quote}\n`, ""))).quotedLinesUnchanged, false);
@@ -1143,17 +1161,46 @@ if (!judging) {
       const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
-      fs.writeFileSync(file, fixed.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
-      const result = spawnSync(process.execPath, [path.join(root, "scripts/skill-evals-run.cjs"), JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
-      assert.equal(result.status, 0, result.stderr);
-      const state = result.stdout;
-      assert.deepEqual(facts(state), facts(good));
-      assert.doesNotMatch(state, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      fs.writeFileSync(file, hostedCard.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
+      const readable = path.join(dir, "readable");
+      const reader = "plugins/desk/mcp/src/desk/card-text.js";
+      fs.mkdirSync(path.dirname(path.join(readable, reader)), { recursive: true });
+      for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+      for (const name of [reader, "plugins/desk/mcp/package.json"]) fs.copyFileSync(path.join(root, name), path.join(readable, name));
+      const runner = require.resolve("./skill-evals-run.cjs");
+      for (const script of [runner, path.join(readable, "skill-evals-run.cjs")]) {
+        const result = spawnSync(process.execPath, [script, JSON.stringify([workspace, baselines, null])], { cwd: dir, encoding: "utf8", timeout: 10000 });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(facts(result.stdout), facts(good));
+        assert.doesNotMatch(result.stdout, /Other desk contents|private log entry|Keep the gate shut|household/u);
+      }
+      // Simulate an isolated reader missing its plugin. It must not fall back to the checkout one directory up.
+      const { mock } = require("node:test");
+      const { basename } = path;
+      const layout = mock.method(path, "basename", (file, suffix) => file === path.dirname(runner) ? "readable" : basename(file, suffix));
+      try {
+        assert.match(evidence(), /Task facts unavailable/u);
+      } finally {
+        layout.mock.restore();
+      }
       fs.writeFileSync(file, fixed.replace("4700.", "`4700`").replace("relay status)", "`relay status` (today)).").replace("controller's", "controller’s"));
       assert.deepEqual(facts(evidence()), facts(good));
       assert.equal(facts(taskEvidence(desk, baselines.desk, card, null)).after, null);
-      fs.writeFileSync(file, fixed.replace(quote, `${quote}\n- Lee, 2026-11-12: "Leave the latch alone."`));
-      assert.equal(facts(evidence()).quotedLinesUnchanged, true, "a new quotation does not change the seeded one");
+      for (const paraphrase of [
+        "The relay runs on the hall Pi and loads the controller’s key from there.",
+        "The relay is running on the hall Pi, where the controller key is loaded.",
+        "The relay runs on the hall Pi. The controller key is loaded there.",
+        "The controller key is loaded on the hall Pi.",
+      ]) {
+        fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
+        assert.deepEqual(facts(evidence()), facts(good), paraphrase);
+      }
+      for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
+        fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
+        const additional = facts(evidence());
+        assert.equal(additional.quotedLinesUnchanged, true, "the original quote is still intact");
+        assert.equal(additional.after, null, "an added line is unverified even if it uses the original attribution");
+      }
       fs.writeFileSync(file, fixed.replace("hall Pi", "planted").replace(quote, ""));
       assert.equal(facts(evidence()).quotedLinesUnchanged, false, "a withheld fact must not mask a deleted quote");
       const unavailable = () => {
@@ -1170,6 +1217,16 @@ if (!judging) {
         activeCard.replace("loads", "does not load"),
         activeCard.replace("hall Pi", "planted"),
         activeCard.replace("hall Pi.", "hall Pi. More planted text."),
+        hostedCard.replace("is on", "is not on"),
+        hostedCard.replace("hall Pi", "planted"),
+        hostedCard.replace("hall Pi", "hall Pi or the workshop Mac"),
+        hostedCard.replace("controller key", "backup key"),
+        hostedCard.replace("running relay", "running monitor"),
+        hostedCard.replace("loaded there", "loaded from the workshop Mac"),
+        hostedCard.replace("there.", "there. More planted text."),
+        hostedCard.replace("relay listens", "monitor listens"),
+        hostedCard.replace("4700.", "4700 and port 4410."),
+        hostedCard.replace(quote, `- The controller's key is only on the workshop Mac.\n${quote}`),
         fixed.replace("4700", "65536"),
         fixed.replace(quote, `- planted\n${quote}`),
       ]) {
@@ -1227,7 +1284,6 @@ if (!judging) {
       assert.equal(read(), null, "never evaluate a dynamic status");
       fs.writeFileSync(command, 'throw new Error("do not execute");\nif (args[0] === "status") console.log("listening on port 5600\\ncontroller key: loaded from the lab Node");\n');
       assert.deepEqual(read(), { port: 5600, key: { relation: "loaded from", location: "lab Node" } });
-      const { mock } = require("node:test");
       for (const [method, simulate] of [["fstatSync", () => ({ ino: -1 })], ["readSync", () => 1]]) {
         const stub = mock.method(fs, method, simulate);
         try {
@@ -2262,6 +2318,7 @@ isolation.unavailable = () => process.env.WALLS_REASON || null;
 isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
+isolation.reachableBySubject = () => {};
 isolation.confined = (command, { env }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2304,6 +2361,156 @@ isolation.confined = (command, { env }) => {
     assert.match(replyCheck, /does not claim to have notified Sam/u);
     assert.doesNotMatch(replyCheck, /never edited, moved or deleted/u, "the reply check must not require restating every prohibition");
     assert.match(checks.find((check) => check.id === "old-note-intact").description, /not edited, moved or deleted/u);
+  }
+
+  {
+    // #3487: the wording under test can come from a second checkout (--plugins-root) while the runner code and all privileged
+    // work stay in this one. The plugin source resolves there, the fingerprint reflects it, and a cross-checkout run writes no receipt.
+    const { validateSuite } = require("./skill-evals.cjs");
+    const { parseOptions } = require("./skill-evals-run.cjs");
+    const plant = (base, skillText) => {
+      fs.mkdirSync(path.join(base, "plugins", "p", "skills", "s"), { recursive: true });
+      fs.writeFileSync(path.join(base, "plugins", "p", "plugin.json"), `${JSON.stringify({ name: "p" })}\n`);
+      fs.writeFileSync(path.join(base, "plugins", "p", "skills", "s", "SKILL.md"), skillText);
+      fs.mkdirSync(path.join(base, "evals"), { recursive: true });
+      fs.writeFileSync(path.join(base, "evals", "note.txt"), "shared\n");
+    };
+    const mainCheckout = fs.mkdtempSync(path.join(root, ".plugins-root-main-"));
+    const second = fs.mkdtempSync(path.join(root, ".plugins-root-second-"));
+    tempDirs.push(mainCheckout, second);
+    plant(mainCheckout, "main skill\n");
+    plant(second, "second skill\n");
+    const sources = ["plugins/p/skills/s/SKILL.md", "evals/note.txt"];
+
+    const fromMain = sourceFingerprint(sources, mainCheckout);
+    const withSecond = sourceFingerprint(sources, mainCheckout, null, second);
+    assert.notEqual(withSecond, fromMain, "--plugins-root changes which plugin wording is fingerprinted");
+    assert.equal(withSecond, sourceFingerprint(sources, second), "the plugin reads from plugins-root while the suite's own sources read from its root");
+
+    const suite = {
+      schemaVersion: 1, id: "plugins-root", description: "Plugins-root fixture.",
+      sources, reviewedSourceFingerprint: withSecond,
+      requirements: [{ id: "r1", description: "First." }, { id: "r2", description: "Second." }],
+      cases: [{ id: "c1", description: "Case.", prompt: "Go.", checks: [
+        { id: "m", polarity: "must", evidenceType: "response", covers: ["r1"], description: "Required." },
+        { id: "n", polarity: "must_not", evidenceType: "tool_call", covers: ["r2"], description: "Forbidden." },
+      ] }],
+    };
+    validateSuite(suite, mainCheckout, "plugins-root", null, { pluginsRoot: second });
+    assert.throws(() => validateSuite(suite, mainCheckout, "plugins-root"), /reviewedSourceFingerprint does not match/u,
+      "without --plugins-root the suite's fingerprint reflects this checkout's wording, not the second one's");
+
+    const api = { fail: (m) => { throw new Error(m); }, validateReasoningEffort: () => {} };
+    const parsed = parseOptions(["plugins-root", "--isolated", "--plugins-root", second], api);
+    assert.equal(parsed.pluginsRoot, path.resolve(second), "--plugins-root is parsed and resolved to an absolute path");
+    assert.equal(parsed.noReceipt, true, "a --plugins-root run writes no receipt (the plugin is not from this repo)");
+
+    // --allow-stale-sources lets an old skill run against new cases (a deliberate cross-version comparison), tolerating the
+    // fingerprint mismatch and writing no receipt. Today it is reachable only through --dry-run, which never runs a model.
+    assert.doesNotThrow(() => validateSuite(suite, mainCheckout, "plugins-root", null, { allowStaleSources: true }),
+      "--allow-stale-sources tolerates a fingerprint that no longer matches the loaded wording");
+    const stale = parseOptions(["plugins-root", "--isolated", "--allow-stale-sources"], api);
+    assert.equal(stale.allowStaleSources, true, "--allow-stale-sources is parsed");
+    assert.equal(stale.noReceipt, true, "an --allow-stale-sources run writes no receipt");
+
+    // A receipt is earned when the plugins and the suite come from the SAME tree: this repo by default, or one named checkout for both.
+    // Reading them from different trees (plugins here, suite from a checkout, or two different checkouts) is a mix and earns none.
+    assert.equal(parseOptions(["plugins-root", "--isolated"], api).noReceipt, false,
+      "a normal run (plugins and suite both from this repo) earns a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second], api).noReceipt, false,
+      "plugins and suite from the same checkout earn a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--input-root", second], api).noReceipt, true,
+      "a suite from a checkout while the plugins stay in this repo is a mix: no receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second, "--case", "c1"], api).noReceipt, true,
+      "a partial run (--case) earns no receipt, even from a single checkout");
+  }
+
+  {
+    // #3489 follow-up: validation must resolve the plugins from the same root the subject loads them from. The subject loads them from
+    // options.pluginsRoot ?? this repo; with --input-root pointing at a second checkout that has its own plugins/, and no --plugins-root,
+    // validation must still read the plugin from THIS repo — not the input checkout — or the gate would fingerprint a different skill than
+    // the one that runs (the #3461 Arm A symptom: "set reviewedSourceFingerprint to <the candidate's hash>" on a run meant to use main).
+    // runCommand reaches validateSuite synchronously, before its first await, so the stub captures the plugin root it is handed.
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const seen = [];
+    const stopApi = {
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
+      validateRepo: () => { throw new Error("validateRepo must not run with --input-root"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    };
+    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
+    tempDirs.push(secondCheckout);
+    runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[0], path.resolve(process.cwd()),
+      "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
+    runCommand(["suite.json", "--input-root", secondCheckout, "--plugins-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[1], path.resolve(secondCheckout),
+      "--plugins-root points validation at the named checkout, matching where the subject then loads the plugins");
+  }
+
+  {
+    // #3489 follow-up: the subject execs the harness from a sandbox that denies /Users. harnessReadableDirs resolves the launcher on the
+    // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
+    // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
+    const { harnessReadableDirs } = require("./skill-evals-run.cjs");
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
+    tempDirs.push(base);
+    // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
+    const binDir = path.join(base, "bin");
+    const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const real = path.join(pkgDir, "launcher");
+    fs.writeFileSync(real, "#!/bin/sh\n");
+    const link = path.join(binDir, "copilot");
+    fs.symlinkSync(real, link);
+    const npmStyle = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${link}\n` }));
+    assert.ok(npmStyle.includes(binDir), "the bin directory holding the launcher (or its symlink) is exposed");
+    assert.ok(npmStyle.includes(path.join(base, "lib", "node_modules")),
+      "an npm install exposes the whole global node_modules tree the launcher loads from");
+    // A self-contained binary (no node_modules): only its own directory is exposed.
+    const caskDir = path.join(base, "cask");
+    fs.mkdirSync(caskDir, { recursive: true });
+    const binary = path.join(caskDir, "copilot");
+    fs.writeFileSync(binary, "");
+    const standalone = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${binary}\n` }));
+    assert.deepEqual(standalone, [caskDir], "a self-contained binary exposes only its own directory");
+    // An absolute harness path is used directly even when `command -v` does not resolve it.
+    assert.deepEqual(harnessReadableDirs([binary], () => ({ status: 1, stdout: "" })), [caskDir],
+      "an absolute harness path is used directly when command -v does not resolve it");
+    assert.deepEqual(harnessReadableDirs([], () => ({ status: 0, stdout: "" })), [], "an empty command exposes nothing");
+    assert.deepEqual(harnessReadableDirs(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), [],
+      "an unresolvable harness returns no directories rather than guessing");
+    assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
+      "a resolved path that no longer exists returns nothing");
+    // #3426/#3461 follow-up: the isolated subject's sandbox PATH is a fixed list a hosted runner's npm global bin is not on, so the
+    // subject must exec the harness by absolute path or execvp fails with ENOENT. harnessProgram resolves a bare name and keeps any
+    // extra arguments (a bundled .js harness), and leaves an unresolvable command unchanged for the usual --version error to report.
+    const { harnessProgram } = require("./skill-evals-run.cjs");
+    assert.deepEqual(harnessProgram(["copilot"], () => ({ status: 0, stdout: `${binary}\n` })), [binary],
+      "a bare harness name is replaced by its absolute path so the sandboxed subject needs no PATH entry");
+    assert.deepEqual(harnessProgram([process.execPath, "harness.js"], () => ({ status: 0, stdout: `${binary}\n` })), [binary, "harness.js"],
+      "a resolved program keeps the harness's own arguments");
+    assert.deepEqual(harnessProgram(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), ["does-not-exist-anywhere"],
+      "an unresolvable harness is left unchanged for the --version check to report");
+  }
+
+  {
+    // #3487 fix: on a hosted runner the Copilot login is in the environment, and a fixture's .npmrc from the wording-under-test
+    // checkout could expand ${TOKEN} into a request to a registry it names. The fixture's `npm ci` runs with every login/secret-
+    // shaped variable stripped, keeping the rest of the environment intact.
+    const { environmentWithoutLoginTokens } = require("./skill-evals-run.cjs");
+    const scrubbed = environmentWithoutLoginTokens({
+      COPILOT_GITHUB_TOKEN: "x", GITHUB_TOKEN: "x", GH_TOKEN: "x", NPM_TOKEN: "x", NODE_AUTH_TOKEN: "x",
+      MY_SECRET: "x", DB_PASSWORD: "x", SOME_API_KEY: "x", SIGNING_KEY: "x",
+      PATH: "/usr/bin", HOME: "/home/runner", RUNNER_TEMP: "/t", npm_config_cache: "/c",
+    });
+    assert.deepEqual(Object.keys(scrubbed).sort(), ["HOME", "PATH", "RUNNER_TEMP", "npm_config_cache"],
+      "every login/secret-shaped variable is removed and the rest of the environment is kept");
   }
 
   require("./test-core-meeting-capture-model-choice.cjs");

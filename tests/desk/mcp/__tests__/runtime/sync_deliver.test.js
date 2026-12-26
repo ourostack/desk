@@ -334,6 +334,40 @@ async function mkArchiveWithReader(firstSave) {
   return { origin, desk, archive }
 }
 
+for (const pinned of [true, false]) test(`a file monitor cannot block replay path checks with ${pinned ? "pinned objects (#3532)" : "an uncertain replacement list (#3533)"}`, async () => {
+  const { origin, desk, archive } = await mkArchiveWithReader()
+  const pending = undeliveredCommits({ root: desk })
+  const tip = bare(origin, ["rev-parse", "main"])
+  const reports = []
+  let timeouts = 0
+  let interrupt = true
+  const spawnGit = (cmd, args, opts) => {
+    if (!pinned && args.includes("replace")) return { status: 128, stderr: "cannot list replacements" }
+    if (interrupt && args.includes("diff-tree") && args.includes(archive)) {
+      timeouts++
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    const result = spawnSync(cmd, args, opts)
+    if (replayBatch(args)) assert.doesNotMatch(result.stderr, /monitor unavailable/u)
+    return result
+  }
+  const sync = () => runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(await sync(), { result: "blocked", reason: "replay_failed", unpushed: 2 })
+  assert.equal(timeouts, pinned ? 2 : 1)
+  assert.equal(reports[0], `replay_failed: Run git diff-tree --root -r <oid> to check the paths for live readers. git diff-tree failed (ETIMEDOUT, signal SIGTERM${pinned ? ", retried once" : ""})`)
+  assert.equal(bare(origin, ["rev-parse", "main"]), tip)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+
+  // A real monitor emitting a diagnostic makes the listing unusable without a wall-clock wait.
+  interrupt = false
+  git(desk, ["config", "core.fsmonitor", "echo monitor unavailable >&2; exit 1"])
+  assert.deepEqual(await sync(), { result: "blocked", reason: "conflict", unpushed: 1 })
+  assert.equal(reports.length, 1)
+  assert.deepEqual(undeliveredCommits({ root: desk }), [archive])
+  assert.equal(bare(origin, ["show", "main:reports/source/input.txt"]), "in use\n")
+  assert.equal(bare(origin, ["show", "main:tasks/other.md"]), "saved\n")
+})
+
 test("a transient path lookup failure still protects a live reader and delivers the ordinary save (#3464)", async () => {
   const { origin, desk, archive } = await mkArchiveWithReader()
   const before = await dirtyOtherWork(desk)
@@ -1602,6 +1636,31 @@ test("a worker whose sibling moves the checkout to the same commit first finds i
   assert.equal(git(again.desk, ["rev-parse", "HEAD"]), bare(again.origin, ["rev-parse", "main"]))
 })
 
+test("sync delivers waiting saves without querying the shared file monitor in the private replay (#3486)", async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "notes/remote.md", "local\n", "second")
+  const monitor = path.join(desk, ".git", "monitor").replaceAll("\\", "/")
+  writeFileSync(monitor, `#!/bin/sh
+if test -f .git; then echo replay >> "$0.calls"; else echo shared >> "$0.calls"; fi
+exit 1
+`, { mode: 0o755 })
+  git(desk, ["config", "core.fsmonitor", monitor])
+  const before = await dirtyOtherWork(desk)
+  const reports = []
+  const result = await runPushWorker({ root: desk, clock: instantClock, fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "ok" }, reports.join("\n"))
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.equal(bare(origin, ["show", "main:tasks/mine.md"]), "mine\n")
+  const notes = bare(origin, ["show", "main:notes/remote.md"])
+  assert.match(notes, /^remote$/mu)
+  assert.match(notes, /^local$/mu)
+  assert.deepEqual(await snapshot(desk), before)
+  assert.equal(git(desk, ["config", "core.fsmonitor"]).trim(), monitor)
+  const calls = await fs.readFile(`${monitor}.calls`, "utf8")
+  assert.match(calls, /^shared$/mu)
+  assert.doesNotMatch(calls, /^replay$/mu)
+})
+
 test("both saves reach the remote once when a private pick times out with changes staged (#3454)", async () => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "tasks/more.md", "more\n", "second")
@@ -2122,11 +2181,13 @@ test("a delivery keeps the delivered entries another writer records while it pus
   assert.equal(delivered.length, 3, "the two pushed commits and the other writer's entry, each once")
 })
 
-test("boot adds nothing when the pending list cannot be read", async () => {
+test("boot asks the worker to verify an unreadable pending list without claiming a count", async () => {
   const { desk } = await mkShared()
   await commit(desk, "tasks/a.md", "a\n", "a")
   const unreadable = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 1, stdout: "", stderr: "" }))
-  const result = await syncWorkspace({ root: desk, env: process.env, spawnGit: unreadable, scheduleDelivery: () => assert.fail("nothing to deliver") })
+  const started = []
+  const result = await syncWorkspace({ root: desk, env: process.env, spawnGit: unreadable, scheduleDelivery: request => started.push(request.root) })
+  assert.deepEqual(started, [desk])
   assert.equal("unpushed" in result, false)
 })
 

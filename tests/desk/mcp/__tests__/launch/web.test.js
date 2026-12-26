@@ -94,9 +94,26 @@ if (verb === "open" && mode === "open-trapped-pipe") {
   process.stderr.write("TRAPPED_PIPE_REASON\\n")
   setTimeout(() => {}, 10000)
 }
-if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
+if (verb === "snapshot" && mode === "launcher" && fs.existsSync("fake-tab.json") && fs.readFileSync("fake-tab.json", "utf8").includes("zoomus")) process.stdout.write('- button "Join from browser" [ref=f2e4]\\n')
+else if (verb === "snapshot" && mode === "web-option") process.stdout.write('- button "Open app" [ref=e3]\\n- link "Join from browser" [ref=e4] [cursor=pointer]:\\n')
 else if (verb === "snapshot") process.stdout.write("- generic [ref=e1]\\n")
 if (verb === "screenshot" && mode !== "no-picture") { fs.writeFileSync(path.join(process.cwd(), "files", "page-1.png"), "PNG"); process.stdout.write("### Result\\n- [Screenshot](files/page-1.png)\\n") }
+// "launcher" is a page on zoom.example.test/app that tries to open an app; any other address holds nothing. "launcher-stuck" is one a dialog holds.
+if (mode.startsWith("launcher")) {
+  const file = path.join(process.cwd(), "fake-tab.json")
+  if (verb === "goto" && /\\/(?:app|popup)$/.test(args[2])) {
+    fs.writeFileSync(file, JSON.stringify({ latest: { scheme: "zoomus", host: "zoom.example.test", address: "zoomus://zoom.us/join?confno=SECRET_QUERY" }, told: null, elsewhere: args[2].endsWith("/popup") }))
+    fs.mkdirSync(process.env.PWTEST_DAEMON_SESSION_DIR, { recursive: true })
+    fs.appendFileSync(path.join(process.env.PWTEST_DAEMON_SESSION_DIR, "app-launches"), ".")
+  } else if (verb === "goto") fs.writeFileSync(file, "{}")
+  if (verb === "run-code") {
+    if (mode === "launcher-stuck") { process.stderr.write("a dialog is open\\n"); process.exit(1) }
+    const tab = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+    const page = { deskLaunch: { told: tab.told || null, tell() { const entry = tab.elsewhere ? null : tab.latest; if (entry) { tab.told = entry; tab.latest = null } return entry } }, context: () => ({ pages: () => [{ deskLaunch: { latest: tab.latest } }] }) }
+    process.stdout.write("### Result\\n" + JSON.stringify(eval("(" + args[2] + ")")(page)) + "\\n### Ran Playwright code\\n")
+    fs.writeFileSync(file, JSON.stringify(tab))
+  }
+}
 if (verb === "fail-quiet") process.exit(1)
 if (verb === "fail-loud") { process.stderr.write("boom\\n"); process.exit(1) }
 if (verb === "sleep") setTimeout(() => {}, 10000)
@@ -1366,6 +1383,57 @@ test("startup retains stale authenticated copies without native CLI attachment o
   assert.equal(calls().length, 0)
 })
 
+test("Linux keeps the launch guard in one PATH entry, even with no inherited PATH", { skip: process.platform !== "linux" }, async (t) => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  delete options.env.PATH
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver })
+  t.after(() => controller.closeAll())
+  const open = () => controller.call("browser_context", { action: "open", browser: "mine" })
+  const bin = path.join(path.dirname(webFile), "web-linux")
+  const { contextId } = json(await open())
+  const launch = native.calls.find(([name]) => name === "launchPersistentContext")
+  assert.deepEqual(launch[2].env.PATH.split(path.delimiter), [bin], "no empty entry to search the working directory")
+  assert.equal(options.env.PATH, undefined, "Desk's own environment stays untouched")
+  await controller.call("browser_context", { action: "close", contextId })
+
+  const join = path.join
+  t.mock.method(require("node:path"), "join", (...args) => {
+    const result = join(...args)
+    return result === bin ? bin + ":other" : result
+  })
+  const refused = await open()
+  assert.equal(refused.isError, true)
+  assert.match(text(refused), /folder without a colon/u)
+  assert.equal(native.calls.filter(([name]) => name === "launchPersistentContext").length, 1)
+})
+
+test("Linux refuses to start without its app launch guard rather than silently losing input", { skip: process.platform !== "linux" }, async (t) => {
+  const { options, tmp, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const helper = path.join(path.dirname(webFile), "web-linux", "xdg-settings")
+  const { accessSync, lstatSync } = fs
+  const controller = web.createController(options)
+  t.after(() => controller.closeAll())
+  for (const problem of ["not executable", "directory"]) {
+    await t.test(problem, async (t) => {
+      // A readable, searchable directory passes access(R_OK | X_OK) but is skipped during a PATH search.
+      t.mock.method(fs, "lstatSync", (file, ...args) => lstatSync(file === helper && problem === "directory" ? tmp : file, ...args))
+      t.mock.method(fs, "accessSync", (file, mode) => {
+        if (file === helper && problem === "not executable") throw new Error(problem)
+        return accessSync(file === helper ? tmp : file, mode)
+      })
+      for (const browser of ["fresh", "mine"]) {
+        const reply = await controller.call("browser_context", { action: "open", browser })
+        assert.equal(reply.isError, true)
+        assert.match(text(reply), /Reinstall Desk.*Linux helper/u)
+        assert.deepEqual(fs.readdirSync(tmp), [])
+      }
+    })
+  }
+})
+
 test("fresh opens in a private folder, runs page commands and deletes the folder on close", async () => {
   const { options, tmp, calls, state } = await setup()
   const controller = web.createController(options)
@@ -1723,8 +1791,77 @@ test("a fresh browser's reply points out a page's web option, and says nothing o
   const controller = web.createController(options)
   const { contextId } = json(await controller.call("browser_context", { action: "open" }))
   const withOption = text(await controller.call("browser_command", { contextId, args: ["snapshot"] }))
-  assert.match(withOption, /desk-web: this page offers a web option, the link "Join from browser" \[ref=e4\]; desk-web never opens desktop apps, so click it/u)
+  assert.match(withOption, /desk-web: this page offers a web option, the link "Join from browser" \[ref=e4\]; click it to continue in the browser\./u)
   assert.doesNotMatch(withOption, /Open app.*\n.*offers a web option, the button/u)
+})
+
+test("a fresh browser says when its page tried to open an app, and open-app opens it when asked, never showing the link", async () => {
+  const { options, calls, tmp } = await setup({ mode: "launcher" })
+  const opened = []
+  const openerSpawn = (file, args) => {
+    opened.push(args.at(-1))
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => child.emit("exit", 0))
+    return child
+  }
+  const controller = web.createController({ ...options, openerSpawn })
+  const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+  const replies = []
+  const run = async (...args) => {
+    const reply = await controller.call("browser_command", { contextId, args })
+    replies.push(text(reply))
+    return reply
+  }
+  const config = JSON.parse(fs.readFileSync(path.join(tmp, `desk-browser-${contextId}`, "config.json"), "utf8"))
+  assert.equal(typeof require(config.browser.initPage[0]).default, "function", "the driver watches each tab with Desk's own module")
+
+  const nothing = text(await run("open-app"))
+  assert.match(nothing, /^desk-web: Nothing was opened: .*\n- generic \[ref=e1\]/u, "the page's state comes with it")
+  const held = text(await run("goto", "https://zoom.example.test/app"))
+  assert.match(held, /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\)\. The page offers a web option, the button "Join from browser"\. To stay in the browser, click it with \["click","f2e4"\]\. To open the app instead, run \["open-app"\]: the zoomus: link from zoom\.example\.test then opens on the person's screen, in their account\.$/u)
+  assert.deepEqual(opened, [], "nothing opens by itself")
+  assert.doesNotMatch(text(await run("snapshot")), /held back/u, "a launch is reported once")
+  assert.match(text(await run("open-app")), /^desk-web: desk-web handed the zoomus: link from zoom\.example\.test to (?:macOS|Windows|Linux) to open\. It cannot see whether the app opened/u)
+  assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+  const asked = calls().length
+  await run("tab-select", "0")
+  assert.equal(calls().length - asked, 2, "a change of tab asks the tab that is now in front")
+
+  await run("goto", "https://zoom.example.test/other")
+  assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another page drops it")
+  assert.match(text(await run("goto", "https://zoom.example.test/popup")), /desk-web: desk-web held back an attempt by zoom\.example\.test to open an app \(zoomus:\) in another tab\. Run \["tab-list"\], then \["tab-select","<its number>"\]: .*\["open-app"\]/u)
+  assert.match(text(await run("open-app")), /^desk-web: Nothing was opened/u, "another tab's launch opens only from that tab")
+  options.env.FAKE_CLI_MODE = "launcher-stuck"
+  assert.doesNotMatch(text(await run("goto", "https://zoom.example.test/app")), /held back/u)
+  const stuck = await run("open-app")
+  assert.equal(stuck.isError, true)
+  assert.match(text(stuck), /^Run \["snapshot"\] to see what holds the page, .*nothing was opened\. a dialog is open/u)
+  options.env.FAKE_CLI_MODE = "launcher"
+  assert.match(text(await run("snapshot")), /held back an attempt by zoom\.example\.test/u, "a launch the tab could not answer about is told by the next reply")
+  assert.equal(opened.length, 1)
+  assert.equal(replies.join("\n").includes("SECRET_QUERY"), false)
+  await controller.closeAll()
+})
+
+test("mine's open-app uses the system's opener too", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const opened = []
+  const openerSpawn = (file, args) => { opened.push(args.at(-1)); throw Object.assign(new Error(args.at(-1)), { code: "E2BIG" }) }
+  const controller = web.createController({ ...options, authDriver: native.driver, openerSpawn })
+  const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+  const run = async (...args) => json(await controller.call("browser_command", { contextId, args }))
+  await run("snapshot")
+  const attempt = { url: () => "zoomus://zoom.us/join?confno=SECRET_QUERY", resourceType: () => "document", isNavigationRequest: () => true, frame: () => native.page.mainFrame(), failure: () => ({ errorText: "net::ERR_ABORTED" }) }
+  native.page.emit("request", attempt)
+  native.page.emit("requestfailed", attempt)
+  assert.deepEqual((await run("snapshot")).appLaunch.next.at(-1), ["open-app"])
+  const reply = await run("open-app")
+  assert.match(reply.openApp.note, /reported a failure \(E2BIG\)/u)
+  assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+  assert.equal(JSON.stringify(reply).includes("SECRET_QUERY"), false)
+  await controller.closeAll()
 })
 
 test("browser_command runs whatever the CLI has, and reports failures plainly", async () => {
@@ -2489,6 +2626,81 @@ test("real: fresh goto opens a file: fixture and snapshot reads it", { skip: rea
   }
 })
 
+// Neither Desk nor the driver leaves the link in a file. The browser's own profile holds the page's script, so it is not read.
+function notInFiles(tmp, env) {
+  const wrote = []
+  let files = 0
+  const read = (folder) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const file = path.join(folder, entry.name)
+      if (entry.isDirectory() && entry.name !== "profile" && !entry.name.startsWith("playwright-core-")) read(file)
+      else if (entry.isFile() && ++files && fs.readFileSync(file).includes("SECRET_QUERY")) wrote.push(`${entry.name}: ${fs.readFileSync(file, "utf8").slice(0, 500)}`)
+    }
+  }
+  read(tmp)
+  read(env.DESK_BROWSER_STATE_DIR)
+  assert.ok(files > 2, "the driver's own files were read")
+  assert.deepEqual(wrote, [])
+}
+
+test("real: fresh reports a page's own app launch and hands it to the opener only when asked", { skip: real, timeout: 300000 }, async (t) => {
+  const { tmp, env, url, page } = await realSetup()
+  page.removeAllListeners("request")
+  page.on("request", (request, response) => {
+    response.setHeader("content-type", "text/html")
+    const link = `location.href = "zoomus://zoom.us/join?confno=SECRET_QUERY"`
+    response.end(request.url === "/opener" ? `<title>Opener</title><button onclick="window.open('/app')">Now</button><button onclick="window.open('/soon')">Soon</button><button onclick="window.open('zoomus://zoom.us/join?confno=SECRET_QUERY')">Bare</button><button onclick="const tab = window.open(''); tab.location = 'zoomus://zoom.us/join?confno=SECRET_QUERY'">Blank</button>` : /^\/(?:app|soon)$/u.test(request.url) ? `<title>Join</title><button>Join from browser</button><script>${request.url === "/app" ? link : `setTimeout(() => { ${link} }, 1000)`}</script>` : "<title>Other</title>")
+  })
+  const opened = []
+  const openerSpawn = (file, args) => {
+    opened.push(args.at(-1))
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    setImmediate(() => child.emit("exit", 0))
+    return child
+  }
+  const controller = web.createController({ env, tmpDir: tmp, openerSpawn })
+  try {
+    let { contextId } = json(await controller.call("browser_context", { action: "open", browser: "fresh" }))
+    const run = async (...args) => text(await controller.call("browser_command", { contextId, args }))
+    let told = await run("goto", `${url}/app`)
+    for (let tries = 0; tries < 10 && !/held back/u.test(told); tries++) told += await run("snapshot")
+    assert.match(told, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\).*run \["open-app"\]/u)
+    assert.equal(told.includes("SECRET_QUERY"), false)
+    assert.deepEqual(opened, [])
+    assert.match(await run("open-app"), /handed the zoomus: link from 127\.0\.0\.1 to /u)
+    assert.deepEqual(opened, ["zoomus://zoom.us/join?confno=SECRET_QUERY"])
+    await run("goto", `${url}/other`)
+    assert.match(await run("open-app"), /Nothing was opened/u)
+    assert.equal(opened.length, 1)
+
+    notInFiles(tmp, env)
+
+    // A tab the page itself opens is watched too: one that launches at once, one that launches later, a blank one the page
+    // then points at the link, and one opened on the link itself, which the driver never lists.
+    contextId = json(await controller.call("browser_context", { action: "open", browser: "fresh" })).contextId
+    for (const [index, name] of ["Now", "Soon", "Blank", "Bare"].entries()) {
+      await run("goto", `${url}/opener`)
+      const opener = await run("snapshot")
+      let popup = await run("click", new RegExp(`button "${name}" \\[ref=(\\w+)\\]`, "u").exec(opener)[1])
+      for (let tries = 0; tries < 10 && !/held back/u.test(popup); tries++) popup += await run("tab-list")
+      assert.match(popup, /held back an attempt by 127\.0\.0\.1 to open an app \(zoomus:\)/u, `${name}: ${popup}`)
+      const elsewhere = /in another tab\./u.test(popup)
+      t.diagnostic(`${name}: ${elsewhere ? "waits in the new tab" : "waits in the tab that opened it"}`)
+      if (elsewhere) popup = await run("tab-select", "1")
+      if (name === "Now" || name === "Soon") assert.match(popup, /The page offers a web option, the button "Join from browser"\..*run \["open-app"\]/u, `${name}: ${popup}`)
+      assert.match(await run("open-app"), /handed the zoomus: link from 127\.0\.0\.1/u, `${name}: ${popup}`)
+      assert.equal(opened.length, index + 2)
+      if (/- 1: /u.test(await run("tab-list"))) await run("tab-close", "1")
+    }
+
+    notInFiles(tmp, env)
+  } finally {
+    await controller.closeAll()
+    page.closeAllConnections()
+    page.close()
+  }
+})
+
 test("real: fresh opens headless, loads a page, closes and its folder is gone", { skip: real, timeout: 300000 }, async () => {
   const { tmp, env, url, page } = await realSetup()
   const controller = web.createController({ env, tmpDir: tmp })
@@ -2514,6 +2726,83 @@ test("real: fresh opens headless, loads a page, closes and its folder is gone", 
     await controller.closeAll()
     page.closeAllConnections()
     page.close()
+  }
+})
+
+test("real: Linux can click Join from browser once after an app link and on the next page (#3493)", { skip: real || process.platform !== "linux", timeout: 300000 }, async (t) => {
+  const { root, tmp, env, url, page } = await realSetup()
+  t.after(() => {
+    page.closeAllConnections()
+    page.close()
+  })
+  const profile = path.join(root, "empty-profile")
+  fs.mkdirSync(path.join(profile, "Default"), { recursive: true })
+  fs.writeFileSync(path.join(profile, "Local State"), JSON.stringify({ profile: { last_used: "Default" } }))
+  fs.writeFileSync(path.join(profile, "Default", "Preferences"), "{}")
+  // Even on regression, the synthetic scheme has no handler and cannot reach the desktop.
+  const bin = path.join(root, "bin")
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, "xdg-settings"), "#!/bin/sh\nexit 1\n", { mode: 0o700 })
+  fs.writeFileSync(path.join(bin, "xdg-open"), '#!/bin/sh\necho refused >> "$DESK_BROWSER_STATE_DIR/opened"\nexit 1\n', { mode: 0o700 })
+  env.PATH = bin + path.delimiter + env.PATH
+  const joined = []
+  page.removeAllListeners("request")
+  page.on("request", (request, response) => {
+    response.setHeader("content-type", "text/html")
+    if (request.url.startsWith("/joined/")) {
+      joined.push(request.url)
+      return response.end("<title>Joined</title>")
+    }
+    response.end(`<title>Meeting</title><button>Join from browser</button><script>
+      let count = 0
+      document.querySelector("button").onclick = event => {
+        document.title = "Clicked " + (++count) + " trusted: " + event.isTrusted
+        window.open("/joined" + location.pathname)
+      }
+      if (location.pathname === "/launch") onload = () => setTimeout(() => { location.href = "desk-unhandled-test://invalid/join" }, 0)
+    </script>`)
+  })
+  const controller = web.createController({ env, tmpDir: tmp, profileRoots: { chrome: profile, msedge: profile } })
+  try {
+    for (const browser of ["fresh", "mine"]) {
+      const open = () => controller.call("browser_context", { action: "open", browser })
+      const first = await open()
+      // The test runner's --import can prompt a note before opening the empty profile.
+      const { contextId } = json(first.structuredContent?.code === "browser_debugging_on" ? await open() : first)
+      const run = async (...args) => {
+        const reply = await controller.call("browser_command", { contextId, args })
+        assert.equal(reply.isError, false, text(reply))
+        return text(reply)
+      }
+      for (const route of ["/launch", "/next"]) {
+        let loaded = await run("goto", url + route)
+        if (route === "/next") {
+          const snapshot = await run("snapshot")
+          const ref = /button(?: "Join from browser")? \[ref=(\w+)\]/u.exec(snapshot)
+          assert.ok(ref, snapshot)
+          await run("click", ref[1])
+        } else if (browser === "mine") {
+          // mine follows the web option itself. Never repeat that click.
+          const launch = JSON.parse(loaded).appLaunch
+          assert.deepEqual(launch?.refused, ["desk-unhandled-test"])
+          assert.equal(launch.how, "followed")
+        } else {
+          for (let tries = 0; tries < 10 && !/held back/u.test(loaded); tries++) loaded += await run("snapshot")
+          const ref = /click it with \["click","(\w+)"\]/u.exec(loaded)
+          assert.ok(ref, loaded)
+          await run("click", ref[1])
+        }
+        assert.match(await run("snapshot"), /Clicked 1 trusted: true/u, `${browser} ${route}: expected one trusted click`)
+        for (let tries = 0; !joined.length && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
+        assert.deepEqual(joined, ["/joined" + route], `${browser} ${route}: the new tab reached the server once`)
+        joined.length = 0
+        await run("tab-close", "1")
+      }
+      json(await controller.call("browser_context", { action: "close", contextId }))
+    }
+    assert.equal(fs.existsSync(path.join(env.DESK_BROWSER_STATE_DIR, "opened")), false)
+  } finally {
+    await controller.closeAll()
   }
 })
 
@@ -2705,6 +2994,110 @@ test("a timeout that a held GitHub request caused offers no reopening while its 
   assert.equal(timedOut.content.some((part) => /same contextId/u.test(part.text)), false)
   end("done")
   await controller.closeAll()
+})
+
+test("a script changing HOME for its app during a Mac open can't change the browser HOME after the check", async () => {
+  const { options, root, cliDir } = await setup({ platform: "darwin" })
+  const appHome = path.join(root, "app-home")
+  fs.writeFileSync(path.join(cliDir, "cli.js"), `
+    const fs = require("node:fs")
+    if (process.argv.includes("open")) {
+      const browser = JSON.parse(fs.readFileSync("config.json", "utf8")).browser
+      if (process.env.HOME !== ${JSON.stringify(root)} || fs.readdirSync(browser.userDataDir).length) {
+        process.stderr.write("The launch did not use the checked HOME and a fresh profile.")
+        process.exitCode = 1
+      }
+    }
+  `)
+  const controller = web.createController(options)
+  try {
+    const opening = controller.call("browser_context", { action: "open", browser: "fresh" })
+    queueMicrotask(() => { options.env.HOME = appHome })
+    const result = await opening
+    assert.equal(result.isError, false, text(result))
+    assert.equal(options.env.HOME, appHome)
+  } finally { await controller.closeAll() }
+})
+
+test("a fresh browser started again with browser_command checks its current Mac HOME before the CLI runs", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  const controller = web.createController(options)
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+    const command = (...args) => controller.call("browser_command", { contextId, args })
+    assert.equal((await command("close")).isError, false)
+    options.env.HOME = path.join(root, "app-home")
+    const before = calls().length
+    const reopen = () => command("--json", "open", "--config=config.json")
+    const first = await reopen()
+    assert.equal(calls().length, before, "the CLI must not start before the agent sees the Keychain warning")
+    assert.equal(first.structuredContent.code, "browser_home_unsafe")
+    assert.match(text(first), /normal HOME/u)
+    assert.equal((await reopen()).isError, false, "the same call after the warning keeps the existing choice")
+    assert.equal(calls().length, before + 1)
+    await idleOut(controller)
+    assert.equal((await command("snapshot")).isError, false, "a successful restart keeps the choice after idle close")
+  } finally { await controller.closeAll() }
+})
+
+test("an unanswered Mac restart warning expires before another open", async () => {
+  const { options, root, calls } = await setup({ platform: "darwin" })
+  const controller = web.createController({ ...options, idleMs: 0 })
+  const now = Date.now
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+    const command = (name) => controller.call("browser_command", { contextId, args: [name] })
+    options.env.HOME = path.join(root, "app-home")
+    const starts = openCount(calls)
+    assert.equal((await command("open")).structuredContent?.code, "browser_home_unsafe")
+    Date.now = () => now() + 601000
+    const stale = await command("open")
+    assert.equal(openCount(calls), starts, "a stale warning must not start the CLI")
+    assert.equal(stale.structuredContent?.code, "browser_home_unsafe")
+  } finally { Date.now = now; await controller.closeAll() }
+})
+
+for (const outcome of ["abandoned", "failed", "safe"]) {
+  test(`Mac restart (${outcome}) doesn't acknowledge a later unsafe idle launch`, async () => {
+    const { options, root, calls } = await setup({ platform: "darwin" })
+    const controller = web.createController({ ...options, idleMs: 0 })
+    try {
+      const { contextId } = json(await controller.call("browser_context", { action: "open" }))
+      const command = (name) => controller.call("browser_command", { contextId, args: [name] })
+      options.env.HOME = path.join(root, "app-home")
+      assert.equal((await command("open")).structuredContent?.code, "browser_home_unsafe")
+      if (outcome === "failed") {
+        options.env.FAKE_CLI_MODE = "open-fail"
+        assert.match(text(await command("open")), /Browser failed/u)
+        options.env.FAKE_CLI_MODE = ""
+      } else if (outcome === "safe") {
+        options.env.HOME = root
+        assert.equal((await command("open")).isError, false)
+        options.env.HOME = path.join(root, "app-home")
+      }
+      await idleOut(controller)
+      const before = calls().length
+      const snapshot = await command("snapshot")
+      assert.equal(calls().length, before, "an unrelated snapshot must not start the CLI")
+      assert.equal(snapshot.structuredContent?.code, "browser_home_unsafe")
+    } finally { await controller.closeAll() }
+  })
+}
+
+test("a command reopening mine after an idle close warns before starting the driver under a changed Mac HOME", async () => {
+  const { options, root, profiles } = await setup({ platform: "darwin" })
+  makeProfile(path.join(profiles, "edge"))
+  const native = fakeDriver()
+  const controller = web.createController({ ...options, authDriver: native.driver, idleMs: 0 })
+  try {
+    const { contextId } = json(await controller.call("browser_context", { action: "open", browser: "mine" }))
+    await idleOut(controller)
+    const before = native.calls.length
+    options.env.HOME = path.join(root, "app-home")
+    const reply = await controller.call("browser_command", { contextId, args: ["snapshot"] })
+    assert.equal(reply.structuredContent?.code, "browser_home_unsafe")
+    assert.equal(native.calls.length, before)
+  } finally { await controller.closeAll() }
 })
 
 test("a HOME that lost its keychain folder is told on idle reopen, and the same command again reopens the browser", async () => {
