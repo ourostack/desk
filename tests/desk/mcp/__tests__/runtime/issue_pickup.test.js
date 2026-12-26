@@ -2185,6 +2185,31 @@ for (const kind of ["claim", "answer"]) test(`a legacy look-again ${kind} retrie
   assert.deepEqual((await w.poll(180, peer)).pickups, [])
 })
 
+test("a missing legacy look-again claim gets one turn from the first complete read, even with a copied marker", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.issues[0].body = "Look again by: 2026-12-01T01:00Z"
+  const [first] = (await w.poll(0)).pickups
+  w.comments = [{ id: 71, user: { login: "maintainer" }, updated_at: at(89), body: `Checking.\n${first.claimMarker}` }]
+  w.issues[0].updated_at = at(89)
+  assert.equal((await w.poll(89)).pickupState[repo][0].commentId, 71)
+  delete w.current.reviewOffers
+  w.comments[0].id = 72
+  const read = w.api.comments
+  w.api.comments = async () => []
+  assert.equal((await w.poll(90)).errors[0]?.code, "drains_pickup_snapshot_incomplete")
+  w.api.comments = read
+  const peer = { peer: true }
+  const upgraded = await w.poll(91, peer)
+  assert.deepEqual(upgraded.pickups, [])
+  assert.equal(upgraded.pickupState[repo][0].commentId, 71)
+  assert.deepEqual((await w.poll(180)).pickups, [])
+  w.api.changedIssues = async () => ({ notModified: true })
+  const due = await w.poll(181)
+  assert.deepEqual(due.pickups.map(event => event.lookAgain), [first.lookAgain])
+  assert.deepEqual((await w.poll(181, peer)).pickups, [])
+})
+
 test("look-again pickup survives a lost push reply and unsaved retries, not removal or stale resume", async () => {
   const w = await localQueue()
   w.set(0)

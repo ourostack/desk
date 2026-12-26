@@ -1122,7 +1122,9 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   if (unconfirmed || reviews?.length) {
     // A legacy confirmation must predate the snapshot that recorded it. Later edits cannot reset the clock.
     const confirmedAt = readPickupReceipt(pickup, evidence.comments, api.login, Math.min(now, Date.parse(before?.updatedAt)))
-    if (confirmedAt !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, confirmedAt)
+    // If the original comment is gone, allow one turn from this verified read without changing the receipt.
+    const retryFrom = confirmedAt ?? (unconfirmed ? undefined : now)
+    if (retryFrom !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, retryFrom)
   }
   seen[key] = marker
   return why

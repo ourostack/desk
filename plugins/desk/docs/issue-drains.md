@@ -195,6 +195,8 @@ Shared pickup verifies the due issue before offering the review to one observer.
 
 While a pickup is unconfirmed, only its winning observer can renew the review. Its 90 minutes start when the runner saves the pickup, or when Desk prints it for manual pickup. Until the runner saves, the same offer keeps its ID. A marked claim or answer settles that pickup. If the time remains, any observer can offer a fresh review 90 minutes after the marked comment, with the usual ownership checks.
 
+If an older journal did not record when the pickup was confirmed, Desk checks the original marked comment. If it can no longer verify that comment, it waits one turn from the first complete read of the issue. Later polls do not restart that wait.
+
 ### Other issue changes
 
 An issue is news when something other than the drain changed it since the revision last recorded: a new issue, a title or body edit, a comment, a reopen, an assignment change, or a label change. These are not news:
