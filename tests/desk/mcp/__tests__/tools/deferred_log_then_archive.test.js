@@ -265,6 +265,7 @@ test("a commit built on a now-stale HEAD is refused, leaving a later writer's co
 test("headSha returns HEAD's sha, empty for an unborn branch, and null when Git cannot say", () => {
   assert.equal(headSha("/r", () => ({ status: 0, stdout: "abc123\n" })), "abc123", "the sha is trimmed")
   assert.equal(headSha("/r", () => ({ status: 1, stdout: "\n" })), "", "an unborn branch is empty, not null")
+  assert.equal(headSha("/r", () => ({ status: 1, stdout: "deadbeef\n" })), null, "status 1 with output is not an unborn branch")
   assert.equal(headSha("/r", () => ({ status: 128, stdout: "", stderr: "boom" })), null, "any other failure is null")
 })
 

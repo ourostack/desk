@@ -28,6 +28,7 @@ import {
   YIELD_ENV,
   keepsUnstagedWork,
   refreshIndexEntry,
+  commitFileContent,
 } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { finishCommit } from "../../../../../plugins/desk/mcp/src/util/finish-commit.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
@@ -1865,4 +1866,27 @@ test("refreshIndexEntry leaves the index alone when the commit lookup fails, nev
   refreshIndexEntry(root, c1, lookupFails)
   assert.equal(readTree, false, "a failed lookup runs no read-tree, so no empty-tree base is used")
   assert.equal(git(root, ["ls-files", "--", "keep.md"]).trim(), "", "the staged deletion of another file is kept, not wiped")
+})
+
+test("commitFileContent defaults the mode and options and commits the log at 100644, refreshing the index", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "seed"), "s\n")
+  git(root, ["add", "seed"])
+  git(root, ["commit", "-qm", "c0"])
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", spawnSync) // no options object: the mode and `{}` defaults apply
+  assert.deepEqual(answer, { ok: true, stderr: "" }, "the commit id is not in the caller's result")
+  assert.equal(git(root, ["ls-files", "-s", "log.md"]).split(" ")[0], "100644", "the default mode is used")
+  assert.equal(git(root, ["show", "HEAD:log.md"]), "entry\n")
+  assert.equal(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the committed log is refreshed out of the index, so archive sees it clean")
+})
+
+test("commitFileContent reports a clean failure when Git cannot write the log blob", () => {
+  const failHash = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "", stderr: "disk full" } : assert.fail("no commit after the blob failed"))
+  const withStderr = commitFileContent("/r", "log.md", "x\n", "task_update: log", failHash)
+  assert.equal(withStderr.ok, false)
+  assert.match(withStderr.stderr, /could not write the log blob: disk full/u)
+  assert.equal(withStderr.readback, "absent")
+  // A blob failure that prints nothing still reports cleanly, via the "no output" fallback.
+  const quietFail = (_cmd, args) => (args.includes("hash-object") ? { status: 1, stdout: "" } : assert.fail("no commit after the blob failed"))
+  assert.match(commitFileContent("/r", "log.md", "x\n", "task_update: log", quietFail).stderr, /could not write the log blob: no output/u)
 })
