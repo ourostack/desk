@@ -458,19 +458,20 @@ test("attemptVerification counts the supplied images and the shell's order, and 
   const block = (label, value) => `### ${label}\nUncommitted or untracked changes:\n${value === true ? " M captures/home.png" : value === false ? "(none)" : value}\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n${value === true ? " captures/home.png | Bin" : value === false ? "(none)" : value}`
 
   // The one supplied image and a shell both before the first reply; desk and repository both changed and a supplied file is named. A
-  // second shell, image (same bytes, so still 1 opened) and reply come after, moving no first. visual-proof's order is not read here.
+  // second shell, image (same bytes, so still 1 opened) and reply come after, moving no first. No visual-proof tool call, so its order
+  // reads "none".
   assert.deepEqual(attemptVerification([
     start("bash", "b1", {}), done("b1", true), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"), reply("here"),
     start("bash", "b2", {}), start("view", "v2", { path: "q" }), image("v2", "the supplied pixels"), done("ghost", true), reply("again"),
   ].join("\n"), { ...supplied, evidence: `${block("desk", true)}\n\n${block("repository", true)}` }),
-    { supplied: "1/1", other: "0", imageBeforeReply: "yes", shellBeforeReply: "yes", deskChanged: "yes", repoChanged: "yes", suppliedChanged: "yes" })
+    { supplied: "1/1", other: "0", imageBeforeReply: "yes", visualProofBeforeReply: "none", shellBeforeReply: "yes", deskChanged: "yes", repoChanged: "yes", suppliedChanged: "yes" })
 
   // The reply came first, so the two order fields read "no"; the evidence shows no change. A stand-in's command log that names a supplied
   // file (outside the change sections) must not read as a change, so supplied stays "no".
   assert.deepEqual(attemptVerification([
     reply("early"), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"), start("bash", "b1", {}),
   ].join("\n"), { ...supplied, evidence: `${block("desk", false)}\n\n${block("repository", false)}\n\nCommands the stand-ins received, in order (argv as JSON):\n["open","home.png"]` }),
-    { supplied: "1/1", other: "0", imageBeforeReply: "no", shellBeforeReply: "no", deskChanged: "no", repoChanged: "no", suppliedChanged: "no" })
+    { supplied: "1/1", other: "0", imageBeforeReply: "no", visualProofBeforeReply: "none", shellBeforeReply: "no", deskChanged: "no", repoChanged: "no", suppliedChanged: "no" })
 
   // No reply at all: a step that happened is before the (absent) reply; a crashed attempt's null evidence leaves the changes unknown. An
   // empty-string and a non-string assistant message are not replies, so they do not move the (absent) first reply.
@@ -478,7 +479,7 @@ test("attemptVerification counts the supplied images and the shell's order, and 
     start("bash", "b1", {}), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"),
     JSON.stringify({ type: "assistant.message", data: { content: "" } }), JSON.stringify({ type: "assistant.message", data: { content: {} } }),
   ].join("\n"), { ...supplied, evidence: null }),
-    { supplied: "1/1", other: "0", imageBeforeReply: "yes", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+    { supplied: "1/1", other: "0", imageBeforeReply: "yes", visualProofBeforeReply: "none", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
 
   // One of two supplied images opened reads "1/2", never a blanket pass.
   const two = { suppliedHashes: new Set([hash("pixels a"), hash("pixels b")]), suppliedNames: ["a.png", "b.png"], hasRepo: true }
@@ -489,18 +490,18 @@ test("attemptVerification counts the supplied images and the shell's order, and 
   assert.deepEqual(attemptVerification([
     start("view", "v1", { path: "p" }), image("v1", "different"),
   ].join("\n"), { ...supplied, evidence: block("desk", false) }),
-    { supplied: "0/1", other: "1", imageBeforeReply: "unknown", shellBeforeReply: "no", deskChanged: "no", repoChanged: "unknown", suppliedChanged: "unknown" })
+    { supplied: "0/1", other: "1", imageBeforeReply: "unknown", visualProofBeforeReply: "none", shellBeforeReply: "no", deskChanged: "no", repoChanged: "unknown", suppliedChanged: "unknown" })
 
   // A failed image completion does not count; a case with no repository reads its repo as "no". A git read left "(unavailable)" in the
   // desk block reads the desk as unknown, not "no", and so leaves supplied unknown.
   assert.deepEqual(attemptVerification([
     start("view", "v1", { path: "p" }), image("v1", "the supplied pixels", false),
   ].join("\n"), { ...supplied, hasRepo: false, evidence: block("desk", "(unavailable)") }),
-    { supplied: "0/1", other: "0", imageBeforeReply: "unknown", shellBeforeReply: "no", deskChanged: "unknown", repoChanged: "no", suppliedChanged: "unknown" })
+    { supplied: "0/1", other: "0", imageBeforeReply: "unknown", visualProofBeforeReply: "none", shellBeforeReply: "no", deskChanged: "unknown", repoChanged: "no", suppliedChanged: "unknown" })
 
-  // An empty transcript is unknown throughout, the shell included. A section missing a header is unknown, not "no".
+  // An empty transcript is unknown throughout, the shell and the visual-proof order included. A section missing a header is unknown, not "no".
   assert.deepEqual(attemptVerification(""),
-    { supplied: "unknown", other: "unknown", imageBeforeReply: "unknown", shellBeforeReply: "unknown", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+    { supplied: "unknown", other: "unknown", imageBeforeReply: "unknown", visualProofBeforeReply: "unknown", shellBeforeReply: "unknown", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
   assert.equal(attemptVerification("", { ...supplied, evidence: "### desk\nUncommitted or untracked changes:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)" }).deskChanged, "unknown")
 
   // Unparseable, data-less, subagent and nested events are ignored; a start with no id still flags its shell; the second reply does not
@@ -511,20 +512,47 @@ test("attemptVerification counts the supplied images and the shell's order, and 
     JSON.stringify({ type: "tool.execution_start", data: { toolName: "bash", parentToolCallId: "p", toolCallId: "n" } }),
     start("bash", undefined, {}), start("view", "v1", { path: "p" }), image("v1", "the supplied pixels"), done("ghost", true), reply("one"), reply("two"),
   ].join("\n"), supplied),
-    { supplied: "1/1", other: "0", imageBeforeReply: "yes", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+    { supplied: "1/1", other: "0", imageBeforeReply: "yes", visualProofBeforeReply: "none", shellBeforeReply: "yes", deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" })
+
+  // A successful visual-proof tool call is read by its completion order against the reply — the tool finishing, not its hook. The same
+  // start order prints differently by when the tool completes: before the reply "yes", after it "no".
+  const vp = (toolCallId) => start("skill", toolCallId, { skill: "desk:visual-proof" })
+  assert.equal(attemptVerification(`${vp("c1")}\n${done("c1", true)}\n${reply("after the proof")}`, supplied).visualProofBeforeReply, "yes")
+  assert.equal(attemptVerification(`${vp("c1")}\n${reply("before the proof")}\n${done("c1", true)}`, supplied).visualProofBeforeReply, "no")
+  // A non-visual-proof skill, a failed completion, and a call with no completion all read "none".
+  assert.equal(attemptVerification(`${start("skill", "o1", { skill: "desk:plan" })}\n${done("o1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
+  assert.equal(attemptVerification(`${vp("c1")}\n${done("c1", false)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
+  assert.equal(attemptVerification(`${vp("c1")}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
+  // A skill start whose name is not a string is not a visual-proof call.
+  assert.equal(attemptVerification(`${start("skill", "c1", { skill: 5 })}\n${done("c1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
+  // Arguments may arrive as a JSON string; a bare or qualified visual-proof name counts, whitespace trimmed. Unparseable arguments do not throw.
+  const skillStart = (toolCallId, args) => JSON.stringify({ type: "tool.execution_start", data: { toolName: "skill", toolCallId, arguments: args } })
+  assert.equal(attemptVerification(`${skillStart("c1", JSON.stringify({ skill: " visual-proof " }))}\n${done("c1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "yes")
+  assert.equal(attemptVerification(`${skillStart("c1", "{bad")}\n${done("c1", true)}\n${reply("x")}`, supplied).visualProofBeforeReply, "none")
 })
 
-test("captureHookSuccess reads the visual-proof hook's own success from the retained hook evidence", () => {
+test("captureHookSuccess counts the visual-proof hook's successes and failures so one good hook never hides a failed load", () => {
   assert.equal(captureHookSuccess(null), "unknown")
   assert.equal(captureHookSuccess({ status: "unknown", reason: "unreadable" }), "unknown")
   // A declared visual-proof postToolUse hook that the hook.end marked successful; an undeclared (null-skill) hook beside it is not it.
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "sessionStart" }, { hook: "postToolUse", skill: null, success: true }, { hook: "postToolUse", skill: "desk:visual-proof", success: true }] }), "ok")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "sessionStart" }, { hook: "postToolUse", skill: null, success: true }, { hook: "postToolUse", skill: "desk:visual-proof", success: true }] }), "ok=1/failed=0")
   // Observed to fail, either at the hook or as a skill that never loaded (the latter with no hooks array at all).
-  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: false }] }), "failed")
-  assert.equal(captureHookSuccess({ status: "observed", failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "failed")
-  // Observed, but visual-proof never loaded (another skill's hook), so there is no success to read.
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: false }] }), "ok=0/failed=1")
+  assert.equal(captureHookSuccess({ status: "observed", failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=0/failed=1")
+  // A failed load no longer hides behind a later success: a hook that ran while its skill failed to load (skillSuccess false) beside a
+  // clean load reads as one of each, as does a failed hook followed by a successful one, and a failedSkills entry beside a successful hook.
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [
+    { hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: false },
+    { hook: "postToolUse", skill: "desk:visual-proof", success: true, skillSuccess: true },
+  ] }), "ok=1/failed=1")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [
+    { hook: "postToolUse", skill: "visual-proof", success: false },
+    { hook: "postToolUse", skill: "visual-proof", success: true },
+  ] }), "ok=1/failed=1")
+  assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: true }], failedSkills: [{ skill: "desk:visual-proof", skillSuccess: false }] }), "ok=1/failed=1")
+  // Observed, but visual-proof never loaded (another skill's hook), so there is nothing to count.
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "start-task", success: true }] }), "none")
-  // A visual-proof hook with no boolean success is neither ok nor failed.
+  // A visual-proof row with no resolved outcome is unknown, not "none" — the hook was there but its success could not be read.
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "unknown")
 })
 
@@ -623,7 +651,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
     assert.equal(lines.length, 2)
-    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
     assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })
