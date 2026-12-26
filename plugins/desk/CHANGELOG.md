@@ -1,5 +1,31 @@
 # desk plugin — changelog
 
+## 3.2.1558 — 2026-12-26
+
+Superpowers 7.1.3: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now reports four things to the writer, not just open questions and self-starting steps. For each request the design quotes it checks whether the design builds the same thing or something narrower, wider or different, and for any part shaped by a single example it tries that part on two unlike settings and says whether a simpler rule would cover them. The prompt opens with "Report only the four things below," so a fresh reader stays on the brief instead of adding a general critique, and it still skips settings the request rules out.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1557 — 2026-12-26
+
+- **Drains get someone else to read a fix before publishing it.** The pull request says who read it and what they found, or that nobody but its writer has. A fix still ships when no reader can run.
+
+The [merge-when-green relay](docs/relays.md#merge-when-green) now waits for every `gh ouro-pr` hold on a pull request. It used to look only at the newest, so ending one could merge a pull request that still waited on another ([ourostack/.github#753](https://github.com/ourostack/.github/issues/753)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1556 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1390, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1555 — 2026-12-26
+
+The [merge-when-green relay](docs/relays.md#merge-when-green) now pauses a squash when any branch commit credits Copilot and links [ourostack/.github#749](https://github.com/ourostack/.github/issues/749) in its status comment. All merge methods honor `gh ouro-pr` waits. Resolving a wait leaves the squash hold in place.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1554 — 2026-12-26
 
 One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.
