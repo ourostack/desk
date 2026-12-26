@@ -2318,6 +2318,7 @@ isolation.unavailable = () => process.env.WALLS_REASON || null;
 isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
+isolation.reachableBySubject = () => {};
 isolation.confined = (command, { env }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];

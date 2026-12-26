@@ -1488,8 +1488,11 @@ function isolatedSuite(directory, suite, context) {
   warmCopilotCache(context.command, cache);
   // Apple's /usr/bin/git looks the real one up through a cache the subject cannot write, and complains on every call.
   const git = path.dirname(spawnSync("xcrun", ["-f", "git"], { encoding: "utf8" }).stdout.trim());
-  const harnessDirs = harnessReadableDirs(context.command);
-  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...harnessDirs], port: model.port, env });
+  // The subject execs the harness and (for evidence, and the harness's own loader) Node by absolute path. On a hosted runner both live
+  // under the runner's home, so the subject's user must be able to traverse to them and the profile must let it read them.
+  const subjectDirs = [...new Set([...harnessReadableDirs(context.command), ...harnessReadableDirs([process.execPath])])];
+  isolation.reachableBySubject(subjectDirs);
+  const confined = (command, caseDirectory, env) => isolation.confined(command, { caseDirectory, readable: [readable, ...subjectDirs], port: model.port, env });
   return {
     pluginDirs: pluginDirectories(suite, readable),
     command: harnessProgram(context.command), // the subject execs the harness by absolute path; its sandbox PATH cannot find a bare name
