@@ -2211,6 +2211,94 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   t.diagnostic(`304 calls: early ${early.calls}, due ${due.calls}, after ack ${later.calls}; quiet delta ${later.calls - early.calls}.`)
 })
 
+test("an unanswered look-again wake retries one turn after delivery, with a new receipt and no extra reads on a 304", async () => {
+  const time = "2026-11-13T04:00Z"
+  const w = await deltaWorld([issue(12, T(0), "Wait", `Look again by: ${time}`)])
+  const poll = minute => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + minute * 60_000, ackCommand: ["node", "drains.js"] })
+  const ack = (wake, minute, error) => ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + minute * 60_000, error })
+  const [first] = (await poll(0)).wakes
+  assert.equal(ack(first, 5, "not sent").changed, true)
+  assert.deepEqual((await poll(100)).wakes, [first])
+  assert.equal(ack(first, 110).changed, true)
+  assert.deepEqual((await poll(199)).wakes, [])
+  const [retry] = (await poll(200)).wakes
+  assert.deepEqual(retry?.events.map(event => [event.number, event.lookAgain]), [[12, [time]]])
+  assert.notEqual(retry.id, first.id)
+  assert.equal(w.opened, 3)
+  assert.equal(w.deltaCalls.length, 1)
+  assert.deepEqual(w.calls.comments, [])
+  assert.equal(ack(first, 201).changed, false)
+  assert.deepEqual((await poll(202)).wakes, [retry])
+  assert.equal(ack(retry, 203).changed, true)
+  assert.deepEqual((await poll(292)).wakes, [])
+  assert.deepEqual((await poll(293)).wakes[0].events[0].lookAgain, [time])
+})
+
+test("a delivered look-again batch names every hold and retries only the unanswered times, even alongside news", async () => {
+  const one = "2026-11-13T04:00Z"
+  const two = "2026-11-13T05:00Z"
+  const rows = Array.from({ length: 25 }, (_, i) => ({ ...issue(i + 1, T(0)), comments: 1 }))
+  const replies = rows.map(({ number }) => ({ ...statusComment(number, T(0)), body: `Look again by: ${one}\n${DRAIN_STATUS_MARKER}` }))
+  rows[24].body = `Look again by: ${two}`
+  const w = await world(rows)
+  w.comments = async (_, n) => [replies[n - 1]]
+  const [batch] = (await w.poll()).wakes
+  for (const row of rows) assert.match(batch.message, new RegExp(`#${row.number}\\b`, "u"))
+  assert.match(batch.message, /each issue.*lift.*evidence.*what you found.*new .*Look again by:/iu)
+  for (const reply of replies.slice(0, 24)) reply.body = `Owner approved. Hold lifted.\n${DRAIN_STATUS_MARKER}`
+  replies[24].body = `Still blocked.\nLook again by: 2026-11-14T06:00Z\n${DRAIN_STATUS_MARKER}`
+  replies[22].body = `No change.\nLook again by: ${one}\n${DRAIN_STATUS_MARKER}`
+  rows.splice(23, 1)
+  const quiet = await w.poll(NOW + HOUR)
+  assert.deepEqual(quiet.wakes, [])
+  assert.match(quiet.status.join(" "), /unanswered.*#23.*04:00Z.*#25.*05:00Z/iu)
+  assert.doesNotMatch(quiet.status.join(" "), /#1\b|#24\b/u)
+  Object.assign(rows[22], { updated_at: T(5), title: "More news" })
+  const [retry] = (await w.poll(NOW + 90 * 60_000)).wakes
+  assert.deepEqual(retry.events.map(event => [event.number, event.why, event.lookAgain]), [
+    [23, "title or body edited", [one]], [25, "look-again time passed", [two]],
+  ])
+  assert.match(retry.message, /review only.*each issue/iu)
+})
+
+test("a named claim owner rechecks a legacy look-again delivery on a 304 before retrying a moved deadline", async () => {
+  const row = { ...issue(7, T(0), "Wait", "Look again by: 2026-11-13T06:00Z"), comments: 0, state: "open", labels: [] }
+  const w = await world([row], { drain: owner })
+  await w.poll()
+  await w.poll(NOW + HOUR)
+  const legacy = w.state()
+  delete legacy.reviewOffers
+  writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: legacy }))
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.api.get = async () => ({ body: row })
+  row.body = "Look again by: 2026-11-13T07:31Z"
+  assert.deepEqual((await w.poll(NOW + 90 * 60_000)).wakes, [])
+  const due = await w.poll(NOW + 91 * 60_000)
+  assert.deepEqual(due.wakes[0].events.map(event => event.lookAgain), [["2026-11-13T07:31Z"]])
+})
+
+test("legacy look-again receipts recover together and later deliveries do not reset another hold", async () => {
+  const time = "2026-11-13T04:00Z"
+  const w = await world([1, 2, 3].map(n => issue(n, T(0), `Wait ${n}`, `Look again by: ${time}`)))
+  await w.poll()
+  const { seen, reviewed, lastWakeAt } = w.state()
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: { seeded: true, seen, reviewed, lastWakeAt, pending: [] } }))
+  assert.deepEqual((await w.poll(NOW + HOUR)).wakes, [])
+  w.issues[1].body = "The fix shipped."
+  w.issues.push(issue(4, T(1)))
+  assert.deepEqual((await w.poll(NOW + 80 * 60_000)).wakes[0].events.map(event => event.number), [4])
+  const recovered = await w.poll(NOW + 90 * 60_000)
+  assert.deepEqual(recovered.wakes.map(wake => wake.events.map(event => event.number)), [[1, 3]])
+  assert.deepEqual((await w.poll(NOW + 91 * 60_000)).wakes, [])
+  // An older poller offered one more time without recording its delivery separately.
+  const older = w.state()
+  older.reviewed[4] = [time]
+  older.seen[4].lookAgain = { times: [time] }
+  w.issues[3].body = `Look again by: ${time}`
+  writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: older }))
+  assert.deepEqual((await w.poll(NOW + 180 * 60_000)).wakes[0].events.map(event => event.number), [1, 3, 4])
+})
+
 test("look-again backfill finds every live time, including an old unmarked reply, once across restarts", async () => {
   const one = "2026-11-13T06:01Z"
   const two = "2026-11-13T06:02Z"
