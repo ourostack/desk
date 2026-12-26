@@ -55,7 +55,12 @@ const cardRepos = async (root) => (await readFront(path.join(root, "t", "ship-it
 const replaceRepos = (deskRoot, repos, env) =>
   task_update({ deskRoot, env, input: { track: "t", slug: "ship-it", frontmatter: { repos } }, schedulePush: () => {} })
 
-const localOnlyRefusal = { code: "task_update_local_only_on_a_repos" }
+// The update goes ahead without a `local_only` Desk can't confirm, and the answer says so.
+async function dropped(call) {
+  const result = await call
+  assert.match(result.local_only_note, /^Leave `local_only` out of `repos`: Desk sets it itself/u)
+  return result
+}
 
 // A pause so a commit made after the card sorts strictly after its `created` even at one-second resolution.
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1100))
@@ -157,7 +162,7 @@ test("a repair leaves an unchanged, unavailable sibling's committed local_only m
     assert.equal((await replaceRepos(root, [entry(target), replacement])).status, "updated")
     assert.deepEqual(await cardRepos(root), [entry(target, { local_only: true }), { ...sibling, local_only: true }])
   }
-  await assert.rejects(replaceRepos(root, [entry(clone), { ...sibling, local_path: path.relative(root, other), local_only: true }]), localOnlyRefusal)
+  await dropped(replaceRepos(root, [entry(clone), { ...sibling, local_path: path.relative(root, other), local_only: true }]))
 })
 
 test("a repair cannot inherit a local_only claim absent from the committed card", async () => {
@@ -168,7 +173,7 @@ test("a repair cannot inherit a local_only claim absent from the committed card"
   git(clone, "remote", "remove", "origin")
   const file = path.join(root, "t", "ship-it", "task.md")
   await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("mode: local", "local_only: true"))
-  await assert.rejects(replaceRepos(root, [entry(clone, { local_only: true })]), localOnlyRefusal)
+  await dropped(replaceRepos(root, [entry(clone, { local_only: true })]))
   await replaceRepos(root, [entry(clone)])
   assert.equal((await cardRepos(root))[0].local_only, undefined)
 })
@@ -178,7 +183,7 @@ test("a repair cannot transfer local_only to a different name, clone or publishe
   const other = await makeRepo()
   const root = await cardWith([entry(clone)])
   for (const replacement of [entry(other), entry(clone, { name: "renamed" }), entry(clone, { url: "https://github.com/acme/widgets.git" })]) {
-    await assert.rejects(replaceRepos(root, [{ ...replacement, local_only: true }]), localOnlyRefusal)
+    await dropped(replaceRepos(root, [{ ...replacement, local_only: true }]))
   }
   await replaceRepos(root, [entry(other)])
   const sha = await commit(other, "other")
@@ -198,7 +203,7 @@ test("a repair cannot copy local_only when the recorded clone no longer resolves
   const clone = await makeRepo()
   const root = await cardWith([{ name: "greenhouse", local_path: clone }])
   await fs.rename(clone, `${clone}-moved`)
-  await assert.rejects(replaceRepos(root, [entry(clone, { local_only: true })]), localOnlyRefusal)
+  await dropped(replaceRepos(root, [entry(clone, { local_only: true })]))
   await replaceRepos(root, [entry(clone)])
   assert.equal((await cardRepos(root))[0].local_only, undefined)
 })
@@ -242,9 +247,9 @@ test("bypass 3: a repo added in the done call, even a fresh git init, earns no e
   await tick()
   const sha = await commit(fresh, "x")
   gapped(await done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local" }] }), /is in fresh \(.*isn't pushed/)
-  // Claiming the mark in the call is refused outright, whatever the clone looks like.
-  await assert.rejects(done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local", local_only: true }] }), localOnlyRefusal)
-  await assert.rejects(replaceRepos(root, [{ name: "widgets", local_path: path.join(clone, "missing"), mode: "local", local_only: true }]), localOnlyRefusal)
+  // Claiming the mark in the call earns nothing, whatever the clone looks like.
+  gapped(await dropped(done(root, { kind: "commit", ref: sha }, { repos: [{ name: "fresh", local_path: fresh, mode: "local", local_only: true }] })), /isn't pushed/u)
+  await dropped(replaceRepos(root, [{ name: "widgets", local_path: path.join(clone, "missing"), mode: "local", local_only: true }]))
 })
 
 test("bypass 3b: a clone created after the card, at a path the card recorded, is not recorded as local-only", async () => {
@@ -324,20 +329,25 @@ test("an entry with a url never qualifies, even if a card carries the mark", asy
   gapped(await done(root, { kind: "commit", ref: sha }), /isn't pushed/)
   // A url added to the entry in the done call disqualifies the recorded entry too.
   const second = await cardWith([entry(clone)], await mkTempDeskRoot())
-  await assert.rejects(done(second, { kind: "commit", ref: sha }, { repos: [entry(clone, { local_only: true, url: "https://github.com/acme/widgets.git" })] }), localOnlyRefusal)
+  gapped(await dropped(done(second, { kind: "commit", ref: sha }, { repos: [entry(clone, { local_only: true, url: "https://github.com/acme/widgets.git" })] })), /isn't pushed/u)
   await fs.writeFile(path.join(second, "t", "ship-it", "task.md"), raw.replace("local_only: true", "local_only: true\n    url: x"))
 })
 
-test("task_update refuses to set or change local_only, and copies of the recorded entry pass", async () => {
+test("task_update leaves out a local_only it can't confirm, and copies of the recorded entry pass", async () => {
   const clone = await makeRepo()
   const root = await cardWith([entry(clone)])
   const recorded = (await cardRepos(root))[0]
   await replaceRepos(root, [recorded])
-  await assert.rejects(replaceRepos(root, [{ ...recorded, local_path: "/elsewhere" }]), localOnlyRefusal)
-  await assert.rejects(replaceRepos(root, [{ ...recorded, local_only: false }]), localOnlyRefusal)
+  await replaceRepos(root, [{ ...recorded, local_only: false }])
+  assert.equal((await cardRepos(root))[0].local_only, true, "Desk's own finding stands")
+  await dropped(replaceRepos(root, [{ ...recorded, local_path: "/elsewhere" }]))
+  assert.equal((await cardRepos(root))[0].local_only, undefined)
   const incomplete = [null, "x", { name: "y" }, { name: " ", local_path: clone }, { name: "z", local_path: " " }]
   assert.deepEqual(withLocalOnlyPreserved(incomplete, incomplete, { deskRoot: root }), incomplete)
-  assert.throws(() => withLocalOnlyPreserved([recorded], undefined, { deskRoot: root }), localOnlyRefusal)
+  const names = []
+  const unconfirmed = withLocalOnlyPreserved([recorded, { local_only: true }], undefined, { deskRoot: root, onDropped: (name) => names.push(name) })
+  assert.deepEqual([unconfirmed.some((entry) => "local_only" in entry), names], [false, ["greenhouse", "a repo with no name"]])
+  assert.equal("local_only" in withLocalOnlyPreserved([recorded], undefined, { deskRoot: root })[0], false)
   assert.equal(repoKey(undefined), "\u0000")
 })
 

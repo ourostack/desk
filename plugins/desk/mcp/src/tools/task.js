@@ -33,7 +33,8 @@ import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPa
 import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushNote, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { validateName, describeNameRejection } from "../desk/naming.js"
+import { validateName } from "../desk/naming.js"
+import { takeName } from "./taken-names.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"
 import { jobId } from "../factory/binding.js"
 import { readDeskRemote, resolveJobIdentity } from "../factory/desk-repo.js"
@@ -814,6 +815,8 @@ function splitAbsolutePath(candidate) {
   }
 }
 
+const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recommended_decisions: "Recommended decisions", completion_checks: "Completion checks" }
+
 /**
  * task_create
  *
@@ -833,16 +836,15 @@ function splitAbsolutePath(candidate) {
  *
  * Errors:
  *   - refuses if the target task.md already exists.
- *   - refuses `slug` that isn't a valid outcome name per `validateName` (see
- *     `desk/naming.js`): wrong shape, too long, prompt-like, or
- *     credential-like.
+ *   - refuses a `slug` that can't be a folder name; one that looks like it
+ *     holds a secret is shown once first (`taken-names.js`).
  *
  * On a Git desk, commits exactly the file it wrote right after staging it. A
  * commit failure never loses the write: it comes back as `commit: { status:
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "created", path: "<track>/<slug>/task.md", commit? }
+ * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit? }
  */
 export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -876,14 +878,19 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   // A proposal is the worker's actual content, not manufactured agreement or
   // a second record. It remains in this card's ordinary Markdown body.
   let proposal
+  let proposalNote
   if (Object.hasOwn(values, "intake_proposal")) {
-    const p = values.intake_proposal
-    const fields = ["outcome", "assumptions", "recommended_decisions", "completion_checks"]
-    if (p === null || typeof p !== "object" || Array.isArray(p) || Object.keys(p).length !== fields.length
-      || fields.some((key) => !Object.hasOwn(p, key) || typeof p[key] !== "string" || !p[key].trim() || p[key].length > 2000 || p[key].includes("\0"))) {
-      throw Object.assign(new Error("task_create: Pass exactly four nonempty worker-authored strings in intake_proposal: intake_proposal needs exactly four nonempty worker-authored strings: outcome, assumptions, recommended_decisions, completion_checks; nothing was created. Reflect supplied scope and existing Go; do not invent choices or agreement."), { code: "task_create_intake_proposal_needs_exactly_four" })
+    const given = values.intake_proposal
+    if (!isPlainObject(given)) {
+      throw Object.assign(new Error("task_create: Pass `intake_proposal` as an object of strings: outcome, assumptions, recommended_decisions and completion_checks, or leave it out; nothing was created."), { code: "task_create_intake_proposal_needs_exactly_four" })
     }
-    proposal = Object.fromEntries(fields.map((key) => [key, p[key].trim()]))
+    const p = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, Array.isArray(value) && value.every((part) => typeof part === "string") ? value.map((part) => `- ${part}`).join("\n") : value]))
+    const written = Object.keys(PROPOSAL_LABELS).filter((key) => typeof p[key] === "string" && p[key].trim() !== "")
+    const missing = Object.keys(PROPOSAL_LABELS).filter((key) => !written.includes(key))
+    const unread = Object.keys(p).filter((key) => !Object.hasOwn(PROPOSAL_LABELS, key))
+    if (written.length > 0) proposal = Object.fromEntries(written.map((key) => [key, p[key].replaceAll("\0", "").trim()]))
+    if (missing.length > 0) proposalNote = `Say ${missing.map((key) => PROPOSAL_LABELS[key].toLowerCase()).join(", ")} when you present the proposal: the call left ${missing.length === 1 ? "it" : "them"} out, so the card doesn't have ${missing.length === 1 ? "it" : "them"} either.`
+    if (unread.length > 0) proposalNote = [proposalNote, `Add these to the card with \`body_append\` if they matter, since a proposal holds only its four parts: ${unread.join(", ")}.`].filter(Boolean).join(" ")
   }
   // The steps are checked and placed before anything is written: a bad one refuses the whole create.
   let body = values.body ?? ""
@@ -892,8 +899,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     for (const step of values.steps) body = applyStep(body, objectInput(step, { ...STEP_INPUT, tool: "task_create" }), "task_create", recordedRepos(values.repos).map((repo) => repo.name), stepVerdict(values.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
   }
   if (proposal) {
-    const labels = ["Outcome", "Assumptions", "Recommended decisions", "Completion checks"]
-    const section = ["## Intake proposal", ...Object.values(proposal).map((value, i) => `### ${labels[i]}\n\n${value}`)].join("\n\n")
+    const section = ["## Intake proposal", ...Object.entries(proposal).map(([key, value]) => `### ${PROPOSAL_LABELS[key]}\n\n${value}`)].join("\n\n")
     body = [body.trimEnd(), section].filter(Boolean).join("\n\n")
   }
 
@@ -906,11 +912,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   // Path/segment/alias safety (above) is a tool-misuse concern and takes
   // precedence over naming content rules, which are business rules
   // evaluated once the target path itself is known-safe.
-  const nameResult = validateName(slug)
-  if (!nameResult.ok) {
-    throw Object.assign(new Error(
-      `task_create: Pass a valid value: invalid slug: ${describeNameRejection(nameResult)}`), { code: "task_create_invalid_slug" })
-  }
+  const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
       `task_create: Choose another name: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
@@ -958,6 +960,8 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   search?.noteChange(relPath(deskRoot, filePath))
   const result = { status: "created", path: relPath(deskRoot, filePath) }
+  if (nameNote !== undefined) result.name_note = nameNote
+  if (proposalNote !== undefined) result.proposal_note = proposalNote
   if (pause) result.pause_reason = shownPauseReason(pause)
   const missing = pauseGap ?? pauseStepGap(pause, body)
   if (missing !== undefined) result.pause_note = pauseNote(missing, { track, slug, resume: "processing" })
@@ -969,7 +973,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   if (data.status === "drafting" && values.focus === true && data.planning_complete !== true) {
     if (proposal) {
       result.alignment_packet = { kind: "intake_proposal", boundary: "awaiting_intake", authority: "unknown", task: `${track}/${slug}`, parts: proposal }
-      result.alignment_note = "Your next human reply presents ALL four actual field contents VERBATIM together, proportionally; do not substitute a format question or defer completion checks. Do not invoke ask_user, AskUserQuestion or any form: use normal chat. Human approval classification is unknown: consume supplied scope and Go, never assert Go is absent or reopen it. Presenting a proposal is not acceptance or a new approval wait."
+      result.alignment_note = "Your next human reply presents ALL the packet's actual field contents VERBATIM together, proportionally; do not substitute a format question or defer completion checks. Do not invoke ask_user, AskUserQuestion or any form: use normal chat. Human approval classification is unknown: consume supplied scope and Go, never assert Go is absent or reopen it. Presenting a proposal is not acceptance or a new approval wait."
     } else {
       result.alignment_packet_unavailable = "proposal_not_supplied"
       result.alignment_note = "State outcome, assumptions, recommended decisions and completion checks together, not just an output-format question. Outcome: requested result; Assumptions: inferred constraints; Recommended decisions: resolve routine defaults yourself; Done means: usable output, documentation and verification where applicable. Use normal chat, not question forms; do not reopen an existing go. No actual proposal packet was supplied, so correspondence is unverified, not complete."
@@ -1115,18 +1119,13 @@ function requiredText(value, field) {
   return value
 }
 
-// Desk reads a card's next step and blocker from its body, so a frontmatter key that says either would be written and never read. Keys are matched loosely (case, spaces, hyphens and underscores do not count): the next step takes the same path as top-level `next_step`, and a blocker, which has no field that writes it, is refused.
+// Desk reads a card's next step and blocker from its body, so a frontmatter key that says either would be written and never read. Keys are matched loosely (case, spaces, hyphens and underscores do not count): the next step takes the same path as top-level `next_step`, and a blocker, which has no field that writes it, is kept with a note saying where Desk reads one.
 const looseKey = (key) => key.toLowerCase().replace(/[\s_-]/gu, "")
 const NEXT_STEP_KEYS = new Set(["nextstep", "nextsteps", "next", "nextaction"])
 const BLOCKER_KEYS = new Set(["blocker", "blockers", "blocked", "blockedby", "blockedon", "waitingon"])
 const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
-function refuseBodyOnlyKeys(frontmatter) {
-  const key = frontmatter == null ? undefined : Object.keys(frontmatter).find((name) => BLOCKER_KEYS.has(looseKey(name)))
-  if (key !== undefined) {
-    throw Object.assign(new Error(`task_update: Use \`body_append\`, or \`note\`, to say the blocker: \`frontmatter.${key}\` is not read: Desk takes a card's blocker from its body (a \`## Blocker\` section or a \`Blocker:\` line), so nothing was changed. Use \`body_append\`, or \`note\`, to say the blocker.`), { code: "task_update_frontmatter_is_not_read_desk" })
-  }
-}
+const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
 
 export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi }) {
   const values = input ?? {}
@@ -1188,8 +1187,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass the status once, as `status`: `status` and `frontmatter.status` disagree; pass the status once, as `status`"), { code: "task_update_status_and_frontmatter_status_disagree" })
   }
   const statusMerged = values.status === undefined ? givenFrontmatter : { ...(givenFrontmatter ?? {}), status: values.status }
-  // Desk reads a card's next step and blocker from its body, so a frontmatter key of that name would be written and never read. The next step takes the same path as top-level `next_step`; a blocker has no field, so it is refused.
-  refuseBodyOnlyKeys(statusMerged)
+  // Desk reads a card's next step and blocker from its body, so a frontmatter key of that name would be written and never read. The next step takes the same path as top-level `next_step`.
   const aliasKeys = statusMerged == null ? [] : Object.keys(statusMerged).filter((key) => NEXT_STEP_KEYS.has(looseKey(key)))
   let frontmatter = statusMerged
   let nextStepValue = values.next_step
@@ -1293,9 +1291,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const existing = await readMarkdown(filePath)
   const committed = readCommittedCard(filePath, spawnGit)
   const oursFrontmatter = { ...seen.data, ...(frontmatter ?? {}) }
+  const droppedLocalOnly = []
   if (Array.isArray(frontmatter?.repos)) {
     const prior = committed.onGit ? committed.data?.repos : existing.data.repos
-    oursFrontmatter.repos = withLocalOnlyPreserved(frontmatter.repos, prior, { spawnGit, homeDir: env.HOME, deskRoot })
+    oursFrontmatter.repos = withLocalOnlyPreserved(frontmatter.repos, prior, { spawnGit, homeDir: env.HOME, deskRoot, onDropped: (name) => droppedLocalOnly.push(name) })
   }
   const mergeOutcome = mergeFrontmatterThreeWay({
     base: seen.data,
@@ -1546,9 +1545,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const terminal = TERMINAL_STATUSES.has(merged.status)
   const currentStep = nextStepOf(newBody)
   if (nextStep !== undefined) result.next_step = currentStep
-  // Keys that look like a next step or a blocker but are neither alias nor refused: written as given, never read by Desk.
+  // Keys that look like a next step or a blocker but are not an alias: written as given, never read by Desk.
   const ignored = Object.keys(frontmatter ?? {}).filter((key) => LOOKS_BODY_READ.test(looseKey(key)))
   if (ignored.length > 0) result.ignored_frontmatter_keys = ignored
+  if (ignored.some((key) => BLOCKER_KEYS.has(looseKey(key)))) result.blocker_note = BLOCKER_NOTE
+  if (droppedLocalOnly.length > 0) result.local_only_note = `Leave \`local_only\` out of \`repos\`: Desk sets it itself when it can see that a clone has no remote. It was not saved for ${droppedLocalOnly.join(", ")}; everything else was.`
   if (nextStep === undefined && !terminal && (note !== undefined || merged.status !== existing.data.status)) {
     result.next_step = currentStep
     result.next_step_note = "next_step unchanged \u2014 update it if this work changed it"

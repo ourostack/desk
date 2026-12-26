@@ -116,12 +116,23 @@ test("supplied scope and execution context cannot be reopened by a proposal or d
   }
 })
 
-test("malformed supplied proposal refuses before creation without fabricated empty parts", async () => {
+test("an incomplete proposal is saved as given, says what is missing, and presents the parts it has", async () => {
   const root = await mkTempDeskRoot()
-  for (const value of [null, [], {}, { ...proposal, outcome: "" }, { ...proposal, assumptions: 3 },
-    { ...proposal, outcome: "x".repeat(2001) }, { ...proposal, outcome: "x\0" }, { ...proposal, approval: "go" }]) {
-    await assert.rejects(task_create({ deskRoot: root, input: { track: "tools", slug: "invalid-proposal", title: "Proposal", focus: true, intake_proposal: value } }), /intake_proposal/u)
-    assert.equal(await exists(path.join(root, "tools/invalid-proposal/task.md")), false)
+  let n = 0
+  for (const value of [{}, { ...proposal, outcome: "" }, { ...proposal, assumptions: 3 }]) {
+    const slug = `partial-proposal-${n += 1}`
+    const result = await task_create({ deskRoot: root, input: { track: "tools", slug, title: "Proposal", focus: true, intake_proposal: value } })
+    assert.equal(result.status, "created")
+    assert.match(result.proposal_note, /^Say .*when you present the proposal/u, JSON.stringify(value))
+    assert.equal(result.alignment_packet?.parts.outcome, value.outcome || undefined)
+    if (Object.keys(value).length === 0) assert.equal(result.alignment_packet_unavailable, "proposal_not_supplied")
+  }
+  const extra = await task_create({ deskRoot: root, input: { track: "tools", slug: "extra-part", title: "Proposal", intake_proposal: { ...proposal, risks: "none seen" } } })
+  assert.match(extra.proposal_note, /^Add these to the card with `body_append` if they matter.*: risks\.$/u)
+  const listed = await task_create({ deskRoot: root, input: { track: "tools", slug: "listed-proposal", title: "Proposal", focus: true, intake_proposal: { ...proposal, assumptions: ["one", "two"] } } })
+  assert.deepEqual([listed.proposal_note, listed.alignment_packet.parts.assumptions], [undefined, "- one\n- two"])
+  for (const value of [null, []]) {
+    await assert.rejects(task_create({ deskRoot: root, input: { track: "tools", slug: "no-proposal", title: "Proposal", intake_proposal: value } }), { code: "task_create_intake_proposal_needs_exactly_four" })
   }
 })
 
@@ -245,64 +256,36 @@ test("task_create accepts well-formed outcome names", async () => {
   }
 })
 
-test("task_create rejects a prompt-copied name", async () => {
+test("task_create takes a name it would word differently and says why", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      task_create({
-        deskRoot: root,
-        input: { track: "engineering", slug: "hello-please-do-a-deep-dive", title: "Title" },
-      }),
-    /invalid slug/,
-  )
+  for (const [slug, why] of [["hello-please-do-a-deep-dive", /starts like a request/u], ["one-two-three-four-five-six-seven", /longer than six words/u]]) {
+    const result = await task_create({ deskRoot: root, input: { track: "engineering", slug, title: "Title" } })
+    assert.equal(result.status, "created", slug)
+    assert.match(result.name_note, /^Use task_update `to_slug` if a clearer name would help/u)
+    assert.match(result.name_note, why)
+    assert.equal(result.name_note.includes(slug), false, "the note doesn't quote the name")
+  }
 })
 
-test("task_create rejects a name with a credential-like token without echoing it", async () => {
+test("task_create shows a name that looks like a secret once, without echoing it, then takes the same call", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      task_create({
-        deskRoot: root,
-        input: {
-          track: "engineering",
-          slug: "deploy-a1b2c3d4e5f6a7b8c9d0",
-          title: "Title",
-        },
-      }),
-    (err) => {
-      assert.match(err.message, /secret's value/)
-      assert.equal(err.message.includes("a1b2c3d4e5f6a7b8c9d0"), false)
+  const create = (slug) => task_create({ deskRoot: root, input: { track: "engineering", slug, title: "Title" } })
+  for (const [slug, secret] of [["deploy-a1b2c3d4e5f6a7b8c9d0", "a1b2c3d4e5f6a7b8c9d0"], ["fix-pwd-reset", "pwd-reset"]]) {
+    await assert.rejects(create(slug), (err) => {
+      assert.equal(err.code, "name_looks_like_a_secret")
+      assert.equal(err.message.includes(secret), false)
       return true
-    },
-  )
+    })
+    assert.equal(await exists(path.join(root, "engineering", slug)), false, "nothing was written the first time")
+    assert.equal((await create(slug)).status, "created")
+  }
 })
 
-test("task_create rejects an IPv4-looking name", async () => {
+test("task_create refuses a name that cannot be a folder", async () => {
   const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      task_create({
-        deskRoot: root,
-        input: { track: "engineering", slug: "connect-100-73-66-84", title: "Title" },
-      }),
-    /invalid slug/,
-  )
-})
-
-test("task_create rejects a 7-word name as shape", async () => {
-  const root = await mkTempDeskRoot()
-  await assert.rejects(
-    () =>
-      task_create({
-        deskRoot: root,
-        input: {
-          track: "engineering",
-          slug: "one-two-three-four-five-six-seven",
-          title: "Title",
-        },
-      }),
-    /invalid slug/,
-  )
+  for (const slug of ["fix login", "fix|login", ".fix", "fix-"]) {
+    await assert.rejects(task_create({ deskRoot: root, input: { track: "engineering", slug, title: "Title" } }), { code: "name_cannot_be_a_folder" }, slug)
+  }
 })
 
 test("reading (updating) an existing badly named task still works — only creation validates", async () => {

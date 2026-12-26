@@ -13,6 +13,7 @@ export const RETURN_REASONS = ["agent_error", "changed_ask", "new_information", 
 // What a return line holds when the agent gave no listed reason. The facts count such a line with the unreadable ones, so a job with one is left out of the first-pass numbers instead of being guessed at.
 export const NO_RETURN_REASON = "unknown"
 const returnReasonRecorded = (reason) => reason === NO_RETURN_REASON || RETURN_REASONS.includes(reason)
+const refusalReasonRecorded = (reason) => reason === NO_RETURN_REASON || REFUSAL_REASONS.includes(reason)
 export const CATCH_POINTS = ["in_task", "at_review", "after_delivery"]
 export const WAIT_CLASSES = ["lt_1h", "lt_1d", "lt_7d", "ge_7d"]
 export const SIGNOFF_ALARM_DAYS = 7
@@ -244,12 +245,12 @@ function checkReasons(outcome, reason, returnReason) {
     return
   }
   if (!given(reason)) throw fail("reason_required", "a refusal needs the human's reason")
-  if (!REFUSAL_REASONS.includes(reason)) throw fail("unknown_reason", "the reason is not one of the listed reasons")
+  if (!refusalReasonRecorded(reason)) throw fail("unknown_reason", "the reason is not one of the listed reasons")
   if (!given(returnReason)) throw fail("return_reason_required", "a refusal needs your own reading of the cause")
-  if (!RETURN_REASONS.includes(returnReason)) throw fail("unknown_return_reason", "the return reason is not one of the listed reasons")
+  if (!returnReasonRecorded(returnReason)) throw fail("unknown_return_reason", "the return reason is not one of the listed reasons")
 }
 
-// The human's answer to a delivery. Saying the same thing again changes nothing; a different answer replaces the one held. The record carries no `verified` flag: a call is the answer. A card written before that still carries the flag, and readSignoff reads it.
+// The human's answer to a delivery. Saying the same thing again changes nothing; a different answer replaces the one held. A refusal whose reason nobody has said yet is given as `NO_RETURN_REASON` and held as `null`. The record carries no `verified` flag: a call is the answer. A card written before that still carries the flag, and readSignoff reads it.
 export function sign(record, { status, outcome, reason, returnReason, at }) {
   if (status !== "done") throw fail("not_delivered", "only a delivered task can be signed")
   if (outcome !== "accepted" && outcome !== "refused") throw fail("unknown_outcome", "the outcome is accepted or refused")
@@ -261,7 +262,7 @@ export function sign(record, { status, outcome, reason, returnReason, at }) {
   const flow = current.flow ?? startFlow("done", 1)
   return {
     record: {
-      signoff: { state: outcome, at: when, reason: outcome === "refused" ? reason : null },
+      signoff: { state: outcome, at: when, reason: outcome === "refused" && reason !== NO_RETURN_REASON ? reason : null },
       flow: { ...flow, rev: (flow.rev ?? 0) + 1 },
       returns: current.returns,
     },
@@ -321,7 +322,7 @@ export function parseReturn(line) {
   const entry = { at, from, to, reason, caught, refusal: null, refusal_verified: null }
   if (parts.length === 5) return entry
   const human = /^refused=(\S+)$/u.exec(refused)?.[1]
-  if (!REFUSAL_REASONS.includes(human) || (verdict !== undefined && !Object.hasOwn(HUMAN_VERIFIED, verdict)) || from !== "done" || to !== "processing") return null
+  if (!refusalReasonRecorded(human) || (verdict !== undefined && !Object.hasOwn(HUMAN_VERIFIED, verdict)) || from !== "done" || to !== "processing") return null
   return { ...entry, refusal: human, refusal_verified: verdict === undefined ? null : HUMAN_VERIFIED[verdict] }
 }
 
@@ -375,6 +376,34 @@ export function explainReturn(record, returnReason) {
   return { signoff: current.signoff, flow: { ...current.flow, rev: (current.flow?.rev ?? 0) + 1 }, returns: [...current.returns.slice(0, -1), line] }
 }
 
+// Which reasons the newest refusal still lacks; null when the card holds no refusal. Work may have been sent back again since, so it isn't always the last return.
+export function refusalGaps(record) {
+  const entry = newestRefusal(readRecord(record))?.entry
+  return entry === undefined ? null : { reason: entry.refusal === NO_RETURN_REASON, returnReason: entry.reason === NO_RETURN_REASON }
+}
+
+function newestRefusal(current) {
+  if (current.signoff?.state !== "refused") return null
+  const index = current.returns.findLastIndex((line) => (parseReturn(line)?.refusal ?? null) !== null)
+  return index === -1 ? null : { index, entry: parseReturn(current.returns[index]) }
+}
+
+// The same record with the newest refusal's reasons filled in or corrected from `reason` and `returnReason`, each used only when listed. Null when there is no refusal or nothing changes.
+export function explainRefusal(record, { reason, returnReason }) {
+  const current = readRecord(record)
+  const newest = newestRefusal(current)
+  if (newest === null) return null
+  const { index, entry } = newest
+  const refusal = REFUSAL_REASONS.includes(reason) ? reason : entry.refusal
+  const agent = RETURN_REASONS.includes(returnReason) ? returnReason : entry.reason
+  if (refusal === entry.refusal && agent === entry.reason) return null
+  return {
+    signoff: { ...current.signoff, reason: refusal === NO_RETURN_REASON ? null : refusal },
+    flow: { ...current.flow, rev: (current.flow?.rev ?? 0) + 1 },
+    returns: current.returns.with(index, formatReturn({ ...entry, reason: agent, refusal })),
+  }
+}
+
 // The return a human refusal makes. `task_signoff` calls it after `sign` has written the refusal (without one it throws `not_refused`); `signoff` stays as `sign` left it.
 export function refuse(record, { at, reason, returnReason }) {
   checkReasons("refused", reason, returnReason)
@@ -423,7 +452,7 @@ export function outcomeSnapshot(record, { status, now, evidenceAt }) {
   const state = outcomeState(read, status)
   const flow = read.flow
   const parsed = flow ? read.returns.map(parseReturn) : []
-  const entries = parsed.filter((entry) => entry !== null && entry.reason !== NO_RETURN_REASON)
+  const entries = parsed.filter((entry) => entry !== null && entry.reason !== NO_RETURN_REASON && entry.refusal !== NO_RETURN_REASON)
   return {
     rev: flow?.rev ?? 0,
     state,

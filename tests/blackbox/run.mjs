@@ -780,8 +780,14 @@ async function deskTools(ctx, world, session, shared, options) {
     assertPlainError(await call("task_create", { track: "search-quality", slug: "Bad Slug!!", title: "x" }), "bad slug")
     assertPlainError(await call("task_create", { track: "search-quality" }), "missing fields")
     assertPlainError(await call("task_update", { track: "search-quality", slug: "no-such-task-here", note: "x" }), "unknown task")
-    assertPlainError(await call("track_create", { slug: "misc", title: "Misc", scope: "everything" }), "catch-all track")
     assertPlainError(await call("no_such_tool", {}), "unknown tool")
+  })
+
+  // A name that is hard to find work under is taken, and the answer says what would help.
+  await check(ctx, "track_create.shows_a_vague_name", "tools", async () => {
+    const vague = await call("track_create", { slug: "misc", title: "Misc", scope: "everything" })
+    assert(!vague.isError && exists("misc/track.md"), `track_create did not take the name: ${vague.text.slice(0, 200)}`)
+    assert(vague.text.includes("name_note"), `track_create said nothing about a vague name: ${vague.text.slice(0, 200)}`)
   })
 
   await postToolHooks(ctx, world, call)

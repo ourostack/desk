@@ -173,13 +173,14 @@ test("task_update unarchive refuses when the live folder already exists", async 
   )
 })
 
-test("task_update unarchive validates a new name as usual", async () => {
+test("task_update unarchive takes a new name with a note, and refuses one that cannot be a folder", async () => {
   const root = await mkTempDeskRoot()
   await archivedTask(root)
-  await assert.rejects(
-    moveTask({ deskRoot: root, input: { track: "main-track", slug: "old-task", unarchive: true, to_slug: "please-reopen-it" } }),
-    /invalid to_slug/,
-  )
+  const unarchive = (to_slug) => moveTask({ deskRoot: root, input: { track: "main-track", slug: "old-task", unarchive: true, to_slug } })
+  await assert.rejects(unarchive("re open"), { code: "name_cannot_be_a_folder" })
+  const result = await unarchive("please-reopen-it")
+  assert.equal(result.to, "main-track/please-reopen-it")
+  assert.match(result.name_note, /starts like a request/u)
 })
 
 test("task_update refuses an unarchive flag that isn't a boolean", async () => {
@@ -422,24 +423,23 @@ test("task_update refuses to edit a track.md that holds another session's uncomm
   assert.equal(result.to, path.posix.join("track-b", "clean-task"))
 })
 
-test("task_update into_task refuses to hide a live task inside a done one, and merges a done one into a live one", async () => {
+test("task_update into_task says when it merged a live task into a done one, and merges a done one into a live one", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await mkTrack(root, "main-track", { rows: [] })
-  for (const slug of ["done-task", "live-task", "other-live-task"]) {
+  for (const slug of ["done-task", "live-task", "other-live-task", "third-live-task"]) {
     await task_create({ deskRoot: root, input: { track: "main-track", slug, title: "T" } })
   }
   const done = path.join(root, "main-track", "done-task", "task.md")
   await fs.writeFile(done, (await fs.readFile(done, "utf8")).replace(/^status: .*$/m, "status: done"))
   commitAll(root)
 
-  await assert.rejects(
-    moveTask({ deskRoot: root, input: { track: "main-track", slug: "live-task", into_task: "done-task" } }),
-    /^Error: task_update: Merge the finished task into the live one instead, or skip the merge: this task is still live but the task to merge into is done or cancelled; keep the live task \(merge the finished one into it instead\) or skip the merge$/,
-  )
-  assert.ok(await exists(path.join(root, "main-track", "live-task", "task.md")), "the live task stays where it is")
+  const hidden = await moveTask({ deskRoot: root, input: { track: "main-track", slug: "third-live-task", into_task: "done-task" }, schedulePush: () => {} })
+  assert.match(hidden.merge_note, /^Use task_update to reopen the task you merged into if work is left\. It is done/u)
+  commitAll(root)
 
   const kept = await moveTask({ deskRoot: root, input: { track: "main-track", slug: "done-task", into_task: "live-task" }, schedulePush: () => {} })
+  assert.equal(kept.merge_note, undefined)
   assert.match(kept.to, /^main-track\/live-task\/_iterations\/\d{4}-\d{2}-\d{2}-done-task$/)
   commitAll(root)
   const both = await moveTask({ deskRoot: root, input: { track: "main-track", slug: "other-live-task", into_task: "live-task" }, schedulePush: () => {} })

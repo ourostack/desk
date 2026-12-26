@@ -14,9 +14,14 @@
       "effect": "write",
       "errors": [
         {
-          "code": "task-create-invalid-slug",
-          "means": "The slug is not 1 to 6 lowercase kebab-case words of at most 48 characters, or reads like a prompt or a credential.",
-          "fix": "Pick a short outcome name such as fix-login-timeout and call again."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
+        },
+        {
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "task-create-task-already-exists-at",
@@ -156,9 +161,9 @@
           "fix": "Finish the task and move it to done with task_update first."
         },
         {
-          "code": "task-signoff-a-refusal-needs-reason-the",
-          "means": "A refusal came without the operator's reason.",
-          "fix": "Pass reason as one of the listed values."
+          "code": "task-signoff-outcome-must-be-accepted-or",
+          "means": "The outcome was something other than accepted or refused, so nothing was recorded.",
+          "fix": "Pass outcome as accepted or refused."
         },
         {
           "code": "task-signoff-there-is-no-task-in",
@@ -179,14 +184,14 @@
       "effect": "write",
       "errors": [
         {
-          "code": "track-create-invalid-slug",
-          "means": "The slug is not 1 to 6 lowercase kebab-case words of at most 48 characters, or it is a catch-all or a person's name.",
-          "fix": "Pick a short outcome name and call again."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
         },
         {
-          "code": "track-create-invalid-scope",
-          "means": "The scope is missing, spans more than one line, or is longer than 240 characters.",
-          "fix": "Rewrite scope as one line of at most 240 characters, such as what belongs; not what doesn't."
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "track-create-track-already-exists-at",
@@ -212,14 +217,14 @@
           "fix": "Check the slug, then call again."
         },
         {
-          "code": "track-update-invalid-scope",
-          "means": "The new scope is empty, spans more than one line, or is longer than 240 characters, the check track_create applies.",
-          "fix": "Rewrite scope as one line of at most 240 characters."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
         },
         {
-          "code": "track-update-rename-cannot-be-combined-with-update",
-          "means": "A rename was sent together with other changes.",
-          "fix": "Send the rename alone, then send the update."
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "admitting",

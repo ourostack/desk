@@ -220,7 +220,7 @@ test("task_update refuses a destination track that doesn't exist yet, and create
         deskRoot: root,
         input: { track: "track-a", slug: "solo-task", to_track: "brand-new" },
       }),
-    /the destination track doesn't exist; create it first with track_create \(a scope line is required\)/,
+    /the destination track doesn't exist; create it first with track_create/,
   )
 
   assert.equal(await exists(path.join(root, "brand-new")), false, "no track.md means no implicit track")
@@ -228,51 +228,17 @@ test("task_update refuses a destination track that doesn't exist yet, and create
   assert.match(await trackBody(root, "track-a"), /`solo-task`/, "source table row must be untouched")
 })
 
-test("task_update refuses a catch-all destination track", async () => {
+test("task_update moves into any track that exists, whatever its name, and says when one doesn't", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await mkTrack(root, "track-a", { rows: ["solo-task"] })
+  await mkTrack(root, "misc", { rows: [] })
   await task_create({ deskRoot: root, input: { track: "track-a", slug: "solo-task", title: "T" } })
-
-  await assert.rejects(
-    () =>
-      moveTask({
-        deskRoot: root,
-        input: { track: "track-a", slug: "solo-task", to_track: "misc" },
-      }),
-    (error) => {
-      assert.match(error.message, /invalid to_track/)
-      assertNoCandidateLeak(error.message, "misc")
-      return true
-    },
-  )
-  assert.equal(await exists(path.join(root, "misc")), false)
-  assert.ok(await exists(path.join(root, "track-a", "solo-task", "task.md")))
-})
-
-test("task_update refuses a person-named destination track", async () => {
-  const root = await mkTempDeskRoot()
-  initGit(root)
-  const configured = spawnSync("git", ["-C", root, "config", "user.name", "Ari Mendelow"], {
-    encoding: "utf8",
-  })
-  assert.equal(configured.status, 0, configured.stderr)
-  await mkTrack(root, "track-a", { rows: ["solo-task"] })
-  await task_create({ deskRoot: root, input: { track: "track-a", slug: "solo-task", title: "T" } })
-
-  await assert.rejects(
-    () =>
-      moveTask({
-        deskRoot: root,
-        input: { track: "track-a", slug: "solo-task", to_track: "ari-mendelow" },
-      }),
-    (error) => {
-      assert.match(error.message, /invalid to_track/)
-      assertNoCandidateLeak(error.message, "ari-mendelow")
-      return true
-    },
-  )
-  assert.equal(await exists(path.join(root, "ari-mendelow")), false)
+  commitAll(root)
+  const move = (to_track) => moveTask({ deskRoot: root, input: { track: "track-a", slug: "solo-task", to_track }, schedulePush: () => {} })
+  await assert.rejects(move("general"), /the destination track doesn't exist/u)
+  await assert.rejects(move("../misc"), /`to_track` must be a non-empty path segment/u)
+  assert.equal((await move("misc")).to, "misc/solo-task")
 })
 
 test("task_update moves into a valid, already-existing destination track", async () => {

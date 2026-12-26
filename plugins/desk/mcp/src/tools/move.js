@@ -32,6 +32,7 @@ import { defaultBranchForPublication, publishCardCommit } from "../util/main-pub
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
@@ -43,8 +44,8 @@ import {
   validateName,
   validateTrackName,
   operatorNames,
-  describeNameRejection,
 } from "../desk/naming.js"
+import { takeName } from "./taken-names.js"
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".state"])
 
@@ -59,37 +60,96 @@ export const TRACK_UPDATE_RENAME_FIELDS = ["handle", "rename_to", "allow_dirty"]
 
 const given = (values, fields) => fields.some((field) => values?.[field] !== undefined)
 
-// The fields given that a move or rename does not take, as a list for the refusal, or "" when there are none.
-function mixedFields(values, allowed) {
-  return Object.keys(values).filter((key) => values[key] !== undefined && !allowed.includes(key)).map((key) => `\`${key}\``).join(", ")
+// Every other field given: the update that comes with a move or rename.
+function otherFields(values, fields) {
+  return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== undefined && !fields.includes(key)))
 }
 
-/** task_update reads any of these fields as a move or rename of the task, which takes no other update. */
+// The second half of a call failed after the first was saved, so the error opens with that and the agent sends only the rest again.
+async function secondHalf(run, saved, hide) {
+  try {
+    return hide(await run())
+  } catch (error) {
+    error.message = `${saved} It failed with: ${hide(error.message)}`
+    throw error
+  }
+}
+
+// The answer of an update, without a folder name that carries a secret's value.
+function hideNames(names) {
+  const secret = names.filter((name) => typeof name === "string" && redactName(name) !== name)
+  if (secret.length === 0) return (value) => value
+  const hide = (value) => {
+    if (typeof value === "string") return secret.reduce((text, name) => text.replaceAll(name, redactName(name)), value)
+    if (Array.isArray(value)) return value.map(hide)
+    return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, hide(item)])) : value
+  }
+  return hide
+}
+
+/** task_update reads any of these fields as a move or rename of the task. */
 export function taskMoveRequested(input) {
   return given(input, TASK_UPDATE_MOVE_FIELDS)
 }
 
-export function moveTaskAlone(args) {
-  const extra = mixedFields(args.input, TASK_MOVE_FIELDS)
-  if (extra !== "") {
-    throw Object.assign(new Error(`task_update: Send the move alone, then update: ${extra} cannot go with a move; nothing was changed`), { code: "task_update_move_cannot_be_combined_with_update" })
+/**
+ * A move or rename, and any other update in the same call. `update` is task_update's own handler, for the card at its new place; its answer is `update`.
+ * Everything that would stop the move is checked before either half is written, and so is the revision the caller last read, because the move itself changes the card.
+ */
+export async function moveTaskWith(update, args) {
+  const { deskRoot, person = null, input } = args
+  const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
+  const guarded = expectedHash !== undefined || expectedMtime !== undefined
+  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  const move = { ...args, input: Object.fromEntries(Object.entries(input).filter(([key]) => TASK_MOVE_FIELDS.includes(key))) }
+  const { track, slug } = taskMoveSource(deskRoot, person, input)
+  const { to_track: toTrack = track, to_slug: toSlug = slug, into_task: intoTask } = input
+  const hide = hideNames([track, slug])
+  const guard = { expected_hash: expectedHash, expected_mtime: expectedMtime }
+  const inArchive = async () => pathExists(await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug, "task.md"] }))
+  // The task is already where the call puts it, so only the update is left.
+  if (intoTask === undefined && toTrack === track && toSlug === slug && !(input.unarchive === true && await inArchive())) {
+    return hide(await update({ ...args, input: { ...rest, ...guard, track, slug } }))
   }
-  return moveTask(args)
+  const planned = await moveTask({ ...move, checkOnly: true })
+  if (guarded) {
+    assertExpectedRevision({
+      tool: "task_update", target: shownRelPath(deskRoot, planned.file), actual: await fileRevision(planned.file),
+      expected: parseExpectedRevision({ tool: "task_update", expectedHash, expectedMtime }),
+    })
+  }
+  if (Object.keys(rest).length === 0) return moveTask(move)
+  // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
+  if (intoTask !== undefined) {
+    const updated = hide(await update({ ...args, input: { ...rest, track, slug } }))
+    const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
+    return { ...moved, update: updated }
+  }
+  if (planned.staysArchived && Object.keys(rest).some((key) => key !== "resource" && key !== "resources")) {
+    throw Object.assign(new Error("task_update: Make the same call with `unarchive: true` to bring the task back and change it, or send only the move to rename it in the archive: an archived card takes nothing but the `disposition` of a resource it lists. Nothing was changed."), { code: "task_update_move_archived_with_update" })
+  }
+  const moved = await moveTask(move)
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
+  return { ...moved, update: updated }
 }
 
-/** track_update reads any of these fields as a rename of the track, which takes no other update. */
+/** track_update reads any of these fields as a rename of the track. */
 export function trackRenameRequested(input) {
   return given(input, TRACK_UPDATE_RENAME_FIELDS)
 }
 
-export function renameTrackAlone(args) {
-  const extra = mixedFields(args.input, ["slug", ...TRACK_UPDATE_RENAME_FIELDS])
-  if (extra !== "") {
-    throw Object.assign(new Error(`track_update: Send the rename alone, then update: ${extra} cannot go with a rename; nothing was changed`), { code: "track_update_rename_cannot_be_combined_with_update" })
-  }
+/** A rename, and any other update in the same call. `update` is track_update's own handler; its answer is `update`. */
+export async function renameTrackWith(update, args) {
+  const rest = otherFields(args.input, ["slug", ...TRACK_UPDATE_RENAME_FIELDS])
   const { slug, handle, rename_to: to, allow_dirty } = args.input
   const input = Object.fromEntries(Object.entries({ track: slug, handle, to, allow_dirty }).filter(([, value]) => value !== undefined))
-  return renameTrack({ ...args, input })
+  if (Object.keys(rest).length === 0) return renameTrack({ ...args, input })
+  const track = trackRenameSource(args.deskRoot, args.person ?? null, input)
+  const hide = hideNames([track])
+  if (to === undefined || to === track) return hide(await update({ ...args, input: { ...rest, slug: track } }))
+  const renamed = await renameTrack({ ...args, input })
+  const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `track_update: Send only the update again, for the track at ${renamed.to}: the rename is saved.`, hide)
+  return { ...renamed, update: updated }
 }
 
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
@@ -572,11 +632,8 @@ function trueOrAbsent(tool, field, value) {
  * Moves `<track>/<slug>/` (or, if the task is archived,
  * `<track>/_archive/<slug>/`) to `<to_track ?? track>/<to_slug ?? slug>/`
  * (staying archived if it started archived). Refuses an occupied target
- * (unarchive can share folders with disjoint local files on Git desks), if `to_slug` isn't a valid outcome name (M4-1's `validateName` —
- * only checked when renaming; an unchanged slug is never re-validated), if
- * `to_track` isn't a valid track name (M4-1's `validateTrackName` — same
- * rule, only checked when the destination track differs from the source),
- * or if that destination track doesn't already exist (its `track.md` must
+ * (unarchive can share folders with disjoint local files on Git desks), a `to_slug` that cannot be a folder (`takeName`, which notes
+ * a name that could be clearer), or a `to_track` that doesn't already exist (its `track.md` must
  * be present — a move never creates a track implicitly). Sets `track:` on
  * the moved card, and best-effort moves its row between the two `track.md`
  * "## Tasks" tables (or renames the row in place, for a same-track rename).
@@ -591,8 +648,8 @@ function trueOrAbsent(tool, field, value) {
  * table it would edit, with unstaged changes or untracked, non-ignored files
  * (another session may be working there) unless `allow_dirty: true` (M4-5),
  * and it stages every file it writes, so its own earlier edits never block
- * a later move in the same tidy. `into_task` refuses to merge a live task
- * into a done or cancelled one.
+ * a later move in the same tidy. Merging a live task into a done or cancelled
+ * one goes ahead, and `merge_note` says that no active task carries the work.
  *
  * `into_task: "<keeper>"` (M4-5) merges a duplicate task into the task that
  * keeps the job: it moves the task folder to
@@ -608,9 +665,9 @@ function trueOrAbsent(tool, field, value) {
  * `commit: { status: "failed", reason }` on the result, omitted entirely on
  * a normal, silent success or on a non-Git desk.
  *
- * Returns: { from, to, updated_files, mentions, commit? }
+ * Returns: { from, to, updated_files, mentions, name_note?, merge_note?, commit? }
  */
-export async function moveTask({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, checkOnly = false, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -632,25 +689,18 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     throw Object.assign(new Error("task_update: Name a different task in `into_task`: a task cannot be merged into itself"), { code: "task_update_move_a_task_cannot_be_merged" })
   }
 
-  if (values.to_slug !== undefined) {
-    const nameResult = validateName(toSlug)
-    if (!nameResult.ok) {
-      throw Object.assign(new Error(`task_update: Pass a valid value: invalid to_slug: ${describeNameRejection(nameResult)}`), { code: "task_update_move_invalid_to_slug" })
-    }
-  }
+  const nameNote = values.to_slug === undefined ? undefined
+    : takeName({ tool: "task_update", field: "to_slug", name: toSlug, result: validateName(toSlug), rename: "task_update `to_slug`", where: [track, slug] })
 
   const target = (segments) => resolveWriteTarget({ deskRoot, person, segments })
 
   let destTrackMd = null
   if (values.to_track !== undefined) {
-    const trackNameResult = validateTrackName(toTrack, { operatorNames: operatorNames(deskRoot) })
-    if (!trackNameResult.ok) {
-      throw Object.assign(new Error(`task_update: Pass a valid value: invalid to_track: ${describeNameRejection(trackNameResult)}`), { code: "task_update_move_invalid_to_track" })
-    }
+    rejectTraversalShapedInput("task_update", "to_track", toTrack)
     destTrackMd = await target([toTrack, "track.md"])
     if (!(await pathExists(destTrackMd))) {
       throw Object.assign(new Error(
-        "task_update: Create the track with track_create first: the destination track doesn't exist; create it first with track_create (a scope line is required)"), { code: "task_update_move_the_destination_track_doesn_t" })
+        "task_update: Create the track with track_create first: the destination track doesn't exist; create it first with track_create"), { code: "task_update_move_the_destination_track_doesn_t" })
     }
   }
 
@@ -677,18 +727,15 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
   const srcDir = await target(srcSegments)
   const srcCard = await readMarkdown(path.join(srcDir, "task.md"))
 
-  let destSegments
+  let destSegments, mergeNote
   if (intoTask !== undefined) {
     if (!(await pathExists(await target([toTrack, intoTask, "task.md"])))) {
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: the task to merge into doesn't exist at ${shownRelPath(deskRoot, await target([toTrack, intoTask]))}`), { code: "task_update_move_the_task_to_merge_into" })
     }
-    // Never hide a live task behind a finished one (M4-5 fix round 3).
     const keeper = await readMarkdown(await target([toTrack, intoTask, "task.md"]))
     if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.data.status)) {
-      throw Object.assign(new Error(
-        "task_update: Merge the finished task into the live one instead, or skip the merge: this task is still live but the task to merge into is done or cancelled; " +
-          "keep the live task (merge the finished one into it instead) or skip the merge"), { code: "task_update_move_this_task_is_still_live" })
+      mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
     }
     destSegments = [toTrack, intoTask, "_iterations", `${iterationDate(srcCard.data.created)}-${slug}`]
   } else {
@@ -727,6 +774,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
       throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
+  if (checkOnly) return { file: path.join(srcDir, "task.md"), staysArchived: archived && !unarchive }
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
   else await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   if (intoTask !== undefined) {
@@ -832,6 +880,8 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
     mentions: mentions.map(shownPath),
   }
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
+  if (nameNote !== undefined) result.name_note = nameNote
+  if (mergeNote !== undefined) result.merge_note = mergeNote
   if (commit) result.commit = commit
   if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
     result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: resumeStatus(srcCard.data, readCommittedCard(destFile, spawnGit)) })
@@ -856,7 +906,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
  * Input: { track, to, allow_dirty? }
  *
  * Moves `<track>/` to `<to>/`. Refuses if the target already exists, or if
- * `to` isn't a valid track name (M4-1's `validateTrackName`), or, on a Git
+ * `to` cannot be a folder (`takeName`), or, on a Git
  * desk, if the track has unstaged changes or untracked, non-ignored files,
  * unless `allow_dirty: true`. Rewrites `track:` in every `task.md` under the
  * moved tree, live and archived, and stages those edits on a Git desk, then
@@ -866,7 +916,7 @@ export async function moveTask({ deskRoot, input, person = null, search, statusC
  * on the result, omitted entirely on a normal, silent success or on a
  * non-Git desk.
  *
- * Returns: { from, to, updated_files, mentions, commit? }
+ * Returns: { from, to, updated_files, mentions, name_note?, commit? }
  */
 export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -878,10 +928,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   rejectTraversalShapedInput("track_update", "slug", track)
   const allowDirty = trueOrAbsent("track_update", "allow_dirty", values.allow_dirty)
 
-  const nameResult = validateTrackName(to, { operatorNames: operatorNames(deskRoot) })
-  if (!nameResult.ok) {
-    throw Object.assign(new Error(`track_update: Pass a valid value: invalid rename_to: ${describeNameRejection(nameResult)}`), { code: "track_update_rename_invalid_to" })
-  }
+  const nameNote = takeName({ tool: "track_update", field: "rename_to", name: to, result: validateTrackName(to, { operatorNames: operatorNames(deskRoot) }), rename: "track_update `rename_to`", where: [track] })
 
   const target = (segments) => resolveWriteTarget({ deskRoot, person, segments })
   const srcTrackMd = await target([track, "track.md"])
@@ -943,6 +990,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     updated_files: updatedFiles.map(shownPath),
     mentions: mentions.map(shownPath),
   }
+  if (nameNote !== undefined) result.name_note = nameNote
   if (commit) result.commit = commit
   const current = statusContext.focus?.get() ?? null
   if (current !== null && current.track === track) statusContext.focus.set({ track: to, slug: current.slug })
