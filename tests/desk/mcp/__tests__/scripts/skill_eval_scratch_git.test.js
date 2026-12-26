@@ -132,8 +132,10 @@ test("hook evidence keeps six successful calls alongside one paired failure with
     const name = n === 3 ? "plain-language" : n % 2 ? "desk:start-task" : "start-task"
     lines.push(event("tool.execution_start", { toolName: "skill", toolCallId, arguments: { skill: name } }))
     if (n !== 3) {
+      // Copilot confirms a load with the skill's bare name, never the owner prefix the call used, so a prefixed call still gets bare text.
+      const bare = name.slice(name.lastIndexOf(":") + 1)
       lines.push(start(`invoke-${n}`, "postToolUse", { ...skill, toolCallId, toolArgs: { skill: name },
-        toolResult: { resultType: "success", textResultForLlm: `Skill "${name}" loaded successfully. Follow the instructions in the skill context.` } }))
+        toolResult: { resultType: "success", textResultForLlm: `Skill "${bare}" loaded successfully. Follow the instructions in the skill context.` } }))
       lines.push(end(`invoke-${n}`, "postToolUse", n === 1 ? { additionalContext: privateText } : undefined))
     }
     lines.push(event("tool.execution_complete", { toolCallId, success: n !== 3, result: { content: privateText } }))
@@ -226,7 +228,8 @@ test("hook evidence preserves bare and qualified spellings only for the copied p
     writeFileSync(path.join(folder, "SKILL.md"), "# Example\n")
   }
   mkdirSync(path.join(plugins, "desk/skills/empty"))
-  function record(name, resultName = name) {
+  // Copilot confirms a load with the skill's bare name, without the owner prefix the call used, so the fixtures carry that real text.
+  function record(name, resultName = name.slice(name.lastIndexOf(":") + 1)) {
     const request = { ...skill, toolArgs: { skill: name }, toolResult: { resultType: "success",
       textResultForLlm: `Skill "${resultName}" loaded successfully. Follow the instructions in the skill context.` } }
     const execution = event("tool.execution_start", { toolName: "skill", toolCallId: request.toolCallId, arguments: request.toolArgs })
@@ -239,7 +242,12 @@ test("hook evidence preserves bare and qualified spellings only for the copied p
   assert.equal(bare.skill, "start-task")
   assert.deepEqual(record("desk:start-task"), { ...bare, skill: "desk:start-task" })
   assert.deepEqual(record("superpowers:brainstorming"), { ...bare, skill: "superpowers:brainstorming" })
-  assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  assert.deepEqual(record("desk:start-task", "start-task"), { ...bare, skill: "desk:start-task" })
+  // The exact name the call asked for is a real confirmation too, so a call answered with its own name reads success.
+  assert.deepEqual(record("desk:start-task", "desk:start-task"), { ...bare, skill: "desk:start-task" })
+  // A success reply with a different prefix but the same suffix, or any unrelated name, leaves the load unconfirmed.
+  assert.deepEqual(record("desk:start-task", "superpowers:start-task"), { ...bare, skill: "desk:start-task", skillSuccess: null })
+  assert.deepEqual(record("desk:start-task", "nonsense"), { ...bare, skill: "desk:start-task", skillSuccess: null })
   for (const name of ["desk:brainstorming", "superpowers:start-task", "unknown:start-task", "desk:missing", "desk:empty",
     "bad.name:start-task", "desk:bad.name", "desk:desk:start-task", "desk:../start-task", " desk:start-task", "arbitrary text"]) {
     assert.deepEqual(record(name), { ...bare, skill: null }, name)

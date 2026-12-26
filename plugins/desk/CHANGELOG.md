@@ -1,5 +1,61 @@
 # desk plugin — changelog
 
+## 3.2.1563 — 2026-12-26
+
+`friction_rollup` now treats a friction entry as closed when its status line is written as a list item (`- Status: resolved`), with the colon inside bold (`**Status:** resolved`), with the word in bold, or as `fixed`, `superseded` or `applied`. Before, those entries stayed open forever, inflated `drain_due` and pulled resolved work into ready clusters. Archiving now rewrites such a status line in place instead of adding a second one ([`mcp/src/desk/friction-rollup.js`](mcp/src/desk/friction-rollup.js)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1562 — 2026-12-26
+
+When two sessions update the same step, Desk keeps one writable row and saves the earlier edit in the task’s log. Previously, sync could leave the step on the card twice and block every later step update.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1561 — 2026-12-26
+
+[Issue drains](docs/issue-drains.md#review-a-wait) offer an unanswered hold again 90 minutes after delivery. Each wake names every issue due for review and asks for evidence that the hold ended or a finding and a new time. `status` lists the holds still awaiting an answer.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1560 — 2026-12-26
+
+You can now cite a PR you just opened with `gh pr create` or `gh ouro-pr` in `task_focus` even when Copilot adds its successful shell completion line after the URL. Desk no longer mistakes an unexpected result from either command for a shell wrapper.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1559 — 2026-12-26
+
+Desk now recognizes a plain `gh api` read of a GitHub pull request, issue, Actions run or job when verifying a wait. You can cite the matching `html_url` without repeating the lookup with a `view` command.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1558 — 2026-12-26
+
+Superpowers 7.1.3: brainstorming's [builder check](../superpowers/skills/brainstorming/builder-check-prompt.md) now reports four things to the writer, not just open questions and self-starting steps. For each request the design quotes it checks whether the design builds the same thing or something narrower, wider or different, and for any part shaped by a single example it tries that part on two unlike settings and says whether a simpler rule would cover them. The prompt opens with "Report only the four things below," so a fresh reader stays on the brief instead of adding a general critique, and it still skips settings the request rules out.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1557 — 2026-12-26
+
+- **Drains get someone else to read a fix before publishing it.** The pull request says who read it and what they found, or that nobody but its writer has. A fix still ships when no reader can run.
+
+The [merge-when-green relay](docs/relays.md#merge-when-green) now waits for every `gh ouro-pr` hold on a pull request. It used to look only at the newest, so ending one could merge a pull request that still waited on another ([ourostack/.github#753](https://github.com/ourostack/.github/issues/753)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1556 — 2026-12-26
+
+Desk's MCP server now vendors Ouro UI v1.3.1390, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1555 — 2026-12-26
+
+The [merge-when-green relay](docs/relays.md#merge-when-green) now pauses a squash when any branch commit credits Copilot and links [ourostack/.github#749](https://github.com/ourostack/.github/issues/749) in its status comment. All merge methods honor `gh ouro-pr` waits. Resolving a wait leaves the squash hold in place.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1554 — 2026-12-26
 
 One slow repository no longer holds up every [issue drain](docs/issue-drains.md#seeing-a-gap). Desk saves each repository’s changes as it goes, returns the wakes it has before the runner’s time limit and starts the next poll with the repository that has waited longest.

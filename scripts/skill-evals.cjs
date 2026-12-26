@@ -401,7 +401,7 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json"];
 const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
 const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
@@ -451,7 +451,10 @@ function validateWorld(suite, testCase, repoRoot, label) {
       }
     }
   }
-  const files = worldFiles(directory);
+  // command-order.json is runner config, not scenario content: it only labels the subject's shell calls for the hosted log, seedWorld
+  // never copies it into the workspace, so the subject never meets it. It stays out of sources on purpose, so it changes no fingerprint
+  // and needs no receipt, and so is excepted from the rule that every world file is a listed, reviewed source.
+  const files = worldFiles(directory).filter((file) => file !== "command-order.json");
   if (!suite.sources.some((source) => source.startsWith(`${world}/`))) fail(`${label}: world ${world} is not covered by the suite's sources`);
   const sourced = new Set(suite.sources);
   const unlisted = files.map((file) => `${world}/${file}`).find((file) => !sourced.has(file));

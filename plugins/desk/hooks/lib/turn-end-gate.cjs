@@ -20,7 +20,7 @@ const {
   personSourceSummary,
   parseConditionUrl,
   outputLines,
-  lastOutputLine,
+  prCreationResult,
   observeShellConditions,
   observedConditionsFromTool,
   matchObservedCondition,
@@ -35,7 +35,6 @@ const DESK = /^(?:desk-|mcp__[^ ]*desk[^ ]*__)(task_create|task_focus|task_updat
 const WAKE_TOOL = /(?:schedule|automation|workflow|wake|watch|remind|cron)/iu;
 const SHELL = new Set(["bash", "Bash"]);
 const SHELL_RUNNERS = new Set(["bash", "Bash", "powershell", "PowerShell"]);
-const PR_URL = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+$/u;
 const MENTIONS_MUTATOR = /\bgh\s+(?:pr\s+create|ouro-pr)\b|\bgit\s+commit\b/u;
 const SHELL_MUTATOR = /\b(?:git\s+(?:commit|push|merge|rebase|cherry-pick|apply|am)|gh\s+(?:pr\s+(?:create|merge|edit)|issue\s+create|ouro-pr))\b/u;
 const MENTIONS_GH_CONDITION = /\bgh\s+(?:pr|run|issue|ouro-pr)\b/u;
@@ -118,7 +117,7 @@ function judge(ending, evidence, now, structured = false) {
     const ref = f.shipped ?? "";
     const shaped = /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/(?:pull\/\d+|actions\/runs\/\d+)\b/u.test(ref) || /^[0-9a-f]{7,40}$/iu.test(ref);
     if (!shaped) return { ok: false, why: "`done` needs `shipped:` with a PR or run URL or a commit sha" };
-    if (!tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result of this session, so it is not something this session produced` };
+    if (!tools.includes(ref.toLowerCase())) return { ok: false, why: `\`shipped: ${ref}\` appears in no tool result that confirms this session produced it for this card` };
     return { ok: true, record: { kind: "done", shipped: ref, ...(f.fixes ? { fixes: f.fixes } : {}) } };
   }
   if (ending.kind === "waiting") {
@@ -280,15 +279,8 @@ function simpleCommand(command) {
   return words;
 }
 
-// What a recognized shell call produced, as a lowercase reference taken from its own result, or null. Only a PR URL printed last by a single
-// `gh pr create` / `gh ouro-pr`, or the sha in a single `git commit`'s `[branch sha]` line. A result that says the PR already exists is not new work.
-function producedBy(words, raw) {
+function commitSha(words, raw) {
   if (!words || words.includes("--dry-run") || words.includes("--web") || words.includes("-w")) return null;
-  if (words[0] === "gh" && (words[1] === "pr" && words[2] === "create" || words[1] === "ouro-pr" && (words[2] === undefined || words[2].startsWith("-")))) {
-    if (/already exists/iu.test(raw)) return null;
-    const last = lastOutputLine(raw, true);
-    return last && PR_URL.test(last) ? last.toLowerCase() : null;
-  }
   if (words[0] === "git" && words[1] === "commit") {
     for (const line of outputLines(raw)) { const m = /^\[[^\s\]]+(?: \([^)]*\))? ([0-9a-f]{7,40})\]/iu.exec(line); if (m) return m[1].toLowerCase(); }
   }
@@ -305,17 +297,18 @@ function migrateCard(s, fromCard, toCard) {
   renameWakeCard(s.wake, fromCard, toCard);
 }
 
-function toolDone(s, call, failed, content, eventTime) {
+function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
     const words = simpleCommand(call.command);
-    const ref = producedBy(words, raw);
+    const creation = prCreationResult(words, raw, copilotSuccess);
+    const ref = creation?.created ? creation.url.toLowerCase() : commitSha(words, raw);
     if (ref && call.card) keepEvidence(s, s.produced, { ref, card: call.card });
-    else if (!ref && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
+    else if (!ref && !creation && MENTIONS_MUTATOR.test(call.command ?? "")) s.unrecognized = true;
     if (call.card === s.target && (ref || SHELL_MUTATOR.test(call.command ?? ""))) clearPause(s);
-    if (words && call.card) observeShellConditions(words, raw, observe);
+    if (words && call.card) observeShellConditions(words, raw, observe, copilotSuccess, creation);
     else if (!words && MENTIONS_GH_CONDITION.test(call.command ?? "")) s.unrecognizedCondition = true;
   } else if (SHELL_RUNNERS.has(call.name)) {
     if (call.card === s.target && SHELL_MUTATOR.test(call.command ?? "")) clearPause(s);
@@ -434,7 +427,7 @@ function copilot(s, e, payload, eventTime) {
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments));
   if (e.type === "tool.execution_complete") {
-    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime);
+    toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
   }
   if (e.type === "assistant.message" && d.interactionId === s.human && !d.toolRequests?.length && text(d.content) && d.content.trim()) s.final = d.content;
   // task_complete ends the interaction without a final assistant.message.
