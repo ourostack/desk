@@ -990,6 +990,15 @@ test("#3593: a final unreadable Steps table leaves the next step and trailing pr
   assert.equal(mergeDeskText({ base, ours, theirs, union }), `${ours}\nThe reviewer is available.\n`)
   const broken = base.replace("|---|---|---|---|---|", "broken separator")
   assert.equal(mergeDeskText({ base: broken, ours: broken.replace("pending", "blocked"), theirs: broken.replace("pending", "in progress"), union }), null)
+  const tail = text => stepsCard("08", `${row}\n${row}\n${text}`).split("\n\n## Progress log")[0] + "\n"
+  const editTail = text => mergeDeskText({
+    base: tail(text), ours: tail(text.replace("pending", "blocked")), theirs: tail(text.replace("pending", "in progress")), union,
+  })
+  const missingPipe = "api | — | — | pending | — |"
+  assert.equal(editTail(missingPipe), null)
+  for (const text of ["Ordinary text | pending", `**Next step:** ${missingPipe}`, `\`\`\`\n${missingPipe}\n\`\`\``]) {
+    assert.notEqual(editTail(text), null)
+  }
 })
 
 test("#3593: a superseded drop cannot leave its automatic block on a dependent", async () => {

@@ -120,7 +120,8 @@ function stepsText({ lines, fenced }) {
     if (head === -1) return false
     // A damaged separator between the header and the rows is still part of the table.
     if (index === head + 1 && (SEPARATOR.test(line.trim()) || pipe(index + 1))) return true
-    inside = pipe(index)
+    // A contiguous row can still carry all the step cells after losing its opening pipe.
+    inside = pipe(index) || (!fenced[index] && !line.trim().startsWith("**Next step:**") && splitCells(line).length >= COLUMNS.length)
     return inside
   }).join("\n")
 }
