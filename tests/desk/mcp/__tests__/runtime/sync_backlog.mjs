@@ -10,9 +10,34 @@ import { runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-
 const period = 15_000
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 10_000 }).trim()
 
+// Never print Git output: even these local remotes include the host's filesystem paths.
+const summaries = new Set([
+  "[rejected] (fetch first)", "[rejected] (non-fast-forward)",
+  "[remote rejected] (failed to update ref)", "[remote rejected] (incorrect old value provided)",
+  "[remote rejected] (pre-receive hook declined)", "[remote rejected] (hook declined)",
+])
+
+function pushDiagnostic(args, result, attempt) {
+  const porcelain = args.includes("--porcelain")
+  const rows = (result.stdout ?? "").split(/\r?\n/u).filter(Boolean)
+  const [, refspec, report] = (rows.find(line => line.startsWith("!\t")) ?? "").split("\t")
+  const plain = /^ ! (\[.*?\]) +(\S+) -> main (\(.*?\))\r?$/mu.exec(result.stderr ?? "")
+  const summary = porcelain ? report : plain && `${plain[1]} ${plain[3]}`
+  const candidate = args.at(-1).split(":")[0]
+  const lock = /cannot lock ref 'refs\/heads\/main': is at ([0-9a-f]+) but expected ([0-9a-f]+)/u.exec(result.stderr ?? "")
+  return {
+    attempt, status: result.status, error: !!result.error, signal: !!result.signal,
+    porcelain, complete: porcelain ? rows.length === 3 && rows[0].startsWith("To ") && rows[2] === "Done" : !!plain,
+    intendedRef: porcelain ? refspec === args.at(-1) : plain?.[2] === candidate,
+    summary: summaries.has(summary) ? summary : summary ? "other" : "none",
+    refMoved: !!lock, winnerIsCandidate: !!lock && lock[1] === candidate,
+  }
+}
+
 async function push(root) {
   const timer = new Int32Array(new SharedArrayBuffer(4))
   const attempts = []
+  const rejections = []
   const spawnGit = (cmd, args, opts) => {
     if (args.includes("fetch")) attempts.push({ picks: 0 })
     if (args.includes("cherry-pick") && args.includes("--allow-empty-message")) {
@@ -22,14 +47,23 @@ async function push(root) {
       Atomics.wait(timer, 0, 0, 80)
     }
     const result = spawnSync(cmd, args, opts)
-    if (args.includes("push")) attempts.at(-1).push = result.status
+    if (args.includes("--cherry-pick") && /^[0-9a-f]{40,64}\.\.\./u.test(args.at(-1))) {
+      attempts.at(-1).listed = result.status === 0 ? result.stdout.split("\n").filter(Boolean).length : null
+    }
+    if (args.includes("push")) {
+      attempts.at(-1).push = result.status
+      if (result.status !== 0 || result.error || result.signal) {
+        rejections.push(pushDiagnostic(args, result, attempts.length))
+        if (rejections.length > 6) rejections.shift()
+      }
+    }
     return result
   }
   const outcome = await runPushWorker({
     root, debounceMs: 0, spawnGit, retryDelaysMs: [], findNewerScript: () => null,
     fileProblem: problem => assert.fail(problem.reason),
   })
-  console.log(JSON.stringify({ pid: process.pid, desk: path.basename(root), attempts, outcome }))
+  console.log(JSON.stringify({ pid: process.pid, desk: path.basename(root), attempts, rejections, outcome }))
 }
 
 function start(root) {
@@ -37,11 +71,16 @@ function start(root) {
     stdio: ["ignore", "pipe", "pipe"], timeout: 180_000, windowsHide: true,
   })
   const out = []
+  let stderrBytes = 0
+  let launchFailed = false
   child.stdout.on("data", data => out.push(data))
-  child.stderr.on("data", data => out.push(data))
+  child.stderr.on("data", data => { stderrBytes += data.length })
   return new Promise(resolve => {
-    child.on("error", error => out.push(Buffer.from(error.message)))
-    child.on("close", (code, signal) => resolve({ pid: child.pid, code, signal, output: Buffer.concat(out).toString().trim() }))
+    child.on("error", () => { launchFailed = true })
+    child.on("close", (code, signal) => {
+      const output = code === 0 ? Buffer.concat(out).toString().trim() : JSON.stringify({ launchFailed, stderrBytes })
+      resolve({ pid: child.pid, code, signal, stderrBytes, output })
+    })
   })
 }
 
@@ -145,6 +184,7 @@ if (process.argv[2] === "--worker") {
     }
     for (const worker of workers) {
       assert.equal(worker.code, 0, worker.output)
+      assert.equal(worker.stderrBytes, 0, "unexpected worker diagnostics")
       assert.equal(JSON.parse(worker.output).outcome.result, "ok")
     }
   })

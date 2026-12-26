@@ -860,9 +860,23 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
 // A refusal that is neither the network, the credentials, a timeout nor the remote having moved on is a hook or a remote rule.
 const refusedByHook = (pushed) => classifyPullFailure({ stderr: pushed.stderr, timedOut: pushed.status === null }) === "other" && !/\[rejected\]/u.test(pushed.stderr) && !/^!\t/mu.test(pushed.stdout)
 
-function lostRefRace(pushed) {
+const REF_RACES = new Set([
+  "[rejected] (fetch first)", "[rejected] (non-fast-forward)",
+  "[remote rejected] (failed to update ref)", "[remote rejected] (incorrect old value provided)",
+])
+
+// A bare remote can reject the old value after advertising it, even if the winner
+// sent the same candidate. Read Git's result for this ref, never a hook's prose.
+function lostRefRace(pushed, pushCandidate, upstream) {
   if (pushed.status !== 1 || pushed.error || pushed.signal) return false
-  return /(?:\[rejected\][^\n]*\((?:fetch first|non-fast-forward)\)|\[remote rejected\][^\n]*\(failed to update ref\))\r?$/mu.test(`${pushed.stdout}\n${pushed.stderr}`)
+  if (pushed.stdout) {
+    return directRefusal({ pushed, pushCandidate }, upstream) && REF_RACES.has(lines(pushed.stdout)[1].split("\t")[2])
+  }
+  const rows = lines(pushed.stderr).filter(line => line.startsWith("! "))
+  if (rows.length !== 1) return false
+  const match = /^! (\[(?:remote )?rejected\]) +(\S+) -> (\S+) (\(.+\))$/u.exec(rows[0])
+  return match !== null && match[2] === pushCandidate && match[3] === upstream.merge.replace(/^refs\/heads\//u, "") &&
+    REF_RACES.has(`${match[1]} ${match[4]}`)
 }
 
 // A transport failure, including a lost success reply, is not a rejection.
@@ -1393,21 +1407,23 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
     return (merged || reserved) && (result.signal || result.error) ? { ...result, status: null } : result
   }
   let pushed = push(git)
+  let refRace = lostRefRace(pushed, candidateHead, upstream)
   // Strict local admission refusals must be recognized BEFORE generic prose classification so path words such as
   // `conflict`, `diverg`, or `timed out` never suppress isolation or invoke an unnecessary working-tree push retry.
   let structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   // A repository's own pre-push hook tests the tree it runs in. After a replay that tree is the shared checkout, which has not
   // received the commits already on the remote, so it can refuse a push the rebuilt tree would pass (#1680).
-  if (pushed.status !== 0 && !fastForward && !structuredRefusal && refusedByHook(pushed)) {
+  if (pushed.status !== 0 && !fastForward && !structuredRefusal && !refRace && refusedByHook(pushed)) {
     const retry = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed })
     // A refusal on the second connection says nothing about the first.
     if (reserved && retry.status !== 0) return { ok: false, pushed }
     pushed = retry
+    refRace = lostRefRace(pushed, candidateHead, upstream)
     structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   }
   if (pushed.status === 0) return { ok: true, target: candidateHead, publication: null }
-  const isHookRefusal = structuredRefusal || (pushed.status !== null && refusedByHook(pushed))
-  return { ok: false, pushRefused: isHookRefusal, stderr: pushed.stderr, pushCandidate: candidateHead, pushOnto: onto, pushed }
+  const isHookRefusal = structuredRefusal || (pushed.status !== null && !refRace && refusedByHook(pushed))
+  return { ok: false, pushRefused: isHookRefusal, refRace, stderr: pushed.stderr, pushCandidate: candidateHead, pushOnto: onto, pushed }
 }
 
 /**
@@ -2459,7 +2475,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     // Re-fetch and recheck policy and admission on every retry, including a confirmed linear-only branch.
     const failed = failure(initial.pushed, "push_rejected")
     if (failed.reason === "push_rejected" && !initial.pushRefused && !activeQuarantine && !promoted && !crew.prefix &&
-        candidateCommits.length && lostRefRace(initial.pushed)) {
+        candidateCommits.length && initial.refRace) {
       race = { first: candidateCommits[0], base: onto, pending: new Set(commits), failure: failed }
     }
     if (failed.reason !== "push_rejected" || (attempt >= PUSH_ATTEMPTS && !race)) return { ...failed, ...promotedMeta(activeQuarantine, promoted) }
