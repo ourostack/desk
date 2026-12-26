@@ -53,7 +53,8 @@ export function pauseReason(tool, status, input) {
   const key = singleKey(reason)
   if (key === "operator_words") {
     const words = line(reason.operator_words)
-    if (classifyPauseIntent(words.replace(/^["“']|["”']$/gu, "")) === "pause") return { operator_words: words }
+    const request = /^".*"$|^'.*'$|^“.*”$|^‘.*’$/u.test(words) ? words.slice(1, -1) : words
+    if (classifyPauseIntent(request) === "pause") return { operator_words: words }
   }
   if (key === "blocker") {
     const kind = singleKey(reason.blocker)

@@ -490,6 +490,8 @@ for (const operator_words of [
   "hold off on this",
   "Don’t start execution yet. We’ll come back to this in March; remind me a month before.",
   "Don’t start execution yet but remind me in March.",
+  "Approved, don't start yet.",
+  "“Don't start execution yet.”",
 ]) {
   test(`task_update keeps the exact request to defer the task: ${operator_words}`, async () => {
     const deskRoot = await mkTempDeskRoot()
@@ -531,6 +533,9 @@ test("task_update refuses a pause without fresh evidence before changing the car
     { status: "paused", pause_reason: { operator_words: "Don't start work on src/parser.js yet." } },
     { status: "paused", pause_reason: { operator_words: "For the print job, don’t start it yet; keep going on the guide." } },
     { status: "paused", pause_reason: { operator_words: "Translate this sentence: don’t start execution yet." } },
+    { status: "paused", pause_reason: { operator_words: "Don't start it yet; keep going on the guide." } },
+    { status: "paused", pause_reason: { operator_words: "Translate this: ‘Hello. Don't start execution yet.’" } },
+    { status: "paused", pause_reason: { operator_words: 'Translate this: "Hello. Don’t start execution yet."' } },
     { status: "paused", pause_reason: { operator_words: "No need right now, we'll come back to this section in March." } },
     { status: "paused", pause_reason: { operator_words: "we'll get there eventually" } },
     { status: "paused", pause_reason: { operator_words: "Don't put this on hold" } },

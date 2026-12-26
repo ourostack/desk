@@ -1,6 +1,8 @@
 "use strict";
 
 // Task writes and the turn-end hook use the same distinction between a request and a mention of a pause.
+// Quoted examples can contain sentence boundaries and commands of their own. Apostrophes inside words aren't quotes.
+const QUOTED_TEXT = /"[^"]*"|“[^“”]*”|`[^`]*`|(?<!\p{L})['‘](?:[^'‘’]|(?<=\p{L})['’](?=\p{L}))*['’](?!\p{L})/gu;
 const UNPAUSE_PHRASE = /\b(?:unpause|off\s+hold|no\s+longer\s+(?:paused|blocked|on\s+hold)|done\s+pausing|(?:don['’]?t|do\s+not|stop|no\s+need\s+to)\s+(?:pause|pausing|hold\s+off|holding\s+off|stop\s+working|park\s+this|put\s+(?:this|it|the\s+task)\s+on\s+hold))\b/iu;
 const REQUEST = "(?:^|[.!?;:,\\n]\\s*|\\b(?:please|let['’]?s|let\\s+us|we\\s+should|i\\s+want\\s+to|go\\s+ahead\\s+and|(?:can|could|would)\\s+you)\\s+)";
 // A complete directive can end or give its timing. A narrower object (“on launching”, “this video”) limits the hold to that activity.
@@ -14,14 +16,15 @@ const DO_NOT = "(?:don['’]?t|do\\s+not)";
 // A comma can introduce a narrower scope and a colon can introduce text to process.
 // Match the whole opening of a start deferral, not just the words after either mark.
 const PLEASE = "(?:please,?\\s+)?";
-const DEFERRAL_OPENING = `(?:^|[.!?;])\\s*(?:(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))[:,]\\s*)?${PLEASE}`;
+const DEFERRAL_OPENING = `(?:^|[.!?;])(?<lead>[^.!?;:,\\n]+[:,])??\\s*(?:but\\s+)?${PLEASE}`;
+const TASK_LEAD = new RegExp(`^(?:ok(?:ay)?|for\\s+(?:now|${SUBJECT}))[:,]$`, "iu");
 const COME_BACK = `(?:we(?:['’]ll|\\s+will)\\s+)?come\\s+back\\s+to\\s+${SUBJECT}(?:\\s+(?:in|on|after|next|when|later)\\b|${END_OR_TIME})`;
 const START_DEFERRAL = new RegExp(
   DEFERRAL_OPENING + "(?:" + [
-    `${DO_NOT}\\s+start(?:\\s+${CURRENT_TASK})?\\s+yet(?:${END_OR_TIME}|\\s+(?:and|but)\\s+${PLEASE}(?:remind\\s+me\\b|${COME_BACK}))`,
+    `${DO_NOT}\\s+start(?:\\s+(?<object>${CURRENT_TASK}))?\\s+yet(?:${END_OR_TIME}|(?=\\s+(?:and|but)\\b))`,
     `no\\s+need\\s+right\\s+now\\s*[,;:.—-]\\s*${COME_BACK}`,
   ].join("|") + ")",
-  "iu",
+  "giu",
 );
 const PAUSE_PHRASE = new RegExp(
   REQUEST + "(?:" + [
@@ -47,11 +50,37 @@ const RESUME_PHRASE = new RegExp(
   "iu",
 );
 
+function continuesOtherWork(clause) {
+  const directive = clause.trim().replace(/^please,?\s+/iu, "");
+  const action = RESUME_PHRASE.exec(directive);
+  if (action?.index !== 0) return false;
+  // The work must attach to the command, not to a future time ("resume in March with the team").
+  const target = /\s+(?:with|(?:work(?:ing)?|going)\s+on)\s+\S/iu.exec(directive);
+  return target !== null && target.index <= action[0].length;
+}
+
+function defersTask(text) {
+  for (const match of text.matchAll(START_DEFERRAL)) {
+    const lead = match.groups.lead?.trim();
+    const before = lead?.endsWith(",") ? lead.slice(0, -1) : "";
+    // Approval before a deferral doesn't grant permission to start.
+    if (lead && !TASK_LEAD.test(lead) && !RESUME_PHRASE.test(before)) continue;
+    // A direction to continue other work disambiguates "it" or "this", not an explicit hold on execution.
+    if (/^(?:it|this)$/iu.test(match.groups.object)) {
+      const after = /^(?:\s*[.!?;,—]|\s+(?:and|but)\b)([^.!?;,—]+)/iu.exec(text.slice(match.index + match[0].length))?.[1] ?? "";
+      if (continuesOtherWork(before) || continuesOtherWork(after)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function classifyPauseIntent(content) {
   if (typeof content !== "string") return null;
-  if (UNPAUSE_PHRASE.test(content)) return "resume";
-  if (PAUSE_PHRASE.test(content) || START_DEFERRAL.test(content)) return "pause";
-  if (RESUME_PHRASE.test(content)) return "resume";
+  const text = content.replace(QUOTED_TEXT, "…");
+  if (UNPAUSE_PHRASE.test(text)) return "resume";
+  if (PAUSE_PHRASE.test(text) || defersTask(text)) return "pause";
+  if (RESUME_PHRASE.test(text)) return "resume";
   return null;
 }
 
