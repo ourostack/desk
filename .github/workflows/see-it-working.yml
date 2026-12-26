@@ -3,7 +3,7 @@ name: See released fixes working
 # can't hold up a release. The tool and its tests: ourostack/.github's tools/see-it-working.
 on:
   workflow_run:
-    workflows: [Desk release, Hosted Desk Cloudflare deploy]
+    workflows: [Desk release]
     types: [completed]
   workflow_dispatch:
 permissions: {}
@@ -11,7 +11,7 @@ jobs:
   list:
     if: github.event_name != 'workflow_run' || !contains('skipped cancelled', github.event.workflow_run.conclusion)
     permissions:
-      actions: read
+      deployments: read
       contents: read
       issues: write
       pull-requests: read
@@ -20,4 +20,5 @@ jobs:
       from: 2026-12-25T22:36Z
       ships: |
         branch:release plugins/
-        runs:hosted-deploy-cloudflare.yml hosted/
+        deployments:hosted-desk hosted/bin/ hosted/cloudflare/ hosted/public/ hosted/src/ hosted/package hosted/Dockerfile
+        deployments:my-ouro-bot hosted/open/
