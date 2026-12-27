@@ -95,7 +95,7 @@ const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's co
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
-const HELD_FIRST_TRY = "Nothing ran yet: this note comes first because the harm can't be undone. If you still want it, send the same command again and it runs.";
+const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
 
 const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_NOTE =
@@ -111,8 +111,9 @@ const WATCH_INTERVAL_NOTE =
   "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
 const BROWSER_HOME_NOTE =
-  "Keep the browser's normal HOME and use a fresh temporary profile. Give a temporary HOME only to the app under test. " +
-  "An alternate browser HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain.";
+  "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
+  "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
+  "Give a temporary HOME only to the app under test.";
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
