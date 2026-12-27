@@ -141,6 +141,8 @@ If the move already updated the link in `track.md` on disk, Desk includes that e
 
 When another commit saves only the matching archived log, Desk can check the staged move and recommend `task_archive` directly in `route_around.steps`. Run the read-only comparison first. A retry leaves staged edits to other files alone. It reports possible unfinished Markdown links and JSON citations in `links.not_rewritten`. Check `git diff --cached` before publishing those edits.
 
+If Git refused to stage the move and the next commit added only the matching archived `log.md`, the [recovery check](src/util/finish-commit.js) can return `ready` (exit 3) with `--check-archive`. Follow the supplied `task_archive` step in the same checkout. It verifies the moved files before staging them. Repeat the check to confirm that the entire move landed (exit 0). The check keeps the capture for repeat reads, including large archives that use `--capture-id`.
+
 When a recovery step runs `finish-commit.js --commit`, an unrelated commit can land between the check and the branch update. Desk checks the original change again up to three times and commits only on a parent that passes every check. If Git cannot confirm whether the commit landed, Desk stops and asks for a read-back.
 
 **Teammate notes (Crew):**

@@ -6,7 +6,7 @@ import path from "node:path"
 import { createHash } from "node:crypto"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { isPathContained } from "../util/paths.js"
-import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
+import { GIT_MAX_OUTPUT, operationAnswer, singlePathAdvance } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, indexEntries, commitIndexPaths } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
@@ -209,11 +209,15 @@ function differsRoute(git, paths, message) {
 // A failure before the commit dispatch carries the admitted entries themselves (R3): their modes and blobs, on the HEAD
 // preflight read and the branch it is on. The route's finish-commit check requalifies them, and commits exactly them only when
 // the shared index already holds exactly them; it never commits what disk holds, so a link kept as a placeholder stays a link.
-function admittedRoute(git, paths, expected, message) {
+function admittedRoute(git, paths, expected, message, move) {
   const branch = git.spawnGit("git", ["-C", git.root, "symbolic-ref", "--short", "-q", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10000 })
   const name = branch.status === 0 ? String(branch.stdout).trim() : ""
-  const capture = name && git.head ? { before: git.head, branch: name, expected: entryLines(expected) } : null
-  return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture })
+  const capture = name && name === git.branch && git.head ? { before: git.head, branch: name, expected: entryLines(expected) } : null
+  // A lost staging reply can leave the whole move staged. Keep the hand finish unless the source is still in the index.
+  const unstagedArchive = move && paths.length === 2 && expected.has(`${paths[1]}/log.md`) && expected.has(`${paths[1]}/task.md`) &&
+    indexEntries(git.root, [paths[0]], git.spawnGit)?.length
+    ? { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } : null
+  return commitRoute({ root: git.root, paths, message, readback: "absent", deskRoot: git.deskRoot, capture, unstagedArchive })
 }
 // A writer can stage a file between the last two index reads. Hold Git's lock across one final comparison and the replacement.
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
@@ -255,7 +259,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     { windowsHide: true, encoding: "utf8", timeout: 10000, input, env })
   const updated = before ? await stageRetry(git, before, update).catch(error => ({ status: 1, stderr: error.message })) : update()
   if (!updated) return withNext({ status: "failed", reason: "the index changed before staging the archive; outside edits were retained", route_around: differsRoute(git, paths, message) })
-  if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message) }
+  if (updated.status !== 0) return { status: "failed", reason: updated.stderr || updated.error?.code || `git update-index exited ${updated.status} without a reason, probably because another Git process held the index; nothing was committed, so run route_around`, route_around: admittedRoute(git, paths, expected, message, move) }
   // Written entries carry no stat data; a refresh restores it, as `git mv` keeps it, so a sparse checkout can still leave the files out.
   git.spawnGit("git", ["-C", git.root, "update-index", "-q", "--refresh"], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS })
   const entries = indexEntries(git.root, paths, git.spawnGit)
@@ -291,9 +295,7 @@ async function matchingLogRetry(git, move) {
     const { root, spawnGit, head } = git
     const current = headSha(git)
     const log = `${gitPath(git, move.archiveDir)}/log.md`
-    if (readGit(root, ["rev-list", "-1", "--parents", current], spawnGit).trim() !== `${current} ${head}` ||
-        readGit(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", head, current], spawnGit) !== `${log}\0` ||
-        operationAnswer(spawnGit, root)) return null
+    if (!singlePathAdvance(spawnGit, root, head, current, log) || operationAnswer(spawnGit, root)) return null
     const retry = await prepareArchiveState({ ...move, spawnGit, relocated: true })
     await retry.atUse()
     if (!retry.stagedRelocation || retry.git.head !== current || retry.git.branch !== git.branch) return null

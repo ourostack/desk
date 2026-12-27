@@ -154,35 +154,37 @@ async function checkFiles(deskRoot, person, effectiveRoot, files, topLevel, spaw
     if (leads !== null) throw refuse(`it leads through a symbolic link to a path where ${leads}`, { code: "desk_save_path_via_symlink" })
     if (shared && !isPathContained(path.join(realRoot, "_shared"), resolved)) throw Object.assign(new Error(`desk_save: Pass the real path of ${relativePath}: a symbolic link takes it out of _shared/, so nothing was written`), { code: "desk_save_path_via_symlink" })
     const known = [expected_hash, expected_mtime, topLevel.expected_hash, topLevel.expected_mtime].some((value) => value !== undefined)
-    if (shared) await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known })
+    const hidden = shared && await checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known })
     // Many sessions write one card, so its uncommitted text may be another session's only copy.
-    else if (isLiveCardPath(real) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
+    if (!shared && isLiveCardPath(real) && existing !== undefined && !known && readFileSync(resolved, "utf8") !== content &&
       (hasUnstagedWork(deskRoot, [real], spawnGit) || stagedChanges(deskRoot, [real], spawnGit)?.length !== 0)) {
       throw Object.assign(new Error(`desk_save: Read the card with desk_search {"path":${JSON.stringify(relativePath)}}, keep its uncommitted changes, and pass its \`hash\` as that entry's \`expected_hash\`: ${relativePath} holds changes nobody has committed, so nothing was written`), { code: "desk_save_card_uncommitted" })
     }
-    checked.push({ absolute, content, relativePath, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
+    checked.push({ absolute, content, relativePath, hidden, created: existing === undefined, before: shared ? (existing === undefined ? null : readFileSync(resolved)) : undefined })
   }
   return checked
 }
 
-// Everyone in a Crew edits `_shared/`, and `content` replaces the whole file: it must be one others can read back, and one this agent has read.
+// Everyone in a Crew edits `_shared/`, and `content` replaces the whole file, so it must be one this agent has read. Returns whether search will skip the file because of its name.
 async function checkShared({ deskRoot, person, absolute, resolved, existing, content, relativePath, known }) {
   const rel = path.relative(deskRoot, absolute).split(path.sep).join("/")
-  if (!(await (existing === undefined ? readablePath : readableFile)(deskRoot, rel, { person }))) {
-    throw Object.assign(new Error(`desk_save: Give ${relativePath} a name ending in .md, without words such as "secret" or "private", and spell an existing file as desk_search lists it: desk_search skips any other name, which would hide this file from everyone, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
+  const hidden = !(await readablePath(deskRoot, rel, { person }))
+  if (existing !== undefined && !hidden && !(await readableFile(deskRoot, rel, { person }))) {
+    throw Object.assign(new Error(`desk_save: Pass the path as desk_search lists it, not ${relativePath}: the file there goes by another spelling or is linked from elsewhere, so nothing was written`), { code: "desk_save_shared_file_unreadable" })
   }
-  if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath)
+  if (existing !== undefined && !known && readFileSync(resolved, "utf8") !== content) throw unreadShared(relativePath, hidden)
+  return hidden
 }
 
-const unreadShared = (relativePath) => Object.assign(new Error(`desk_save: Read the file with desk_search {"path":${JSON.stringify(relativePath)}}, keep what others wrote, and pass its \`hash\` as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
+const unreadShared = (relativePath, hidden) => Object.assign(new Error(`desk_save: Read the file ${hidden ? "in the repository, since desk_search skips its name" : `with desk_search {"path":${JSON.stringify(relativePath)}}`}, keep what others wrote, and pass its ${hidden ? "SHA-256" : "\`hash\`"} as that entry's \`expected_hash\`: everyone in this Crew can edit ${relativePath}, so nothing was written`), { code: "desk_save_shared_file_unread" })
 
 // O_NOFOLLOW: a symbolic link put at the target after the check fails the open instead of being written through.
 async function writeFiles(checked, deskRoot, search) {
   // Another person's save may have landed since the check. This look and the writes below are one step for this process, with nothing awaited between.
-  for (const { absolute, before, relativePath } of checked) {
+  for (const { absolute, before, relativePath, hidden } of checked) {
     if (before === undefined) continue
     const now = existsSync(absolute) ? readFileSync(absolute) : null
-    if (before === null ? now !== null : now === null || !before.equals(now)) throw unreadShared(relativePath)
+    if (before === null ? now !== null : now === null || !before.equals(now)) throw unreadShared(relativePath, hidden)
   }
   for (const { absolute, content } of checked.filter((each) => each.before !== undefined)) {
     mkdirSync(path.dirname(absolute), { recursive: true })
@@ -465,6 +467,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   Object.assign(answer, cards)
+  const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
+  if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
   if (unsaved.length > 0) {
     answer.partial = true
