@@ -1,0 +1,1 @@
+If you asked for something to happen automatically and still have to do it by hand, even once during setup, that's missing work. Desk now reminds the agent to fix it or tell you what you asked for and what you get instead, before giving you instructions.
