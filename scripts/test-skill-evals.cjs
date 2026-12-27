@@ -2173,7 +2173,7 @@ if (!judging) {
     }
 
     {
-      // A world's bin folder goes first on the subject's PATH, and each stand-in in it reports its argv as evidence the judge reads; a case without a bin has neither.
+      // The world's bin goes before the defaults. A quiet case without a world has no stand-in evidence.
       const withStandIn = (suite, root) => {
         const bin = path.join(root, "evals", "worlds", "fixture", "case-1", "bin");
         fs.mkdirSync(bin, { recursive: true });
@@ -2201,7 +2201,7 @@ if (!judging) {
       const plain = runFixture();
       assert.equal(plain.run(["fixture", ...fake, "--concurrency", "1"]).status, 0);
       assert.doesNotMatch(plain.calls()[1].prompt, /stand-ins received/u, "a case without a bin has no stand-in evidence");
-      assert.notEqual(plain.calls()[0].pathFirst, path.join(plain.dir, "evals", "worlds", "fixture", "case-1", "bin"), "and no bin is put on the PATH");
+      assert.notEqual(plain.calls()[0].pathFirst, path.join(plain.dir, "evals", "worlds", "fixture", "case-1", "bin"), "the subject doesn't get another case's bin");
     }
 
     {

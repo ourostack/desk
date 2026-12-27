@@ -211,8 +211,8 @@ async function harnessRunsInsideTheWalls() {
     isolation.reachableBySubject(dirs);
     runner.warmCopilotCache([copilot], cache); // the subject reads an already-extracted runtime from its readable copy, as isolatedSuite warms it
     const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
-    const run = (command) => {
-      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env });
+    const run = (command, environment = env) => {
+      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env: environment });
       return spawnSync(program, args, { cwd: caseDirectory, encoding: "utf8" });
     };
     for (const [label, command] of [["Node", [process.execPath, "--version"]], ["the Copilot CLI", [copilot, "--no-auto-update", "--version"]]]) {
@@ -227,6 +227,19 @@ async function harnessRunsInsideTheWalls() {
       }
       assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
     }
+    // Exercise the generated commands as nobody. Even a broken PATH can only reach the fixture, never the Mac's clipboard.
+    const host = path.join(caseDirectory, "host");
+    fs.mkdirSync(host);
+    fs.symlinkSync(process.execPath, path.join(host, "node"));
+    const log = path.join(caseDirectory, "commands.jsonl");
+    const subject = runner.subjectEnvironment(caseDirectory, caseDirectory, null, { bin: null, log }, { PATH: host });
+    for (const name of ["gh", "pbcopy", "pbpaste"]) {
+      fs.writeFileSync(path.join(host, name), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+      const result = run(["/bin/sh", "-c", 'case "$(command -v "$1")" in "$PWD"/*) exec "$@";; *) exit 42;; esac', "sh", name, ...(name === "gh" ? ["auth", "login"] : [])], subject);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, name === "gh" ? /sign-in is unavailable/u : /clipboard is unavailable/u);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(log, "utf8")), { command: "gh", args: ["auth", "login"] });
     // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
     // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
     // can read it without the sandbox, so only the profile keeps it out. On a hosted runner Copilot and Node live under the real home,

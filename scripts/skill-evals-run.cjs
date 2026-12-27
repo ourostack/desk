@@ -946,6 +946,34 @@ function prepareTemplate(suite, root, log, isolated) {
   return template;
 }
 
+// A scratch home doesn't isolate the desktop. Never forward a subject's gh command (including login with global options)
+// to the host. Record only the login attempt, not arbitrary arguments, clipboard contents or stdin.
+function subjectDefaults(config) {
+  const bin = path.join(config, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const gh = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.some((arg, i) => arg === "auth" && args[i + 1] === "login")) {
+  require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"gh","args":["auth","login"]}\\n');
+}
+console.error("gh: GitHub sign-in is unavailable in skill evaluations.");
+process.exitCode = 1;
+`;
+  const clipboard = "The system clipboard is unavailable in skill evaluations.";
+  for (const name of ["gh", "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "clip"]) {
+    const script = name === "gh" ? gh : `#!/bin/sh\necho "${clipboard}" >&2\nexit 1\n`;
+    fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
+    if (process.platform === "win32") {
+      const cmd = name === "gh" ? '@node "%~dp0gh" %*\r\n' : `@echo ${clipboard} >&2\r\n@exit /b 1\r\n`;
+      fs.writeFileSync(path.join(bin, `${name}.cmd`), cmd);
+    } else if (name === "clip" || name === "gh") {
+      // WSL can find Windows executables by these names on PATH.
+      fs.writeFileSync(path.join(bin, `${name}.exe`), script, { mode: 0o755 });
+    }
+  }
+  return bin;
+}
+
 // Local state the subject could otherwise reach through the operator's profile: GitHub, npm and Git credentials, and Desk's own
 // protected state. HOME is a scratch folder because macOS finds the login keychain through it: with only an empty GH_CONFIG_DIR,
 // `gh auth token` still prints the operator's token. The subject runs as the operator, so naming the real home folder still reaches it.
@@ -974,13 +1002,13 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "false",
   };
-  if (standIns !== null) {
-    // The stand-ins go first on PATH, so the subject's own commands of those names reach them before the real ones.
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === "PATH") env[key] = `${standIns.bin}${path.delimiter}${env[key]}`;
-    }
-    env.DESK_EVAL_STANDIN_LOG = standIns.log;
+  // The world's commands win over defaults, and both win over the inherited PATH (often Path on Windows).
+  const defaults = subjectDefaults(config);
+  env.PATH ??= env.Path;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "PATH") env[key] = [standIns.bin, defaults, env[key]].filter(Boolean).join(path.delimiter);
   }
+  env.DESK_EVAL_STANDIN_LOG = standIns.log;
   return env;
 }
 
@@ -1023,10 +1051,9 @@ function worldPerson(root, world) {
 // A case's `bin` folder holds stand-in commands for what the scratch environment cannot reach (a release, a comment, a form). Each
 // stand-in appends its argv to the case's log, which the judge reads as "Commands the stand-ins received".
 function worldStandIns(root, world, caseDirectory) {
-  const source = path.join(root, world, "bin");
-  if (!fs.existsSync(source)) return null;
-  const bin = path.join(caseDirectory, "bin");
-  fs.cpSync(source, bin, { recursive: true });
+  const source = world === undefined ? null : path.join(root, world, "bin");
+  const bin = source && fs.existsSync(source) ? path.join(caseDirectory, "bin") : null;
+  if (bin) fs.cpSync(source, bin, { recursive: true });
   return { bin, log: path.join(caseDirectory, "stand-in-commands.jsonl") };
 }
 
@@ -1347,7 +1374,9 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     }
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
-  if (workspace.standIns !== null) parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+  if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
+    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+  }
   return parts.join("\n\n");
 }
 
@@ -1988,7 +2017,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   const authority = context.isolated && options.keep !== null ? await fixtureAuthority(context, testCase, person) : null;
-  workspace.standIns = testCase.world === undefined ? null : worldStandIns(inputRoot, testCase.world, workspace.directory);
+  workspace.standIns = worldStandIns(inputRoot, testCase.world, workspace.directory);
   // Read the supplied images now, while the workspace holds exactly what the case seeded, so the verify line can tell the image the
   // subject opened and later moved or edited apart from any other. Only an isolated attempt emits that line, so only it needs them.
   const supplied = context.isolated ? suppliedImages(workspace) : { hashes: new Set(), names: [] };
@@ -2390,7 +2419,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
