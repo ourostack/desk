@@ -9,10 +9,12 @@ Iterate on a UI with the person watching it change, not by sending them screensh
 
 ## Set up the loop
 
-1. **Run a live mock where they already look.** Keep a hot-reload dev server running on made-up data (never their real data or account). Give each state a URL parameter, such as place, theme and chrome, so any state is one link away. If the app needs native chrome, add a dev-only stand-in so headless runs render the whole window. Open the URL in the panel beside their chat, or hand it to whoever holds their screen (a lead session opens it for a lane); each save then reaches their eyes without a message.
+**Being asked to show something is the go to show it.** "Take a first pass and show me" already approves a private preview, so start it now and put its working address in this reply. Don't ask for a go, and don't promise a link for later. The preview is part of agreeing on the design: make the pass in a copy, leave their files alone, and don't publish or implement the design until they approve it. If they tell you to wait, wait: no preview, link or edit.
+
+1. **Run a live mock where they already look.** Keep a hot-reload dev server running on made-up data (never their real data or account). Give each state a URL parameter, such as place, theme and chrome, so any state is one link away. Start the server so that it outlives your reply, and turn off any timer that would stop it. If the app needs native chrome, add a dev-only stand-in so headless runs render the whole window. Open the URL in the panel beside their chat, or hand it to whoever holds their screen (a lead session opens it for a lane); each save then reaches their eyes without a message.
 2. **Keep your own run apart from their view.** Run checks on a second server and daemon with their own ports and home. Drive it headless. Never open a window on the person's screen and never click or type in the view they are watching: a headless click once typed a stray "e" into someone's live page.
 3. **Veil what isn't designed.** Cover states and widths nobody has designed with a "not designed yet" veil, so the person never judges a layout you haven't made. Fit by measurement, not breakpoints: put the veil below the narrowest designed width.
-4. **Tell them how the loop works when you hand it over.** In the same message as the live URL, say how to reach each state, that each of their notes becomes one small edit that shows up on that page, and that every decision they make becomes a deterministic check that runs on every edit instead of something you re-inspect by eye. They can't rely on a loop they were never told about.
+4. **Open each link yourself, then hand it over with how the loop works.** Fetch every state's URL headlessly and check that it returns the right screen. If one fails, fix it, or say what failed and leave that link out. Never send a placeholder such as `<live URL>`. In the same message as the working links, say which state each one opens, that each of their notes becomes one small edit that shows up on that page, and that every decision they make becomes a deterministic check that runs on every edit instead of something you re-inspect by eye. They can't rely on a loop they were never told about.
 
 ## Run the loop
 
@@ -30,6 +32,7 @@ For an app built on Ouro, the watch mode that reruns the checks on every edit, d
 | Thought | Reality |
 |---|---|
 | "I'll send a screenshot and ask what they think" | That is the round trip this skill removes. Give them the live URL. |
+| "Say go and I'll start the preview" | They asked to see it, so they've said go. Start it and send the working link. |
 | "I'll open the page for them" | Never open windows on their screen. Hand the URL to whoever holds their view. |
 | "Several notes touch the same file, I'll do them together" | One note, one edit, one reply. Batches drop things and bring back rejected ones. |
 | "I'll eyeball the spacing after each edit" | A decision about spacing is a check. Write it once. |
