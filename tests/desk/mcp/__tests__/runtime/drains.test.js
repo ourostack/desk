@@ -1197,6 +1197,131 @@ test("the hourly inventory finishes across hard page deadlines, including issues
   assert.deepEqual(w.state(), current)
 })
 
+test("a page-one retry verifies the still-open pending issue that slid between pages", async t => {
+  const rows = Array.from({ length: 201 }, (_, i) => ({ ...issue(i + 1, T(1)), state: "open", comments: 0 }))
+  const w = await world(rows.filter(row => row.number !== 101))
+  await w.poll()
+  w.issues = rows
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW })
+  const run = () => pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  const [pending] = (await run()).wakes
+  assert.equal(pending.events[0].number, 101)
+  rows[99].comments = 1
+  w.api.openIssuePage = async (_, page) => page === 1
+    ? { body: rows.slice(0, 100), next: true }
+    : { body: rows.slice(101), next: false }
+  w.comments = async () => new Promise(() => {})
+  const first = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.equal((await first).errors[0].code, "drains_poll_timeout")
+  w.comments = async () => [statusComment(1, T(1))]
+  w.api.get = async route => {
+    assert.ok(route.endsWith("/101"))
+    return { body: rows[100] }
+  }
+  const retry = await run()
+  assert.deepEqual(retry.wakes, [pending])
+  assert.equal(w.state().seen[101].goneAt, undefined)
+  assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: pending.id, now: Date.now() }).changed, true)
+  assert.deepEqual((await run()).wakes, [], "a fresh paginated listing checks the same gap")
+  assert.equal(w.state().seen[101].goneAt, undefined)
+})
+
+test("overdue reviews cannot restart the inventory or keep arrivals out of the next delta", async t => {
+  const rows = Array.from({ length: 38 }, (_, i) => ({ ...issue(i + 1, T(1)), state: "open", comments: 0 }))
+  const w = await deltaWorld(rows)
+  await w.poll()
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  const run = () => pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  for (const row of rows.slice(0, 37)) row.comments = 1
+  let pause = true
+  const pages = []
+  w.api.openIssuePage = async (_, page) => {
+    pages.push(page)
+    if (page === 2 && pause) return new Promise(() => {})
+    return { body: page === 1 ? rows.slice(0, 37) : [rows[37]], next: page === 1 }
+  }
+  w.api.get = async route => {
+    t.mock.timers.tick(100)
+    return { body: rows[Number(route.split("/").at(-1)) - 1] }
+  }
+  w.comments = async (_, number) => {
+    if (!pause) t.mock.timers.tick(1_000)
+    return [{ ...statusComment(number, T(1)), body: !pause && number === 37 ? "Withdrawn" : "Look again by: 2026-11-13T06:59Z" }]
+  }
+  const first = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.deepEqual((await first).wakes, [])
+  pause = false
+  const reviews = []
+  const arrivals = []
+  w.delta = async () => {
+    w.delta = async () => ({ notModified: true })
+    return { issues: [issue(39, "2026-11-13T07:00:30Z")] }
+  }
+  for (let i = 0; i < 4; i++) {
+    const result = await run()
+    assert.deepEqual(result.errors, [])
+    if (i === 0) assert.match(result.status.join(" "), /reviews left to verify: 17/u)
+    for (const wake of result.wakes) {
+      for (const event of wake.events) (event.lookAgain ? reviews : arrivals).push(event.number)
+      ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: Date.now() })
+    }
+  }
+  assert.deepEqual(pages, [1, 2, 2])
+  assert.deepEqual(arrivals, [39])
+  assert.deepEqual(reviews, Array.from({ length: 36 }, (_, i) => i + 1))
+  assert.equal(w.state().seen[37].lookAgain.times, undefined)
+})
+
+test("a page-one restart rechecks a rejected review before offering it again", async t => {
+  const w = await world([{ ...issue(1, T(1)), comments: 1 }, issue(2, T(1))])
+  const reply = { ...statusComment(1, T(1)), body: "Look again by: 2026-11-13T06:00Z" }
+  w.comments = async () => [reply]
+  w.refuse = "offline"
+  assert.equal((await w.poll()).wakes[0].events[0].number, 1)
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + 60_000 })
+  w.issues[1].comments = 1
+  w.comments = async (_, n) => n === 1 ? [reply] : new Promise(() => {})
+  const attempt = w.poll(Date.now())
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.deepEqual((await attempt).wakes, [])
+  w.comments = async (_, n) => [statusComment(n, T(1))]
+  assert.deepEqual((await w.poll(Date.now())).wakes, [])
+  assert.deepEqual(w.state().pending, [])
+  assert.equal(w.state().seen[1].lookAgain.times, undefined)
+})
+
+test("a saved review waits for room and a fresh read, including on a 304 after the inventory", async t => {
+  const row = { ...issue(1, T(1)), comments: 1, state: "open" }
+  const w = await deltaWorld([row, issue(2, T(1))])
+  w.comments = async () => [statusComment(1, T(1))]
+  await w.poll()
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  const run = () => pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+  const wait = { ...statusComment(1, T(1)), body: "Look again by: 2026-11-13T06:59Z" }
+  w.issues[1].comments = 1
+  w.comments = async (_, n) => n === 1 ? [wait] : new Promise(() => {})
+  const first = run()
+  await new Promise(setImmediate)
+  t.mock.timers.tick(40_000)
+  assert.deepEqual((await first).wakes, [])
+  w.comments = async (_, n) => {
+    if (n === 2) t.mock.timers.tick(36_000)
+    return n === 1 ? [wait] : [statusComment(n, T(1))]
+  }
+  assert.deepEqual((await run()).wakes, [])
+  w.api.get = async () => { throw new Error("review unavailable") }
+  const unavailable = await run()
+  assert.deepEqual(unavailable.wakes, [])
+  assert.match(unavailable.errors[0].error, /review unavailable/u)
+  w.comments = async (_, n) => n === 1 ? [wait] : [statusComment(n, T(1))]
+  assert.deepEqual((await run()).wakes[0].events.map(event => event.number), [1])
+})
+
 test("a resumed page checks missing issues at the REST reserve and never accepts a stale replacement", async () => {
   const w = await world([issue(1, T(1)), issue(2, T(2)), issue(3, T(3))])
   await w.poll()
@@ -1658,6 +1783,69 @@ const work = `https://github.com/acme/widgets/commit/${revision}`
 const claim = (id, text, when = T(0), name = owner.claimAs) => ({
   ...statusComment(id, when), created_at: T(0),
   body: `${text}\n<!-- ouro-claim: ${name} -->\n${DRAIN_STATUS_MARKER}`,
+})
+
+test("a named claim drain checkpoints quiet rows but rechecks ownership before offering new work", async t => {
+  const w = await world(Array.from({ length: 100 }, (_, i) => issue(i + 1, T(1))), { drain: owner })
+  await w.poll()
+  const state = w.state()
+  for (const marker of Object.values(state.seen)) delete marker.lookAgain
+  writeFileSync(w.paths.state, JSON.stringify({ [owner.repo]: state }))
+  for (const row of w.issues) row.comments = 1
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW + HOUR })
+  let turn = 0
+  w.comments = async (_, number) => {
+    if (number === 101) return [turn < 3 ? statusComment(101, T(1)) : claim(101, "Working.", T(1), "peer")]
+    if (number === 1) return [claim(1, turn < 3 ? "Working." : "Claim released.", T(1))]
+    if ((turn === 1 && number === 41) || (turn === 2 && number === 80)) return new Promise(() => {})
+    t.mock.timers.tick(1_000)
+    if (number === 2 && turn === 1) return [{ ...statusComment(2, T(1)), body: "Look again by: 2026-11-13T07:01Z" }]
+    return [statusComment(number, T(1))]
+  }
+  w.api.claimChecks = async () => new Map([[1, false]])
+  const run = async () => {
+    turn++
+    const attempt = pollDrains({ paths: w.paths, connect: w.connect, now: Date.now(), clock: Date.now, ackCommand: [] })
+    await new Promise(setImmediate)
+    if (turn <= 2) t.mock.timers.tick(1_000)
+    return attempt
+  }
+  const first = await run()
+  assert.equal(first.errors[0]?.code, "drains_poll_timeout")
+  assert.deepEqual(first.wakes, [])
+  assert.deepEqual(w.state().seen[40].lookAgain, { count: 1 })
+  assert.deepEqual(w.state().seen[41], state.seen[41])
+  w.issues.unshift({ ...issue(101, T(1)), comments: 1 }, { ...issue(102, T(1)), comments: 0 })
+  const second = await run()
+  assert.equal(second.errors[0]?.code, "drains_poll_timeout")
+  assert.deepEqual(second.wakes, [])
+  assert.deepEqual(w.state().seen[79].lookAgain, { count: 1 })
+  const third = await run()
+  assert.deepEqual(third.errors, [])
+  assert.deepEqual(third.wakes[0].events.map(event => [event.number, event.why]), [[102, "new issue"]])
+  assert.equal(w.state().seen[101].claimed, true)
+  assert.equal(w.state().seen[1].claim, undefined)
+  assert.equal(w.state().history.length, 1)
+})
+
+test("an interrupted claim listing requires a complete current issue before assigning a missing arrival", async () => {
+  const w = await world([], { drain: owner })
+  await w.poll()
+  const row = { ...issue(7, T(1)), state: "open", labels: [], comments: 0 }
+  let interrupted = true
+  w.api.openIssuePage = async (_, page) => {
+    if (page === 1) return { body: [row], next: true }
+    if (interrupted) throw new Error("offline")
+    return { body: [], next: false }
+  }
+  assert.deepEqual((await w.poll()).wakes, [])
+  interrupted = false
+  w.api.get = async () => ({ body: { ...row, labels: undefined } })
+  const held = await w.poll()
+  assert.deepEqual(held.wakes, [])
+  assert.equal(held.errors[0].code, "drains_issues_deferred")
+  w.api.get = async () => ({ body: row })
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [7])
 })
 
 test("generic same-login updates cannot replace a named handoff, its age or its blocker", async () => {
@@ -5103,8 +5291,12 @@ test("two slow edit histories wake the drain across polls without losing a compl
   assert.deepEqual(third.errors, [])
 })
 
-test("a timed-out edit scan resumes at the last complete page without advancing the issue", async t => {
+for (const full of [false, true]) test(`a timed-out edit scan resumes at the last complete page without advancing the issue (${full ? "claim inventory" : "delta"})`, async t => {
   const w = await editsWorld([ISSUE()])
+  if (full) {
+    writeFileSync(w.paths.config, JSON.stringify({ drains: [owner] }))
+    w.api.changedIssues = undefined
+  }
   await w.poll()
   const before = w.state()
   w.hist[1] = history(200)

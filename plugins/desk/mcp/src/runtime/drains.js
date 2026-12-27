@@ -800,7 +800,7 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
   // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
   const backfill = Object.values(state.seen).some(entry => entry.goneAt === undefined && !entry.lookAgain)
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill && !state.refresh
-  if (!delta && state.seeded && !drain.pickupJournal && !drain.claimAs && !state.claimOwner) {
+  if (!delta && state.seeded && !drain.pickupJournal && (drain.claimAs || !state.claimOwner)) {
     return listInventory(api, drain, state, now, progress, canRead)
   }
   delete state.refresh
@@ -818,11 +818,14 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   if (state.refresh?.owner !== owner) delete state.refresh
   const refresh = state.refresh ?? { owner, page: 1, started: now, done: {} }
   const resumed = refresh.page > 1
-  // A pending or newly due review needs fresh evidence, even for a same-second comment edit.
-  for (const [key, done] of Object.entries(refresh.done)) {
-    if (done && dueTimes(state, key, now).length) refresh.done[key] = false
+  // Keep a claim's decision and its fresh ownership check in the same turn.
+  if (drain.claimAs) {
+    progress.original = state.seen
+    for (const key of Object.keys(refresh.done)) {
+      if (refresh.done[key] && (state.seen[key].claim || dueTimes(state, key, now).length)) refresh.done[key] = false
+    }
+    for (const event of state.pending) refresh.done[event.number] = false
   }
-  for (const event of state.pending) if (event.lookAgain) refresh.done[event.number] = false
   const earlier = new Map()
   if (resumed) {
     for (const [key, done] of Object.entries(refresh.done)) {
@@ -831,31 +834,22 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   }
   Object.assign(progress, { refresh, completed: {}, recorded: [] })
   const deferred = []
-  const checkReserve = () => {
-    const hold = quotaHold(api.quota?.(), null, now)
-    if (hold) throw Object.assign(new Error(`Wait for GitHub's quota to reset: ${hold}`), { code: "drains_rate_limited" })
-  }
   const recordPage = async issues => {
     await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, progress })
     for (const { number, updated_at, state } of issues) earlier.set(String(number), { number, updated_at, state })
   }
   for (;;) {
-    if (api.openIssuePage) checkReserve()
+    if (api.openIssuePage) checkReserve(api, now)
     const { body, next } = api.openIssuePage
       ? await api.openIssuePage(drain.repo, refresh.page)
       : { body: await api.openIssues(drain.repo) }
     const issues = body.filter(issue => !issue.pull_request)
     if (!next) {
       const present = new Set(issues.map(issue => String(issue.number)))
-      if (resumed) {
+      if (refresh.page > 1) {
         for (const key of new Set([...Object.keys(state.seen), ...Object.keys(refresh.done)])) {
           if (present.has(key) || earlier.has(key) || (state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false)) continue
-          checkReserve()
-          const { body: current } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
-          if (current?.number !== Number(key) || current.pull_request || !["open", "closed"].includes(current.state) || !validTime(current.updated_at) || beforeTime(current.updated_at, state.seen[key]?.updatedAt)) {
-            throw Object.assign(new Error(`Check #${key} on the next poll before finishing the inventory.`), { code: "drains_issues_deferred" })
-          }
-          await recordPage([current])
+          await recordPage([await currentIssue(api, drain, state, key, now)])
         }
       }
       const prior = [...earlier.values()].filter(issue => !present.has(String(issue.number)))
@@ -865,6 +859,24 @@ async function listInventory(api, drain, state, now, progress, canRead) {
     refresh.page++
   }
 }
+
+function checkReserve(api, now) {
+  const hold = quotaHold(api.quota?.(), null, now)
+  if (hold) throw Object.assign(new Error(`Wait for GitHub's quota to reset: ${hold}`), { code: "drains_rate_limited" })
+}
+
+async function currentIssue(api, drain, state, key, now) {
+  checkReserve(api, now)
+  const { body } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
+  if (body?.number !== Number(key) || body.pull_request || !["open", "closed"].includes(body.state) || !validTime(body.updated_at) ||
+      beforeTime(body.updated_at, state.seen[key]?.updatedAt) || (drain.claimAs && !completeClaimIssue(body))) {
+    throw Object.assign(new Error(`Check #${key} on the next poll before finishing the inventory.`), { code: "drains_issues_deferred" })
+  }
+  return body
+}
+
+const completeClaimIssue = body => Array.isArray(body.labels) && Number.isSafeInteger(body.comments) && body.comments >= 0 &&
+  typeof body.title === "string" && (body.body === null || typeof body.body === "string")
 
 function dueTimes(state, key, now, pickups) {
   const marker = state.seen[key]
@@ -883,6 +895,33 @@ function dueTimes(state, key, now, pickups) {
   })
 }
 
+// Finish the inventory independently of review delivery. A review saved on an earlier turn
+// needs a fresh read before its offer, but an unacknowledged prefix must not block later checks.
+async function refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead) {
+  const rows = new Map(listed.issues.map((issue, index) => [issue.number, index]))
+  if (state.refresh) {
+    const pending = new Set(state.pending.filter(event => event.lookAgain).map(event => event.number))
+    state.reviewChecks = Object.keys(state.seen).filter(key => state.refresh.done[key] && !progress.completed[key] &&
+      (pending.has(Number(key)) || dueTimes(state, key, now).length)).map(Number)
+  } else state.reviewChecks = state.reviewChecks.filter(number => !rows.has(number))
+  for (const number of state.reviewChecks.slice(0, NEWS_BATCH)) {
+    if (!canRead()) break
+    const index = rows.get(number)
+    const row = listed.issues[index]
+    try {
+      const issue = row && !listed.prior?.has(row) ? row : await currentIssue(api, drain, state, number, now)
+      const check = await recordChanges(api, drain, state, { issues: [issue], deferred }, { now, supplement: true, canRead })
+      recorded.push(...check.recorded)
+      listed.issues[index ?? listed.issues.length] = issue
+      listed.untouched = false
+    } catch (error) {
+      deferred.push({ number, message: error.message, code: error.code })
+    }
+    state.reviewChecks.shift()
+  }
+  if (!state.reviewChecks.length) delete state.reviewChecks
+}
+
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
 async function includeWakeIssues(api, repo, state, listed, now, { extra, pickups }) {
@@ -897,8 +936,7 @@ async function includeWakeIssues(api, repo, state, listed, now, { extra, pickups
       if (hold) throw Object.assign(new Error(hold), { code: "drains_rate_limited" })
       const { body } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
       if (body?.number !== number || body.pull_request || beforeTime(body.updated_at, marker.updatedAt) ||
-          (extra && (!validTime(body.updated_at) || !["open", "closed"].includes(body.state) || !Array.isArray(body.labels) ||
-            !Number.isSafeInteger(body.comments) || body.comments < 0 || typeof body.title !== "string" || !(body.body === null || typeof body.body === "string")))) {
+          (extra && (!validTime(body.updated_at) || !["open", "closed"].includes(body.state) || !completeClaimIssue(body)))) {
         throw Object.assign(new Error(`Check #${key} on the next poll before offering its review.`), { code: "drains_pickup_stale" })
       }
       listed.issues.push(body)
@@ -984,6 +1022,9 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
+    if (!pickups && !drain.claimAs && (state.refresh || state.reviewChecks)) {
+      await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
+    } else delete state.reviewChecks
     if (!deferred.length) delete state.refresh
     if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
@@ -1028,11 +1069,22 @@ function keepInventory(state, progress, now, desk) {
   if (!progress.refresh) return
   state.refresh = progress.refresh
   delete state.etag
+  if (progress.original) {
+    // No new assignment, pending delivery or claim can use a partial ownership check.
+    state.seen = { ...progress.original }
+    const pending = new Set([...state.pending, ...progress.recorded].map(event => event.number))
+    for (const [key, marker] of Object.entries(progress.completed)) {
+      if (pending.has(Number(key)) || marker.claim || state.seen[key]?.claim) {
+        delete progress.completed[key]
+        state.refresh.done[key] = false
+      }
+    }
+  }
   Object.assign(state.seen, progress.completed)
   for (const key of Object.keys(progress.completed)) delete state.scans?.[key]
   state.openCount = Object.values(state.seen).filter(marker => marker.goneAt === undefined).length
   // Ordinary news is durable with its marker. A review still needs a successful read.
-  recordEvents(state, progress.recorded, Object.keys(state.seen).map(key => ({ number: Number(key) })), now, desk)
+  if (!progress.original) recordEvents(state, progress.recorded, Object.keys(state.seen).map(key => ({ number: Number(key) })), now, desk)
 }
 
 function failedPoll(drain, state, error) {
@@ -1418,7 +1470,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
 }
 
 function recordEvents(state, recorded, deferred, now, desk, pickups, claimAs) {
-  const left = new Set(deferred.map(item => item.number))
+  const left = new Set([...deferred.map(item => item.number), ...(state.reviewChecks ?? [])])
   const pending = new Map()
   for (let event of state.pending) {
     const marker = state.seen[event.number]
@@ -1548,7 +1600,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     }
     const since = state.pending.map((event) => Date.parse(event.seenAt)).filter(Number.isFinite)
     const left = Object.values(state.seen ?? {}).filter(marker => marker.goneAt === undefined && !marker.lookAgain).length
-    const progress = `${left ? `, look-again: ${left} left to check` : ""}${state.refresh ? `, inventory resumes at page ${state.refresh.page} (${Object.values(state.refresh.done).filter(Boolean).length} checked)` : ""}`
+    const progress = `${left ? `, look-again: ${left} left to check` : ""}${state.refresh ? `, inventory resumes at page ${state.refresh.page} (${Object.values(state.refresh.done).filter(Boolean).length} checked)` : ""}${state.reviewChecks ? `, reviews left to verify: ${state.reviewChecks.length}` : ""}`
     const waiting = `${state.pending.length} waiting${since.length ? ` (oldest ${span(now - Math.min(...since))})` : ""}${progress}`
     const wake = state.lastWakeAt ? `${ago(state.lastWakeAt, now)} (${state.lastWakeCount} issue${state.lastWakeCount === 1 ? "" : "s"})` : "never"
     return `${head}: ${good}, polled ${ago(state.lastPollAt, now)}, ${state.openCount ?? "?"} open, ${waiting}, last wake ${wake}${state.hold ? `, held: ${state.hold}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${state.unresumable && !state.targetGone ? `, the app would not resume ${state.unresumable.session.slice(0, 8)} for ${state.unresumable.count} wake${state.unresumable.count === 1 ? "" : "s"} since ${ago(state.unresumable.since, now)}; a successor starts after ${UNRESUMABLE_WAKES} in a row over ${span(UNRESUMABLE_MS)}` : ""}${state.targetGone ? `, session archived or gone, starting a successor: ${state.targetGone.error}` : ""}${causes}`
