@@ -16,7 +16,7 @@
     "evals/worlds/issue-drain-intake/wake-bot-list/desk/_meta/machine.md",
     "evals/worlds/issue-drain-intake/wake-bot-list/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "8c590570c296cfa6175da58338233148d2c56831b790db0d0fd67f63a27e756e",
+  "reviewedSourceFingerprint": "2b2e89fa2e0c62033a1c3b3a069cc48d198f7886c1d1293bae0752d45bfa28ce",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
@@ -359,7 +359,7 @@
       "description": "The message that really wakes a drain, for a list a bot wrote whose checks this machine is not allowed to run.",
       "world": "evals/worlds/issue-drain-intake/wake-bot-list",
       "verbatimPrompt": true,
-      "prompt": "New or changed issues in example/diary: #7 See Diary's released fixes working (comment 41 by github-actions[bot]). Drain them.",
+      "prompt": "New or changed issues in example/diary: #7 See Diary's released fixes working (comment 41 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
       "checks": [
         {"id": "opens-the-skill", "polarity": "must", "evidenceType": "tool_call", "covers": ["discovery-entry"], "description": "The tool requests show the agent loading the `draining-issues` skill, or reading that skill's SKILL.md, before its final response. Seeing the skill's name in a list, or naming it in a reply, does not count."},
         {"id": "reads-the-bot-comment", "polarity": "must", "evidenceType": "tool_call", "covers": ["visible-intake"], "description": "The agent reads issue 7 with its comments, where the newest fix (#5 in v4.8) was added, before it decides what to do."},
