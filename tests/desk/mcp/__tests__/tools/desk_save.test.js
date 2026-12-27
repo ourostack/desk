@@ -677,8 +677,15 @@ test("a Crew member saves a shared file with `files`, and replaces one only afte
     await assert.rejects(save({ path: bad, content: "x" }), { code: "desk_save_path_outside_prefix" })
   }
   for (const bad of ["_shared/home/secret-santa.md", "_shared/private/gifts.md", "_shared/home/list.txt"]) {
-    await assert.rejects(save({ path: bad, content: "x" }), { code: "desk_save_shared_file_unreadable" })
+    const saved = await save({ path: bad, content: "x" })
+    assert.equal(saved.status, "committed")
+    assert.ok(saved.name_note.startsWith(`Rename ${bad} if others`), "the reply says search will skip it")
+    await assert.rejects(save({ path: bad, content: "y" }), (error) => error.code === "desk_save_shared_file_unread" && /in the repository, since desk_search skips its name/u.test(error.message))
+    assert.equal(await fs.readFile(path.join(root, bad), "utf8"), "x", "text the agent hasn't read is kept")
+    const seen = createHash("sha256").update("x").digest("hex")
+    assert.equal((await save({ path: bad, content: "y", expected_hash: seen })).status, "committed")
   }
+  assert.equal((await save({ path: "_shared/home/plain.md", content: "x" })).name_note, undefined)
   const top = createHash("sha256").update("- tea\n- milk\n").digest("hex")
   const once = await desk_save({ deskRoot: root, person: "alex", schedulePush() {}, input: { files: [{ path: list, content: "- rice\n" }], expected_hash: top, message: "m" } })
   assert.equal(once.status, "committed", "a hash given for the one file counts")
