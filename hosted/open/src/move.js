@@ -66,14 +66,17 @@ export function askToMove(env, here, github, yes, headers) {
   if (here.github?.id === github.id) return show("Use it again?", `<p>Desk saves in ${at(env, github)} again, and sends what's been waiting.</p>${form(ACCOUNT, yes, button("Use it", "yes") + back)}`, { headers });
   return show(
     "Move your desk?",
-    `<p>All your notes and their history go to ${at(env, github)}, and your desk is kept there from then on.</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now. For that, we still hold a copy of all of it.</li><li>Shared spaces stay with us.</li><li>You can move back whenever you like.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
+    `<p>All your notes and their history go to ${at(env, github)}, and your desk is kept there from then on.</p><ul><li>Whoever can open that repository can read your desk and change it.</li><li>Claude works as it does now. For that, we still hold a copy of all of it.</li><li>Shared spaces stay with us.</li><li>You can move back later, unless your desk has grown too big for us to hold.</li></ul>${form(ACCOUNT, yes, button("Move it", "yes") + back)}`,
     { headers },
   );
 }
 
+const STAYS = "Nothing moved. Your desk is too big for us to hold all of it, so we can't move it. Everything is safe in the repository it's in, and it goes on working there.";
 /** Moves the desk to `github`, or back to us when that is null. */
 export async function move(env, person, github) {
   const moved = await env.DESK.getByName(person.id).move(github).catch((error) => { console.error(error); return null; });
+  if (moved === "part") return show("Nothing moved", `<p>${STAYS}</p>${form(ACCOUNT, [], back)}`, { status: 409 });
+  if (moved === "away") return show("Nothing moved", `<p>Your desk is too big for us to hold all of it, so it can't come back to us, and Desk can't reach its repository right now. Claude can still find your notes, and new ones wait here. Let Desk into that repository again, or into a new, empty one.</p>${form(ACCOUNT, [], button("Choose it on GitHub", "github") + back)}`, { status: 409 });
   await count(env, person.ours, moved ? (github ? "moved_to_github" : "moved_back") : "move_failed");
   if (moved) return go(`${ACCOUNT}?${github ? "moved" : "back"}${moved.read ? "" : "&behind"}`);
   return show("Nothing moved", `<p>Your desk is still where it was, with everything on it. ${moved === false ? "That repository isn't empty any more." : `Something went wrong on the way${github ? " to GitHub" : ""}.`}</p>${form(ACCOUNT, [], (github ? again : button("Try again", "ours")) + back)}`, { status: moved === false ? 409 : 503 });

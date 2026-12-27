@@ -45,6 +45,8 @@ const REPLY = 60_000;
 const LONGEST = 1_000_000;
 /** The version of a note longer than that. It is listed with a line saying where to read it, and can only be forgotten here. */
 export const TOO_LONG = "too-long";
+// Bytes. A desk comes back to us from GitHub only when it is smaller, because at `FULL` it takes no more saves.
+const FITS = 40_000_000;
 const COPYING = 30 * RETRY;
 const DAY = 86_400_000;
 // A desk held in part gathers old folder listings with every commit. This many more than it needs, about 2,000 commits, and it takes them afresh.
@@ -240,6 +242,8 @@ export class Desk extends DurableObject {
       const same = github && this.#isIn(github);
       // Anything only the old repository has comes too. Ours is erased afterwards, so it has to be read; theirs stays, so it may be out of reach.
       const read = same || (await this.#look());
+      // With us it would soon take no more saves, so it stays on GitHub. "away" says that can't be read either.
+      if (!github && this.#fact("github") && this.sql.databaseSize >= FITS) return read ? "part" : "away";
       if (!same) {
         if (this.#fact("part")) throw new Error("Only part of that repository is here");
         if (!read && !this.#fact("github")) throw new Error("Our repository can't be read");

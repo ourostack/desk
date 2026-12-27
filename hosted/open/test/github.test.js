@@ -154,6 +154,34 @@ test("when GitHub can't be reached notes are still found and wait here, and the 
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 3, "GitHub keeps what it had");
 });
 
+test("a desk too big to be with us stays on GitHub, and a smaller one can come back and go there again", { timeout: 200_000 }, async (t) => {
+  const { desk, web, page, repository } = await moved("sam/outgrown");
+  const grow = (name, millions) => edit(t, repository, (copy) => { mkdirSync(join(copy, name)); for (let n = 0; n < millions; n += 2) writeFileSync(join(copy, name, `${n}.bin`), randomBytes(2_000_000)); add(`${name}.md`, `# ${name}\n`)(copy); });
+  const saves = async (title) => { const { text } = await desk.save({ title, text: "Nine." }); assert.match(text, /^Saved\./, title); };
+  grow("photos", 28);
+  assert.match((await web.press(page, "Keep it with us again")).html, /We keep your desk again/);
+  await saves("With us");
+  const there = await web.press(await choose(web, "sam/outgrown"), "Move it");
+  assert.match(there.html, /Your desk is on GitHub now/);
+  await saves("There again");
+
+  grow("films", 14);
+  const stays = await web.press(there, "Keep it with us again");
+  assert.match(stays.html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*Everything is safe in the repository it's in/);
+  await saves("Still there");
+  assert.match(git(repository.at, "log", "-1", "--format=%s", "main"), /still-there/);
+  assert.match((await web.visit(`${service.url}/account`)).html, /On your GitHub/);
+
+  // Out of reach, it can't be said to be safe there.
+  repository.installation = 0;
+  await service.stop();
+  await service.start();
+  const away = await web.press(there, "Keep it with us again");
+  assert.match(away.html, /Nothing moved[\s\S]*can't reach its repository right now[\s\S]*new ones wait here[\s\S]*Choose it on GitHub/);
+  assert.doesNotMatch(away.html, /Everything is safe/);
+  assert.match((await desk.search({ words: "nine" })).text, /Still there/);
+});
+
 test("a lost desk comes back from GitHub, and changes there turn up within a minute", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await moved("sam/lost", [{ title: "Spare key", text: "Under the blue pot." }]);
   await service.stop();
