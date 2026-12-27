@@ -447,6 +447,12 @@ test("a failed shard still produces the coverage report and fails the gate", (t)
   assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
   assert.match(output.stderr, /covered\.js lines coverage 75 is below 100/u)
   assert.doesNotMatch(output.stdout, /passed for/u)
+  const fullyCovered = run(fixture, ["--merge", input], {
+    producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }),
+  })
+  assert.equal(fullyCovered.result, 1)
+  assert.match(fullyCovered.output.stderr, /coverage shard 1\/2 finished with status 1/u)
+  assert.doesNotMatch(fullyCovered.output.stdout, /passed for/u)
 })
 
 test("the merge takes the newest attempt of each shard and keeps older attempts out of the report", (t) => {
@@ -726,10 +732,12 @@ test("real shards each cover part of a file, and only their merged coverage pass
   output.stderr = ""
   assert.equal(command(["--merge", shards]), 1)
   assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage \d+(?:\.\d+)? is below 100/u)
-  const manifestPath = path.join(shards, "desk-coverage-shard-2-attempt-1", "shard.json")
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
-  manifest.status = 1
-  writeFileSync(manifestPath, JSON.stringify(manifest))
+  write(repoRoot, "tests/desk/mcp/__tests__/right.test.js", [
+    'import { test } from "node:test"',
+    'test("held receipt", () => { throw new Error("stale receipt") })',
+    "",
+  ].join("\n"))
+  assert.equal(command(["--shard", "2/2", "--output", path.join(shards, "desk-coverage-shard-2-attempt-2")]), 1)
   output.stdout = ""
   output.stderr = ""
   assert.equal(command(["--merge", shards]), 1)
