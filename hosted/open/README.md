@@ -44,6 +44,10 @@ A desk or space that we keep holds 50 MB, history included, because a bigger one
 
 The Worker that deletes sign-ins has its own, in [leaving.jsonc](leaving.jsonc). `LEAVING_CLIENT` is the `ouro-desk-leaving` app in the tenant, which holds the Graph rights `User.DeleteRestore.All`, `Directory.Read.All` and `AuditLog.Read.All`; `LEAVING_SECRET` is its secret, and `KEEP_PEOPLE` lists the addresses, `@domains` or Microsoft user ids whose sign-in is never deleted. An Apple sign-in may have no address, so list its id. Apply the migrations before deploying either Worker, then deploy this one with `npx wrangler deploy --config leaving.jsonc`.
 
+## Deploy
+
+With the commit to deploy checked out, `npm run deploy` puts it live at my.ouro.bot and records the commit on GitHub. The [list of released fixes to try](../../.github/workflows/see-it-working.yml) reads that record, so a plain `npx wrangler deploy` leaves its fixes off the list. After one, run `npm run postdeploy`.
+
 ## Tests
 
 `npm ci` in `hosted` and here, then `npm test`. The tests run the real Worker in Cloudflare's local simulator with a made-up sign-in and a made-up GitHub.

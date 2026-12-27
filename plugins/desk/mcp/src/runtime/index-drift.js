@@ -15,14 +15,21 @@
 // a migration block's, up to 2 s), so an unbounded `git` can never hang it.
 
 const INDEX_TRACE_TIMEOUT_MS = 1000
+const DIFF_OPTIONS = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
 
-function run(spawnGit, root, args, timeoutMs) {
-  return spawnGit("git", ["-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { windowsHide: true,
-    encoding: "utf8",
-    timeout: Math.max(1, Math.floor(Math.min(INDEX_TRACE_TIMEOUT_MS, timeoutMs))),
-    killSignal: "SIGKILL",
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
-  })
+function readGit(spawnGit, root, args, timeoutMs) {
+  if (timeoutMs < 1) return null
+  try {
+    const result = spawnGit("git", ["-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { windowsHide: true,
+      encoding: "utf8",
+      timeout: Math.floor(Math.min(INDEX_TRACE_TIMEOUT_MS, timeoutMs)),
+      killSignal: "SIGKILL",
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
+    })
+    return result.error || result.status !== 0 || typeof result.stdout !== "string" ? null : result.stdout
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -34,24 +41,54 @@ function run(spawnGit, root, args, timeoutMs) {
  * false positive naming every already-staged path as new.
  */
 export function snapshotStagedPaths({ root, spawnGit, timeoutMs = INDEX_TRACE_TIMEOUT_MS }) {
-  if (timeoutMs < 1) return null
-  let result
-  try {
-    result = run(spawnGit, root, ["diff", "--cached", "--name-only", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"], timeoutMs)
-  } catch {
-    return null
-  }
-  if (result.error || result.status !== 0 || typeof result.stdout !== "string") return null
-  return result.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "")
+  const stdout = readGit(spawnGit, root, ["diff", "--cached", "--name-only", ...DIFF_OPTIONS], timeoutMs)
+  return stdout?.split("\n").map((line) => line.trim()).filter(Boolean) ?? null
 }
 
-/** The paths present in `after` but not in `before` — what newly became staged between two snapshots. */
+/** Paths that appeared in the cached diff, not necessarily written to the index. */
 export function diffStagedPaths(before, after) {
   const seen = new Set(before)
   return after.filter((entry) => !seen.has(entry))
+}
+
+// Pin each cached diff to the commit we observed. Reserve time for the diff
+// even on an unborn branch or when the optional HEAD read times out.
+export function traceBootIndex({ root, spawnGit, remaining }) {
+  const head = () => {
+    const oid = readGit(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"], remaining() / 2)?.trim()
+    return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(oid) ? oid : null
+  }
+  // Compare individual paths, not rename pairs that Git can match differently
+  // depending on what else was staged. Git quotes tabs and newlines in names.
+  const diff = (timeoutMs, ...args) => readGit(spawnGit, root,
+    ["diff", ...DIFF_OPTIONS, "--no-renames", "--no-relative", "--no-color", ...args, "--"], timeoutMs)?.split("\n").filter(Boolean)
+  const names = (oid) => diff(remaining(), "--cached", "--name-only", ...(oid ? [oid] : []))
+  const beforeHead = head()
+  const before = names(beforeHead)
+  if (!before) return null
+
+  return () => {
+    const afterHead = head()
+    const headMoved = beforeHead && afterHead ? beforeHead !== afterHead : null
+    if (!headMoved) {
+      const after = names(afterHead)
+      return after && { drift: diffStagedPaths(before, after), headMoved }
+    }
+
+    // Both raw diffs start at the new HEAD. An identical record (path,
+    // modes and full object IDs) means the index still has the old entry.
+    // Compare immutable commits, never a third reading of a changing index.
+    const after = diff(remaining(), "--cached", "--raw", "--no-abbrev", afterHead)
+    if (!after) return null
+    const seen = new Set(before)
+    const name = (line) => line.slice(line.indexOf("\t") + 1)
+    const added = after.filter((line) => !seen.has(name(line)))
+    if (!added.length) return null
+    const reverse = diff(remaining() / 2, "--raw", "--no-abbrev", afterHead, beforeHead)
+    const unchanged = new Set(reverse)
+    const indexChanges = reverse ? added.filter((line) => !unchanged.has(line)).length : null
+    return { drift: added.map(name), headMoved, indexChanges }
+  }
 }
 
 /**
@@ -78,18 +115,25 @@ async function noFiler() {
   return { file: "not filed: filer_unavailable" }
 }
 
+function headComparison(headMoved, indexChanges, count) {
+  if (headMoved === null) return "Desk could not compare HEAD before and after the check"
+  if (!headMoved) return "The index changed between two reads of the same HEAD"
+  if (indexChanges === null) return "Desk could not compare the index with the earlier HEAD"
+  if (indexChanges === 0) return "The affected index entries matched the earlier HEAD"
+  if (indexChanges === count) return "The index also changed on every affected path"
+  return `The index changed on ${indexChanges} of ${count} paths`
+}
+
 /**
  * The complete index-drift `Desk problem:` block for `drift` (one or more
- * newly staged paths) found while `label` ran — a boot check's own id, or a
+ * new staged differences) found while `label` ran — a boot check's own id, or a
  * migration's `<id>:detect`/`<id>:safety-check`/`<id>:migrate` tag. `kind`
  * names what kind of thing `label` is, for the prose ("boot check" or
  * "migration block"). Shared by every index-tracing call site so the wording
  * never drifts between them.
  *
- * `means` and `tell` deliberately stop short of naming `label` as the staging
- * agent: the same-process check and a different session's own work landing
- * at that exact moment look identical from here, so both are named as
- * possibilities rather than one being asserted as fact.
+ * Boot checks also compare HEAD. A missing comparison cannot prove that
+ * anyone staged a file. Only counts go to the boot check's detached filer.
  *
  * Migrated onto the failure contract (spec.md §1, Part 5): filing is never
  * done here, and never awaited by this function's own callers past this
@@ -102,13 +146,29 @@ async function noFiler() {
  * detached `file-desk-problem.js` run every other migrated mechanism uses
  * and reports `file: filing in background`.
  */
-export async function formatIndexDriftProblem({ kind, label, drift, env, host, fileProblem = noFiler }) {
+export async function formatIndexDriftProblem({ kind, label, drift, headMoved = null, indexChanges = null, env, host, fileProblem = noFiler }) {
   const plural = drift.length !== 1
+  const staged = `unexpected ${plural ? "files" : "file"} staged during ${label}`
+  if (kind === "boot check") {
+    const event = headMoved ? "HEAD moved" : "staged differences appeared"
+    const broke = `${drift.length} path${plural ? "s" : ""} appeared in the staged diff`
+    const means = headComparison(headMoved, indexChanges, drift.length)
+    const reason = `${label}: ${event} during this ${kind}. ${broke}. ${means}.`
+    const { file } = await fileProblem({ env, host, reason })
+    return formatDeskProblem({
+      mechanism: "index-drift",
+      symptom: headMoved === false ? staged : `${event} during ${label}`,
+      broke: headMoved === false ? `${broke}: ${drift.join(", ")}` : broke,
+      means,
+      fix: "left as-is for inspection", file,
+      tell: `During ${label}, ${event}. ${means}. Run git diff --cached to inspect what is staged now.`,
+    })
+  }
   const paths = drift.join(", ")
   const { file } = await fileProblem({ env, host, reason: `${label}: unexpected staged path(s) appeared during this ${kind}: ${paths}` })
   return formatDeskProblem({
     mechanism: "index-drift",
-    symptom: `unexpected ${plural ? "files" : "file"} staged during ${label}`,
+    symptom: staged,
     broke: `${label}: unexpected staged path(s) appeared during this ${kind}: ${paths}`,
     means: `${paths} appeared in the index while ${kind} "${label}" ran — it may have staged ${plural ? "them" : "it"}, or another session may have staged ${plural ? "them" : "it"} at the same time`,
     fix: "not undone — staged paths left as-is for inspection",

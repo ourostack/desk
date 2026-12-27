@@ -62,21 +62,21 @@ export function recordReceipt(file, apply) {
  * the next poll looks at it again. Returns the entries as saved and the ids of those. `key` names the field the file keeps its entries under.
  * A partial poll can only update entries it saw; only a full poll can forget removed entries.
  */
-export function savePolled(file, before, after, key, { partial = false } = {}) {
+export function savePolled(file, before, after, key, { partial = false, keepRemovals = false } = {}) {
   assertNotRealStateUnderTest(path.dirname(file))
   mkdirSync(path.dirname(file), { recursive: true })
   let saved
   updateFileSync(file, (text) => {
     const parsed = text === null ? {} : parse(text, null)
-    if (!parsed && Object.values(after).some(state => state?.pickupPin)) {
+    if (!parsed && [...Object.values(after), ...Object.values(before)].some(state => state?.pickupPin)) {
       saved = { states: before, moved: new Set(Object.keys(after)) }
       return null
     }
     const now = (key ? parsed?.[key] : parsed) ?? {}
     const moved = Object.keys(now).filter((id) => !same(now[id], before[id]))
     saved = { states: { ...(partial ? now : {}), ...after, ...Object.fromEntries(moved.map((id) => [id, now[id]])) }, moved: new Set(moved) }
-    // Dropping a shared observer during verification must also fence the outstanding release.
-    for (const id of Object.keys(before)) if (before[id]?.pickupPin && !Object.hasOwn(now, id)) {
+    // A checkpoint must not recreate a drain another poll removed. A removed shared observer always fences a release.
+    for (const id of Object.keys(before)) if ((keepRemovals || before[id]?.pickupPin) && !Object.hasOwn(now, id)) {
       delete saved.states[id]
       saved.moved.add(id)
     }
