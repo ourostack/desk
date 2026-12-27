@@ -351,15 +351,22 @@ function frontmatterBlocks(text) {
 
 // A three-way merge of top-level keys: a key only one side changed takes that side's value; a key both changed takes the newer side's.
 function mergeFrontmatter(base, newer, older) {
-  const [b, n, o] = [frontmatterBlocks(base), frontmatterBlocks(newer), frontmatterBlocks(older)]
-  const merged = new Map(n)
-  for (const [key, value] of o) {
-    if (b.get(key) !== value && n.get(key) === b.get(key)) merged.set(key, value)
+  const [b, n, o] = [base, newer, older].map(side => plainBlocks(side.text, side.data))
+  if (!b || !n || !o) return null
+  const merged = new Map(n.blocks)
+  const expected = new Map(Object.entries(newer.data))
+  for (const key of new Set([...b.blocks.keys(), ...o.blocks.keys()])) {
+    if (n.blocks.get(key) !== b.blocks.get(key) || !isDeepStrictEqual(newer.data[key], base.data[key])) continue
+    if (o.blocks.has(key)) {
+      merged.set(key, o.blocks.get(key))
+      expected.set(key, older.data[key])
+    } else {
+      merged.delete(key)
+      expected.delete(key)
+    }
   }
-  for (const key of b.keys()) {
-    if (!o.has(key) && n.get(key) === b.get(key)) merged.delete(key)
-  }
-  return [...merged.values()].join("")
+  const preface = n.preface === b.preface ? o.preface : n.preface
+  return { text: preface + [...merged.values()].join(""), data: Object.fromEntries(expected) }
 }
 
 function updatedAt(frontmatter) {
@@ -439,7 +446,7 @@ function plainBlocks(frontmatter, data) {
 // With no common base only what cannot disagree is merged: a key on both sides must be written the same and read the same (an alias can read differently from identical text), a key on one side is kept.
 // Each side's blocks must be bound to its parsed keys, and the result must read back as exactly those values (an alias
 // or anchor carried across sides could otherwise change one); anything else is unresolved.
-function addFrontmatter(newer, older, matter) {
+function addFrontmatter(newer, older) {
   const [n, o] = [newer, older].map((side) => ({ ...plainBlocks(side.text, side.data), data: side.data }))
   if (n.blocks === undefined || o.blocks === undefined) return null
   // Comments before the first key are kept from whichever side has them; two different ones are unresolved.
@@ -450,7 +457,7 @@ function addFrontmatter(newer, older, matter) {
     else if (merged.get(key) !== value || !isDeepStrictEqual(n.data[key], o.data[key])) return null
   }
   const text = (n.preface || o.preface) + [...merged.values()].join("")
-  return isDeepStrictEqual(readMapping(`---\n${text}---\n`, matter), { ...o.data, ...n.data }) ? text : null
+  return { text, data: { ...o.data, ...n.data } }
 }
 
 // Reconciles the single `**Next step:**` paragraph after a line-union body merge so concurrent updates never stack
@@ -469,11 +476,12 @@ function reconcileNextStep({ baseBody, newerBody, olderBody, baseState, body }) 
 }
 
 const EARLIER_EDIT = "Earlier edit to "
+const OTHER_EDIT = "Other edit to "
 const DISPLAY_FIELDS = new Set(["scope", "title", "status", "category", "track", "cadence"])
 
 // Compare values, not YAML spellings. Never copy comments, private metadata or an overlay's
 // arbitrary fields into Markdown. A local ref keeps the original blob even after a linear replay.
-function earlierHeaderEdits({ base, older, current, keepHeader, newerIsOurs }) {
+function earlierHeaderEdits({ base, older, current, keepHeader, newerIsOurs, label }) {
   const notes = []
   let privateEdit = false
   for (const key of new Set([...Object.keys(base), ...Object.keys(older)])) {
@@ -485,12 +493,12 @@ function earlierHeaderEdits({ base, older, current, keepHeader, newerIsOurs }) {
       continue
     }
     const edit = value === undefined ? "removed" : `\`${JSON.stringify(value).replaceAll("`", "\\u0060")}\``
-    notes.push(`${EARLIER_EDIT}\`${key}\`: ${edit}`)
+    notes.push(`${label}\`${key}\`: ${edit}`)
   }
   if (privateEdit && keepHeader) {
     const ref = keepHeader(newerIsOurs)
     if (!ref) return null
-    notes.push(`${EARLIER_EDIT}the header: read the original on the computer that synced this card with \`git show ${ref}\`.`)
+    notes.push(`${label}the header: read the original on the computer that synced this card with \`git show ${ref}\`.`)
   }
   return notes
 }
@@ -528,14 +536,13 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
   const matter = loadParser()
   const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
-  const newerIsOurs = oursAt !== null && theirsAt !== null ? oursAt > theirsAt : oursIsNewer
+  const ordered = oursAt !== null && theirsAt !== null && oursAt !== theirsAt
+  const newerIsOurs = ordered ? oursAt > theirsAt : oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
   const [before, latest, earlier] = [b, newer, older].map(m => m && ({ text: m[1], data: matter(m[0], {}).data }))
-  if (before && [before, latest, earlier].some(side => plainBlocks(side.text, side.data) === null)) return null
-  const frontmatter = before ? mergeFrontmatter(before.text, latest.text, earlier.text) : addFrontmatter(latest, earlier, matter)
-  if (frontmatter === null) return null
-  const current = readMapping(`---\n${frontmatter}---\n`, matter)
-  if (current === null) return null
+  const header = before ? mergeFrontmatter(before, latest, earlier) : addFrontmatter(latest, earlier)
+  // An alias can still parse after taking its anchor from the other side, but mean something else.
+  if (!header || !isDeepStrictEqual(readMapping(`---\n${header.text}---\n`, matter), header.data)) return null
   const baseBody = base.slice(b === null ? 0 : b[0].length)
   const oursBody = ours.slice(o[0].length)
   const theirsBody = theirs.slice(t[0].length)
@@ -551,9 +558,10 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
     baseState,
     body: merged.body,
   })
-  const notes = merged.earlier.map(line => `${EARLIER_EDIT}the same step: ${line}`)
+  const label = ordered ? EARLIER_EDIT : OTHER_EDIT
+  const notes = merged.earlier.map(line => `${label}the same step: ${line}`)
   if (before && (name === "task.md" || name === "track.md")) {
-    const edits = earlierHeaderEdits({ base: before.data, older: earlier.data, current, keepHeader, newerIsOurs })
+    const edits = earlierHeaderEdits({ base: before.data, older: earlier.data, current: header.data, keepHeader, newerIsOurs, label })
     if (edits === null) return null
     notes.push(...edits)
   }
@@ -564,7 +572,7 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
     if (saved === false) return null
     if (!saved) body = appendProgressNote(body, note, at === null ? "Concurrent edit" : new Date(at).toISOString().slice(0, 10))
   }
-  return `---\n${frontmatter}---\n${body}`
+  return `---\n${header.text}---\n${body}`
 }
 
 // Only Desk's own Markdown and line logs under the desk folder are merged automatically; anything else is a real conflict.
@@ -1919,7 +1927,7 @@ function separatesCardHistory(git, head, candidateHead, quarantinedPaths) {
     for (const name of ["task.md", "log.md"]) paths.add(`:(literal)${path.posix.join(folder, name)}`)
   }
   if (!paths.size || head === candidateHead) return false
-  const diff = git(["diff-tree", "-r", "--no-relative", "--no-renames", "--text", "--name-only", "-z", `-G${EARLIER_EDIT}`, head, candidateHead, "--", ...paths])
+  const diff = git(["diff-tree", "-r", "--no-relative", "--no-renames", "--text", "--name-only", "-z", `-G${EARLIER_EDIT}|${OTHER_EDIT}`, head, candidateHead, "--", ...paths])
   return diff.status !== 0 || diff.error || diff.signal || diff.stdout !== ""
 }
 

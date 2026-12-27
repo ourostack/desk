@@ -392,7 +392,9 @@ async function divergentStepCards(t, localFiles = {}) {
   checked("init", "-q")
   const save = async (hour, evidence, parent) => {
     const card = stepsCard(hour, `| build | — | — | in progress | ${evidence} |`)
-    await write(root, "release/track.md", `---\nscope: ${evidence}\ncustom: [${hour}]\nupdated: 2026-12-21T${hour}:00:00Z\n---\n# Release\n`)
+    // Both writers saved the same card timestamp. Only the commits distinguish them.
+    identity.GIT_COMMITTER_DATE = `2026-12-21T${hour}:00:00Z`
+    await write(root, "release/track.md", `---\nscope: ${evidence}\ncustom: [${hour}]\nupdated: 2026-12-21T08:00:00Z\n---\n# Release\n`)
     await write(root, file, card)
     await write(root, "release/other/task.md", card.replace(/^updated: .*\n/mu, ""))
     await write(root, "release/solo/task.md", card)
@@ -596,11 +598,38 @@ test("#3777: a default-branch sync keeps both rulings, with only the newer one a
   assert.deepEqual(readSteps(taskText).rows.map(row => row.evidence), ["Second check"])
   assert.match(history, /Prior entry\.[\s\S]*title.*Check staging/u)
   assert.match(history, /Earlier edit to the same step: .*First check/u)
-  assert.doesNotMatch(history + trackText, /Earlier .*updated|08:00:00|09:00:00/u)
+  assert.doesNotMatch(history + trackText, /edit to `updated`|08:00:00|09:00:00/u)
   assert.deepEqual(await sync(), { result: "ok" })
   assert.deepEqual([track, task, log].map(read), published)
   for (const file of [track, task, log]) assert.equal(await fs.readFile(path.join(desk, file), "utf8"), read(file))
   assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3777: a merged alias must still read the value on the side that supplied it", () => {
+  const card = (title, scope) => `---\ntitle: &x ${title}\nscope: ${scope}\n---\n# Card\n`
+  const base = card("Blue", "Base")
+  const older = card("Green", "Green")
+  const newer = card("Blue", "*x")
+  const union = (_, o) => o
+  for (const [ours, theirs] of [[older, newer], [newer, older]]) {
+    assert.equal(mergeDeskText({ file: "track.md", base, ours, theirs, oursIsNewer: ours === newer, union }), null)
+  }
+  const safe = mergeDeskText({ base, ours: newer, theirs: card("Blue", "Green"), oursIsNewer: true, union })
+  assert.equal(parseMarkdownText(safe, "task.md").data.scope, "Blue")
+  assert.match(safe, /## Progress log[\s\S]*scope.*Green/u)
+  const indirect = mergeDeskText({ base: newer, ours: card("Red", "*x"), theirs: card("Blue", "Green"), oursIsNewer: true, union })
+  assert.equal(parseMarkdownText(indirect, "task.md").data.scope, "Red")
+  assert.match(indirect, /## Progress log[\s\S]*scope.*Green/u)
+})
+
+test("#3777: matching card times use the commit order and make no claim about edit order", () => {
+  const card = scope => `---\nscope: ${scope}\nupdated: 2026-12-21T10:00:00Z\n---\n# Track\n`
+  for (const oursIsNewer of [true, false, undefined]) {
+    const text = mergeDeskText({ base: card("base"), ours: card("here"), theirs: card("there"), oursIsNewer, union: (_, o) => o })
+    assert.equal(parseMarkdownText(text, "track.md").data.scope, oursIsNewer ? "here" : "there")
+    assert.match(text, oursIsNewer ? /## Progress log[\s\S]*there/u : /## Progress log[\s\S]*here/u)
+    assert.doesNotMatch(text, /Earlier/u)
+  }
 })
 
 test("#3777: a private value, including one inside a display field, never becomes a log excerpt", () => {
@@ -626,7 +655,7 @@ test("#3777: only divergent card values go to history, not formatting, comments 
     assert.deepEqual(parseMarkdownText(result, "task.md").data, { title: "New", category: "work", status: "paused" })
     assert.match(result, /scope.*first ruling\\n## Steps/u)
     assert.match(result, /category.*removed/u)
-    assert.doesNotMatch(result, /Earlier .*title|Earlier .*status|private comment|^## Steps$/mu)
+    assert.doesNotMatch(result, /edit to `(?:title|status)`|private comment|^## Steps$/mu)
     assert.equal(merge("other.md"), late)
   }
 })
@@ -635,9 +664,9 @@ test("mergeDeskText keeps both bodies' lines and merges frontmatter key by key, 
   const union = (base, ours, theirs) => [...new Set([...ours.split("\n"), ...theirs.split("\n")])].filter(Boolean).join("\n") + "\n"
   const base = "---\n# kept preface\ntitle: T\nstatus: doing\nowner: ari\ntags:\n  - one\nupdated: 2026-10-28T10:00:00Z\n---\nbody\n"
   const ours = "---\n# kept preface\ntitle: T\nstatus: review\nowner: ari\ntags:\n  - one\n  - two\nupdated: 2026-10-29T09:00:00Z\n---\nbody\nours line\n"
-  const theirs = "---\n# kept preface\ntitle: T\nstatus: done\ntags:\n  - one\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\ntheirs line\n"
+  const theirs = "---\n# new preface\ntitle: T\nstatus: done\ntags:\n  - one\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\ntheirs line\n"
   const merged = mergeDeskText({ base, ours, theirs, oursIsNewer: true, union })
-  assert.equal(merged, "---\n# kept preface\ntitle: T\nstatus: done\ntags:\n  - one\n  - two\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\nours line\ntheirs line\n\n## Progress log\n\n- 2026-10-29: Earlier edit to `status`: `\"review\"`\n")
+  assert.equal(merged, "---\n# new preface\ntitle: T\nstatus: done\ntags:\n  - one\n  - two\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\nours line\ntheirs line\n\n## Progress log\n\n- 2026-10-29: Earlier edit to `status`: `\"review\"`\n")
 
   // Without update times, the caller's commit-time answer decides; the older side's deletion of an untouched key stands.
   const plain = (fields) => `---\n${fields}---\nx\n`
