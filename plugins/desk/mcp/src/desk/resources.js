@@ -193,7 +193,7 @@ function terminalOf(cell, disposition, details) {
   const prefix = SCHEDULE.exec(old)?.[0]
   if (prefix && disposition === undefined && details) return `${prefix.trimEnd()} ${details}`
   if (details) return [disposition ?? oldDisposition ?? (old.includes(": ") || old === details ? "" : old), details].filter(Boolean).join(": ")
-  if (!disposition || old === "") return disposition ?? ""
+  if (!disposition || old === "") return disposition
   if (oldDisposition === undefined) return `${disposition}: ${old}`
   return oldDisposition === disposition ? old : disposition
 }

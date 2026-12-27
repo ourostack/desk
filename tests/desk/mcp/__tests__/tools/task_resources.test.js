@@ -286,6 +286,7 @@ test("a retained resource waits for its review date or trigger step, independent
   const stepOnly = applyResource(body, { ...held, review_on: undefined }, "task_update", "t/c").body
   assert.deepEqual(dueResources(stepOnly, { ...before, today: "2030-01-01" }), [])
   assert.equal(dueResources(stepOnly.replace("in progress", "delivered"), before).length, 1)
+  assert.throws(() => applyResource("## Outcome\n\nShip.\n", { ...held, step: undefined, review_on: undefined }, "task_update", "t/c"), { code: "resources_name_a_step_of_this" })
   for (const [change, error] of [
     [{ review_on: "2027-02-29" }, /review_on/u],
     [{ trigger_step: "unknown" }, /trigger_step/u],
