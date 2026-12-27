@@ -232,7 +232,14 @@ Instead of `Blocked: Metadata concern.`, write `Blocked: The widget drain paused
 
 Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep that blocker and its reminder.
 
-If an edit times out, keep the correction and its next check in the private task record. The next drain turn checks that note even if the wake names a different issue. If the correction already landed, record the readback instead of writing it again. If the note is unreadable, keep it pending and continue the other corrections.
+If an edit times out, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) and read back the polling account's comment. For example:
+
+```text
+Look again by: 2026-11-13T06:02Z
+Finch will verify the correction.
+```
+
+If no watched issue is available or the write is refused, keep the unsent reminder and reason private. If delivery is uncertain, record it as unconfirmed. Neither counts as scheduled. On the next drain turn or backlog review, reread the note even if the wake names a different issue. If the correction already landed, remove its reminder without repeating the edit. Otherwise retry only what is still needed and permitted, preserving every independent wait.
 
 This is not a [hold ending](#review-a-wait). Don't change `endedHolds`. `drains why --hold` can locate tagged waits from the last poll, but it can't find untagged notes, prove who set a stop or tell you what you may do.
 
