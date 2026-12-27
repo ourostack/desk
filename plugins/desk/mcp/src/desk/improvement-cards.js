@@ -395,7 +395,7 @@ async function scan(deskRoot, personPrefix, limit) {
   if (state === "missing") return empty
   let names
   try {
-    names = state === "directory" ? (await fs.readdir(folder)).filter((name) => name !== SET_ASIDE_FOLDER).sort() : null
+    names = state === "directory" ? (await fs.readdir(folder)).filter((name) => name !== SET_ASIDE_FOLDER && !name.startsWith(".desk-place-improvement-")).sort() : null
   } catch {
     names = null
   }

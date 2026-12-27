@@ -80,6 +80,10 @@ if (process.platform === "win32") {
   process.env.PSModuleAnalysisCachePath = analysisCache
 }
 const SCRUBBED_HOST_ENV_EXACT = new Set([
+  "COPILOT_AGENT_SESSION_ID",
+  "AGENCY_SESSION_ID",
+  "CLAUDE_CODE_SESSION_ID",
+  "CODEX_THREAD_ID",
   "GITHUB_TOKEN",
   "GH_TOKEN",
   "GH_ENTERPRISE_TOKEN",

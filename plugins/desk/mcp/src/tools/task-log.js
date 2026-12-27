@@ -5,6 +5,8 @@
 
 import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
+import { chatPlace, savePlace } from "../desk/record-place.js"
+import { queueLogPlace } from "../runtime/log-places.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
@@ -49,7 +51,7 @@ const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */
-export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date() }) {
+export async function prepareCardLog({ deskRoot, person, track, slug, text, childSession, admission, search, schedulePush, spawnGit, env, now = new Date(), logCompanions = [] }) {
   if (childSession !== undefined && !(typeof childSession === "string" && /^[\w.:-]{4,128}$/u.test(childSession))) {
     throw Object.assign(new Error("task_update: Pass `child_session` as the child's session id, 4 to 128 letters, digits, dots, colons, dashes or underscores: that is not a session id; nothing was changed"), { code: "task_update_child_session_is_not_a_session_id" })
   }
@@ -59,6 +61,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   }
   const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, LOG_FILE] })
   const rel = deskRelativePath(deskRoot, file)
+  const place = await chatPlace(env, deskRoot)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
   const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
@@ -67,6 +70,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
+    if (place.status === "known") {
+      const occurrence = exists ? readFileSync(file, "utf8").replaceAll("\r\n", "\n").split(entry.replaceAll("\r\n", "\n")).length : 1
+      const queue = onGit ? queueLogPlace : undefined
+      logCompanions.push(...savePlace(place, file, "log", { part: entry, occurrence, lane: worktreePublication(), queue }))
+    }
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })

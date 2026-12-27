@@ -16,6 +16,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
+import { withLogPlaces } from "../runtime/log-places.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
@@ -30,6 +31,12 @@ const GIT_TIMEOUT_MS = 10_000
 export const COMMIT_RETRY_TIMEOUT_MS = 60_000
 export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
+
+// Older installed prepare-commit-msg hooks copy these variables verbatim.
+function commitEnvironment() {
+  const { COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ...env } = process.env
+  return { ...env, [TOOL_COMMIT_ENV]: "1" }
+}
 
 /**
  * Why Desk must not stage or commit in `root` right now, or null when it may. A detached HEAD is always refused. Beyond that, `stateBranch` says what the caller knows:
@@ -353,6 +360,9 @@ function branchOf(root, spawnGit) {
  * is then older than what HEAD holds, and committing it would undo that commit. Never throws on a Git failure.
  */
 export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head } = {}) {
+  const batch = withLogPlaces(root, relPaths, message, spawnGit, entries, (paths, extra) =>
+    commitIndexPaths(root, paths, [...entries, ...extra], message, spawnGit, stateBranch, { budgetMs, head }))
+  if (batch) return batch
   const deadline = { at: Date.now() + budgetMs }
   const step = budgeted(spawnGit, deadline)
   const refusal = commitBranchRefusal(root, step, stateBranch)
@@ -377,7 +387,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
   if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
@@ -389,7 +399,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -526,7 +536,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
-  const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
+  const env = commitEnvironment()
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)

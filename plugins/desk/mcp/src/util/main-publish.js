@@ -23,6 +23,7 @@ import * as path from "node:path"
 
 import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { withLogPlaces } from "../runtime/log-places.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -263,7 +264,13 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null }) {
+export function publishCardCommit(options) {
+  const { root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null } = options
+  const batch = withLogPlaces(root, relPaths, message, spawnGit, null, (paths, extra) => {
+    const added = extra.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`)
+    return publishCardCommit({ ...options, relPaths: paths, expectedEntries: expectedEntries?.concat(added).sort() })
+  })
+  if (batch) return batch
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()

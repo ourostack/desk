@@ -1,0 +1,76 @@
+// A worker can outlive its writer. An untracked file alongside log.md is not
+// evidence that Desk wrote it: keep the exact path and bytes pinned in Git's
+// private checkout directory, never a glob for the worker to stage.
+import { createHash } from "node:crypto"
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { gitDirs } from "./fast-refs.js"
+import { recordAddress } from "../desk/record-place.js"
+import { indexEntries, stagePaths } from "../util/git-stage.js"
+
+function queue(folder) {
+  const { gitDir, top } = gitDirs(folder)
+  const id = createHash("sha256").update(path.relative(top, folder)).digest("hex").slice(0, 32)
+  return path.join(gitDir, `desk-log-places-${id}`)
+}
+
+const blob = (bytes, algorithm) => createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
+const pinned = bytes => `${blob(bytes, "sha1")} ${blob(bytes, "sha256")}`
+const refused = { ok: false, stderr: "Check git status: a log's origin file could not be verified. Nothing was committed.", readback: "absent" }
+
+export function queueLogPlace(file, bytes, length, occurrence) {
+  const dir = queue(path.dirname(file))
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (!lstatSync(dir).isDirectory()) throw new Error("Desk cannot record this log's place outside its checkout")
+  writeFileSync(path.join(dir, path.basename(file)), JSON.stringify({ expected: pinned(bytes), length, occurrence }), { flag: "wx", mode: 0o600 })
+}
+
+// A later append may have queued its place while the worker was staging an
+// earlier entry. Only take places for entries in the exact blob being committed.
+function holds(text, record, length, occurrence) {
+  for (let i = text.indexOf("\n## "); i !== -1; i = text.indexOf("\n## ", i + 1)) {
+    const part = text.slice(i, i + length)
+    if (recordAddress("log.md", "log", part, occurrence) === record) return text.split(part).length > occurrence
+  }
+  return false
+}
+
+// Both the local and default-branch commit paths take a pinned set of blobs.
+// Extend only a log batch, never a general desk_save or a move of a folder.
+export function withLogPlaces(root, paths, message, spawnGit, captured, commit) {
+  if (!message.startsWith("task_update: log ") || !paths.every(file => file.endsWith("/log.md"))) return null
+  const pending = new Map()
+  for (const log of paths) {
+    const folder = path.posix.dirname(log)
+    const dir = queue(path.join(root, folder))
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue
+    const sha = (captured ?? indexEntries(root, [log], spawnGit))?.find(entry => entry.path === log)?.sha
+    if (!sha) return refused
+    const blob = spawnGit("git", ["-C", root, "cat-file", "blob", sha], { encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 })
+    if (blob.status !== 0) return refused
+    const text = blob.stdout.replaceAll("\r\n", "\n")
+    for (const name of readdirSync(dir)) {
+      const match = /^\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json$/u.exec(name)
+      if (!match) continue
+      const receipt = path.join(dir, name)
+      const { expected, length, occurrence } = JSON.parse(readFileSync(receipt, "utf8"))
+      if (!holds(text, match[1], length, occurrence)) continue
+      const file = path.posix.join(folder, name)
+      const target = path.join(root, file)
+      const stat = lstatSync(target)
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024) return refused
+      if (pinned(readFileSync(target)) !== expected) return refused
+      pending.set(file, { receipt, expected: expected.split(" ") })
+    }
+  }
+  if (!pending.size) return null
+  const names = [...pending.keys()]
+  const staged = stagePaths(root, names, spawnGit)
+  const entries = staged.ok && indexEntries(root, names, spawnGit)
+  if (entries?.length !== names.length || !entries.every(entry => entry.mode === "100644" && entry.stage === "0" && pending.get(entry.path)?.expected.includes(entry.sha))) {
+    return refused
+  }
+  const result = commit([...paths, ...names], entries)
+  if (result.ok) for (const { receipt } of pending.values()) rmSync(receipt, { force: true })
+  return result
+}

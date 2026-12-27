@@ -59,6 +59,8 @@ Treat your desk (or your team's Crew workspace) as your **home repo**: start eve
 - **From a code repository directly:** your host loads only that code repository's instructions and pins the session to one branch, so you lose home-repo context and cross-repo continuity.
 - **Self-correcting nudge:** when a session opens inside a non-desk Git repository while you already have a desk or Crew workspace on the machine, Desk adds one gentle startup note pointing back to your home repo (without blocking intentional single-repo work; silence it with `DESK_HOME_REPO_NUDGE=0` or `{"home_repo_nudge": false}` in `_meta/desk.json`).
 
+**Who can read a record's origin?** Anyone who can read the Git repository, including its history. Desk saves [separate origin files](plugins/desk/README.md#where-a-record-came-from) with a time and opaque names for the chat and machine, not their actual identifiers. Those names can link records. They do not restrict who sees the records.
+
 ## Plugins
 
 The `ourostack` marketplace in this repository ships five plugins:
