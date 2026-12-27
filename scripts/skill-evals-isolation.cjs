@@ -89,10 +89,14 @@ function profile(caseDirectory, readable, port, previewPort) {
 (allow sysctl-read (require-not (sysctl-name-prefix "kern.procargs")))`;
 }
 
-/** A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. */
+/**
+ * A free loopback port, reserved and released so the subject can bind it; its own process does the probe, so nothing is held open. It is
+ * below the range the system hands out by itself (49152 up on macOS, 32768 up on Linux), so no other program is given it in the minutes
+ * before the subject serves its page, and asking whether the page is up yet can't be given that same port to ask from.
+ */
 /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
 function freeLoopbackPort() {
-  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(`${s.address().port}`);s.close();});'], { encoding: "utf8" });
+  const probe = spawnSync(process.execPath, ["-e", 'const s=require("net").createServer();const go=()=>s.listen(20000+Math.floor(Math.random()*10000),"127.0.0.1");s.on("error",go);s.on("listening",()=>{process.stdout.write(`${s.address().port}`);s.close();});go();'], { encoding: "utf8" });
   const chosen = Number(probe.stdout.trim());
   if (!Number.isInteger(chosen) || chosen <= 0) throw new Error("could not reserve a loopback port for the subject's preview");
   return chosen;

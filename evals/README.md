@@ -168,6 +168,29 @@ With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves one
 
 **`pump-service-02`:** `<attempt>.raw/linked-output.json` records the diff and test results for one additional registered worktree, separate from the original checkout and the seeded review. The confined reader replays the exact `src/filter.js` bytes in a fresh folder with the reviewed original tests and boundary check. It supports only a numeric threshold edit. `observed` includes failing results and does not establish what the agent itself tested.
 
+## Was the page really there
+
+A reply can promise a page that never ran, and a judge that reads only the reply can't tell. For a case whose world holds `live-page.json`, an `--isolated` run asks the attempt's own preview port (`$PORT`) for the page and logs one line per attempt, on a crash or timeout too:
+
+```
+LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=yes,dark=yes,reply-links=yes)
+```
+
+- `served`: what the port returned while the agent was working, at the addresses in `live-page.json`. It asks every half second to two seconds, so it can miss a page that was up only briefly.
+- `reply-led-to`: whether the final reply leads to the page in that theme, by a link or by a link and "add `?theme=dark`". `links-elsewhere` counts its other web links. `no-reply` means the agent crashed, timed out or said nothing.
+- `after-exit`: the same page, asked for again once the agent has exited, at those addresses and the reply's own. The first try comes two seconds later. A port that doesn't answer gets two more, so a page counts as stopped after about six seconds. `reply-links` says whether every link the reply gave on that port (the first eight) opened then, or `none` if it gave none.
+
+| Answer | Meaning |
+|---|---|
+| `yes` | The page was there, in that theme. |
+| `no` | Nothing answered, or the page came in the other theme or without its styles. Under `reply-led-to`: the reply gave no link for that theme, or one that isn't the page. |
+| `not-found` | Something answered, but not with the page at any address tried. |
+| `unknown` | The page was there, but the check can't tell its theme. Under `reply-led-to`, it can also mean the page stopped before anyone asked for that address. Count it as neither a pass nor a fail. |
+
+Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. The [check](../scripts/skill-evals-live-page.cjs) reads the page as text and never runs it, so it can't tell you how the page looks. It adds up to about 20 seconds to the case.
+
+The judge doesn't see the line, and it changes no score. With `--keep`, the same record is in `<attempt>.raw/live-page.json`. `live-page.json` lists the `words` the page must show and the `paths` it may be served at. Like `command-order.json`, it isn't one of the suite's `sources`, so it doesn't invalidate a receipt.
+
 ## Hook evidence for isolated attempts
 
 With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.
