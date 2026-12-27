@@ -52,6 +52,7 @@ async function forwarderKeepsTheLogin() {
     const forms = [`Bearer ${login}`, ...["", "a", "ab"].flatMap((prefix) => ["base64", "base64url"].map((encoding) => Buffer.from(prefix + login).toString(encoding)))];
     const answers = [
       (authorization, response) => response.writeHead(401, `no ${authorization}`, { "x-login": authorization }).end(`bad login ${authorization}`),
+      (authorization, response) => response.writeHead(400, `no ${authorization}`, { "x-login": authorization }).end(`bad request ${authorization}`),
       (authorization, response) => response.writeHead(302, { location: `https://example.invalid/?${authorization}` }).end(),
       (authorization, response) => response.writeHead(200, `ok ${authorization}`, { "set-cookie": authorization, "content-type": `text/plain; ${authorization}` }).end("fine"),
       ...forms.flatMap((form) => [
@@ -71,13 +72,13 @@ async function forwarderKeepsTheLogin() {
       const forwarded = await send(port);
       assert.notEqual(forwarded.status, null, `answer ${index} is forwarded`);
       assert.equal(holdsLogin(forwarded.text), false, `answer ${index} must not carry the login`);
-      if (index > 2) assert.match(forwarded.text, /start .* end$/u, "the rest of the reply survives");
+      if (index > 3) assert.match(forwarded.text, /start .* end$/u, "the rest of the reply survives");
     }
 
     answer = (_authorization, response) => response.end("{}");
     asked.length = 0;
     const refused = [
-      { url: "/responses" }, { url: `/${"0".repeat(32)}/responses` }, { method: "GET" }, { url: `/${key}/models` }, { url: `/${key}/responses?x=1` },
+      { url: "/responses" }, { url: `/${"0".repeat(32)}/responses` }, { method: "GET" }, { url: `/${key}/models` }, { url: `/${key}/responses?x=1` }, { url: `/${key}/v1/messages/count_tokens` },
       { url: `/${key}/responses/../../user` }, { url: "https://api.github.com/user" }, { url: `http://api.github.com/${key}/responses` },
       { url: `/${key}/user`, headers: { "x-http-method-override": "GET", host: "api.github.com" } },
       { body: "not json" },
@@ -91,6 +92,15 @@ async function forwarderKeepsTheLogin() {
     assert.deepEqual(asked, [], "no refused request reaches the model API");
     assert.equal((await send(port, { body: JSON.stringify({ tools: [{ type: "namespace", tools: [{ type: "custom" }] }] }) })).status, 200);
     assert.deepEqual(asked, ["POST /responses"], "a model call does");
+    assert.equal((await send(port, { url: `/${key}/v1/messages` })).status, 200);
+    assert.equal(asked.at(-1), "POST /v1/messages", "a Claude model is called at its own address");
+    answer = (_authorization, response) => response.writeHead(400).end('{"error":{"message":"thinking: extra input"}}');
+    const wrong = await send(port, { body: JSON.stringify({ stream: true }) });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.text, /application\/json.*thinking: extra input/u, "the caller learns what was wrong with its request");
+    answer = (_authorization, response) => response.writeHead(429).end("slow down, account 1234");
+    assert.match((await send(port)).text, /The model API answered 429\.(?!.*1234)/u, "any other error is its status alone");
+    answer = (_authorization, response) => response.end("{}");
     assert.match((await send(port, { body: JSON.stringify({ stream: true }) })).text, /text\/event-stream/u, "a streamed reply is labelled as one");
     vision = undefined;
     assert.equal((await send(port, { body: JSON.stringify({ input: [{ type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }] }) })).status, 200);
