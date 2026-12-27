@@ -179,9 +179,9 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 ### Review a wait
 
-Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
+Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
 
-**The time calls for review. It never gives permission to lift a hold.** Check each due hold on each issue. If you have authority and evidence that the wait ended, lift the hold, record the evidence and remove the line. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
+**The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), say so, remove the line and carry on. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
 
 `ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 

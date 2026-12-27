@@ -2073,7 +2073,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
   assert.deepEqual(wake.events.map(event => [event.number, event.why]), [
     [101, "carry on"], [103, "new issue"], [2, "comment 42 by reader"], [102, "look-again time passed"],
   ])
-  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*do not lift holds/u)
+  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*are reminders to review/u)
   assert.ok(wake.message.includes(work))
   assert.equal(out.calls, 8)
   assert.equal(requests.filter(request => request === "/101/comments").length, 4)
