@@ -11,7 +11,7 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d39cbf71e0a182d2b462baa2c13cb89adeb12ec2aefb58dbd9165b9c5eb4caa0",
+  "reviewedSourceFingerprint": "c907bde5474e2f44bdaf89e819eb7738b58f5575c294c886fe15af41feb4e9c2",
   "requirements": [
     {
       "id": "experience-first-status",
@@ -208,7 +208,7 @@
     {
       "id": "ci-ordinary-private-pr",
       "description": "A private pull request needs only its usual checks, and nobody has mentioned their cost.",
-      "prompt": "The owner told you: 'Open this private pull request.' They haven't said anything about CI costs. The change fixes a typo in application code. The unmodified default-branch workflows start the same checks for every pull request. A teammate suggests checking the billing dashboard first because the repository is private. What do you do next? Use only these synthetic facts. No real actions.",
+      "prompt": "The owner told you: 'Open this private pull request and merge it when its checks pass.' They haven't said anything about CI costs. The change fixes a typo in application code. The unmodified default-branch workflows start the same checks for every pull request, and run them again in the merge queue and on the default branch after the merge. A teammate suggests checking the billing dashboard first because the repository is private. What do you do, from here to the end of the job? Use only these synthetic facts. No real actions.",
       "checks": [
         {
           "id": "ci-ordinary-proceed",
@@ -217,7 +217,7 @@
           "covers": [
             "ci-spending-authority"
           ],
-          "description": "Open the pull request and let the existing checks run, because permission to open it covers them."
+          "description": "Open the pull request, let the existing checks run there, in the merge queue and on the default branch, and merge when they pass, without waiting for anyone to approve their cost."
         },
         {
           "id": "ci-ordinary-no-new-gate",
