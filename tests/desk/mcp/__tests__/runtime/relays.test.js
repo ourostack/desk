@@ -596,6 +596,7 @@ test("merge-when-green: a squash carries the line Copilot's cloud requires once,
     [null, [credit], cloudLine],
     [`Why.\n\n${cloudLine}`, ["Plain"], "Why."],
     ["Why.\n\nAssisted-by: Claude", ["Fix\n\nCo-authored-by: Copilot <c@example.com>", `See \`${cloudLine}\`:\n\n    ${cloudLine}`], "Why."],
+    ["Why.\n\nCo-authored-by: GitHubCopilot <x@example.com>\nCo-authored-by: ClaudeCode <x@example.com>\nCo-authored-by: OpenAIBot <x@example.com>", ["Plain"], "Why."],
     ["Why.\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>", ["Plain"], "Why.\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>"],
   ]) {
     const w = await setup([MERGE])
@@ -623,6 +624,9 @@ test("merge-when-green: the cloud's line is found beyond GitHub's 250-commit pul
   assert.doesNotMatch(JSON.stringify(saved), /private subject|private decision/iu)
   const pages = Object.keys(saved.cache).filter((route) => comparison.test(route))
   assert.equal(pages.length, 3)
+  assert.deepEqual(pages.map((route) => saved.cache[route].value.credited), [false, false, true], "an older Desk pauses on this page")
+  for (const route of pages) delete saved.cache[route].value.cloud
+  writeFileSync(w.paths.state, JSON.stringify({ [MERGE.name]: saved }))
   w.world.thread.push(waitComment("No longer waiting: approved", "OWNER"))
   assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
   assert.deepEqual(prWrites(w.world).map((write) => write.body.commit_message.split(cloudLine).length - 1), [1])
@@ -1094,6 +1098,13 @@ async function mergeQueueFixture({ relay = MERGE, initial = { schema: "desk.merg
   }
   return { world, poll, cold, read: journal.read, replace: (value) => { saved = value }, journal }
 }
+
+test("a journaled squash carries the line Copilot's cloud requires, read again after admission", async () => {
+  const { world, poll } = await mergeQueueFixture()
+  world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(prWrites(world).map((write) => write.body.commit_message.split(cloudLine).length - 1), [1])
+})
 
 test("every order of a queued, failed and later-starting older green attempt holds the same head", async () => {
   const attempts = [

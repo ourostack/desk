@@ -359,11 +359,11 @@ async function squashCredit(ctx, state, relay, pr) {
     const route = `/repos/${relay.repo}/compare/${pr.baseSha}...${pr.headSha}?per_page=${CHECKS_PAGE}&page=${page}`
     // A page saved before this read looked for the line can't say whether it has it.
     if (state.cache[route] && typeof state.cache[route].value?.cloud !== "boolean") delete state.cache[route]
-    const part = await cached(ctx, state, route, ({ total_commits, commits }) => ({
-      total: total_commits,
-      ids: commits.map(({ sha, commit }) => typeof commit?.message === "string" ? sha : null),
-      cloud: commits.some(({ commit }) => hasCloudLine(commit?.message)),
-    }))
+    const part = await cached(ctx, state, route, ({ total_commits, commits }) => {
+      const cloud = commits.some(({ commit }) => hasCloudLine(commit?.message))
+      // An older Desk that reads this page pauses on `credited`. Without it, that Desk would merge and leave the line out.
+      return { total: total_commits, ids: commits.map(({ sha, commit }) => typeof commit?.message === "string" ? sha : null), cloud, credited: cloud }
+    })
     if (part.total !== pr.commits || !part.ids.every(isText)) return { hold: incomplete }
     for (const id of part.ids) seen.add(id)
     cloud ||= part.cloud

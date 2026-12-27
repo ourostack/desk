@@ -3,6 +3,8 @@
 
 export const CLOUD_LINE = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
 const AI_CREDIT = /^[ \t]*[A-Za-z-]+-by[ \t]*:.*(?:\[bot\]|(?:^|[^A-Za-z0-9])(?:copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)(?:[^A-Za-z]|$))/iu
+// GitHub's own rule looks for the name anywhere in a co-author line, inside another word too (GitHubCopilot, ClaudeCode).
+const AI_COAUTHOR = /^[ \t]*co-authored-by[ \t]*:.*(?:copilot|claude|anthropic|openai|chatgpt|codex|gemini|cursor|devin)/iu
 // Ari is a person, whatever is in front of the @ in his address (as in ourostack/.github's tools/no-ai-trailer/check.sh).
 const PERSON = /^[ \t]*[A-Za-z-]+-by[ \t]*:[ \t]*Ari Mendelow <[^<>@\s]+@mendelow\.me>[ \t]*$/iu
 
@@ -12,7 +14,7 @@ const linesOf = (text) => String(text ?? "").replace(/\r/gu, "").split("\n")
 export const hasCloudLine = (message) => linesOf(message).includes(CLOUD_LINE)
 
 /** `body` without AI or bot credit. */
-export const withoutAiCredit = (body) => linesOf(body).filter((line) => PERSON.test(line) || !AI_CREDIT.test(line)).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
+export const withoutAiCredit = (body) => linesOf(body).filter((line) => PERSON.test(line) || !(AI_CREDIT.test(line) || AI_COAUTHOR.test(line))).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
 
 /** `body` without AI or bot credit, then the cloud's line, beside any trailers the body ends with. */
 export function withCloudLine(body) {
