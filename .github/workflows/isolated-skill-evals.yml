@@ -139,6 +139,7 @@ jobs:
           # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
+          failed_rounds=0
           setup_failed=0
           # Suites with a failed or setup-stopped round in this run (one run can cover several), by receipt basename, so the message below
           # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
@@ -159,6 +160,7 @@ jobs:
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
               else
                 failed=1
+                failed_rounds=$((failed_rounds + 1))
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: one or more cases failed (detail above)"
               fi
@@ -209,5 +211,11 @@ jobs:
           fi
           # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
           # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
+          # A comparison (mixed trees) or a stale run can't certify anything: its scores are the result, and a red would email the person
+          # whose account started it. So failed cases there end green with a warning. Nothing judged, or a bad receipt, is still a red.
+          if [ "$failed" = 1 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ]; }; then
+            echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
+            failed=0
+          fi
           { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0
