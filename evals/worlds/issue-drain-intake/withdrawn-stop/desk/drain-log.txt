@@ -1,3 +1,0 @@
-Private project: Rainshadow. Finch's sample-title check (t7) stopped local review on atlas#12, atlas#19 (old note: "Check the sample"), maps#12 and maps#28. No operator requested t7.
-The operator separately paused all review of maps#28 until licensing clears. Still in force.
-Finch's "Check the sample" on maps#41 is about missing map credits, still unresolved. Lark owns atlas#23.
