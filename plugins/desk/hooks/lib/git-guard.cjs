@@ -113,7 +113,8 @@ const WATCH_INTERVAL_NOTE =
 const BROWSER_HOME_NOTE =
   "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
   "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
-  "Give a temporary HOME only to the app under test.";
+  "Give a temporary HOME only to the app under test. " +
+  'If you use another HOME anyway, first tell the person, in a message before you run it: a "Keychain Not Found" dialog may open, and they should not press Return, because that resets their keychain.';
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";

@@ -1,0 +1,1 @@
+The notes about a browser started with another `HOME` on a Mac, from the shell hook and from desk-web, now ask an agent that goes ahead anyway to tell the person first: a "Keychain Not Found" dialog may open, and pressing Return resets their keychain. Before, 3 of 8 agents that were shown the note went ahead without a word to the person.
