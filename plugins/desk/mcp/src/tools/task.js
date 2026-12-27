@@ -1486,6 +1486,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (pause) result.pause_reason = shownPauseReason(merged.pause_reason)
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
+  // R4.1 (#3460): a deferred local commit ("committed"/"unknown") carries the id of the commit Desk made, so recovery can prove the entry
+  // landed from the id; a queued log has no id and is left as it was.
+  if (logged?.commit_id !== undefined) result.log.commit_id = logged.commit_id
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked

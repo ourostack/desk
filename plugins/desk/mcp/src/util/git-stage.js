@@ -363,8 +363,11 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   if (before === null || branch === null) return { ok: false, stderr: "Git could not read the branch and HEAD to commit on, so nothing was committed", readback: "absent" }
   // What this call means to commit is exactly `entries` at `relPaths`, and nothing at the paths the index does not hold.
   const expected = entryLines(entries)
-  const failed = (reason, made) => {
-    const answer = afterFailedCommit(reason, root, relPaths, message, before, expected, step, branch, made)
+  const failed = (reason, made, madeCommitId) => {
+    const base = afterFailedCommit(reason, root, relPaths, message, before, expected, step, branch, made)
+    // R4.1 (#3460): when the commit object was made but its ref update was cut off ("unknown"), carry its id so a caller (commitFileContent)
+    // can check later whether it in fact landed. `made` is only ever passed true together with that id, so a clean failure carries none.
+    const answer = made ? { ...base, commit: madeCommitId } : base
     if (answer.readback !== "unknown") return answer
     const stripped = reason.replace(/^nothing was committed:\s*/u, "")
     if (stripped !== reason) {
@@ -396,7 +399,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     recordToolCommit(root, process.env, answer.commit)
     return { ok: true, stderr: "", commit: answer.commit }
   }
-  return failed(answer.reason, answer.commit !== undefined)
+  return failed(answer.reason, answer.commit !== undefined, answer.commit)
 }
 
 /** The empty tree's object id for this repository (its own hash algorithm), or null when Git could not say. A read. */
@@ -412,6 +415,31 @@ function emptyTree(root, spawnGit) {
 function indexEntryOf(root, rel, spawnGit) {
   const listed = run(spawnGit, root, ["--literal-pathspecs", "ls-files", "-s", "--", rel])
   return listed?.status === 0 ? String(listed.stdout) : null
+}
+
+/** `<mode> <sha>` of a `git ls-files -s` entry (`indexEntryOf`), or `""` when the path is absent (the empty entry). Index stage ignored. */
+function indexModeBlob(entry) {
+  if (entry === "") return ""
+  const [mode, sha] = entry.split("\t")[0].split(" ")
+  return `${mode} ${sha}`
+}
+
+/**
+ * The first parent of `commit`'s `<mode> <sha>` for one path `rel`, `""` when the parent (or a root commit with no parent) has no such
+ * path, or `null` when Git could not read it. The parent is read from the commit itself, so it does not depend on the caller's `head`.
+ * Reads only; literal pathspec.
+ */
+function parentEntryOf(root, rel, commit, spawnGit) {
+  const parents = run(spawnGit, root, ["rev-list", "--parents", "-n", "1", commit])
+  if (parents?.status !== 0) return null
+  const ids = String(parents.stdout).trim().split(/\s+/u)
+  if (ids.length <= 1) return "" // a root commit: the path is absent in its (empty) parent
+  const listed = run(spawnGit, root, ["--literal-pathspecs", "ls-tree", ids[1], "--", rel])
+  if (listed?.status !== 0) return null
+  const line = String(listed.stdout).split("\n").filter(Boolean)[0]
+  if (line === undefined) return ""
+  const [mode, , sha] = line.split("\t")[0].split(" ")
+  return `${mode} ${sha}`
 }
 
 /**
@@ -460,18 +488,24 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   // touches the real one, so this is the baseline the refresh below is safe to fast-forward from.
   const priorEntry = indexEntryOf(root, rel, spawnGit)
   const answer = commitIndexPaths(root, [rel], entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  // R4.2 (#3460): only refresh the real index when the path's entry is unchanged since just before the ref moved. A deletion of a NEW
-  // log (one the commit's parent lacks) staged in that window leaves the index looking exactly like a clean new log's, so the two-way
-  // merge in refreshIndexEntry resolves "use the commit" and re-adds it, undoing the deletion. (A tracked log staged for deletion is a
-  // different two-tree case Git refuses, so it survives anyway.) Bailing when the entry changed (or either read failed) leaves that
-  // staged deletion to stand, while a clean new or tracked log — whose entry is unchanged — still refreshes and archives this session.
-  // A stage then unstage entirely between these two reads is still missed (an unavoidable TOCTOU; noted on #3460).
+  // R4.2 (#3460): refresh the real index only when the path's index entry just before the ref moved matched the commit's parent — both
+  // absent, or the same mode and blob. refreshIndexEntry's two-way merge (`read-tree -m <parent> <commit>`) resolves a path that is
+  // nothing in the index and nothing in the parent to "use the commit", so a deletion of a NEW log (one the parent lacks) staged in that
+  // window would be undone. When the index already diverged from the parent — a new log someone staged, a staged deletion — the merge is
+  // not safe to run, so it is skipped and that staged state stands for archive to refuse. A log staged with exactly what we committed
+  // matches the parent only when the parent already held it (a tracked log); a new log staged with our content differs from the (absent)
+  // parent, so the refresh is skipped, but the index already holds our blob, so the folder is clean without it. The second read
+  // (`nowEntry === priorEntry`) is kept, so a concurrent change between the reads still skips the refresh. A stage then unstage entirely
+  // between the reads is still missed (an unavoidable TOCTOU; noted on #3460).
   if (answer.ok && priorEntry !== null) {
     const nowEntry = indexEntryOf(root, rel, spawnGit) // null (an unreadable index) is never === priorEntry, so the refresh is skipped then too
-    if (nowEntry === priorEntry) refreshIndexEntry(root, answer.commit, spawnGit)
+    const parentEntry = parentEntryOf(root, rel, answer.commit, spawnGit)
+    if (nowEntry === priorEntry && parentEntry !== null && indexModeBlob(priorEntry) === parentEntry) refreshIndexEntry(root, answer.commit, spawnGit)
   }
-  const { commit, ...result } = answer // the commit id was only for the index refresh; callers see the same `{ ok, ... }` as before
-  return result
+  // R4.1 (#3460): recovery proves the log landed from this id, so return it as `commit_id`. It is the created commit even when the ref
+  // update was cut off ("unknown"); absent only on a clean failure. The rest of the result is unchanged for every other caller.
+  const { commit, ...result } = answer
+  return commit === undefined ? result : { ...result, commit_id: commit }
 }
 
 /**

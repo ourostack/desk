@@ -268,39 +268,22 @@ function indexReadyToArchive(root, env, rel, head) {
   return diff.status === 0 ? "ready" : diff.status === 1 ? "differs" : "unreadable"
 }
 
-// A log entry's own heading, the way task-log.js stamps it: `## YYYY-MM-DD HH:MM`. An entry runs from one such heading to the next or to
-// the end of the file, so a `## ` line inside the text (a Markdown subheading) is part of the entry, not a boundary.
-const ENTRY_HEADING = /^## \d{4}-\d\d-\d\d \d\d:\d\d\s*$/u
-// R4.1 (#3460): the number of whole log entries at `rev` that are exactly this run's entry. task-log.js writes an entry as a
-// `## <stamp>` heading, a blank line, the `Child session: <id>` line when this call passed `child_session`, then the text (`text.trim()`)
-// — so recovery reconstructs that block (`want`) and counts the entries whose body equals it, matching the real heading rather than every
-// `## ` line. A longer entry that merely contains the text does not count, nor does the text under a Markdown `## ` subheading get split
-// apart, nor does a `Child session:` line in the text itself get mistaken for the owner line. The caller takes "observed" only from a rise
-// in this count across the commit, so an entry already present before the run, or another session's, never passes as ours. `git show
-// <rev>:<rel>` reads the committed bytes; its stdout is read only when it exits 0, so a failed read that still prints matching text is
-// never counted. When the read fails the path is absent or unreadable: `git ls-tree <rev> -- <rel>` exiting 0 with no output confirms it
-// absent (0 entries); any other failure returns null, so a read error never passes an old copy off as new. Empty sent text counts 0 at
-// every rev. Line endings normalized; literal pathspec. `spawn` is injectable for tests.
-function ownEntriesAt(root, env, rel, rev, text, childSession, spawn = spawnSync) {
-  const body = String(text).replace(/\r\n/gu, "\n").trim()
-  if (body === "") return 0
-  const want = `${childSession === undefined || childSession === null ? "" : `Child session: ${childSession}\n\n`}${body}`
-  const shown = spawn("git", ["--literal-pathspecs", "show", `${String(rev)}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-  if (shown.status !== 0) {
-    const listed = spawn("git", ["--literal-pathspecs", "ls-tree", String(rev), "--", rel], { cwd: root, env, timeout: 5000, windowsHide: true })
-    return listed.status === 0 && String(listed.stdout).trim() === "" ? 0 : null
-  }
-  const lines = String(shown.stdout).replace(/\r\n/gu, "\n").split("\n")
-  const heads = []
-  for (let i = 0; i < lines.length; i += 1) if (ENTRY_HEADING.test(lines[i])) heads.push(i)
-  let count = 0
-  for (let h = 0; h < heads.length; h += 1) {
-    const chunk = lines.slice(heads[h] + 1, h + 1 < heads.length ? heads[h + 1] : lines.length).join("\n")
-    if (chunk.replace(/^\n/u, "").replace(/\n+$/u, "") === want) count += 1
-  }
-  return count
+// R4.1 (#3460): whether this run's own log commit is in effect at `headAfter`, proven by its id, not by reading the entry text. Desk makes
+// the commit and returns its id (`commit_id`), so recovery confirms exactly that commit rather than guessing from what the log says. All
+// three must hold, and every read must succeed, or it is not observed: the working file equals HEAD's blob (`headState === "committed"`,
+// computed by the caller); the commit is in `headAfter`'s history (`git merge-base --is-ancestor`); and HEAD's log begins with the whole log
+// from that commit, so a later writer committing an old copy over ours — which drops our appended entry — is caught. With no id, an id of the
+// wrong shape, or any read failing, the result is not observed (the caller reads that as unknown). Nothing reads the entry text, so quoted
+// examples, corrections, `child_session`, duplicates and `## ` lines need no special handling.
+export function logCommitLanded(root, env, rel, commitId, headState, headAfter, spawnGit = spawnSync) {
+  if (headState !== "committed" || typeof commitId !== "string" || !/^[0-9a-f]{7,64}$/u.test(commitId)) return false
+  if (spawnGit("git", ["merge-base", "--is-ancestor", commitId, String(headAfter)], { cwd: root, env, timeout: 5000, windowsHide: true }).status !== 0) return false
+  const read = (rev) => spawnGit("git", ["--literal-pathspecs", "show", `${rev}:${rel}`], { cwd: root, env, timeout: 5000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+  const atCommit = read(commitId)
+  const atHead = read(String(headAfter))
+  if (atCommit.status !== 0 || atHead.status !== 0) return false
+  return String(atHead.stdout).replace(/\r\n/gu, "\n").startsWith(String(atCommit.stdout).replace(/\r\n/gu, "\n"))
 }
-export { ownEntriesAt }
 
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
 function qualifyLog(root, rel) {
@@ -514,17 +497,14 @@ export async function runRecovery({
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
       // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
       const uncertain = queuedLog.commit === "unknown"
-      // R4.1 (#3460): "observed" requires disk to equal HEAD and the count of whole log entries holding this run's sent text to have
-      // risen between headBefore and headAfter. A rise is the one proof that this run's entry — not a copy already there — reached HEAD,
-      // so every mask fails at once: a bystander card commit (count unchanged), another session's own entry (count unchanged), an
-      // identical entry already present before the run (count unchanged), and a longer entry that merely contains the text (never
-      // counted, since only a whole entry equal to the text counts). When the headBefore side cannot be read the count is null and the
-      // rise is never claimed, so a read error never passes an old copy off as new; a null headAfter count likewise cannot exceed a
-      // number. The same gate guards the committed-marker and the uncertain/fall-through branches.
-      const entriesBefore = ownEntriesAt(root, env, queuedPath, report.git.headBefore, payload.log, payload.child_session)
-      const landed = logState === "committed" &&
-        entriesBefore !== null &&
-        ownEntriesAt(root, env, queuedPath, report.git.headAfter, payload.log, payload.child_session) > entriesBefore
+      // R4.1 (#3460): "observed" rests on the id of the commit Desk made (`commit_id`), read from the raw tool result, not on the entry
+      // text. logCommitLanded confirms that exact commit is in effect at HEAD (an ancestor of headAfter, with HEAD's log still beginning
+      // with the commit's whole log, and disk equal to HEAD). So a bystander card commit, another session's own entry, an identical entry
+      // already present, a longer or fenced entry that contains the text, a quoted example, a correction, and a `child_session` entry are
+      // none of them special: the id either landed and holds or it did not. A cut-off ref update that in fact landed still reads observed,
+      // because the id is checked against history; one that did not land (the id is not an ancestor) stays unknown. The same gate guards
+      // the committed-marker and the uncertain/fall-through branches; the queued branch has no id and keeps main's HEAD-and-disk rule.
+      const landed = logCommitLanded(root, env, queuedPath, queuedLog.commit_id, logState, report.git.headAfter)
       report.effects.log = committedLog
         ? landed ? "observed" : "unknown"
         : !uncertain && logState === "pending" ? "queued"

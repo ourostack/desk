@@ -122,9 +122,11 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     if (commitNow && head !== null && !prior.error) {
       const content = `${prior.absent ? header : prior.content}${entry}`
       const answer = commitDeskLogLocally(deskRoot, rel, content, spawnGit, { mode: prior.absent ? "100644" : prior.mode, head })
-      if (answer.ok) return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
-      // The branch update was cut off and the entry may already be committed: report it unknown so a successor verifies before retrying.
-      if (answer.readback === "unknown") return { ...base, commit: "unknown", desk_push: "deferred" }
+      // `commit_id` (#3460) is the id of the local log commit, so recovery can prove this entry landed from the id, not the text.
+      if (answer.ok) return { ...base, commit: "committed", commit_id: answer.commit_id, committer: "this_session", desk_push: "deferred" }
+      // The branch update was cut off and the entry may already be committed: report it unknown, with the created commit's id when one was
+      // made (a cut-off before the commit-tree has none), so a successor verifies from the id before retrying.
+      if (answer.readback === "unknown") return { ...base, commit: "unknown", ...(answer.commit_id === undefined ? {} : { commit_id: answer.commit_id }), desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
     return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
