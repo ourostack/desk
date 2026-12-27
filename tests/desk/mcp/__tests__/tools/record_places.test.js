@@ -249,10 +249,8 @@ test("identical appends prepared against the same absent log keep both writers i
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
-for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "after" : "before"} writing the entry cannot block or claim a later append`, async () => {
-  const options = await fixture()
+function killLogWriter(options, point) {
   const { deskRoot, env } = options
-  await task_create({ ...options, input: card })
   const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
   const entered = path.join(env.XDG_STATE_HOME, "entered")
   const module = new URL("../../../../../plugins/desk/mcp/src/tools/task-log.js", import.meta.url)
@@ -265,8 +263,11 @@ for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "af
       env: process.env, person: null, admission: null, spawnGit: spawnSync, schedulePush() {}, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
     const write = fs.writeFileSync
     fs.writeFileSync = (target, ...args) => {
-      if (target === ${JSON.stringify(file)}) {
-        if (${afterWrite}) write(target, ...args)
+      const log = ${JSON.stringify(file)}
+      const point = ${JSON.stringify(point)}
+      const place = typeof target === "string" && target.startsWith(${JSON.stringify(path.join(path.dirname(file), ".desk-place-log-"))})
+      if (point.endsWith("place") ? place : target === log) {
+        if (point.startsWith("after")) write(target, ...args)
         write(${JSON.stringify(entered)}, "writing")
         process.kill(process.pid, "SIGKILL")
       }
@@ -277,6 +278,14 @@ for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "af
   `], { env: { ...process.env, ...env }, windowsHide: true, timeout: 30_000 })
   assert.equal(readFileSync(entered, "utf8"), "writing")
   assert.notEqual(child.status, 0)
+  return file
+}
+
+for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "after" : "before"} writing the entry cannot block or claim a later append`, async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const file = killLogWriter(options, afterWrite ? "after-entry" : "before-entry")
   const next = afterWrite ? { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } : {}
   const append = await prepareCardLog({ ...options, ...card, env: next, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
   append()
@@ -287,6 +296,47 @@ for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "af
   assert.equal(commitWaitingLogs(deskRoot), "committed")
   assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, afterWrite ? 1 : 0)
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+for (const point of ["before-place", "after-place"]) test(`the worker saves the origin and the card can move after a crash ${point}`, async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const file = killLogWriter(options, point)
+  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
+  assert.ok(readFileSync(file, "utf8").endsWith(entry))
+  assert.equal(places(file).filter(name => name.startsWith(".desk-place-log-")).length, point === "after-place" ? 1 : 0)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  const writer = await chatPlace(env, deskRoot)
+  assert.equal(read(file, "log", entry).session, writer.session)
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+  const moved = await moveTask({ ...options, input: { track: card.track, slug: card.slug, to_slug: "tickets" } })
+  const copy = await mkTempRoot("place-moved-")
+  git(copy, "clone", "-q", deskRoot, ".")
+  assert.equal(read(path.join(copy, moved.to, "log.md"), "log", entry).session, writer.session)
+})
+
+test("an interrupted write never restores unverified metadata or replaces a later file", async () => {
+  const options = await fixture()
+  const { deskRoot } = options
+  await task_create({ ...options, input: card })
+  const file = killLogWriter(options, "before-place")
+  const gitDir = path.join(deskRoot, ".git")
+  const dir = path.join(gitDir, readdirSync(gitDir).find(name => name.startsWith("desk-pending-places-")))
+  const name = readdirSync(dir).find(name => name.endsWith(".json.pending"))
+  const pending = path.join(dir, name)
+  const saved = JSON.parse(readFileSync(pending, "utf8"))
+  for (const session of ["not a token", "0".repeat(64)]) {
+    writeFileSync(pending, JSON.stringify({ ...saved, place: { ...saved.place, session } }))
+    assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
+    assert.equal(places(file).filter(item => item.startsWith(".desk-place-log-")).length, 0)
+  }
+  writeFileSync(pending, JSON.stringify(saved))
+  const target = path.join(path.dirname(file), name.slice(0, -".pending".length))
+  writeFileSync(target, "another writer", { flag: "wx" })
+  assert.equal(commitWaitingLogs(deskRoot), "commit_failed")
+  assert.equal(readFileSync(target, "utf8"), "another writer")
+  assert.doesNotMatch(git(deskRoot, "log", "--all", "-p"), /another writer/u)
 })
 
 test("a failed append leaves no evidence for another chat's identical entry", async t => {

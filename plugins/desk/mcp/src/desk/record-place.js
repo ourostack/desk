@@ -77,16 +77,25 @@ export function placeNames(file, kind, part = "", occurrence = 1) {
   return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
 }
 
+export function placeText(record, { session, machine, at }) {
+  return `${JSON.stringify({ version: 1, record, session, machine, at })}\n`
+}
+
 export function savePlace(place, file, kind, { part = "", occurrence = 1, lane, queue } = {}) {
   if (place.status !== "known") return []
   const record = recordAddress(file, kind, part, occurrence)
   const name = `${prefix(kind, record)}${randomUUID()}.json`
   const target = path.join(path.dirname(file), name)
-  const text = `${JSON.stringify({ version: 1, record, session: place.session, machine: place.machine, at: new Date().toISOString() })}\n`
+  const text = placeText(record, { ...place, at: new Date().toISOString() })
   lane?.capture(target, text)
-  writeFileSync(target, text, { flag: "wx", mode: 0o600 })
-  queue?.(target, Buffer.from(text), part.replaceAll("\r\n", "\n").length, occurrence)
+  const write = () => writeFileSync(target, text, { flag: "wx", mode: 0o600 })
+  if (queue) queue(target, Buffer.from(text), part.replaceAll("\r\n", "\n").length, occurrence, write)
+  else write()
   return [name]
+}
+
+export function validPlace(row, record) {
+  return row.version === 1 && row.record === record && token(row.machine) && token(row.session) && new Date(row.at).toISOString() === row.at
 }
 
 // Read only an exact address. Multiple writers, a newer schema or a damaged
@@ -101,7 +110,7 @@ export function readPlace(file, kind, part = "", occurrence = 1) {
     const stat = lstatSync(target)
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024) return UNKNOWN
     const row = JSON.parse(readFileSync(target, "utf8"))
-    if (row.version !== 1 || row.record !== record || !token(row.machine) || !token(row.session) || new Date(row.at).toISOString() !== row.at) return UNKNOWN
+    if (!validPlace(row, record)) return UNKNOWN
     return { status: "known", session: row.session, machine: row.machine, at: row.at }
   } catch {
     return UNKNOWN

@@ -6,7 +6,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, wr
 import * as path from "node:path"
 import Database from "../db/sqlite.js"
 import { gitDirs } from "./fast-refs.js"
-import { recordAddress } from "../desk/record-place.js"
+import { placeText, recordAddress, validPlace } from "../desk/record-place.js"
 import { indexEntries, stagePaths } from "../util/git-stage.js"
 
 function queue(folder) {
@@ -42,10 +42,19 @@ export function withLogTurn(folder, run) {
   }
 }
 
-export function queuePlace(file, bytes, length, occurrence) {
+export function queuePlace(file, bytes, length, occurrence, write) {
+  const log = path.basename(file).startsWith(".desk-place-log-")
+  if (!log) write()
   const target = path.join(checkedQueue(path.dirname(file)), path.basename(file))
-  writeFileSync(`${target}.tmp`, JSON.stringify({ expected: pinned(bytes), length, occurrence }), { flag: "wx", mode: 0o600 })
-  renameSync(`${target}.tmp`, target)
+  // The log entry has landed. Publish its ownership before exposing the
+  // companion, so either side of an interrupted write is recoverable.
+  const place = log ? JSON.parse(bytes) : undefined
+  writeFileSync(`${target}.tmp`, JSON.stringify({ expected: pinned(bytes), length, occurrence, place }), { flag: "wx", mode: 0o600 })
+  renameSync(`${target}.tmp`, log ? `${target}.pending` : target)
+  if (log) {
+    write()
+    renameSync(`${target}.pending`, target)
+  }
 }
 
 // The improvement writer retries its own previous files. Matching a naming
@@ -85,16 +94,24 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
     if (blob.status !== 0) return refused
     const text = blob.stdout.replaceAll("\r\n", "\n")
     const queued = withLogTurn(path.join(root, folder), () => readdirSync(dir))
-    for (const name of queued) {
-      const match = /^\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json$/u.exec(name)
+    for (const item of queued) {
+      const match = /^(\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json)(\.pending)?$/u.exec(item)
       if (!match) continue
-      const receipt = path.join(dir, name)
-      const { expected, length, occurrence } = JSON.parse(readFileSync(receipt, "utf8"))
-      if (!holds(text, match[1], length, occurrence)) continue
+      const [, name, record, unfinished] = match
+      const receipt = path.join(dir, item)
+      const { expected, length, occurrence, place } = JSON.parse(readFileSync(receipt, "utf8"))
+      if (!holds(text, record, length, occurrence)) continue
       const file = path.posix.join(folder, name)
       const target = path.join(root, file)
-      const stat = lstatSync(target)
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024) return refused
+      let stat = lstatSync(target, { throwIfNoEntry: false })
+      if (!stat && unfinished) {
+        if (!validPlace(place, record)) return refused
+        const bytes = Buffer.from(placeText(record, place))
+        if (pinned(bytes) !== expected) return refused
+        writeFileSync(target, bytes, { flag: "wx", mode: 0o600 })
+        stat = lstatSync(target)
+      }
+      if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 1024) return refused
       if (pinned(readFileSync(target)) !== expected) return refused
       pending.set(file, { receipt, expected: expected.split(" ") })
     }
