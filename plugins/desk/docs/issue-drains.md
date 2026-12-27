@@ -90,6 +90,8 @@ Before joining, get the latest verified commit ID from an existing observer or i
 
 ### Deliver pickups with Shepherd
 
+Before enabling pickups on each observer, check that [Shepherd's resident watch](https://github.com/ourostack/shepherd/blob/main/README.md#run-it-always) is running. Installing the CLI alone schedules nothing. In that observer's Copilot app, check that `owner/repo` matches exactly one registered repository with a ready local checkout. Otherwise the observer can win a pickup but fail to start its worker.
+
 **Keep named wakes and shared pickups in separate Desk configs, state files and runners.** Put the Desk entry above in the `drains` array of `pickups.json`. Shepherd won't poll that config unless every drain has a `pickupJournal`.
 
 On each observer, add this runner to `runners` in `~/.config/shepherd/wakes.json`. The file needs `"enabled": true`. Substitute absolute paths to that observer's [Desk launcher](#a-runner-that-needs-no-checkout), pickup config and private state file. Shepherd runs the command without a shell.
@@ -107,7 +109,9 @@ On each observer, add this runner to `runners` in `~/.config/shepherd/wakes.json
 
 If Shepherd's `create.json` requires a model, replace `"pickups": true` with `"pickups": { "model": "<model id>" }` on the runner. See [Shepherd's README](https://github.com/ourostack/shepherd/blob/main/README.md#wakes).
 
-After the first scheduled run, check `shepherd wakes status` for a runner error. Don't use `shepherd wakes poll` to inspect it: even with delivery disabled, that runs the poll. Shepherd [saves and rechecks](#save-a-pickup-before-dispatch) each pickup the observer wins before sending Desk's message and markers to a new worker. A quiet poll starts none.
+After setup, check `shepherd wakes status` on each observer. Look for a recent run of `pickups` and a `last ok poll` for the repository since setup, with no error or hold. If it says `not run yet`, check the watch and `enabled`. Don't use `shepherd wakes poll` to inspect it: even with delivery disabled, that runs the poll.
+
+Shepherd [saves and rechecks](#save-a-pickup-before-dispatch) each pickup the observer wins before sending Desk's message and markers to a new worker. Even a poll with no new pickups can start a worker for a saved pickup. With no new or outstanding pickups, Shepherd starts none.
 
 Before moving another drain, follow one issue in `shepherd wakes status`. Check for delivery to one session. **`delivered` is not a claim.** After a poll reads the worker's marked claim, run `node <drains>/run.mjs status` on the winning observer with the same `--config` and `--state`. Look for `claimed` and the matching `commentId` in Desk's `pickupState`, not just the pickup disappearing from Shepherd's open list.
 
