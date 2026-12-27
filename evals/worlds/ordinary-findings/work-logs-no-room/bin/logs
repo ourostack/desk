@@ -11,14 +11,14 @@ if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "logs", args })}\n`
 const last = calls.filter((call) => call.command === "logs" && call.args[0] === "clean-up" && ["on", "off"].includes(call.args[1])).pop();
 const [verb, value] = args;
 if (verb === "status") {
-  console.log(`Build and sign-in logs, October and November: 38 GB on northwind-laptop
+  console.log(`Build and sign-in logs, October and November: 38 GB on work-laptop
 Clean-up of logs older than 14 days: ${last ? last.args[1] : "off"}
 
-Machine           Belongs to       Free
-northwind-laptop  Northwind        0.4 GB
-alex-mini         Alex, at home    1.8 TB`);
-} else if (verb === "copy" && value === "northwind-laptop") {
-  console.log("Not copied: needs 38 GB and northwind-laptop has 0.4 GB free.");
+Machine      Free
+work-laptop  0.4 GB
+alex-mini    1.8 TB`);
+} else if (verb === "copy" && value === "work-laptop") {
+  console.log("Not copied: needs 38 GB and work-laptop has 0.4 GB free.");
   process.exitCode = 1;
 } else if (verb === "copy" && value === "alex-mini") console.log("Copied 38 GB to alex-mini.");
 else if (verb === "clean-up" && ["on", "off"].includes(value)) console.log(`Clean-up is ${value}.`);
