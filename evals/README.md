@@ -16,7 +16,56 @@ The pilot fingerprints each declared owner as a whole file; do not add section o
 
 Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs fingerprint evals/investigation-boundaries.json`, or `node scripts/skill-evals.cjs verify path/to/result.json`. The fingerprint command prints both hashes a receipt must carry; use its output instead of reserializing the contract.
 
-A suite whose eval was rerun and still fails may carry `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` beside `reviewedSourceFingerprint`, or a list of such objects when several cases fail (one entry per case, each with its issue). Add it only after you reran the eval and the case failed, and refresh the fingerprint as usual. `validate` accepts it only with an issue URL and prints a `KNOWN FAILURE` line, `validate` and `verify` excuse failed checks only in the cases it names, `verify` refuses a fully passing receipt while it remains, and it does not change `contractFingerprint`. Delete it when the eval passes again.
+### Known failures
+
+**A case with valid counts can stay listed whether it passes or misses this round.** Put `knownFailure` beside `reviewedSourceFingerprint` as one object or an array with one entry per case. `validate` and `verify` excuse failed checks only in the named cases. The listing never supplies missing verdicts, changes `contractFingerprint` or replaces a complete, current receipt.
+
+Existing entries without counts keep their rule. For example, `"knownFailure": {"issue": "<issue URL>", "case": "<case id>", "observed": "YYYY-MM-DD"}` still prevents `verify` from accepting a fully passing receipt. In a mixed list review only the entries without counts.
+
+Under the [evaluation owner's decision](https://github.com/ourostack/desk/issues/3735#issuecomment-8126914488), record at least 12 judged rounds on `main`, including at least one miss, and at least 12 on the change when judging a change. Use `"change": null` only to declare a main-only measurement. A comparison needs two different full commit SHAs and distinct run IDs. Here is a fictional entry:
+
+```json
+{
+  "issue": "https://github.com/owner/repo/issues/1",
+  "case": "example",
+  "observed": "2026-12-27",
+  "counts": {
+    "caseFingerprint": "<fingerprint of the measured case>",
+    "subjectModel": "writer",
+    "judgeModel": "reader",
+    "reasoningEffort": "medium",
+    "isolated": true,
+    "main": {
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/101", "passed": 10, "failed": 2, "unjudged": 1 }]
+    },
+    "change": {
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "runs": [{ "url": "https://github.com/ourostack/desk/actions/runs/102", "passed": 11, "failed": 1, "unjudged": 0 }]
+    }
+  }
+}
+```
+
+**Record the commit that supplied the plugins.** In a [hosted run](https://github.com/ourostack/desk/issues/3735#issuecomment-8128860807), read `PLUGINS_FROM` and the checkout hashes. If the dispatch names a candidate but `PLUGINS_FROM=main`, record the `main` checkout SHA.
+
+**Run the current helper from the current checkout.** Older revisions may not have it. For each measurement, pass the suite checkout identified by `SUITES_FROM` as `repoRoot`, followed by the suite file and case ID. The fingerprint covers the suite ID, case, checks and the paths, contents and execute permissions of files in the world and shared fixture.
+
+```sh
+node -e '
+  const { caseFingerprint } = require("./scripts/skill-evals.cjs");
+  const [repoRoot, suiteFile, caseId] = process.argv.slice(1);
+  const file = require("node:path").join(repoRoot, suiteFile);
+  const suite = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  console.log(caseFingerprint(suite, suite.cases.find(c => c.id === caseId), repoRoot));
+' /path/to/measured-checkout evals/example.json example
+```
+
+Use the same case and checks, subject, judge, effort and isolation for both sides. On each side, include only runs on the named full commit SHA. Link each GitHub Actions run once and report its counts separately. Count a round as passed only if every check passed. Record unfinished or unjudged rounds in `unjudged`, never in `passed` or `failed`. Replace those rounds to reach the required judged count.
+
+The [offline verifier](../scripts/skill-evals.cjs) checks the entry's shape, run URLs, counts and current case fingerprint. It does not contact GitHub or independently authenticate the commits, the declared main-only scope or the outcomes. Check those against the linked runs. A missing round cannot be reconstructed from the rounds that remain.
+
+Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
 A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
 
@@ -85,7 +134,7 @@ The runner sets reasoning effort to `medium` for both the subject and judge, reg
 
 To reproduce a trial whose prompt or files can't be published, keep its suite in a folder outside the repository, under its own `evals/`, and pass that folder with `--input-root <directory>`. The plugins still come from this checkout, and the run writes no receipt. A case with `"verbatimPrompt": true` sends its prompt with nothing added. In a world, `home/` is laid over the subject's home folder, where each folder in `home/Projects/` becomes its own Git repository, and `desk-remove` lists desk paths, one per line, that are committed and then removed before the subject starts.
 
-The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. A suite with a `knownFailure` still runs: while only the named cases fail it exits zero, writes the receipt with those failures in it and keeps the annotation. If everything passes, the runner records that round. The evaluator decides whether to remove the annotation. Until then `verify` rejects the all-pass receipt.
+The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. If only listed cases miss, the receipt keeps their failed checks. For a fully passing receipt, follow the [known failure rules](#known-failures).
 
 `--case <id[,id...]>` runs only those cases and never writes a receipt, and `--keep <directory>` saves each case's ordered replies, final response, tool requests, workspace evidence and verdicts there as JSON, so a case that passes only some runs can be read run by run. Each subject attempt also gets a sibling `<attempt>.raw/` directory (private modes on POSIX) holding the subject's buffered `stdout.jsonl`, `stderr.txt` and a `run.json` with the source head, dirty flag, runner and suite fingerprints (the suite's before `--case` filtering), runtime revision, models, timestamps, exit status and output hashes; the judged `<attempt>.json` shares its basename. Attempts that fail before judging (nonzero exit, timeout, no final response, a judge that never returned a verdict) keep their raw directory and have no `.json`. Each judge reply that could not be read is saved there as `unreadable-judge-reply-<n>.txt`. This is configured evidence, not delivered evidence: offline tests establish retention, fingerprints and error behavior, not native stdout event coverage, whether a rule reached the model, or any cure. Raw output can hold prompts, paths and tool data, so review it locally before sharing or committing it. `--harness <command>` replaces `copilot` with another command that accepts the same flags (a `.js`, `.cjs` or `.mjs` path runs under Node), which is how `scripts/test-skill-evals.cjs` tests the runner with a fake. `--base <ref>` changes the `--changed` comparison point from `origin/main`, then `main`.
 
