@@ -155,19 +155,21 @@ test("an archived task is never renamed with an update to a name a live task has
 })
 
 test("a call that only records what became of a listed resource changes nothing else, whichever revision it was guarded with", async () => {
-  const { file, update } = await archived()
+  const { root, file, update } = await archived()
+  const noted = []
   const identity = "branch:org/repo#fix"
   await update({ resource: { identity, intended: "Merge it" } })
   await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^updated: .*$/mu, "updated: 2026-01-02T03:04:05Z"))
   for (const [guard, disposition] of [["expected_mtime", "retained-with-trigger"], ["expected_hash", "removed-and-absent"]]) {
     const before = await fs.readFile(file, "utf8")
     const value = guard === "expected_mtime" ? (await fs.stat(file)).mtimeMs : createHash("sha256").update(before).digest("hex")
-    await update({ resource: { identity, disposition }, [guard]: value })
+    await task_update({ deskRoot: root, input: { ...target, resource: { identity, disposition }, [guard]: value }, search: { noteChange: (rel) => noted.push(rel) }, schedulePush: () => {} })
     const kept = (text) => text.split("\n").filter((line) => !line.includes(identity)).join("\n")
     const after = await fs.readFile(file, "utf8")
     assert.match(after, new RegExp(disposition, "u"))
     assert.equal(kept(after), kept(before))
   }
+  assert.deepEqual(noted, ["t/_archive/old/task.md", "t/_archive/old/task.md"], "search hears of each edit")
 })
 
 test("merging an archived task with a status for live work says to leave the status out, and that call works", async () => {
