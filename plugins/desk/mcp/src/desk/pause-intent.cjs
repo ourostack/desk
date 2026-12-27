@@ -85,7 +85,9 @@ function opensWholeTask(lead, separator, object) {
   if (!lead || separator === "\n" || TASK_LEAD.test(lead)) return true;
   // "The tests run but don't start yet" describes something. Approval or a restart before "and" or "but" is addressed to the agent.
   if (/^(?:and|but)$/iu.test(separator)) return RESUME_PHRASE.test(lead) || UNPAUSE_PHRASE.test(lead);
-  return !NARROW_LEAD.test(lead) && !(/\bit$/iu.test(object) && NAMED_LEAD.test(lead));
+  // An opener can only name what "it" or "this" is. Without one, "In my opinion, don't start yet" is about the task.
+  if (!/\b(?:it|this)$/iu.test(object)) return true;
+  return !NARROW_LEAD.test(lead) && !NAMED_LEAD.test(lead);
 }
 
 function startIntent(text, deferrals) {
@@ -115,7 +117,7 @@ function onlyPausesLater(text) {
   const from = lifted.index + lifted[0].length;
   // A condition sits just before its pause, so a short look back is enough, however long the text is.
   return [...text.matchAll(PAUSE_PHRASES)].every(({ index }) => index >= from
-    && /(?:[.!?;,\n—]|\b(?:and|but))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\b[^.!?;\n]*$/iu.test(text.slice(Math.max(from, index - 200), index)));
+    && /(?:[.!?;,(\n—]|\b(?:and|but))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\b[^.!?;\n]*$/iu.test(text.slice(Math.max(from, index - 200), index)));
 }
 
 function classifyPauseIntent(content) {
