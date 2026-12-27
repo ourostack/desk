@@ -796,14 +796,14 @@ test("a repository too big to hold takes saves while others change it, and keeps
 
   // Taken out of the history there, so nothing of it is left here.
   edit(t, repository, (copy) => { git(copy, "checkout", "-q", "--orphan", "clean"); git(copy, "rm", "-q", "--cached", "secret.md"); rmSync(join(copy, "secret.md")); git(copy, "commit", "-qm", "Start again"); git(copy, "branch", "-M", "main"); }, "--force");
-  const after = await desk.save({ title: "Pen", text: "Red, with a quokka." });
+  const after = await desk.save({ title: "Pen", text: "Red, with a kinkajou." });
   assert.ok(!after.isError, after.text);
   assert.match((await desk.search({ words: "quagga" })).text, /No note has those words/);
   assert.match((await desk.search({ words: "ferry" })).text, /Nine o'clock/);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").length, 2);
   await service.stop();
   let left;
-  service.damage("quokka", (db) => (left = [db.prepare("SELECT count(*) AS n FROM words WHERE words MATCH 'quagga'").get().n, db.prepare("SELECT count(*) AS n FROM due").get().n, db.prepare("SELECT count(*) AS n FROM files WHERE path LIKE '/git/objects/%' AND data IS NOT NULL").get().n]));
+  service.damage("kinkajou", (db) => (left = [db.prepare("SELECT count(*) AS n FROM words WHERE words MATCH 'quagga'").get().n, db.prepare("SELECT count(*) AS n FROM due").get().n, db.prepare("SELECT count(*) AS n FROM files WHERE path LIKE '/git/objects/%' AND data IS NOT NULL").get().n]));
   await service.start();
   assert.deepEqual(left.slice(0, 2), [0, 0]);
   assert.ok(left[2] < 100, `${left[2]} objects are left: the folders as they are, and no older ones`);
