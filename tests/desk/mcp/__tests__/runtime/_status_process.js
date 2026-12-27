@@ -1,8 +1,7 @@
 import "../_isolated_env.mjs"
 import childProcess from "node:child_process"
 import { syncBuiltinESMExports } from "node:module"
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
-import nativeFs from "node:fs"
+import nativeFs, { readFileSync } from "node:fs"
 import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
@@ -20,13 +19,7 @@ function runQueueMs() {
   }
 }
 
-const [marker] = process.argv.slice(2)
 const diagnostics = createStatusDiagnostics({ enabled: process.env.DESK_STATUS_DIAGNOSTICS === "1" })
-// Written whole, by rename, so a reader never sees an empty or partial marker.
-const record = (value) => {
-  writeFileSync(`${marker}.${process.pid}`, JSON.stringify(value))
-  renameSync(`${marker}.${process.pid}`, marker)
-}
 const children = new Set()
 const originalExecFile = childProcess.execFile
 childProcess.execFile = (file, args, ...rest) => {
@@ -49,7 +42,8 @@ let waiting = 0
 let maxWaiting = 0
 nativeFs.promises.access = async (...args) => {
   if (new Error().stack.includes("rootStatus")) {
-    record({ root: args[0] })
+    // A synchronous marker rename can block the answering thread before the slow read even starts.
+    process.send({ type: "root", root: args[0] })
     maxWaiting = Math.max(maxWaiting, ++waiting)
     await new Promise((resolve) => setTimeout(resolve, 350))
     waiting -= 1
