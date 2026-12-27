@@ -33,14 +33,15 @@ const heartbeatSeconds = 30;
 const maxResponseCharacters = 30000;
 const maxToolTraceEntries = 60;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts and models without starting a model or writing files.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
+--one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, oneAttempt: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -50,6 +51,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     if (arg === "--changed") options.changed = true;
     else if (arg === "--self-judge") options.selfJudge = true;
     else if (arg === "--isolated") options.isolated = true;
+    else if (arg === "--one-attempt") options.oneAttempt = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-receipt") options.noReceipt = true;
     else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
@@ -65,6 +67,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
   if (options.dryRun && options.noReceipt) fail(`give either --dry-run or --no-receipt\n${usage}`);
+  if (options.oneAttempt && options.keep === null) fail(`--one-attempt needs --keep, which records that the run started\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
   options.subjectReasoningEffort ??= options.reasoningEffort;
@@ -1963,13 +1966,25 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   }
 }
 
+// Written before any model starts, so a run that is killed still counts as started. The judged results sit beside it as `<attempt>.json`.
+function claimSingleAttempt(keep, fail) {
+  const marker = path.join(keep, "one-attempt.started");
+  try {
+    fs.writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const judged = fs.readdirSync(keep).filter((name) => name.endsWith(".json")).length;
+    fail(`--one-attempt already ran in ${keep} (started ${fs.readFileSync(marker, "utf8").trim()}) and ${judged === 0 ? "reached no verdict, so it is a lost run" : `left ${judged} judged case(s)`}. No model started. Give a different run its own --keep folder.`);
+  }
+}
+
 // A subject that exits without a final message is the harness dropping the run, not behavior; one fresh attempt keeps it from
 // aborting the whole suite. A timeout is behavior and is not retried.
 async function runCase(testCase, context) {
   try {
     return await runCaseOnce(testCase, context);
   } catch (error) {
-    if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
+    if (context.options.oneAttempt || error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
     return runCaseOnce(testCase, context, 2);
   }
@@ -2006,7 +2021,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw harnessError(`case ${testCase.id}: ${reason}`);
+    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw harnessError(`case ${testCase.id}: ${reason}`);
     context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
   }
 }
@@ -2539,6 +2554,7 @@ async function runCommand(args, api) {
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
+  if (options.oneAttempt) claimSingleAttempt(options.keep, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
@@ -2560,7 +2576,7 @@ async function runCommand(args, api) {
   const errors = outcomes.filter((outcome) => outcome.outcome === "failed" && outcome.error !== undefined).map((outcome) => `\n${outcome.suite}: ${outcome.error}`).join("");
   const messages = [
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.`] : []),
+    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; ${options.oneAttempt ? "this run is lost and is not repeated" : "rerun the suite"}.`] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");

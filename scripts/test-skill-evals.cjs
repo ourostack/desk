@@ -1875,6 +1875,38 @@ if (!judging) {
         assert.equal(second.response, "Subject answer.");
       }
 
+      // --one-attempt: a run that is dropped, unjudged, timed out or killed stays lost, and starting again in its folder starts no model (#3334).
+      for (const [name, env, args, roles, message] of [
+        ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /produced no final response/u],
+        ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged[\s\S]*this run is lost and is not repeated/u],
+        ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /not judged[\s\S]*this run is lost and is not repeated/u],
+        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "1"], ["subject"], /timed out/u],
+        ["judged", {}, [], ["subject", "judge"], null],
+      ]) {
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const start = (more = {}) => run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep, ...args], more);
+        const first = start(env);
+        assert.equal(first.status, message === null ? 0 : 1, `${name}: ${first.stderr}`);
+        if (message !== null) assert.match(first.stderr, message, name);
+        assert.deepEqual(calls().map((call) => call.role), roles, `${name}: one agent run and one question to the judge at most`);
+        const kept = entries(keep);
+        assert.equal(kept.filter((entry) => entry.endsWith(".raw")).length, 1, `${name}: the attempt's output is kept`);
+        assert.equal(kept.filter((entry) => entry.endsWith(".json")).length, message === null ? 1 : 0, `${name}: only a judged run leaves a result`);
+        const again = start();
+        assert.equal(again.status, 1, name);
+        assert.match(again.stderr, message === null ? /left 1 judged case/u : /reached no verdict, so it is a lost run/u, name);
+        assert.equal(calls().length, roles.length, `${name}: the restart starts no model`);
+        assert.deepEqual(entries(keep), kept, `${name}: the restart changes nothing`);
+      }
+      {
+        const { run, calls } = runFixture();
+        const refused = run(["fixture", ...fake, "--one-attempt"]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /--one-attempt needs --keep/u);
+        assert.equal(calls().length, 0);
+      }
+
       {
         const { dir, run, calls } = runFixture();
         const plain = run(["fixture", ...fake]);
