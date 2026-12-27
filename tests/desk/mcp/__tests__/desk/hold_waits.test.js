@@ -56,6 +56,18 @@ test("the blocker and a blocked step's reason count too, and a long wait is quot
   assert.ok(long.length <= 166, String(long.length))
 })
 
+test("a heading that waits for a hold lists its card, whatever the next step is about", async () => {
+  const root = await mkTempRoot("desk-hold-heading-")
+  const card = (slug, body) => {
+    mkdirSync(path.join(root, "site", slug), { recursive: true })
+    writeFileSync(path.join(root, "site", slug, "task.md"), `---\ntitle: T\nstatus: processing\nupdated: "2026-11-10T00:00:00Z"\n---\n**Next step:** Ship it.\n\n${body}\n`)
+  }
+  card("undo-list", "## When the records hold lifts\n\n- Clear the old builds.")
+  card("not-a-wait", "## What each entry holds\n\n## Once the hold was over\n\n```\n## When the hold lifts\n```")
+  const { waiting_for_hold: waiting } = await activeTasks(root)
+  assert.deepEqual(waiting.cards, [{ card: "site/undo-list", waits: 'Section "When the records hold lifts"' }])
+})
+
 test("no waiting card adds nothing", () => assert.deepEqual(holdWaits([{ track: "site", tasks: [{ slug: "a", next_step: "Ship it.", blocker: null }] }]), {}))
 
 test("boot and desk_status list every waiting card, longest-waiting first, and count those past ten", async () => {
