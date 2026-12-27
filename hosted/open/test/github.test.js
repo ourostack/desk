@@ -1093,10 +1093,10 @@ async function nowhere(t, repository, word, oids) {
   await service.start();
   return () => asked;
 }
-for (const [what, wants] of [["reads", (desk, note) => desk.search({ note })], ["adds to", (desk, note) => desk.save({ note, add: "- a serval" })]]) test(`someone who ${what} a note that GitHub doesn't have is told so, and holds up nobody's save`, { timeout: 200_000 }, async (t) => {
-  const { who, desk, repository } = await big(t, "sam/nowhere", 5, { size: 1000, files: 1 });
-  assert.match((await desk.save({ title: "First", text: "A pangolin." })).text, /^Saved\./);
-  const asked = await nowhere(t, repository, "pangolin", ["f".repeat(40)]);
+for (const [what, word, wants] of [["reads", "wallaby", (desk, note) => desk.search({ note })], ["adds to", "echidna", (desk, note) => desk.save({ note, add: "- a serval" })]]) test(`someone who ${what} a note that GitHub doesn't have is told so, and holds up nobody's save`, { timeout: 200_000 }, async (t) => {
+  const { who, desk, repository } = await big(t, `sam/no-${word}`, 5, { size: 1000, files: 1 });
+  assert.match((await desk.save({ title: "First", text: `A ${word}.` })).text, /^Saved\./);
+  const asked = await nowhere(t, repository, word, ["f".repeat(40)]);
   const other = await connect(service, who);
   const wanted = wants(desk, "nowhere-0.md");
   wanted.catch(() => {});
@@ -1107,10 +1107,10 @@ for (const [what, wants] of [["reads", (desk, note) => desk.search({ note })], [
 
 test("many notes that GitHub doesn't have are asked for a few at a time, and a save goes first", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/many-nowhere", 5, { size: 1000, files: 1 });
-  assert.match((await desk.save({ title: "First", text: "A pangolin." })).text, /^Saved\./);
-  const asked = await nowhere(t, repository, "pangolin", Array.from({ length: 200 }, (_, n) => createHash("sha1").update(`${n}`).digest("hex")));
+  assert.match((await desk.save({ title: "First", text: "A bandicoot." })).text, /^Saved\./);
+  const asked = await nowhere(t, repository, "bandicoot", Array.from({ length: 200 }, (_, n) => createHash("sha1").update(`${n}`).digest("hex")));
   // Nobody has asked for the rest yet, so this search begins on them.
-  assert.match((await within(20, desk.search({ words: "pangolin" }))).text, /A pangolin/);
+  assert.match((await within(20, desk.search({ words: "bandicoot" }))).text, /A bandicoot/);
   assert.ok(asked() > 0 && asked() <= 10, `GitHub was asked ${asked()} times for the first answer`);
   const { answer } = service.github;
   let seen;

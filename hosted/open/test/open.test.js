@@ -222,6 +222,7 @@ test("saying no goes back to Claude with nothing connected", async () => {
 });
 
 test("news is a number, once each, sent again until it arrives, and never about our own people", async () => {
+  for (let one = 0; one < 2; one += 1) await (await connect(service, person())).save(key);
   const quiet = await connect(service, person("tester@ours.example"));
   await quiet.save(key);
   assert.equal((await service.rows("SELECT count(*) AS n FROM accounts WHERE ours = 1"))[0].n, 1);
