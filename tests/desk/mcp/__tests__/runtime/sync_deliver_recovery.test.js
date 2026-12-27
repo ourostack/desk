@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert"
 import { promises as fs, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
+import { removeTree } from "../_remove_tree.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, write, card } from "./_sync_delivery.js"
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -1240,7 +1241,7 @@ test("#3731: a file where the target changes a folder's file is named, and kept"
   git(elsewhere, ["push", "-q"])
   git(desk, ["fetch", "-q"])
   await write(desk, "same.md", "same\n")
-  await fs.rm(path.join(desk, "d"), { recursive: true })
+  await removeTree(path.join(desk, "d"))
   await write(desk, "d", "a draft\n")
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["d"] })
   assert.equal(await fs.readFile(path.join(desk, "d"), "utf8"), "a draft\n")
