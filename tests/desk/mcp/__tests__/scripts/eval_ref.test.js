@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import { test } from "node:test"
 
 const require = createRequire(import.meta.url)
-const { refKind, resolveRef } = require("../../../../../scripts/eval-ref.cjs")
+const { refKind, resolveRef, ghResolve, cli } = require("../../../../../scripts/eval-ref.cjs")
 
 const full = "a".repeat(40)
 
@@ -46,4 +46,36 @@ test("resolveRef refuses a resolver answer that is not a full SHA, so a bad expa
   assert.throws(() => resolveRef("abc1234", () => "abc1234"), /could not resolve the short commit abc1234/u)
   assert.throws(() => resolveRef("abc1234", () => ""), /could not resolve the short commit abc1234/u)
   assert.throws(() => resolveRef("abc1234", () => null), /could not resolve the short commit abc1234/u)
+})
+
+test("ghResolve asks the GitHub API for the commit's SHA through the given execFileSync", () => {
+  const calls = []
+  const sha = ghResolve("abc1234", { GITHUB_REPOSITORY: "ourostack/desk" }, (file, args, options) => {
+    calls.push({ file, args, options })
+    return `${full}\n`
+  })
+  assert.equal(sha, `${full}\n`)
+  assert.deepEqual(calls, [{ file: "gh", args: ["api", "repos/ourostack/desk/commits/abc1234", "--jq", ".sha"], options: { encoding: "utf8" } }])
+})
+
+test("ghResolve fails clearly when GITHUB_REPOSITORY is not set, before spawning gh", () => {
+  assert.throws(() => ghResolve("abc1234", {}, () => assert.fail("gh must not run without a repository")), /GITHUB_REPOSITORY is not set/u)
+})
+
+test("cli writes the resolved ref and returns 0, expanding a short SHA through the resolver", () => {
+  const out = []
+  const err = []
+  assert.equal(cli(["node", "eval-ref.cjs", full], (text) => out.push(text), (text) => err.push(text), () => assert.fail("a full SHA must not be resolved")), 0)
+  assert.equal(cli(["node", "eval-ref.cjs", "abc1234"], (text) => out.push(text), (text) => err.push(text), () => `${full}\n`), 0)
+  assert.deepEqual(out, [full, full])
+  assert.deepEqual(err, [])
+})
+
+test("cli writes the error and returns 1 when the ref cannot be resolved", () => {
+  const out = []
+  const err = []
+  assert.equal(cli(["node", "eval-ref.cjs", ""], (text) => out.push(text), (text) => err.push(text), () => full), 1)
+  assert.deepEqual(out, [])
+  assert.equal(err.length, 1)
+  assert.match(err[0], /a ref is required/u)
 })

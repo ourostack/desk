@@ -2371,6 +2371,21 @@ if (!judging) {
     }
 
     {
+      // A skill under test whose SKILL.md carries no description stops the run before a model starts, naming the skill, so a
+      // round is never spent on one the subject could not have loaded.
+      const { run } = runFixture((suite, root) => {
+        fs.mkdirSync(path.join(root, "plugins", "nodesc"), { recursive: true });
+        fs.writeFileSync(path.join(root, "plugins", "nodesc", "SKILL.md"), "---\nname: nodesc\n---\n\n# A skill with no description\n");
+        suite.sources = ["plugins/nodesc/SKILL.md", "source.txt"];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+      });
+      const result = run(["fixture", ...fake, "--concurrency", "1"]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /a skill under test has no usable description/u);
+      assert.match(result.stderr, /fixture: plugins\/nodesc\/SKILL\.md has an empty or missing/u);
+    }
+
+    {
       // knownFailure: the named case may keep failing, and the receipt records it; a full pass asks for the annotation to go.
       const { dir, suite, run, receiptFile } = runFixture((value) => {
         value.knownFailure = { issue: "https://github.com/ourostack/desk/issues/1", case: "case-1", observed: "2026-11-13" };

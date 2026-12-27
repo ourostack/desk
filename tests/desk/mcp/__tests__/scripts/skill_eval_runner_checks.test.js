@@ -16,6 +16,7 @@ test("skillDescription reads a plain, quoted or block description and reports an
   assert.equal(skillDescription(`---\nname: a\ndescription: "quoted value"\n---\n`), "quoted value")
   assert.equal(skillDescription("---\nname: a\ndescription: 'single quoted'\n---\n"), "single quoted")
   assert.equal(skillDescription("---\nname: a\ndescription: >\n  folded line one\n  folded line two\n---\n"), "folded line one folded line two")
+  assert.equal(skillDescription("---\nname: a\ndescription: >\n  folded line one\n  folded line two\nother: x\n---\n"), "folded line one folded line two", "a block scalar ends at the next unindented key")
   assert.equal(skillDescription("---\nname: a\ndescription:\n---\n"), null, "an empty description is not usable")
   assert.equal(skillDescription('---\nname: a\ndescription: ""\n---\n'), null, "an empty quoted description is not usable")
   assert.equal(skillDescription("---\nname: a\n---\n"), null, "no description key")
@@ -34,12 +35,14 @@ test("skillDescriptionProblems names only the SKILL.md sources whose description
     const good = "plugins/desk/skills/good/SKILL.md"
     const bad = "plugins/desk/skills/bad/SKILL.md"
     const empty = "plugins/desk/skills/empty/SKILL.md"
+    const ghost = "plugins/desk/skills/ghost/SKILL.md" // a SKILL.md source that was never planted on disk
     plantSkill(root, good, "Use when the job matches.")
     plantSkill(root, bad, null)
     plantSkill(root, empty, '""')
     mkdirSync(path.join(root, "evals"), { recursive: true })
     writeFileSync(path.join(root, "evals/suite.json"), "{}")
-    const suite = { id: "fixture", sources: [good, bad, empty, "evals/suite.json"] }
+    const suite = { id: "fixture", sources: [good, bad, empty, ghost, "evals/suite.json"] }
+    // The unreadable source is skipped, not reported: fingerprinting already fails on a source that cannot be read.
     assert.deepEqual(skillDescriptionProblems(suite, root, root), [bad, empty])
     // Every skill with a usable description is clean.
     assert.deepEqual(skillDescriptionProblems({ id: "fixture", sources: [good] }, root, root), [])
@@ -56,7 +59,11 @@ test("skillDescriptionProblems resolves a plugin skill under the plugins root, n
     // The wording under test lives in the plugins root with an empty description; the suite root's copy is fine and must be ignored.
     plantSkill(pluginsRoot, rel, null)
     plantSkill(suiteRoot, rel, "A fine description in the wrong tree.")
-    assert.deepEqual(skillDescriptionProblems({ id: "fixture", sources: [rel] }, pluginsRoot, suiteRoot), [rel])
+    // A SKILL.md source that is not under plugins/ resolves in the suite root, not the plugins root.
+    const local = "skills/standalone/SKILL.md"
+    plantSkill(suiteRoot, local, null)
+    plantSkill(pluginsRoot, local, "A fine description in the plugins tree, which must be ignored.")
+    assert.deepEqual(skillDescriptionProblems({ id: "fixture", sources: [rel, local] }, pluginsRoot, suiteRoot), [rel, local])
   } finally {
     removeTreeSync(suiteRoot)
     removeTreeSync(pluginsRoot)

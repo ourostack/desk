@@ -40,23 +40,37 @@ function resolveRef(ref, resolve) {
   }
 }
 
-module.exports = { refKind, resolveRef };
+// The resolve() resolveRef calls on the CLI path: expand a short SHA with the GitHub API through `gh`, which the hosted
+// runner has signed in; the repository comes from env.GITHUB_REPOSITORY. execFileSync is passed in so tests drive it without
+// spawning `gh`.
+function ghResolve(short, env, execFileSync) {
+  const repository = env.GITHUB_REPOSITORY;
+  if (!repository) throw new Error("GITHUB_REPOSITORY is not set");
+  return execFileSync("gh", ["api", `repos/${repository}/commits/${short}`, "--jq", ".sha"], { encoding: "utf8" });
+}
 
-// CLI: `node scripts/eval-ref.cjs <ref>` prints the ref to check out (a short SHA expanded, anything else unchanged) and
-// nothing else, so the workflow can do `full=$(node scripts/eval-ref.cjs "$REF")`. It expands a short SHA with the GitHub
-// API through `gh`, which the hosted runner has signed in; the repository comes from $GITHUB_REPOSITORY.
-if (require.main === module) {
-  const ref = process.argv[2];
-  const resolve = (short) => {
-    const repository = process.env.GITHUB_REPOSITORY;
-    if (!repository) throw new Error("GITHUB_REPOSITORY is not set");
-    const { execFileSync } = require("node:child_process");
-    return execFileSync("gh", ["api", `repos/${repository}/commits/${short}`, "--jq", ".sha"], { encoding: "utf8" });
-  };
+// `node scripts/eval-ref.cjs <ref>` prints the ref to check out (a short SHA expanded, anything else unchanged) and nothing
+// else, so the workflow can do `full=$(node scripts/eval-ref.cjs "$REF")`. Returns the exit code: 0 with the ref on `out`, or
+// 1 with the error on `err`.
+function cli(argv, out, err, resolve) {
   try {
-    process.stdout.write(resolveRef(ref, resolve));
+    out(resolveRef(argv[2], resolve));
+    return 0;
   } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exitCode = 1;
+    err(`${error.message}\n`);
+    return 1;
   }
+}
+
+module.exports = { refKind, resolveRef, ghResolve, cli };
+
+/* istanbul ignore next -- dispatch only; cli() and ghResolve() are unit-tested directly */
+if (require.main === module) {
+  const { execFileSync } = require("node:child_process");
+  process.exitCode = cli(
+    process.argv,
+    (text) => process.stdout.write(text),
+    (text) => process.stderr.write(text),
+    (short) => ghResolve(short, process.env, execFileSync),
+  );
 }
