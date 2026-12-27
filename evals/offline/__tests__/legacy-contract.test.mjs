@@ -233,7 +233,11 @@ test("a case measurement binds the loaded world and shared fixture, including un
     item.save();
   };
   const fingerprint = () => legacy.caseFingerprint(item.suite, scenario, item.root);
-  item.suite.knownFailure.counts.caseFingerprint = fingerprint();
+  const original = process.cwd();
+  try {
+    process.chdir(item.root);
+    item.suite.knownFailure.counts.caseFingerprint = legacy.caseFingerprint(item.suite, scenario);
+  } finally { process.chdir(original); }
   refresh();
   assert.equal(legacy.validateRepo(item.root).cases, 1);
   const excluded = path.join(item.root, "evals/fixtures/widget/node_modules/package");
