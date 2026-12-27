@@ -605,6 +605,49 @@ test("#3777: a default-branch sync keeps both rulings, with only the newer one a
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
+test("#3777: an unrelated last save cannot decide earlier card conflicts in the same replay", async (t) => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const file = "release/ship/task.md"
+  const save = async (root, hour, decision, target = file) => {
+    const text = `---\ntitle: ${decision}\nupdated: 2026-12-21T08:00:00Z\n---\n\n**Next step:** Check ${decision}.\n`
+    await write(root, target, text)
+    git(root, ["add", "--", target])
+    const stamp = `2026-12-21T${hour}:00:00Z`
+    const result = spawnSync("git", ["-C", root, "commit", "-qm", decision], {
+      encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(git(root, ["log", "-1", "--format=%ct"]).trim(), String(Date.parse(stamp) / 1000))
+  }
+  await save(desk, "08", "base")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await save(elsewhere, "10", "upstream")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await save(desk, "09", "first")
+  await save(desk, "11", "last")
+  await save(desk, "12", "independent", "release/other/task.md")
+  git(desk, ["fetch", "-q"])
+  const onto = git(desk, ["rev-parse", "origin/main"]).trim()
+  const commits = undeliveredCommits({ root: desk })
+  const paths = deliveryPaths({ root: desk, env: process.env })
+  const run = runner(spawnSync, desk)
+  t.after(() => removeWorktree(run, paths))
+  const noPrior = intercept(args => args.includes("log") && args.includes("--no-walk=unsorted"), () => ({ status: 128, stderr: "unreadable" }))
+  const blocked = replay({ git: run, spawnGit: noPrior, paths, onto, commits, prefix: "", unread: [] })
+  assert.deepEqual(blocked.skipped, [{ commit: commits[1], paths: [file] }])
+  assert.match(git(desk, ["show", `${blocked.head}:${file}`]), /^title: upstream$/mu)
+  const result = deliver({ root: desk })
+  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.deepEqual(result.skipped, [])
+  const text = bare(origin, ["show", `main:${file}`])
+  assert.equal(parseMarkdownText(text, file).data.title, "last", text)
+  assert.deepEqual(text.match(/^\*\*Next step:\*\* .*$/gmu), ["**Next step:** Check last."])
+  assert.match(text, /Other edit to `title`: `"first"`/u)
+  assert.match(text, /Other edit to `title`: `"upstream"`/u)
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), text)
+})
+
 test("#3777: a merged alias must still read the value on the side that supplied it", () => {
   const card = (title, scope) => `---\ntitle: &x ${title}\nscope: ${scope}\n---\n# Card\n`
   const base = card("Blue", "Base")

@@ -631,7 +631,7 @@ function stageStepLog(git, tree, file, note, time) {
   return git(["add", "--sparse", "--", literal]).status === 0
 }
 
-function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlug, loadParser }) {
+function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
   if (stages[1] === undefined && stages[2] !== undefined && stages[3] !== undefined && alreadyAddedOnHead(git, file, stages[3])) {
@@ -651,8 +651,16 @@ function resolveConflict({ git, tree, scratch, file, prefix, commit, archivedSlu
     writeFileSync(tf, t)
     return git(["merge-file", "-p", "--union", of, bf, tf]).stdout
   }
-  const oursTime = Number(git(["log", "-1", "--format=%ct", "HEAD", "--", file]).stdout.trim())
+  // HEAD's private picks all carry the batch date, even when the last save was on a different
+  // card. Compare only the original saves for this path, excluding skipped and future picks.
+  const literal = `:(literal)${file}`
+  let oursTime = Number(git(["log", "-1", "--format=%ct", onto, "--", literal]).stdout.trim())
   const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
+  if (replayed.length && FRONTMATTER.test(ours) && FRONTMATTER.test(theirs)) {
+    const prior = git(["log", "--no-walk=unsorted", "--format=%ct", "--stdin", "--", literal], undefined, {}, `${replayed.join("\n")}\n`)
+    if (prior.status !== 0 || prior.error || prior.signal) return false
+    for (const time of lines(prior.stdout)) oursTime = Math.max(oursTime, Number(time))
+  }
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
@@ -863,10 +871,10 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
   const date = sourceDate(read, onto, commits.at(-1), unread)
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
   // attempts at the same pick; Git can check this short-lived sparse worktree directly.
-  const wt = (args, timeout, env) => inTree([
+  const wt = (args, timeout, env, input) => inTree([
     "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
-  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env })
+  ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
   const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -935,7 +943,7 @@ function replayOnce({ git, spawnGit, paths, onto, commits, prefix, unread, merge
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, commit, archivedSlug, loadParser: forMerge }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser: forMerge }))
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
