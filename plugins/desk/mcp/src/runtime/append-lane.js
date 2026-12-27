@@ -80,6 +80,8 @@ function planLog(git, log, indexed, publishes) {
   if (indexed === undefined) return log.entry === null || publishes ? { wanted, staged: wanted } : { wanted }
   if (indexed.stage !== "0" || !plainFile(indexed.mode)) return null
   if (indexed.sha === log.entry?.sha || indexed.sha === sha) return { wanted, staged: { ...wanted, mode: indexed.mode } }
+  // A log somebody is renaming waits for their commit, or the new place would first hold Desk's entry alone.
+  if (log.entry === null && git(["diff-index", "--cached", "-z", "--find-renames", "--diff-filter=R", "--name-only", "HEAD"])?.split("\0").includes(Buffer.from(log.path, "utf8").toString("latin1")) !== false) return null
   // Somebody staged another version. It keeps their text and gains Desk's entries, or committing it would take the entries out again.
   const theirs = git(["cat-file", "--filters", `--path=${log.path}`, indexed.sha])
   if (theirs === null) return null

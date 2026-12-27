@@ -81,15 +81,16 @@ function samePlace(top, a, b) {
  */
 function gitSpelling(top, paths, spawnGit) {
   const git = logGit(top, spawnGit)
+  // Nearly every log is already in the index under this name, so a large desk is listed whole only for the others.
+  const exact = git(["--literal-pathspecs", "ls-files", "-z", "--", ...paths])
+  const known = new Set(utf8Paths(exact ?? ""))
+  if (paths.every((file) => known.has(file))) return (file) => file
   const tracked = git(["ls-files", "-z"])
   if (tracked === null) return null
-  const files = utf8Paths(tracked)
-  const known = new Set(files)
-  if (paths.every((file) => known.has(file))) return (file) => file
   const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"])
   if (untracked === null) return null
   // HEAD still has a file whose removal is only staged. An unborn branch has none.
-  files.push(...utf8Paths(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]) ?? ""), ...utf8Paths(untracked))
+  const files = utf8Paths(tracked).concat(utf8Paths(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]) ?? ""), utf8Paths(untracked))
   const fold = (file) => file.normalize("NFC").toLowerCase()
   const spellings = new Map()
   for (const file of files) {

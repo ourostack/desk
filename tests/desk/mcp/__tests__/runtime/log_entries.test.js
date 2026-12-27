@@ -619,3 +619,27 @@ test("a log in an ignored folder, and one whose folder is gone, are not committe
   git(root, ["update-index", "--add", "--cacheinfo", `100644,${git(root, ["rev-parse", `HEAD:${LOG}`]).trim()},track/gone/log.md`])
   assert.equal(commitWaitingLogs(root), "empty")
 })
+
+test("a new log commits on a desk with very many files", async (t) => {
+  const { root } = await desk(t)
+  await fs.mkdir(path.join(root, "track/new"))
+  await deskWrites(root, `${logHeader("track", "new")}${entry("New.")}`, "track/new/log.md")
+  const many = Array.from({ length: 200_000 }, (_, i) => `notes/${i}.md\0`).join("")
+  const large = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    return args.includes("ls-tree") && args.at(-1) === "HEAD" ? { ...result, stdout: `${result.stdout}${many}` } : result
+  }
+  assert.equal(commitWaitingLogs(root, large), "committed")
+  assert.match(git(root, ["show", "HEAD:track/new/log.md"]), /New\./u)
+})
+
+test("an entry logged while the log's rename is staged waits for that commit", async (t) => {
+  const { root } = await desk(t)
+  git(root, ["mv", "track/work", "track/renamed"])
+  await deskWrites(root, entry("Ours."), "track/renamed/log.md")
+  assert.equal(commitWaitingLogs(root), "stage_failed")
+  assert.deepEqual(waitingLogs(root), ["track/renamed/log.md"])
+  git(root, ["commit", "-qm", "Rename"])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", "HEAD:track/renamed/log.md"]), `Earlier.\n${entry("Ours.")}`)
+})
