@@ -139,3 +139,159 @@ test("unchanged legacy library verification uses the caller's working directory 
     assert.equal(legacy.verifyReceipt("receipt.json").suiteId, "fixture");
   } finally { process.chdir(original); }
 });
+
+function measuredFixture() {
+  const item = fixture();
+  const run = (id, passed, failed, unjudged) => ({ url: `https://github.com/ourostack/desk/actions/runs/${id}`, passed, failed, unjudged });
+  item.suite.knownFailure = {
+    issue: "https://github.com/owner/repo/issues/1", case: "ordinary", observed: "2026-12-27",
+    counts: {
+      caseFingerprint: legacy.caseFingerprint(item.suite, item.suite.cases[0], item.root),
+      subjectModel: "writer", judgeModel: "reader", reasoningEffort: "medium", isolated: true,
+      main: { commit: "a".repeat(40), runs: [run(101, 7, 4, 1), run(102, 0, 1, 0)] },
+      change: { commit: "b".repeat(40), runs: [run(103, 12, 0, 0)] },
+    },
+  };
+  return item;
+}
+
+test("linked counts keep a listed case through either verdict without changing the receipt fingerprint", () => {
+  const item = measuredFixture();
+  const verify = () => legacy.verifyReceipt("receipt.json", item.root);
+  for (const change of [item.suite.knownFailure.counts.change, null]) {
+    item.suite.knownFailure.counts.change = change;
+    for (const passed of [true, false]) {
+      item.receipt.cases[0].checks[0].passed = passed;
+      item.save();
+      assert.equal(verify().excused, passed ? 0 : 1);
+    }
+  }
+  item.receipt.cases[0].checks[0].passed = null;
+  item.save();
+  assert.throws(verify, /boolean passed/);
+  item.receipt.cases[0].checks.shift();
+  item.save();
+  assert.throws(verify, /missing check/);
+  item.receipt.cases = [];
+  item.save();
+  assert.throws(verify, /missing result case/);
+});
+
+test("a mixed list never asks to clear the measured case because a legacy case passed", () => {
+  const item = measuredFixture();
+  const other = structuredClone(item.suite.cases[0]);
+  other.id = "other";
+  for (const check of other.checks) check.id += "-other";
+  item.suite.cases.push(other);
+  item.receipt.contractFingerprint = legacy.contractFingerprint(item.suite);
+  item.receipt.cases.push({ id: other.id, checks: other.checks.map(({ id }) => ({ id, passed: true, evidence: "Pass." })) });
+  const known = item.suite.knownFailure;
+  const verify = () => legacy.verifyReceipt("receipt.json", item.root);
+  item.receipt.cases[1].checks[0].passed = false;
+  item.save();
+  assert.throws(verify, /failed check: positive-other/);
+  item.suite.knownFailure = [known, { issue: known.issue, case: "other", observed: known.observed }];
+  item.save();
+  assert.equal(verify().excused, 1);
+  item.receipt.cases[1].checks[0].passed = true;
+  item.save();
+  assert.throws(verify, error => {
+    assert.match(error.message, /without counts: other/);
+    assert.doesNotMatch(error.message, /ordinary/);
+    return true;
+  });
+});
+
+test("legacy entries still need a miss and cannot substitute for missing verdicts", () => {
+  const item = measuredFixture();
+  const verify = () => legacy.verifyReceipt("receipt.json", item.root);
+  const known = item.suite.knownFailure;
+  item.suite.knownFailure = { issue: known.issue, case: known.case, observed: known.observed };
+  item.save();
+  assert.throws(verify, /still records a knownFailure/);
+  item.receipt.cases[0].checks[0].passed = false;
+  item.save();
+  assert.equal(verify().excused, 1);
+  item.receipt.cases[0].checks.pop();
+  item.save();
+  assert.throws(verify, /missing check/);
+});
+
+test("a case measurement binds the loaded world and shared fixture, including undeclared fixture files", () => {
+  const item = measuredFixture();
+  const scenario = item.suite.cases[0];
+  scenario.world = "evals/worlds/fixture/ordinary";
+  const world = `${scenario.world}/desk/note.txt`;
+  const fixtureFile = "evals/fixtures/widget/src/data.txt";
+  item.suite.sources.push(world, fixtureFile);
+  for (const name of [world, fixtureFile]) {
+    fs.mkdirSync(path.dirname(path.join(item.root, name)), { recursive: true });
+    fs.writeFileSync(path.join(item.root, name), "first");
+  }
+  const refresh = () => {
+    item.suite.reviewedSourceFingerprint = legacy.sourceFingerprint(item.suite.sources, item.root);
+    item.save();
+  };
+  const fingerprint = () => legacy.caseFingerprint(item.suite, scenario, item.root);
+  item.suite.knownFailure.counts.caseFingerprint = fingerprint();
+  refresh();
+  assert.equal(legacy.validateRepo(item.root).cases, 1);
+  const excluded = path.join(item.root, "evals/fixtures/widget/node_modules/package");
+  fs.mkdirSync(excluded, { recursive: true });
+  fs.writeFileSync(path.join(excluded, "generated.txt"), "not copied");
+  assert.equal(fingerprint(), item.suite.knownFailure.counts.caseFingerprint);
+  for (const name of [world, fixtureFile, "evals/fixtures/widget/src/extra.txt"]) {
+    fs.writeFileSync(path.join(item.root, name), "changed");
+    refresh();
+    assert.throws(() => legacy.validateRepo(item.root), /caseFingerprint/);
+    item.suite.knownFailure.counts.caseFingerprint = fingerprint();
+  }
+  fs.symlinkSync(path.join(item.root, world), path.join(item.root, "evals/fixtures/widget/link"));
+  assert.throws(fingerprint, /regular file/);
+  assert.throws(() => legacy.caseFingerprint(item.suite, { ...scenario, world: ".." }, item.root), /outside repository/);
+  fs.symlinkSync(base, path.join(item.root, "outside"), "dir");
+  assert.throws(() => legacy.caseFingerprint(item.suite, { ...scenario, world: "outside" }, item.root), /outside repository/);
+});
+
+test("only comparable completed rounds count, and main must have a measured miss", () => {
+  for (const [mutate, message] of [
+    [c => { c.main.runs[0].passed = 6; c.main.runs[0].unjudged = 20; }, /main.*12 judged/],
+    [c => { c.main.runs = [{ ...c.main.runs[0], passed: 12, failed: 0, unjudged: 2 }]; }, /main.*miss/],
+    [c => { c.change.runs[0].passed = 11; c.change.runs[0].unjudged = 1; }, /change.*12 judged/],
+    [c => { delete c.change; }, /counts/],
+    [c => { c.change = null; c.changeCommit = "b".repeat(40); }, /counts/],
+    [c => { c.change = null; c.main.runs[0].failed = 0; c.main.runs[1].failed = 0; c.main.runs[0].passed = 12; }, /main.*miss/],
+    [c => { c.change.commit = c.main.commit; }, /different commits/],
+    [c => { c.change.runs[0].url = "https://github.com/other/project/actions/runs/103"; }, /run URL/],
+    [c => { c.change = {}; }, /change.*commit/],
+    [c => { c.main.commit = "abc"; }, /main.*commit/],
+    [c => { c.main = null; }, /main.*commit/],
+    [c => { c.change.runs = "unknown"; }, /change.*runs/],
+    [c => { c.main.runs = []; }, /main.*runs/],
+    [c => { c.main.runs[0].url = "https://github.com/owner/repo/issues/123"; }, /run URL/],
+    [c => { c.change.runs[0].url = null; }, /run URL/],
+    [c => { c.main.runs[0].url = "https://github.com/owner/../actions/runs/101"; }, /run URL/],
+    [c => { c.change.runs[0].url = c.main.runs[0].url; }, /duplicate run/],
+    [c => { c.main.runs[1].url = c.main.runs[0].url; }, /duplicate run/],
+    [c => { c.change.runs[0].passed = "12"; }, /integer/],
+    [c => { c.main.runs[0].failed = -1; }, /integer/],
+    [c => { c.main.runs[1].unjudged = 0.5; }, /integer/],
+    [c => { c.main.runs[0].passed = Number.MAX_SAFE_INTEGER; }, /integer/],
+    [c => { delete c.main.runs[1].unjudged; }, /run URL/],
+    [c => { c.change.runs[0].subjectModel = "different"; }, /run URL/],
+    [c => { c.change.isolated = false; }, /change.*commit/],
+    [c => { c.judgeModel = ""; }, /counts/],
+    [c => { c.subjectModel = null; }, /counts/],
+    [c => { c.isolated = "false"; }, /counts/],
+    [c => { c.reasoningEffort = "unknown"; }, /reasoningEffort/],
+    [c => { c.caseFingerprint = "0".repeat(64); }, /caseFingerprint/],
+    [(_, item) => { item.suite.cases[0].checks[0].description = "A different check."; }, /caseFingerprint/],
+    [(_, item) => { item.suite.cases[0].prompt = "A different task."; }, /caseFingerprint/],
+    [(_, item) => { item.suite.knownFailure.counts = null; }, /counts/],
+  ]) {
+    const item = measuredFixture();
+    mutate(item.suite.knownFailure.counts, item);
+    item.save();
+    assert.throws(() => legacy.validateRepo(item.root), message, String(mutate));
+  }
+});
