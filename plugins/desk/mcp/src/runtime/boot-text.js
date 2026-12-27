@@ -463,10 +463,9 @@ export function formatBootText(result) {
   // Each file's heading, blank lines and cut marker, which names its path again.
   const frame = (md, name) => name.length + 2 * md.path.length + 100
   const notes = []
-  // The shelved lessons are not printed, but every topic is named (up to a bound that says how many more), so none is dropped silently.
   const shelf = result.lessons_shelf
   const shelfLines = shelf
-    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} shelved here because AGENTS.md outgrew what session start prints. Call task_focus to load the ones for your task, or read this file before work on any of these topics: ${topicList(shelf.topics)}.`]
+    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} on this shelf. Call task_focus for lessons related to your task, or read this file for the full list. Newest topics: ${topicList(shelf.topics)}.`]
     : []
   // Room for the AGENTS.md files and the shelf before anything else, so the shortening falls on the task list.
   let room = BOOT_TEXT_MAX_CHARS - size(lines) - size(tail) - size(shelfLines) - BOOT_NOTE_CHARS

@@ -1668,8 +1668,7 @@ export async function bootOnce({
   } catch {
     personAgentsMd = null
   }
-  // The lessons lesson_add moved to the shelf beside this person's AGENTS.md (the desk's own on a solo desk) once it
-  // outgrew that budget: session start lists their topics, and task_focus returns their text.
+  // The shelf sits beside this person's AGENTS.md (the desk's own on a solo desk).
   let lessonsShelf = null
   try {
     if (who?.status === "ok") lessonsShelf = shelfFn(path.join(root.path, who.personPrefix))

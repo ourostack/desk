@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.17.4",
+  "generator": "ouro-actions 1.17.8",
   "set": "desk-open",
   "tool": "desk-open",
   "actions": [
