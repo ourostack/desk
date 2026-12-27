@@ -161,7 +161,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/tools/move.js#track-update": "commit message",
   "plugins/desk/mcp/src/tools/note.js#left-for-merged-in-s": "success reply",
   "plugins/desk/mcp/src/tools/status.js#desk-search-is-starting": "status",
-  "plugins/desk/mcp/src/tools/task.js#task-update-set-in-status": "carrier of a checked message",
+  "plugins/desk/mcp/src/tools/task-card-file.js#task-update-set-in-status": "carrier of a checked message",
   "plugins/desk/mcp/src/desk/improvement-person.js#no-lookup-at-session-start": "internal sentinel, caught by its caller",
   "plugins/desk/mcp/src/desk/runtime-resolver.js#cannot-find-module-in-the": "mirrors Node's own failed require",
 }
