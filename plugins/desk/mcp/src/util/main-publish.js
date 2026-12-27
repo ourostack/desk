@@ -24,7 +24,7 @@ import * as path from "node:path"
 import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
-import { publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
@@ -202,16 +202,22 @@ const shown = (text) => {
   return readable.length > SHOWN ? `${readable.slice(0, SHOWN)}...` : readable
 }
 
-// Both sessions changed the same lines: neither text is dropped, and the caller sees both.
-function clashAnswer({ top, relPaths, remoteRef, branch, clash: { file, target, main, mine } }) {
-  const both = main === "" && mine === "" ? "" : ` There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}.`
-  const again = target === file
-    ? `Copy what you need from the file, run git -C ${top} restore --source=HEAD --staged --worktree -- ${file} and then git -C ${top} merge ${branch}, and make the change again`
-    : `Read that version with git -C ${top} show ${remoteRef}:${file}, take what you need, and make the change again on a checkout that has it`
+const argument = (value) => (/^[\w./:\\-]+$/u.test(value) ? value : commandArgument(value))
+
+// Neither text is dropped, and the caller sees both.
+function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, target, known, main, mine } }) {
+  const inTop = argument(top)
+  const named = argument(file)
+  const what = main === "" && mine === ""
+    ? `${branch} has a newer ${file} that Desk can't join with this save, which would have undone it`
+    : `${branch} has a change to ${file} in the same place as yours, and this save would have undone it. There it says ${JSON.stringify(shown(main))}; here it says ${JSON.stringify(shown(mine))}`
+  const again = target === file && known
+    ? `Copy what you need from the file, run git -C ${inTop} restore --source=HEAD --staged --worktree -- ${named} and then git -C ${inTop} merge ${branch}, and make the change again`
+    : `Read that version with git -C ${inTop} show ${argument(`${remoteRef}:${file}`)}, take what you need, and make the change again on a checkout that has it`
   return {
-    ...fail(relPaths, `${branch} has a change to ${file} in the same place as yours, and this save would have undone it.${both}`,
-      "another session changed the file after this branch last took in the default branch", `git -C ${top} diff HEAD ${remoteRef} -- ${file}`, `nothing was published. ${again}`),
+    ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
     newer: { top, files: [file], remoteRef, again },
+    clashed: relPaths[full.indexOf(target)],
   }
 }
 
@@ -305,7 +311,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (!lane && !requireUnchanged) {
         const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
-        if (taken.clash) return clashAnswer({ top, relPaths, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
+        if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
         entries = taken.entries
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)
