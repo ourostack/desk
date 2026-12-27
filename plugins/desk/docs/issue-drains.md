@@ -135,6 +135,8 @@ Keep the observer's state, the verified heads beside it (`<state>.pickup-heads.j
 
 A quiet poll (HTTP 304) costs one GitHub request with a cached login. For listed issues, shared pickup checks the edit history against the issue's actual content and reads the comments, events and timeline. It verifies changes again before accepting them. A [review coming due](#review-a-wait) also requires this check, even when the issue is absent from the change list. The journal stores identifiers, fingerprints and review times, not titles, bodies or comment text. Two reopens in the same second have different event IDs. If a comment changes from A to B and back to A, both edits count when a poll sees B in between.
 
+GitHub can add a mention to an issue's timeline without changing its `updated_at`. Shared pickup records earlier mentions during the first inventory and notices new ones the next time it reads that timeline. You don't need to edit the issue to finish setup.
+
 When a bot edits its own report, shared pickup compares it with the previous version of that comment. A new run number or duration stays quiet. A change from passing to failing, or back again, counts. Human edits still count even when only a number changes.
 
 ### Save a pickup before dispatch
