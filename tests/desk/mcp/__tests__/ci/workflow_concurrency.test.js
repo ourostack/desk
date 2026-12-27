@@ -75,6 +75,21 @@ test("coverage shards bound checkout and retry it once on failure, never on canc
   assert.equal(runs[0]["continue-on-error"], undefined)
 })
 
+test("coverage shards need Node and a locked install, but never the Actions cache", () => {
+  const { steps } = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
+  const [setup, install, shard] = steps.slice(2) // after checkout and its retry
+  assert.equal(setup.uses, "actions/setup-node@v4", "v4 only restores a package cache when asked; check the default on upgrade")
+  assert.equal(setup.with.cache, undefined, "an unavailable cache must not hold up Node setup")
+  assert.ok(!steps.some(step => step.uses?.startsWith("actions/cache")))
+  assert.equal(install["working-directory"], "plugins/desk/mcp")
+  assert.equal(install.run.trim(), "npm ci")
+  assert.match(shard.run, /npm run test:coverage -- --shard/u)
+  for (const step of [setup, install]) {
+    assert.equal(step.if, undefined, `${step.name} must run before tests`)
+    assert.equal(step["continue-on-error"], undefined, `${step.name} must stop the shard on failure`)
+  }
+})
+
 test("the Crew member-binding tests run on Linux and Windows here (macOS in the macOS checks job), Windows with CRLF checkouts, and gate main", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
   const job = jobs["crew-member-binding"]

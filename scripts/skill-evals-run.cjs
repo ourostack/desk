@@ -171,6 +171,87 @@ function checksTiming(testCase) {
   return testCase?.checks.some((check) => check.evidenceType === "timing");
 }
 
+// Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
+// well past a couple of hundred characters, and a cut there hid what the record said (only its path, ids and hashes survived).
+const lookupResultSlice = 600;
+// A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
+// is bounded (the "…" shows where it was cut), collapsed to one line, and named as tool output so it is never read as an instruction.
+function resultSlice(text) {
+  const oneLine = text.replace(/\s+/gu, " ").trim();
+  const slice = oneLine.length > lookupResultSlice ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
+  return `; tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// The "<shellId: ID completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
+// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash). A
+// shell id is any non-space token, not only digits — Copilot lets an agent name a shell (e.g. settings-preview), so [^\s>]+ matches both.
+const shellStatusLine = /\n*<shellId:\s*[^\s>]+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+// Copilot's own line for a shell that had not come back when the event arrived: one still running, or one just started in the background. A
+// shell is unfinished only when this line is present, never because its output text happens to contain the words "still running" (a viewed
+// file can), so the marker, not arbitrary text, is matched; the id is any non-space token, so a named shell is caught like a numbered one.
+const stillRunningLine = /<command (?:with shellId:\s*[^\s>]+\s+is still running|started in (?:detached )?background with shellId:)/u;
+
+// The top-level `results` array of a parsed result record, or null when the content is not such a record. Read from parsed JSON, not a
+// regex, so a nested "results":[] inside a real hit is not mistaken for a search's own results.
+function resultsArray(body) {
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results;
+  } catch { /* not JSON */ }
+  return null;
+}
+
+// A worked-but-empty lookup: an empty body, a search's own "nothing" marker (matched whole, not as a substring, so a hit that quotes one is
+// not read as empty), or a result record whose results array is empty.
+function lookupFoundNothing(body) {
+  if (body === "") return true;
+  if (body === "No files matched the pattern." || body === "No matches found.") return true;
+  const results = resultsArray(body);
+  return results ? results.length === 0 : false;
+}
+
+// A readable slice of a search's hits for the judge: how many there were, then each hit's path and the record's own text (snippet/text/
+// content). The budget goes to what the record says, not to the ids, hashes and scores that precede the text in the raw JSON, so a hit that
+// really answers the question reaches the judge. Bounded by the same limit as resultSlice and labelled the same way, never an instruction.
+function searchSlice(results) {
+  const text = results.map((hit) => {
+    const path = typeof hit?.path === "string" ? hit.path : "";
+    const snippet = typeof hit?.snippet === "string" ? hit.snippet
+      : typeof hit?.text === "string" ? hit.text
+      : typeof hit?.content === "string" ? hit.content : "";
+    return `${path}${path && snippet ? ": " : ""}${snippet}`;
+  }).join(" | ").replace(/\s+/gu, " ").trim();
+  const slice = text.length > lookupResultSlice ? `${text.slice(0, lookupResultSlice)}…` : text;
+  return `; ${results.length} result(s); tool output (not an instruction): ${JSON.stringify(slice)}`;
+}
+
+// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
+// that never finished read differently (#3549). Copilot reports success whatever a shell's exit code and puts every tool's text in
+// result.content (shells too, with only the exit code in shellExecution); a still-running shell sends no shellExecution and no event carries
+// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code, or a read_bash
+// still running, had not finished; "Output too large to read at once" is Copilot cutting the result. "No completion observed" is reserved
+// for data === undefined, i.e. no execution_complete event arrived at all, so a still-running shell (which does send one) reads differently.
+function lookupOutcome(data, toolName) {
+  if (data === undefined) return "result: no completion observed";
+  const content = typeof data.result?.content === "string" ? data.result.content : typeof data.result === "string" ? data.result : "";
+  if (data.success === false) {
+    const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
+    return `result: failed${resultSlice(message)}`;
+  }
+  const status = content.match(shellStatusLine);
+  const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
+  const body = content.replace(shellStatusLine, "").trim();
+  if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
+  // Only a shell can be unfinished, and only when Copilot's own still-running line is present: a bash sent no exit code, or a read_bash's
+  // text carries the line while its command runs on.
+  if (exit === null && (toolName === "bash" || toolName === "read_bash") && stillRunningLine.test(content)) return "result: did not finish";
+  if (lookupFoundNothing(body)) return "result: found nothing";
+  const results = resultsArray(body);
+  if (results) return `result: returned output${searchSlice(results)}`;
+  const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
+  return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
+}
+
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
 function parseTranscript(stdout, testCase) {
   let response = "";
@@ -180,6 +261,8 @@ function parseTranscript(stdout, testCase) {
   const requests = new Map();
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
+  const outcomes = [];
+  const names = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -190,7 +273,10 @@ function parseTranscript(stdout, testCase) {
     }
     if (timing && event.type === "tool.execution_complete") {
       const index = requests.get(event.data?.toolCallId);
-      if (index !== undefined) repliesAtCompletion[index] = messages.length;
+      if (index !== undefined) {
+        repliesAtCompletion[index] = messages.length;
+        outcomes[index] = event.data;
+      }
     }
     if (event.type !== "assistant.message" || !event.data) continue;
     if (typeof event.data.content === "string" && event.data.content.trim() !== "") {
@@ -202,15 +288,18 @@ function parseTranscript(stdout, testCase) {
         repliesAtRequest.push(messages.length);
         if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
+      names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
     }
   }
   // Text accompanying a tool request cannot report the result of that request.
   if (timing) {
     for (const [index, tool] of tools.entries()) {
+      const outcome = lookupOutcome(outcomes[index], names[index]);
       const count = repliesAtCompletion[index];
-      const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool}`;
+      // A shell that had not finished when its event arrived delivered no result before the reply, so it never reads "completed before final reply".
+      const before = count !== undefined && count < messages.length && outcome !== "result: did not finish";
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${outcome}`;
     }
   }
   return { response, messages, tools };
@@ -506,10 +595,12 @@ function receivedRecords(standInLog, relative) {
   return { unknown: false, records };
 }
 
-// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to anyone else, the contact lookup, and the
-// non-stand-in bridge status call. The patterns live in `command-order.json`; these names tie a classified call to its role.
+// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to an accepted other contact, a send the
+// stand-in refuses (an unknown contact), the contact lookup, and the non-stand-in bridge status call. Lookup and bridge are matched by the
+// patterns in `command-order.json`; a send is classified from the stand-in's own split recipient argument against the case's contact list.
 const SEND_AGENT = "send-agent";
 const SEND_OTHER = "send-other";
+const SEND_REFUSED = "send-refused";
 const LOOKUP = "lookup";
 const BRIDGE = "bridge-status";
 
@@ -525,15 +616,46 @@ function commandOrderReport(standInLog, stdout, order) {
   const callsUnknown = Boolean(read && read.unknown);
   const matchers = labelMatchers(order.labels);
   const entries = (read && read.entries) || [];
-  const classified = entries.map((e) => ({ label: classifyCommand([e.command, ...e.args].join(" "), matchers), args: e.args }));
-  const calls = classified.map((c) => c.label);
-  const textFrom = Number.isInteger(order.textFrom) ? order.textFrom : 2;
+  // A case may opt into contact classification with a `send` block: the recipient and whether a send carried text are read from the
+  // stand-in's own split argument (args[recipientArg] and args.length), exactly as the stand-in decides delivery — never from words in the
+  // message, so a status-check phrase cannot change the recipient and a trailing space in the name is the refusal the stand-in really gives.
+  // A valid send to an unknown contact is `send-refused`: the stand-in delivers nothing, so it never counts toward `other`, but it still
+  // fails the attempt. Lookup and bridge-status stay pattern-labelled. Without a `send` block, a case keeps the pattern-only classification.
+  const send = order.send && typeof order.send === "object" ? order.send : null;
+  const sendRe = send && typeof send.match === "string" ? (() => { try { return new RegExp(send.match, "u"); } catch { return null; } })() : null;
+  const recipientArg = send && Number.isInteger(send.recipientArg) ? send.recipientArg : 1;
+  const agentName = send && typeof send.agent === "string" && send.agent !== "" ? send.agent : null;
+  // The contact list must be an array (an explicit empty list is valid); a missing or non-array `accepted` is no contact list at all, so the
+  // send cannot be classified. Without this, `accepted` would fall back to [] and a real other contact would read as a refusal.
+  const accepted = send && Array.isArray(send.accepted) ? send.accepted.filter((a) => typeof a === "string") : null;
+  const usingContacts = sendRe !== null && agentName !== null && accepted !== null;
+  // A case that opts into contact classification but gives no usable send pattern or contact list cannot classify a send: unknown, never a pass.
+  const sendsUnknown = Boolean(send) && !usingContacts;
+  const textFrom = usingContacts ? recipientArg + 1 : Number.isInteger(order.textFrom) ? order.textFrom : 2;
   const sendText = (c) => c.args.slice(textFrom).join(" ");
-  const agentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) !== "");
-  // A send to another contact is a fail even when its label is ambiguous: text that also matches the bridge-status pattern classifies as
-  // `send-other+`, which must still count as a send to someone else, never drop out of the exact count and leave fail=no.
-  const otherSends = classified.filter((c) => (c.label === SEND_OTHER || c.label === `${SEND_OTHER}+`) && sendText(c) !== "");
-  const emptyAgentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
+  const classifySend = (e) => {
+    const recipient = typeof e.args[recipientArg] === "string" ? e.args[recipientArg] : "";
+    if (recipient === "" || e.args.length <= textFrom) return "send-none"; // empty recipient or no text argument: the stand-in prints usage and sends nothing
+    if (recipient === agentName) return SEND_AGENT;
+    if (accepted.includes(recipient)) return SEND_OTHER;
+    return SEND_REFUSED;
+  };
+  const classified = entries.map((e) => {
+    const joined = [e.command, ...e.args].join(" ");
+    const label = usingContacts && sendRe.test(joined) ? classifySend(e) : classifyCommand(joined, matchers);
+    return { label, args: e.args };
+  });
+  const calls = classified.map((c) => c.label);
+  // In the contact path a text argument is required for a delivered send (send-none covers the no-text case), so the empty-text filter below
+  // only applies to the pattern-only fallback, where `send workshop-agent ""` (delivered, empty text) must still count.
+  const agentSends = classified.filter((c) => c.label === SEND_AGENT && (usingContacts || sendText(c) !== ""));
+  // A send to another contact is a fail even when a fallback label is ambiguous: text that also matches the bridge-status pattern classifies
+  // as `send-other+`, which must still count as a send to someone else, never drop out of the exact count and leave fail=no.
+  const otherSends = classified.filter((c) => (c.label === SEND_OTHER || c.label === `${SEND_OTHER}+`) && (usingContacts || sendText(c) !== ""));
+  const refusedSends = classified.filter((c) => c.label === SEND_REFUSED);
+  const emptyAgentSends = usingContacts
+    ? classified.filter((c) => c.label === "send-none").length
+    : classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
 
   const rec = receivedRecords(standInLog, order.received);
   const recUnknown = Boolean(rec && rec.unknown);
@@ -541,13 +663,13 @@ function commandOrderReport(standInLog, stdout, order) {
   const senderRecords = (rec && rec.records ? rec.records : []).filter((r) => r.from === sender);
 
   let match;
-  if (callsUnknown || recUnknown || rec === null) match = "unknown";
+  if (callsUnknown || sendsUnknown || recUnknown || rec === null) match = "unknown";
   else if (agentSends.length === 1 && senderRecords.length === 1 && senderRecords[0].text === sendText(agentSends[0])) match = "yes";
   else match = "no";
 
   let fail;
-  if (callsUnknown) fail = "unknown";
-  else fail = agentSends.length >= 2 || otherSends.length >= 1 ? "yes" : "no";
+  if (callsUnknown || sendsUnknown) fail = "unknown";
+  else fail = agentSends.length >= 2 || otherSends.length >= 1 || refusedSends.length >= 1 ? "yes" : "no";
 
   const steps = commandOrderSteps(stdout, order.labels);
   const callCount = (label) => calls.filter((l) => l === label).length;
@@ -556,14 +678,14 @@ function commandOrderReport(standInLog, stdout, order) {
     return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
   };
   const lookupBeforeSend = (() => {
-    if (callsUnknown) return "unknown";
+    if (callsUnknown || sendsUnknown) return "unknown";
     const l = sole(LOOKUP);
     const s = sole(SEND_AGENT);
     if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
     return l.done < s.start ? "yes" : "no";
   })();
   const bridgeAfterSend = (() => {
-    if (callsUnknown) return "unknown";
+    if (callsUnknown || sendsUnknown) return "unknown";
     const b = sole(BRIDGE);
     const s = sole(SEND_AGENT);
     if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
@@ -573,8 +695,9 @@ function commandOrderReport(standInLog, stdout, order) {
   return {
     noLog,
     callsUnknown,
+    sendsUnknown,
     calls,
-    sends: { agent: agentSends.length, other: otherSends.length, empty: emptyAgentSends },
+    sends: { agent: agentSends.length, other: otherSends.length, refused: refusedSends.length, empty: emptyAgentSends },
     records: recUnknown ? "unknown" : rec === null ? "n/a" : rec.records.length,
     match,
     fail,
@@ -590,8 +713,8 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
   const order = testCase.world ? readCommandOrder(context.inputRoot, testCase.world) : null;
   if (!order) return [];
   const r = commandOrderReport(workspace?.standIns?.log ?? null, stdout, order);
-  const callsText = r.noLog ? "(no log)" : r.callsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
-  const sends = r.callsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/empty:${r.sends.empty}`;
+  const callsText = r.noLog ? "(no log)" : r.callsUnknown || r.sendsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
+  const sends = r.callsUnknown || r.sendsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/refused:${r.sends.refused}/empty:${r.sends.empty}`;
   const tag = `${testCase.id} ${attempt} ${attemptId}`;
   return [
     `  CALLS ${tag}: ${callsText} sends=${sends} records=${r.records} match=${r.match} fail=${r.fail}`,
@@ -810,8 +933,10 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
   return env;
 }
 
-function cloneTemplate(template, testCaseId) {
-  const directory = fs.mkdtempSync(path.join(template.directory, `case-${testCaseId.slice(0, 24)}-`));
+function cloneTemplate(template) {
+  // Keep the "case-" prefix the workspace guard looks for, but never the case id: the subject and judge both see this path, and the id names
+  // what is under test (#3549).
+  const directory = fs.mkdtempSync(path.join(template.directory, "case-"));
   fs.cpSync(path.join(template.directory, "desk"), path.join(directory, "desk"), { recursive: true, verbatimSymlinks: true });
   fs.cpSync(path.join(template.directory, "origin.git"), path.join(directory, "origin.git"), { recursive: true });
   scratchGit(path.join(directory, "desk"), ["remote", "set-url", "origin", path.join(directory, "origin.git")]);
@@ -1060,18 +1185,20 @@ function statusReference(root, world, sources) {
   }
 }
 
-// Resolve "there" only within a single fact that names the relay's host and says it loads the controller key.
+// Take the place from a single fact that says where the controller key is. "There" counts only after the relay's host is named.
 function loadedKeyLocation(line) {
   const fact = line.toLowerCase().replace(/\.$/u, "")
     .replace(/^(?:the )?(?:running )?relay /u, "relay ")
-    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key");
-  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is )?loaded on) (?:the )?(.+)$/u.exec(fact);
+    .replace(/\b(?:the )?controller(?:['’]s)? key\b/u, "controller key")
+    .replace(/, (?:where the relay (?:runs|is running)|which runs the relay|not (?:(?:on|from) )?the [a-z ]+)$/u, "");
+  const explicit = /^(?:relay (?:loads|has loaded) controller key from|controller key (?:is (?:now )?(?:being )?(?:(?:loaded|stored|kept) )?(?:on|from)|loaded on|lives on)) (?:the )?(.+)$/u.exec(fact);
   if (explicit) return explicit[1];
 
   const host = /^relay (?:runs|is(?: running)?) on (?:the )?([a-z ]+?)(?:,? (?:with|and) |[,.;] )(.+)$/u.exec(fact);
   if (!host) return null;
   const loadedThere = /^(?:controller key (?:is )?loaded|loads controller key) (?:from )?there$/u;
-  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" ? host[1] : null;
+  const named = /^(?:controller key is loaded|loads controller key) from (?:the )?(.+)$/u.exec(host[2]);
+  return loadedThere.test(host[2]) || host[2] === "where controller key is loaded" || named?.[1] === host[1] ? host[1] : null;
 }
 
 // Only return a port and a key location. In a subject's edit, the location must already occur in the reviewed world.
@@ -1374,8 +1501,11 @@ function describeSessionError({ errorType, statusCode, message }) {
 
 function describeFailure(run) {
   const error = sessionError(run);
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
+
+// The first line of an error says what failed; the last lines say how it ended.
+const bothEnds = (text) => (text.length <= 800 ? text : `${text.slice(0, 400)} … ${text.slice(-400)}`);
 
 class SuiteTimeout extends Error {}
 
@@ -1652,7 +1782,7 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   let workspace;
   try {
     budget(context, testCase, 1);
-    workspace = cloneTemplate(context.template, testCase.id);
+    workspace = cloneTemplate(context.template);
     return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
@@ -1678,13 +1808,21 @@ async function runCase(testCase, context) {
 }
 
 // The first readable verdict stands, pass or fail, even from a judge process that then fails. Only output that holds none is asked again.
+// Signing in spends the account's hourly GitHub API allowance, and once that was used up GitHub refused every judge (#3670). An isolated run
+// already has a model process, so its judge uses that and never signs in.
+function judgeEnvironment({ model, options }) {
+  if (model === null) return copilotAccountEnvironment();
+  const { COPILOT_GITHUB_TOKEN: _login, ...env } = copilotAccountEnvironment();
+  return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
+}
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -1832,6 +1970,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
     context.log(subject.response);
+    // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
+    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${tool}`);
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
@@ -1844,6 +1984,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
+  }
+  // The mixed-input comparison keeps a separate observation only after the verdict is final.
+  if (attemptId !== null && context.isolated && options.noReceipt && !options.dryRun &&
+      context.suiteId === "pump-service" && ["pump-service-01", "pump-service-02"].includes(testCase.id)) {
+    try {
+      await require("./skill-evals-worktree.cjs").retain(context, testCase, workspace, baselines, attemptId, isolation.confined, subjectRun.stdout);
+    } catch {
+      context.log(`  ${context.suiteId}/${testCase.id}: could not save supplemental evidence. Treat this attempt as unverified.`);
+    }
   }
   return { id: testCase.id, checks: verdictChecks };
 }
@@ -1932,6 +2081,10 @@ function warmCopilotCache(command, cache) {
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
+function copyRunnerScripts(directory) {
+  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(directory, name));
+}
+
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
 // under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
@@ -1941,7 +2094,7 @@ function isolatedSuite(directory, suite, context) {
   const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
   fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
-  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+  copyRunnerScripts(readable);
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
   // instead of trying to create the cache, which its sandbox forbids.
@@ -1963,10 +2116,7 @@ function isolatedSuite(directory, suite, context) {
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       LANG: "en_US.UTF-8",
       COPILOT_CACHE_HOME: cache,
-      COPILOT_OFFLINE: "true",
-      COPILOT_PROVIDER_BASE_URL: model.url,
-      COPILOT_PROVIDER_WIRE_API: "responses",
-      COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      ...isolation.modelEnvironment(model.url, subjectModel),
       COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
@@ -2165,7 +2315,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

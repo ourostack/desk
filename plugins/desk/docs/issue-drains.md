@@ -179,9 +179,9 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 ### Review a wait
 
-Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the hold and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
+Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
 
-**The time calls for review. It never gives permission to lift a hold.** Check each due hold on each issue. If you have authority and evidence that the wait ended, lift the hold, record the evidence and remove the line. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
+**The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it, remove the line and carry on. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
 
 `ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 
@@ -246,7 +246,23 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 `replaces` is the prefix every wake for that repository starts with: a runner that can should take the session's older undelivered wakes with that prefix back before it sends the new one, since each wake carries the whole current state (Ouroboros does this through the app's session queue, so stale wakes never pile up). The runner sends each `message` to its `session`, then runs `done`; if the send failed it runs `done` with `--error <text>` added. If the runner stops before delivery, the saved events stay pending. The next poll of that repository retries them after any required checks of claims or waits. An acknowledgement for an older batch never clears a newer one. A failed read leaves the unfinished issue’s marker in place and shows in `errors` and `status`.
 
-`done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used.
+`done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used. A blank `--error` leaves both issue and alert receipts unchanged. Supply the failure reason or omit `--error` only when delivery is confirmed.
+
+### When a batch stays unconfirmed
+
+**Keep the original reservation. Do not replay the wake, run its `done` command yourself or change an issue to force a new batch.** Check `shepherd wakes status --json` and the destination session. Only the runner can match a late receipt to the original message and report delivery.
+
+After Shepherd reports “already claimed” on two offers of the same batch to the same session, the next poll offering it also prints a separate wake for the owner. A poll can offer the batch even when `everySeconds` or the GitHub quota postpones the next read. Some old reservations produce no callback. If the same batch comes back without a reply after one drain turn (90 minutes), Desk reports the missing confirmation without assuming what happened. Neither case starts a successor.
+
+The alert names the repository, every affected issue and the time since the first offer. It goes to `session` in `keepers.json` beside the drain config. If there is no distinct owner or the runner confirms the recipient refused the alert before delivery, set `"alertSession": "<owner session id>"` on the named drain to a different, reachable owner.
+
+Desk reserves the alert before printing it. If the launcher records that it withheld the entire poll before printing anything, Desk can offer the unsent alert to the current owner. A missing or ambiguous receipt keeps the alert reserved across restarts and recipient changes. Check the original owner session in `status`. An alert receipt never counts as delivery of the issue wake.
+
+Switching between a full session ID and a unique prefix of at least eight characters keeps the alert history. If several IDs in the drain config or that repository's alert history match, use the full ID. Delivery callbacks still need the exact session spelling from the offer.
+
+If a legacy reservation cannot identify a message, check the issues and current claims with the existing drain owner. For each [review still due](#review-a-wait), the owner can record the finding and update or remove the wait on GitHub. The next read drops only the reviews that no longer apply. This settles the work without claiming the wake arrived. Ordinary changes still need the runner's delivery report.
+
+### When a session cannot resume
 
 If a drain's `session` is archived or gone, Desk passes the old session's verified model, reasoning effort and context tier to `shepherd create`. The first kickoff line is `Succeeds: <old id>`. Desk keeps the new ID in the drain's state and holds wakes until its first reply matches. Missing evidence or a fallback appears in `status`. Restore access to the usage records or point `session` in the config at a verified replacement. A start that failed or was cut off is carried on at the next poll under the same `--idempotency-key`, so Shepherd (0.22.24 or later) finishes the session it began and sends the kickoff once. An older Shepherd refuses the key: `status` says to update it, and wakes wait until then. After 30 minutes without success Desk uses a new key, since the app may have lost the first request; a session that still turns up from the old one is spare. Desk does not start another session while checking a reply.
 

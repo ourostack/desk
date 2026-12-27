@@ -139,6 +139,7 @@ jobs:
           # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
           failed=0
+          failed_rounds=0
           setup_failed=0
           # Suites with a failed or setup-stopped round in this run (one run can cover several), by receipt basename, so the message below
           # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
@@ -150,15 +151,23 @@ jobs:
               mkdir -p "$keep"
               echo "::group::round $round — $suite"
               # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
-              if node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep"; then
+              output="$RUNNER_TEMP/round-output"
+              node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output" && status=0 || status=1
+              if [ "$status" = 0 ]; then
                 echo "round $round — $suite: every case's checks passed"
               elif [ -z "$(ls -A "$keep" 2>/dev/null)" ]; then
                 # An empty keep means the runner stopped before any case started (validation or setup). The line above says why.
                 setup_failed=1
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: no case ran — validation or setup stopped the suite (see above); not a behavior result"
+              elif grep -Eq '^(skill-evals: )?harness error in ' "$output"; then
+                # The judge gave no verdict on a case, so the round says nothing about the wording, whatever else it scored.
+                setup_failed=1
+                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
+                echo "round $round — $suite: a case was not judged (see above); not a behavior result, so rerun it"
               else
                 failed=1
+                failed_rounds=$((failed_rounds + 1))
                 case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
                 echo "round $round — $suite: one or more cases failed (detail above)"
               fi
@@ -209,5 +218,11 @@ jobs:
           fi
           # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
           # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
+          # A comparison (mixed trees) or a stale run can't certify anything: its scores are the result, and a red would email the person
+          # whose account started it. So failed cases there end green with a warning. Nothing judged, or a bad receipt, is still a red.
+          if [ "$failed" = 1 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ]; }; then
+            echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
+            failed=0
+          fi
           { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0

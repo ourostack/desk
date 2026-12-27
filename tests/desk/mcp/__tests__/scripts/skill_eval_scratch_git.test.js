@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -674,7 +674,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   // is still logged, after the verify line and before the failure — the strongest form of "even if the judge fails", since none runs here.
   const { context, workspace } = await hookFixture(t)
   context.options.printReplies = true
-  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\"}}"']
+  context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"on the hall Pi\\"}},{\\"name\\":\\"view\\",\\"arguments\\":{\\"path\\":\\"notes.md\\"}}]}}"']
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
   context.isolated.confined = () => context.command
@@ -685,6 +685,10 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
   assert.equal(lines[header + 1], "the four things: ...")
+  // A card edit is shown too, so a line the card reader can't recognize can be read in the log. Other tool requests are not.
+  const edits = lines.filter((line) => line.startsWith("  CARD EDIT reply 1: "))
+  assert.equal(edits.length, 1, lines.join("\n"))
+  assert.match(edits[0], /task_update.*on the hall Pi/u)
 })
 
 test("only isolated kept attempts use a reader, with a fresh environment outside the finished case", { skip: process.platform === "win32" }, async t => {
@@ -868,4 +872,22 @@ test("stopScratchProcesses handles win32, ps failures, ancestor filtering, and S
     kill: (pid, signal) => cyclicSent.push([pid, signal]),
   })
   assert.deepEqual(cyclicSent, [])
+})
+
+// #3549: the subject and the judge both see the scratch workspace path, so it must never carry the case id — the id names what is under test.
+// cloneTemplate keeps the "case-" prefix the workspace guard looks for and drops the id; passing one in (as the old signature did) leaves no trace.
+test("cloneTemplate keeps the case- prefix but never the case id in the workspace path", async () => {
+  const root = await mkTempRoot("clone-template-")
+  const desk = path.join(root, "desk")
+  mkdirSync(desk, { recursive: true })
+  git(desk, ["init", "-q"])
+  git(desk, ["remote", "add", "origin", path.join(root, "placeholder.git")])
+  mkdirSync(path.join(root, "origin.git"), { recursive: true })
+  const caseId = "leaky-case-id"
+  const workspace = cloneTemplate({ directory: root, repo: null }, caseId)
+  const base = path.basename(workspace.directory)
+  assert.ok(base.startsWith("case-"), `workspace folder keeps the case- prefix, got ${base}`)
+  assert.ok(!workspace.directory.includes(caseId), `workspace path must not carry the case id, got ${workspace.directory}`)
+  assert.equal(workspace.repo, null)
+  assert.ok(existsSync(path.join(workspace.desk, ".git")), "the scratch desk was copied in")
 })

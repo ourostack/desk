@@ -432,10 +432,18 @@ test("Claude plugins take their source only from a GitHub marketplace whose cach
   assert.equal(late.plugins.length, 14, "and every plugin is still recorded")
   assert.equal(late.incomplete, false)
 
-  await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { plugins: [
-    { name: "desk", source: { source: "git-subdir", url: "https://example.invalid/private.git", path: "plugins/desk" } },
-  ] })
-  assert.equal((await scanFor(ctx, "claude", dir("desk"))).plugins[0].source, null)
+  for (const [url, expected] of [
+    ["https://github.com/ourostack/desk.git", "ourostack/desk"],
+    ["https://example.invalid/private.git", null],
+    ["https://github.com.example.invalid/ourostack/desk.git", null],
+    ["https://someone@github.com/ourostack/desk.git", null],
+    ["https://github.com/ourostack/desk/extra.git", null],
+    ["http://github.com/ourostack/desk.git", null],
+    [undefined, null],
+  ]) {
+    await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { plugins: [{ name: "desk", source: { source: "git-subdir", url, path: "plugins/desk" } }] })
+    assert.equal((await scanFor(ctx, "claude", dir("desk"))).plugins[0].source, expected, String(url))
+  }
   await json(path.join(at("ourostack"), ".claude-plugin/marketplace.json"), { plugins: Array.from({ length: 257 }, (_, index) => ({ name: index === 0 ? "desk" : `p${index}`, source: "./x" })) })
   assert.equal((await scanFor(ctx, "claude", dir("desk"))).plugins[0].source, null, "an oversized manifest lists nothing for certain")
   for (const manifest of [{ plugins: "desk" }, [], "not json"]) {
