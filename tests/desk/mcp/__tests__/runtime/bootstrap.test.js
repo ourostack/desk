@@ -1,4 +1,4 @@
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import {
@@ -15,7 +15,8 @@ import {
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { spawnSync } from "node:child_process"
-import { gzipSync } from "node:zlib"
+import { syncBuiltinESMExports } from "node:module"
+import zlib, { gzipSync } from "node:zlib"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -668,6 +669,64 @@ test("a persisted content identity cannot point at a differently hashed mirror",
       /source identity.*does not match/i,
     )
   } finally {
+    removeTreeSync(fixture.root)
+  }
+})
+
+test("#3876: a start with a current cache does not unpack the archive, and still catches a changed pack or an incomplete cache", { timeout: 60_000 }, async () => {
+  const { inspectRuntimeDependencyPack, restoreRuntimeDependencies } = await loadBootstrap()
+  const fixture = makeMcpFixture()
+  const runtimeCacheDir = path.join(fixture.root, "runtime-cache")
+  const gunzip = mock.method(zlib, "gunzipSync")
+  syncBuiltinESMExports()
+  try {
+    const pack = await writeRuntimePack({ mcpRoot: fixture.mcpRoot })
+    const target = { target: pack.target, platform: fixturePlatform, arch: fixtureArch, nodeAbi: fixtureNodeAbi }
+    const inspect = (more) => inspectRuntimeDependencyPack({ mcpRoot: fixture.mcpRoot, ...target, supportMatrix: { targets: [{ id: pack.target }] }, ...more })
+    const start = () => {
+      const before = gunzip.mock.callCount()
+      const inspection = inspect({ verifiedCache: { runtimeCacheDir, env: {} } })
+      const { restored } = restoreRuntimeDependencies({ mcpRoot: fixture.mcpRoot, packageJson: pack.packageJson, packageLockPath: pack.packageLockPath, packPaths: pack.packPaths, runtimeCacheDir, ...target })
+      return { restored, unpacked: gunzip.mock.callCount() - before, entries: inspection.archiveEntries }
+    }
+    const first = start()
+    assert.equal(first.restored, true)
+    assert.ok(first.unpacked > 0)
+    assert.deepEqual(start(), { restored: false, unpacked: 0, entries: first.entries })
+
+    const record = path.join(runtimeCacheDir, ".desk-verified-pack.json")
+    for (const [name, damage] of [
+      ["made by an older Desk", () => rmSync(record)],
+      ["unreadable", () => writeText(record, "{not json")],
+      ["for another pack", () => writeJson(record, { ...readJson(record), manifest_sha256: "0" })],
+      ["with a damaged list", () => writeJson(record, { ...readJson(record), entries: [null] })],
+    ]) {
+      damage()
+      const full = start()
+      assert.equal(full.restored, false, name)
+      assert.ok(full.unpacked > 0, `${name}: checked in full`)
+      assert.equal(start().unpacked, 0, `${name}: remembered again`)
+    }
+
+    rmSync(path.join(runtimeCacheDir, "node_modules", "fixture-package", "package.json"))
+    assert.equal(start().restored, true, "a missing file is still noticed and put back")
+    assert.equal(start().unpacked, 0)
+
+    // A cache that cannot take the record works as before.
+    rmSync(record)
+    mkdirSync(path.join(record, "in-the-way"), { recursive: true })
+    assert.equal(start().restored, false)
+    assert.ok(start().unpacked > 0)
+    assert.deepEqual(readdirSync(runtimeCacheDir).filter((name) => name.includes(".stage-")), [])
+    rmSync(record, { recursive: true })
+    start()
+
+    writeFileSync(pack.packPaths.archivePath, "changed")
+    assert.equal(inspect({ verifiedCache: { runtimeCacheDir, env: {} } }).failure_kind, "checksum_mismatch")
+    assert.throws(start, /checksum mismatch/u)
+  } finally {
+    gunzip.mock.restore()
+    syncBuiltinESMExports()
     removeTreeSync(fixture.root)
   }
 })

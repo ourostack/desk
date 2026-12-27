@@ -12,7 +12,9 @@
 // processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
-// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed.
+// when its turn comes. The shell is detached like the worker, so a save is still pushed when its server is killed. On a
+// small machine that is short of memory it first gives the job that made the save a while to end: the two together can
+// leave a 1 GB machine without an answer for minutes (#3876).
 //
 // The push: sleep `debounceMs` (letting a burst of
 // near-simultaneous commits land before the one push this coalesces them
@@ -1368,10 +1370,16 @@ const workers = new Map()
 
 // Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
 // It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
-// hours, and never longer than $4, in case the process number was reused. Then it becomes the command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; shift 5; exec "$@"'
+// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6 says that less than $7 kB can be
+// had, it waits up to $8 seconds more; without that file it doesn't. Then it becomes the command that follows.
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
+  + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
+  + 'n=0; while [ "$n" -lt "$8" ] && [ -r "$6" ] && short "$6" "$7"; do sleep 1 || break; n=$((n+1)); done; shift 8; exec "$@"'
 const TURN_WAIT_S = 30
 const LONGEST_WAIT_S = 3600
+// What a worker, its Git commands and a little room need.
+const ROOM_KB = 192 * 1024
+const ROOM_WAIT_S = 120
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
@@ -1401,7 +1409,7 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo" }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
   const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
   const last = workers.get(root)
@@ -1416,7 +1424,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), process.execPath, ...push]]
+    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), meminfo, String(ROOM_KB), String(ROOM_WAIT_S), process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
