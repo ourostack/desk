@@ -69,7 +69,9 @@ For a named session, only `repo` and `session` are required. `session` is opaque
 
 ## Shared pickup
 
-Use this when whichever agent notices a change can take it. **Run the poll from a worker or operator that can act on `pickups`.** Desk does not start a worker. A runner that only delivers `wakes` will leave work unclaimed. Stop the named drain and reconcile waiting work first. Give each observer a new, private state file and a dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+Use this when whichever agent notices a change can take it. **Stop the named drain and reconcile waiting work first.** Give each observer a new, private state file and a dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+
+Desk offers work in `pickups` but does not start a worker. [Shepherd can start one worker per pickup](#deliver-pickups-with-shepherd), or a [worker can take it directly](#take-a-change-or-recover-a-lost-reply). A runner that only delivers `wakes` will leave work unclaimed.
 
 Initialize once, outside the poller, after verifying there is no prior history for this queue. With the [work journal](../mcp/src/factory/work-journal.js), set `card` to `issue-pickup:github.com/<lowercase-owner>/<lowercase-repo>` and `repo` to a journal clone. Check that `await createWorkJournal({ repo, card }).swap(null, { schema: "desk.issue-pickup/1", card, seeded: false, seen: {}, issues: {} })` returns `true`. Save the full commit ID as `initialCommit`. Protect the journal ref against deletion and rewrites.
 
@@ -86,9 +88,32 @@ Before joining, get the latest verified commit ID from an existing observer or i
 }
 ```
 
+### Deliver pickups with Shepherd
+
+**Keep named wakes and shared pickups in separate Desk configs, state files and runners.** Put the Desk entry above in the `drains` array of `pickups.json`. Shepherd won't poll that config unless every drain has a `pickupJournal`.
+
+On each observer, add this runner to `runners` in `~/.config/shepherd/wakes.json`. The file needs `"enabled": true`. Substitute absolute paths to that observer's [Desk launcher](#a-runner-that-needs-no-checkout), pickup config and private state file. Shepherd runs the command without a shell.
+
+```json
+{
+  "name": "pickups",
+  "command": ["node", "/Users/you/.local/state/ouroboros-skills/desk/drains/run.mjs",
+              "poll", "--pickup-receipts",
+              "--config", "/Users/you/pickups.json",
+              "--state", "/Users/you/pickups-state.json"],
+  "pickups": true
+}
+```
+
+If Shepherd's `create.json` requires a model, replace `"pickups": true` with `"pickups": { "model": "<model id>" }` on the runner. See [Shepherd's README](https://github.com/ourostack/shepherd/blob/main/README.md#wakes).
+
+After the first scheduled run, check `shepherd wakes status` for a runner error. Don't use `shepherd wakes poll` to inspect it: even with delivery disabled, that runs the poll. Shepherd [saves and rechecks](#save-a-pickup-before-dispatch) each pickup the observer wins before sending Desk's message and markers to a new worker. A quiet poll starts none.
+
+Before moving another drain, follow one issue in `shepherd wakes status`. Check for delivery to one session. **`delivered` is not a claim.** After a poll reads the worker's marked claim, run `node <drains>/run.mjs status` on the winning observer with the same `--config` and `--state`. Look for `claimed` and the matching `commentId` in Desk's `pickupState`, not just the pickup disappearing from Shepherd's open list.
+
 ### Take a change or recover a lost reply
 
-Run these commands with the same `--config` and `--state` paths on the same observer:
+For manual pickup, run these commands with the same `--config` and `--state` paths on the same observer. Don't run a second poll alongside Shepherd:
 
 ```sh
 node <desk>/plugins/desk/mcp/scripts/drains.js poll
