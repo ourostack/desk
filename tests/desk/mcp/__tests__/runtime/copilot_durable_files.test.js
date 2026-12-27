@@ -87,7 +87,7 @@ test("Mac file hooks warn about a standalone Playwright capture in the proposed 
     const out = await decide(payload, { platform: "darwin" })
     const note = payload.tool_name ? out.hookSpecificOutput : out
     assert.equal(note.permissionDecision, undefined)
-    assert.match(note.additionalContext, /normal HOME.*temporary profile.*temporary HOME only to the app/u)
+    assert.match(note.additionalContext, /Leave HOME as it is.*temporary profile.*temporary HOME only to the app/u)
     assert.doesNotMatch(note.additionalContext, /private|scratch|nothing ran/iu)
     assert.deepEqual(await decide(payload, { platform: "linux" }), {})
     const host = payload.tool_name ? "claude" : "copilot"
@@ -113,7 +113,7 @@ test("Mac edits warn for a new risky launch beside or in place of an existing on
     const added = { toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: proof.mjs\n@@\n${hunk}\n*** End Patch` }
     const note = await decide(added, { platform: "darwin" })
     assert.equal(note.permissionDecision, undefined)
-    assert.match(note.additionalContext, /normal HOME/u)
+    assert.match(note.additionalContext, /Leave HOME as it is/u)
   }
 })
 
