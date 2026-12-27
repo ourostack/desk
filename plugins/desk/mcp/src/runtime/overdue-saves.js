@@ -21,8 +21,8 @@ const OVERDUE_MS = 30 * 60_000
 const COMPARE_TIMEOUT_MS = 60_000
 // Windows refuses a command line over 32,767 characters.
 const ARGS_PER_CALL_CHARS = 8000
-// How many waiting saves are kept, oldest first, for a tool to compare again when the remote has moved.
-const WAITING_KEPT = 100
+/** For a tool's reads: an object a partial clone lacks is not fetched, so the answer is "unknown" instead of a network call. */
+export const NO_NETWORK = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_NO_REPLACE_OBJECTS: "1" }
 const PATCH = ["-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"]
 const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u
 // A rule or a blank line is everywhere, so it can't show which save is missing.
@@ -170,7 +170,7 @@ export function recordWaitingSaves({ root, env, spawnGit = spawnSync, commits, h
     const git = (args) => run(args, COMPARE_TIMEOUT_MS)
     const target = git(["rev-parse", upstream ?? "@{u}"]).stdout.trim()
     const waiting = commits === null || target === "" ? null : runReads(missingSaves({ commits, head, upstream: target }), git)
-    const record = { read_at: now, branch, head, upstream: target, waiting: waiting?.slice(0, WAITING_KEPT) ?? [], ...(waiting === null ? { unknown: true } : {}) }
+    const record = { read_at: now, branch, head, upstream: target, waiting: waiting ?? [], ...(waiting === null ? { unknown: true } : {}) }
     const file = recordPath({ root, env })
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     // Several workers can compare at once. The one that started last saw the most.
@@ -197,12 +197,18 @@ export function* overdueSave({ root, env, now = Date.now() }) {
   if (record === null && refs.merge !== `refs/heads/${refs.branch}`) return null
   const overdue = (at) => now - at > OVERDUE_MS
   const compared = record !== null && record.unknown !== true
-  let waiting = compared ? record.waiting.filter(({ at }) => overdue(at)) : []
-  if (waiting.length > 0 && record.upstream !== refs.target) {
-    waiting = yield* missingSaves({ commits: waiting.map(({ id }) => id), head: refs.head, upstream: refs.target })
+  let waiting = compared ? record.waiting : []
+  if (record?.upstream !== refs.target && waiting.some(({ at }) => overdue(at))) {
+    // Some may have landed since. Newer saves are compared too, or a line one of them repeats would be put down to an older save.
+    const unmerged = ["log", "--reverse", "--no-merges", "--format=%H", refs.head, "--not", refs.target]
+    const all = yield [...unmerged, "--"]
+    const newer = all === null ? null : (yield [...unmerged, record.head, "--"])
+    if (all === null || newer === null) return { unknown: true }
+    const wanted = new Set([...waiting.map(({ id }) => id), ...newer.split("\n")])
+    waiting = yield* missingSaves({ commits: all.split("\n").filter((id) => id !== "" && wanted.has(id)), head: refs.head, upstream: refs.target })
     if (waiting === null) return { unknown: true }
   }
-  if (waiting.length > 0) return { saved_at: new Date(waiting[0].at).toISOString(), age_minutes: Math.floor((now - waiting[0].at) / 60_000) }
+  if (waiting.length > 0 && overdue(waiting[0].at)) return { saved_at: new Date(waiting[0].at).toISOString(), age_minutes: Math.floor((now - waiting[0].at) / 60_000) }
   if (compared && (record.head === refs.head || !overdue(record.read_at))) return null
   const dates = yield ["log", "--no-merges", "--format=%at", refs.head, "--not", refs.target, ...(compared ? [record.head] : []), "--"]
   return dates === null || dates.split("\n").some((date) => date !== "" && overdue(Number(date) * 1000)) ? { unknown: true } : null

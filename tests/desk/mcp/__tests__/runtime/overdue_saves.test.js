@@ -177,6 +177,54 @@ test("a save someone else published after the last comparison is no longer repor
   await assertQuiet(shared.root)
 })
 
+test("when over 100 older saves have landed since the last comparison, the ones after them are still reported", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  let last
+  for (let i = 0; i < 112; i += 1) last = save(shared.root, 300 - i, { [`track/existing/n${i}.md`]: `Note ${i}\n` })
+  await work(shared.root)
+  shared.allowPushes()
+  shared.publishElsewhere(Object.fromEntries(Array.from({ length: 111 }, (_, i) => [`track/existing/n${i}.md`, `Note ${i}\n`])))
+  git(shared.root, ["fetch", "-q"])
+  await assertOverdue(shared.root, last)
+})
+
+test("a published save isn't blamed for a newer save that repeats its line", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 120, { [LOG]: "- Started the work\n- Checked CI\n" })
+  await work(shared.root)
+  shared.allowPushes()
+  shared.publishElsewhere({ [LOG]: "- Started the work\n- Checked CI\n" })
+  git(shared.root, ["fetch", "-q"])
+  save(shared.root, 0, { [LOG]: "- Started the work\n- Checked CI\n- Checked CI\n" })
+  await assertQuiet(shared.root)
+})
+
+test("a save that is in the remote's history isn't reported after someone rewords it there", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 120, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(shared.root)
+  shared.allowPushes()
+  git(shared.root, ["push", "-q", "origin", "main"])
+  git(shared.elsewhere, ["pull", "-q", "--ff-only"])
+  shared.publishElsewhere({ [LOG]: "- Started the work\n- Found the real cause\n" })
+  git(shared.root, ["fetch", "-q"])
+  await assertQuiet(shared.root)
+})
+
+test("a large save keeps its age when the remote moves", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  const savedAt = save(shared.root, 90, { "track/existing/big.md": Array.from({ length: 60_000 }, (_, i) => `Row number ${i} of the export\n`).join("") })
+  await work(shared.root)
+  shared.allowPushes()
+  shared.publishElsewhere({ "track/existing/theirs.md": "Theirs\n" })
+  git(shared.root, ["fetch", "-q"])
+  await assertOverdue(shared.root, savedAt)
+})
+
 test("a branch that publishes through its own pull request says nothing, whatever was recorded for the main one", async () => {
   const shared = await desk()
   shared.refusePushes()

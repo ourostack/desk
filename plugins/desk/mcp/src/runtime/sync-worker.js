@@ -51,7 +51,7 @@ import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
-import { awaitReads, overdueSave, overdueWords, recordWaitingSaves, runReads } from "./overdue-saves.js"
+import { awaitReads, NO_NETWORK, overdueSave, overdueWords, recordWaitingSaves, runReads } from "./overdue-saves.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { readUpstreamRefs } from "./fast-refs.js"
@@ -62,7 +62,7 @@ import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublicat
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { runner, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -159,9 +159,9 @@ export function reportGitReadFailure(reason) {
 const gitReads = createGitReader({ onError: reportGitReadFailure })
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
-async function runAsync(root, args, signal) {
+async function runAsync(root, args, signal, extraEnv = {}) {
   signal?.throwIfAborted()
-  const result = await gitReads.read({ root, args, env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1" }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
+  const result = await gitReads.read({ root, args, env: { ...gitEnv(), GIT_NO_REPLACE_OBJECTS: "1", ...extraEnv }, timeoutMs: GIT_TIMEOUT_MS }, { signal })
   signal?.throwIfAborted()
   return result
 }
@@ -1665,14 +1665,15 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 
 /** `overdueSave` for desk_status, which never blocks on Git. */
 export function overdueSaveAsync({ root, env, signal }) {
-  return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal))
+  return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal, NO_NETWORK))
 }
 
 function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSync }) {
   try {
     // A linked checkout publishes through its own pull request.
     if (isLinkedCheckout(root)) return receipt
-    const overdue = runReads(overdueSave({ root, env }), (args) => run(spawnGit, root, args))
+    const git = runner(spawnGit, root)
+    const overdue = runReads(overdueSave({ root, env }), (args) => git(args, GIT_TIMEOUT_MS, NO_NETWORK))
     if (overdue === null) return receipt
     return { ...receipt, desk_note: `${receipt.desk_note} ${overdueWords(overdue)}`, desk_oldest_unpublished: overdue }
   } catch {
