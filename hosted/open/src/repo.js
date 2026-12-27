@@ -3,7 +3,7 @@ import { deflateSync, inflateSync } from "node:zlib";
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
-import { EACH, objectsIn, sha1 } from "./pack.js";
+import { EACH, objectsIn, sha1, TOO_MUCH } from "./pack.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
@@ -11,7 +11,6 @@ const gitdir = "/git";
 export const FULL = 50_000_000;
 // Bytes of what a repository on GitHub unpacks to. Past this it is held in part too, however small it comes: many versions of one big file made 500 MB of 41, and Cloudflare stopped every try (measured 2026-12-26).
 export const UNPACKED = 100_000_000;
-const TOO_MUCH = new Error("That is too much to hold whole");
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
 // Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,150 commits, where both take as long (measured 2026-12-25): Desk doesn't say who made the ones it left out.
@@ -272,14 +271,20 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
   const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
 
-  // Calls `each(oid, type, object, packed)` for every object in `pack`.
-  async function unpack(pack, each) {
+  // Calls `each(oid, type, object, packed)` for every object in `pack`, which may be `limit` bytes together.
+  async function unpack(pack, each, limit) {
     room = Math.min(room, BOTH - pack.byteLength);
     let size = 0;
     let before;
-    for (const one of objectsIn(pack, KEPT / 2)) {
+    // Two versions of a file of 45 MB fit in memory, and three don't. So the loop below never holds what is in one, which would stay until the next is made (measured 2026-12-26).
+    const taken = async (one) => {
+      const [, , { byteLength }] = one;
       await each(...one);
-      if ((size += one[2].byteLength + EACH) < LOT) continue;
+      one.length = 0;
+      return byteLength + EACH;
+    };
+    for (const one of objectsIn(pack, KEPT / 2, limit)) {
+      if ((size += await taken(one)) < LOT) continue;
       size = 0;
       // Cloudflare stops a desk whose writes have waited for half a minute, which taking 45 MB of notes apart in one go did. So no more than two lots wait at once.
       await new Promise((next) => setTimeout(next));
@@ -511,51 +516,58 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     /** How many objects are here. */
     count: () => sql.exec("SELECT count(*) AS n FROM files WHERE part = 0 AND folder > ? AND folder < ?", `${gitdir}/objects/`, `${gitdir}/objects0`).one().n,
 
-    /** What is in each of the files `oids`, in any order, as `[oid, text]`. The ones that aren't here come from what `remote` answers, or fail without it. */
-    async *read(oids, remote = null) {
+    /** What is in each of the files `oids`, in any order, as `[oid, text]`, up to `most` bytes of it. The ones that can't be read here come from what `remote` answers, or fail without it, and stay here when `keeps` says so. One that isn't there either has null for its text. */
+    async *read(oids, remote = null, { most, keeps } = {}) {
       const away = [];
       for (const oid of new Set(oids)) {
-        const found = await git.readBlob({ ...at, oid }).catch((error) => { if (!remote) throw error; return missing(error); });
-        if (found) yield [oid, plainText(found.blob)];
+        const found = await git.readBlob({ ...at, oid }).catch((error) => { if (!remote) throw error; });
+        if (found) yield [oid, plainText(found.blob.subarray(0, most))];
         else away.push(oid);
       }
       while (away.length) {
-        const found = [];
-        const from = await remote();
-        await unpack(await packOf(from, away.splice(0, BATCH)), (oid, _type, object) => { found.push([oid, plainText(object)]); });
-        yield* found;
+        const some = new Set(away.splice(0, BATCH));
+        let lost;
+        const pack = await packOf(await remote(), [...some]).catch((error) => { if (!some.delete(lost = /not our ref (\w+)/.exec(error.message)?.[1])) throw error; });
+        if (!pack) {
+          away.push(...some);
+          yield [lost, null];
+          continue;
+        }
+        // One at a time, because all of them together can be more than fits in memory.
+        for (const [oid, type, object, packed] of objectsIn(pack, KEPT / 2)) {
+          if (keeps) await keep(oid, type, object, packed);
+          some.delete(oid);
+          yield [oid, plainText(object.subarray(0, most))];
+        }
+        for (const oid of some) yield [oid, null];
       }
     },
 
     /** Downloads all that `remote` has beside what is here. The desk doesn't change yet, because a download can fail halfway. Returns its last commit, or null when it has none, and `take`, which makes this repository
-     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`, once `remote.over` has noted that. The `part` it answers says which it was. */
+     * that one, at once, and whether it is `whole`: not only what is new. With `from`, a commit this repository has all of, only what is new comes. When `from` is no longer in its history all of it comes, so nothing they took out of that is kept here. `remote.part` says to leave its history and other files there, and so does unpacking to more than `remote.most`. The `part` it answers says which it was. */
     async restore(remote, from = null) {
       const there = (await refs(remote)).get(MAIN) ?? null;
       const objects = new Set();
-      let { part } = remote;
-      const download = async (from, most = Infinity) => {
-        let size = 0;
-        await unpack(await packOf(remote, [there], { part, from }), async (...one) => {
-          if ((size += one[2].byteLength) > most) throw TOO_MUCH;
-          objects.add(await keep(...one));
-        });
-      };
-      // A repository that can't send only a part is asked for all of it.
-      if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
-      const whole = !(there && from && (await reaches(there, from)));
-      const all = async (most) => {
+      let { part, most } = remote;
+      const download = async (from) => unpack(await packOf(remote, [there], { part, from }), async (...one) => objects.add(await keep(...one)), part ? Infinity : most);
+      const all = async () => {
         objects.clear();
         this.rest();
-        await download(null, most);
+        await download();
       };
-      if (there && whole) await all(part ? Infinity : remote.most).catch(async (error) => {
+      let whole = !(there && from);
+      // A repository that can't send only a part is asked for all of it.
+      if (!whole) {
+        await download(from).catch((error) => { if (error === TOO_MUCH) part = whole = true; else if (error.name === "TimeoutError") throw error; });
+        whole ||= !(await reaches(there, from));
+      }
+      if (there && whole) await all().catch((error) => {
         if (error !== TOO_MUCH) throw error;
-        remote.over();
         part = true;
-        await all();
+        return all();
       });
       // The folders that an undo brings back, before anything changes: without them the desk couldn't open.
-      else if (there && remote.part) await inTime(UNDO, () => differ(from, there));
+      else if (there && part) await inTime(UNDO, () => differ(from, there));
       return {
         head: there,
         whole,

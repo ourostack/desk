@@ -308,12 +308,38 @@ test("a repository that unpacks to too much is taken in part instead, and what w
   let last = desk.commit("Ann", [], { "x.md": "# X\n" }, null);
   for (let n = 0; n < 20; n += 1) last = desk.commit("Ann", [last], { "log.txt": `${"some words more ".repeat(20_000)}${n}\n` });
   desk.push(last);
-  let over = 0;
-  const { take, whole, part } = await desk.repo.restore({ ...desk.remote, most: 2_000_000, over: () => { over += 1; } });
-  assert.deepEqual([over, whole, part], [1, true, true]);
+  const { take, whole, part } = await desk.repo.restore({ ...desk.remote, most: 2_000_000 });
+  assert.deepEqual([whole, part], [true, true]);
   take();
   assert.equal(desk.repo.count(), 2, "only the last commit and its folder stay");
   assert.deepEqual([...(await desk.repo.files(last)).keys()], ["x.md"]);
+});
+
+test("what is too much to unpack makes a desk that is held whole one held in part when it comes later too", async (t) => {
+  const desk = begin(t, false);
+  const first = desk.commit("Ann", [], { "x.md": "# X\n" }, null);
+  desk.push(first);
+  await desk.look();
+  desk.push(desk.commit("Ann", [first], { "log.txt": "some words more ".repeat(200_000) }));
+  const { whole, part } = await desk.repo.restore({ ...desk.remote, most: 2_000_000 }, first);
+  assert.deepEqual([whole, part], [true, true]);
+  assert.ok(!(await desk.repo.restore(desk.remote, first)).part, "unless there is no limit, as in our own store");
+});
+
+test("a note that is damaged here comes again, and one that is nowhere is said to be, and the others come too", async (t) => {
+  const desk = begin(t, false);
+  const files = Object.fromEntries(["a", "b", "c"].map((name) => [`${name}.md`, `# ${name}\n`]));
+  desk.push(desk.commit("Ann", [], files, null));
+  await desk.look();
+  const [a, b, c] = Object.keys(files).map((path) => desk.git("rev-parse", `main:${path}`));
+  const at = (oid) => `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
+  desk.store.exec("DELETE FROM files WHERE path = ?", at(a));
+  desk.store.exec("UPDATE files SET data = ? WHERE path = ?", Buffer.from("not what was here"), at(b));
+  const nowhere = "f".repeat(40);
+  const read = async (...how) => new Map(await Array.fromAsync(desk.repo.read([nowhere, a, b, c], ...how)));
+  await assert.rejects(read());
+  assert.deepEqual(await read(async () => desk.remote, { keeps: true, most: 3 }), new Map([[a, "# a"], [b, "# b"], [c, "# c"], [nowhere, null]]));
+  assert.deepEqual(await Array.fromAsync(desk.repo.read([a, b])), [[a, "# a\n"], [b, "# b\n"]]);
 });
 
 test("a desk held whole that has lost something fails before it sends the rest", async (t) => {

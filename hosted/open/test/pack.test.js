@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { objectsIn } from "../src/pack.js";
+import { objectsIn, TOO_MUCH } from "../src/pack.js";
 
 const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1"));
 const oidOf = (type, object) => sha1(`${type} ${object.length}\0`, object).digest("hex");
@@ -75,6 +75,23 @@ test("a change by name can come before what it is a change to", () => {
   assert.throws(() => opened(packed([last, middle])), /a change to something that it doesn't have/);
 });
 
+test("what comes to too much is refused before it is unpacked, by itself or as a change", () => {
+  const old = Buffer.from("one\n");
+  const taking = (limit, pack) => () => [...objectsIn(pack, 1000, limit)];
+  // It says how big it is, and nothing that would unpack follows.
+  const says = Buffer.from(packed([[3, Buffer.alloc(1000)]]).subarray(0, -20));
+  says.fill(255, 14);
+  assert.throws(taking(999, sealed(says)), TOO_MUCH);
+  assert.throws(taking(1000, sealed(says)), /doesn't unpack/);
+  // One that says it makes 100 MB, and has nothing to make it of.
+  assert.throws(taking(50_000_000, packed([[3, old], [6, Buffer.concat([number(4), number(100_000_000)]), 0]])), TOO_MUCH);
+  // What is made again for a later one, because nothing stays in memory here, counts once.
+  const [pack, right] = chain(6);
+  const all = right.reduce((sum, [, , text]) => sum + text.length, 0);
+  assert.equal([...objectsIn(pack, -1, all)].length, 6);
+  assert.throws(() => [...objectsIn(pack, -1, all - 1)], TOO_MUCH);
+});
+
 test("a pack that is cut off, or has one byte that isn't what was sent, gives nothing", () => {
   const [pack] = chain(5);
   const none = (bytes) => assert.throws(() => objectsIn(bytes, 1000).next(), /cut off or changed/);
@@ -93,6 +110,9 @@ test("what Git doesn't send is refused, and says why", () => {
   refuses(/doesn't fit/, [6, change(old, 9, old), 0]);
   refuses(/doesn't fit/, [6, Buffer.from([4, 1, 0]), 0]);
   refuses(/cut off/, [6, Buffer.from([4, 9, 1, 65]), 0]);
+  // Its last piece doesn't say where it is from, or how long all of it is.
+  refuses(/doesn't fit/, [6, Buffer.from([4, 4, 0x91]), 0]);
+  refuses(/cut off/, [6, Buffer.from([4]), 0]);
   const whole = packed([[3, old]]).subarray(0, -20);
   assert.throws(() => opened(sealed(Buffer.concat([whole, old]))), /more than it says/);
   assert.throws(() => opened(sealed(whole.subarray(0, -6))), /doesn't unpack/);
