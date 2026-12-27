@@ -2073,7 +2073,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
   assert.deepEqual(wake.events.map(event => [event.number, event.why]), [
     [101, "carry on"], [103, "new issue"], [2, "comment 42 by reader"], [102, "look-again time passed"],
   ])
-  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*do not lift holds/u)
+  assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*are reminders to review/u)
   assert.ok(wake.message.includes(work))
   assert.equal(out.calls, 8)
   assert.equal(requests.filter(request => request === "/101/comments").length, 4)
@@ -2149,7 +2149,7 @@ test("a pending new assignment becomes review only when its live deadline surviv
   w.comments = async () => [claim(71, "Working.", T(1), "peer")]
   const [retry] = (await w.run("poll", 120)).wakes
   assert.deepEqual(retry?.events.map(event => event.why), ["look-again time passed"])
-  assert.match(retry.message, /Review only/u)
+  assert.match(retry.message, /a reminder to check/u)
   assert.notEqual(mixed.id, retry.id)
 })
 
@@ -2565,7 +2565,7 @@ test("a stale first sighting never says new issue, and a passed time still calls
   w.issues[0].updated_at = T(3)
   assert.deepEqual((await w.poll(NOW + 24 * HOUR + 60_000)).wakes, [])
   const [due] = (await w.poll(NOW + 24 * HOUR + 120_000)).wakes
-  assert.match(due.message, /Review only/u)
+  assert.match(due.message, /a reminder to check/u)
   assert.doesNotMatch(due.message, /deliver|release the claim/u)
 })
 
@@ -2638,7 +2638,7 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   const due = await w.poll(NOW + 120_000)
   assert.deepEqual(due.errors, [])
   assert.deepEqual(due.wakes.map(wake => wake.events.map(event => [event.number, event.why])), [[[12, "look-again time passed"]]])
-  assert.match(due.wakes[0].message, /#12 Review the hold \(look-again time passed\).*review only/iu)
+  assert.match(due.wakes[0].message, /#12 Review the hold \(look-again time passed\).*a reminder to check/iu)
   const later = await w.poll(NOW + 180_000)
   assert.deepEqual(later.wakes, [])
   assert.deepEqual([early.calls, due.calls, later.calls], [1, 1, 1])
@@ -2679,7 +2679,7 @@ test("a delivered look-again batch names every hold and retries only the unanswe
   w.comments = async (_, n) => [replies[n - 1]]
   const [batch] = (await w.poll()).wakes
   for (const row of rows) assert.match(batch.message, new RegExp(`#${row.number}\\b`, "u"))
-  assert.match(batch.message, /each issue.*lift.*evidence.*what you found.*new .*Look again by:/iu)
+  assert.match(batch.message, /each issue.*link what shows it.*remove its line.*what you found.*new .*Look again by:/iu)
   for (const reply of replies.slice(0, 24)) reply.body = `Owner approved. Hold lifted.\n${DRAIN_STATUS_MARKER}`
   replies[24].body = `Still blocked.\nLook again by: 2026-11-14T06:00Z\n${DRAIN_STATUS_MARKER}`
   replies[22].body = `No change.\nLook again by: ${one}\n${DRAIN_STATUS_MARKER}`
@@ -2693,7 +2693,7 @@ test("a delivered look-again batch names every hold and retries only the unanswe
   assert.deepEqual(retry.events.map(event => [event.number, event.why, event.lookAgain]), [
     [23, "title or body edited", [one]], [25, "look-again time passed", [two]],
   ])
-  assert.match(retry.message, /review only.*each issue/iu)
+  assert.match(retry.message, /reminders to review.*each issue/iu)
 })
 
 test("a named claim owner rechecks a legacy look-again delivery on a 304 before retrying a moved deadline", async () => {

@@ -38,7 +38,7 @@
 
 import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -286,6 +286,57 @@ function clearInvalidStatus(file) {
   if (!stats.isFile() || stats.size > STATUS_MAX_BYTES || jsonObject(readFileSync(file, "utf8")) === null) setAsideInvalidStatus(file)
 }
 
+// The status file and its recovery receipts stay under the original binding. Only a fresh
+// delivery can attest to a physical checkout. An old path alone could have been a link.
+function deliveryKey(root) {
+  try {
+    return lastStartRootKey(realpathSync.native(root))
+  } catch {
+    return null
+  }
+}
+
+// Even a legacy ledger needs a resolved checkout. A bound ledger also needs a match.
+function workerStatus(status, key) {
+  const previous = status?.delivery_proof?.root
+  if (Array.isArray(status?.delivered) && (key === null || (previous && previous !== key))) return { ...status, delivered: [] }
+  return status
+}
+
+// A worker predating this binding can replace `delivered` while preserving unknown fields.
+const deliveryStamp = (key, ids, inherited) => lastStartRootKey(JSON.stringify([key, ids, inherited]))
+
+function confirmedDelivery(status, key) {
+  const proof = status?.delivery_proof
+  const ids = status?.delivered
+  if (!Array.isArray(ids) || proof?.root !== key || !Array.isArray(proof.inherited) ||
+      proof.stamp !== deliveryStamp(key, ids, proof.inherited)) return []
+  const inherited = new Set(proof.inherited)
+  return ids.filter((_, index) => !inherited.has(index))
+}
+
+// A merge keeps historical IDs for the worker, but cannot vouch for them. Store
+// their positions in this exact list so reordering or trimming it cannot shift proof.
+function deliveryProof(key, ids, previous) {
+  const unbound = new Set(Array.isArray(previous?.delivered) ? previous.delivered : [])
+  for (const id of confirmedDelivery(previous, key)) unbound.delete(id)
+  const inherited = []
+  ids.forEach((id, index) => { if (unbound.has(id)) inherited.push(index) })
+  return { root: key, inherited, stamp: deliveryStamp(key, ids, inherited) }
+}
+
+// Git reports the physical top to nested desks. The pointer only locates the writer's
+// status; the delivery and its checkout binding must still agree in that atomic record.
+export function checkoutDelivery(root, env) {
+  const key = deliveryKey(root)
+  if (key === null) return []
+  const dir = path.join(resolveDeskStateDir({ env }), "sync")
+  const pointer = readCheckedObject(path.join(dir, `${key}.delivery.json`))
+  const owner = pointer.state === "none" ? key : pointer.value?.owner
+  if (typeof owner !== "string" || !/^[0-9a-f]{16}$/u.test(owner)) return []
+  return confirmedDelivery(readJsonIfPresent(path.join(dir, `${owner}.status.json`)), key)
+}
+
 /** Merges `patch` into the JSON file at `file`: an object, or a function of the record as it is at the moment of the write, called again if another writer got in first. */
 export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root, env })) {
   try {
@@ -298,13 +349,36 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
   }
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   clearInvalidStatus(file)
+  const key = deliveryKey(root)
   let next
+  let recordsDelivery
   updateFileSync(file, (text) => {
-    const current = jsonObject(text) ?? {}
-    next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
+    const stored = jsonObject(text) ?? {}
+    const current = workerStatus(stored, key)
+    const changes = typeof patch === "function" ? patch(current) : patch
+    next = { ...stored, ...changes }
+    recordsDelivery = Object.hasOwn(changes, "delivered")
+    if (recordsDelivery && key === null) {
+      // Keep the IDs and their binding together. Losing the binding would make them
+      // look like legacy IDs to the next worker, even after the link moved.
+      next.delivered = stored.delivered
+      next.delivery_proof = stored.delivery_proof
+    } else if (recordsDelivery) {
+      next.delivery_proof = Array.isArray(next.delivered)
+        ? deliveryProof(key, next.delivered, typeof patch === "function" ? current : null)
+        : undefined
+    }
     return `${JSON.stringify(next)}\n`
   }, { newestWins: true })
-  return next
+  if (recordsDelivery && key !== null) {
+    const owner = lastStartRootKey(root)
+    const pointer = path.join(path.dirname(file), `${key}.delivery.json`)
+    if (key !== owner || existsSync(pointer)) {
+      clearInvalidStatus(pointer)
+      updateFileSync(pointer, () => JSON.stringify({ owner }), { newestWins: true })
+    }
+  }
+  return workerStatus(next, key)
 }
 
 /** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
@@ -456,7 +530,7 @@ export function readFetchOkAt({ root, env }) {
 
 /** `desk_status`'s own read of the worker's last recorded outcome, or `null` when nothing has run yet. Never throws. */
 export function readSyncStatus({ root, env }) {
-  return readJsonIfPresent(syncStatusPath({ root, env }))
+  return workerStatus(readJsonIfPresent(syncStatusPath({ root, env })), deliveryKey(root))
 }
 
 function changedBlock(current, observed) {
