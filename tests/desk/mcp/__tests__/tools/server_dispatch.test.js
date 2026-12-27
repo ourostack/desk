@@ -154,9 +154,12 @@ test("a move or rename carries the other updates in the same call, and says whic
   assert.deepEqual([parseResult(move).to, parseResult(move).update.path], ["old-track/book-flights-now", "old-track/book-flights-now/task.md"])
   assert.match(await fs.readFile(path.join(root, "old-track", "book-flights-now", "task.md"), "utf8"), /Packed the bags\./u)
 
-  const half = await call("task_update", { track: "old-track", slug: "book-flights-now", to_slug: "book-flights", status: "nonsense" })
+  const early = await call("task_update", { track: "old-track", slug: "book-flights-now", to_slug: "book-flights", status: "nonsense" })
+  assert.match(parseResult(early).message, /invalid status/u)
+  await fs.access(path.join(root, "old-track", "book-flights-now"))
+  const half = await call("task_update", { track: "old-track", slug: "book-flights-now", to_slug: "book-flights", correct: [{ wrong: "not on the card", right: "x", checked: "the card" }] })
   assert.equal(half.isError, true)
-  assert.match(parseResult(half).message, /^task_update: Send only the update again, for the task at old-track\/book-flights: the move is saved\. It failed with: .*invalid status/u)
+  assert.match(parseResult(half).message, /^task_update: Send only the update again, for the task at old-track\/book-flights: the move is saved\. It failed with: ./u)
 
   await call("task_create", { track: "old-track", slug: "book-trip", title: "T" })
   const merged = parseResult(await call("task_update", { track: "old-track", slug: "book-trip", into_task: "book-flights", note: "Same trip." }))
@@ -197,9 +200,12 @@ test("a move with an update checks what was read before it moves, and a call tha
   assert.equal((await call("track_update", { slug: "trips", allow_dirty: true, body_append: "More." })).path, "trips/track.md")
 
   await call("task_archive", { ...same, outcome: "cancelled" })
-  const held = await call("task_update", { ...same, to_slug: "book-boats", note: "Boats." })
+  // Live work on an archived card is said before the card moves; any other change goes with the move.
+  const held = await call("task_update", { ...same, to_slug: "book-boats", status: "processing" })
   assert.equal(held.code, "task_update_move_archived_with_update")
-  const back = await call("task_update", { ...same, to_slug: "book-boats", unarchive: true, note: "Boats." })
+  const kept = await call("task_update", { ...same, to_slug: "book-ferries", note: "Ferries." })
+  assert.equal(kept.update.path, "trips/_archive/book-ferries/task.md")
+  const back = await call("task_update", { ...same, slug: "book-ferries", to_slug: "book-boats", unarchive: true, note: "Boats." })
   assert.equal(back.update.path, "trips/book-boats/task.md")
 })
 
