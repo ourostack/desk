@@ -1,1 +1,0 @@
-Session start now lists newly added lesson topics first, so a long shelf no longer hides the latest addition. The list and the count of omitted topics fit in 1,500 characters. Read `LESSONS.md` for the full shelf.

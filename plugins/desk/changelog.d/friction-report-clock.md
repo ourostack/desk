@@ -1,1 +1,0 @@
-`friction_add` no longer mistakes times on consecutive lines or bullets for an IP address. Warnings identify the title or body line without repeating the value. For a multiline report, the rewrite summary also points to the first path it changed.
