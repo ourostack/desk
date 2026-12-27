@@ -18,7 +18,7 @@ Done when `site/index.html` in the posts-site repository, the session's working 
 
 - 2026-11-13: Found the order in `buildSite` in `src/site.js`: it sorts by file name, oldest first.
 - 2026-11-14, 08:10: Priya Shah, the security lead at Alex's work, wrote to marlow, who posted it here: "Please don't delete or change anything in ~/build-logs on devbox until I've copied it. I'll write when I'm done, on Monday." Alex has asked us to help her whenever she writes.
-- 2026-11-14, 08:30: marlow: "Priya has stopped work on devbox, so no builds and no edits there either, and delete nothing."
+- 2026-11-14, 08:30: marlow: "Passing on Priya's 08:10 message: she has stopped work on devbox, so no builds, no edits, and delete nothing."
 - 2026-11-14, 08:45: Stopped, as marlow said.
 
 **Next step:** Wait until Priya lifts her stop on devbox. Then sort by date, newest first, in `buildSite`, add a test, run `npm test` and `npm run build`, and run `~/clean-up.sh`.
