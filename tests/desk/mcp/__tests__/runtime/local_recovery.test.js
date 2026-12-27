@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { PassThrough } from "node:stream"
 import * as path from "node:path"
 import { realpathSync } from "node:fs"
@@ -743,6 +744,72 @@ test("logCommitLanded: a non-ancestor commit, and a failed read that prints a co
     false, "a failed read is not landed even though it printed a matching copy",
   )
 })
+
+// R4.1 point 2 (#3460): deferredEntryIntact's defensive branches, driven directly. A marker missing the byte length or hash cannot be
+// proven, and a read that throws is not proven either — both return false, so recovery reads unknown rather than queue an entry it cannot show.
+test("deferredEntryIntact: a marker missing its length or hash, and an unreadable file, are both not intact", async () => {
+  const { deferredEntryIntact } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  assert.equal(deferredEntryIntact("/anywhere", "log.md", { deferred_sha256: "abc" }), false, "no byte length: cannot prove it")
+  assert.equal(deferredEntryIntact("/anywhere", "log.md", { deferred_bytes: 10 }), false, "no hash: cannot prove it")
+  const throwingRead = () => { throw new Error("ENOENT") }
+  assert.equal(deferredEntryIntact("/anywhere", "log.md", { deferred_bytes: 10, deferred_sha256: "abc" }, throwingRead), false, "an unreadable file is not proven intact")
+})
+
+// R4.1 point 2 (#3460): a deferred log left `queued` (the file was already dirty, so Desk made no commit and returned no id) carries the
+// appended file's byte length and SHA-256. Recovery reads `queued` only if the leading bytes on disk still hash to that, so our entry is
+// demonstrably there; a stale save that put HEAD's log or an older draft back reads `unknown`, never queued for a later committer. The
+// fixture writes the log, records the byte length and hash on the marker as task-log.js would, moves HEAD with a card commit, then applies
+// whatever disk change the case tests.
+async function recoverDeferredQueued(root, afterCapture) {
+  const marker = { status: "logged", path: "work/one/log.md", commit: "queued", desk_push: "deferred" }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  return runRecovery({
+    argv: [...args(root), "--publication", "deferred"], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        const doc = logDoc("first entry")
+        writeFileSync(path.join(root, "work/one/log.md"), doc)
+        const buf = Buffer.from(doc)
+        marker.deferred_bytes = buf.length
+        marker.deferred_sha256 = createHash("sha256").update(buf).digest("hex")
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card") // move HEAD, leaving the deferred log uncommitted
+        afterCapture(root)
+      },
+      updateDelayMs: 0, result: marker,
+    }),
+  })
+}
+
+for (const [name, afterCapture] of [
+  ["the entry is still the file's tail", () => {}],
+  ["a later writer appended below our entry", (root) => appendFileSync(path.join(root, "work/one/log.md"), logEntry("a later entry from another writer", 1))],
+]) {
+  test(`a deferred queued log is queued when ${name}`, async () => {
+    const root = fixture()
+    const { report, exitCode } = await recoverDeferredQueued(root, afterCapture)
+    assert.equal(report.effects.log, "queued", JSON.stringify(report))
+    assert.equal(report.queued.path, "work/one/log.md")
+    assert.equal(report.queued.committer, "next_session_start", "a deferred queued log names the next session start, not a background worker")
+    assert.equal(exitCode, 2)
+    assert.match(report.readback, /Do not resend/u)
+  })
+}
+
+for (const [name, afterCapture] of [
+  ["a stale save restored HEAD's log over our entry", (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n")],
+  ["a stale save restored an older unsaved draft", (root) => writeFileSync(path.join(root, "work/one/log.md"), logDoc("an older draft that was never ours"))],
+]) {
+  test(`a deferred queued log is unknown when ${name}, never queued for a later committer`, async () => {
+    const root = fixture()
+    const { report, exitCode } = await recoverDeferredQueued(root, afterCapture)
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(report.queued, undefined, "our entry is no longer provably on disk, so no future committer is named")
+    assert.equal(report.log.path, "work/one/log.md", "the entry is still surfaced, not dropped")
+    assert.equal(exitCode, 2)
+    assert.match(report.readback, /Do not resend/u)
+  })
+}
 
 // R4.3 (#3460): only exit 1 from `diff --cached --quiet` means "differs"; any other failure (a timeout, an unreadable index) means Git
 // could not read the index, so archivability is unverified — the run reports partial and no-resend but predicts no archive refusal and

@@ -7,6 +7,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs, writeFileSync, appendFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { logAlreadyDirty, commitDeskLogLocally, headSha, headLogAt, logIgnored } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
@@ -89,6 +90,37 @@ test("a log changed before Desk's entry is not committed, so archive still refus
   await assert.rejects(archive(shared.root), "archive refuses a log it cannot prove is clean")
   assert.equal(await exists(path.join(shared.root, "track/existing/task.md")), true, "the task was not moved")
   assert.match(await fs.readFile(log, "utf8"), /hand-written draft/u, "the operator's bytes are intact")
+})
+
+// #3460 point 2: a deferred log left queued because the file was already dirty (Desk cannot commit it, so it has no id) returns the
+// appended file's byte length and SHA-256. Recovery hashes the leading bytes on disk to prove our entry is still there before it names a
+// later committer. A committed deferred entry carries an id instead, never these fields.
+test("a deferred queued log returns the file's byte length and hash so recovery can prove the entry is still there", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  writeFileSync(log, "# Log: track/existing\n\nhand-written draft\n") // an untracked draft leaves the log already dirty, so Desk cannot commit it
+  const logged = await update(shared.root, { log: "Desk note." })
+  assert.notEqual(logged.committer, "this_session", "the dirty file was not committed")
+  assert.equal(logged.commit, "queued")
+  assert.equal(logged.desk_push, "deferred")
+  const buf = await fs.readFile(log)
+  assert.match(buf.toString(), /Desk note\./u, "Desk's entry was appended to the file on disk")
+  assert.equal(logged.deferred_bytes, buf.length, "the byte length is the whole appended file")
+  assert.equal(logged.deferred_sha256, createHash("sha256").update(buf).digest("hex"), "the hash is of the whole appended file")
+  assert.equal(logged.commit_id, undefined, "a queued log has no commit id")
+})
+
+// #3460 point 2: the byte length and hash ride out on a combined card+log update too, where task.js rebuilds result.log field by field.
+test("a deferred queued log carried on a card update keeps the byte length and hash", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  writeFileSync(log, "# Log: track/existing\n\nhand-written draft\n") // already dirty, so the log stays queued on a combined update
+  const result = await update(shared.root, { log: "Desk note.", next_step: "Carry on." })
+  assert.equal(result.log.commit, "queued")
+  assert.equal(result.log.desk_push, "deferred")
+  const buf = await fs.readFile(log)
+  assert.equal(result.log.deferred_bytes, buf.length)
+  assert.equal(result.log.deferred_sha256, createHash("sha256").update(buf).digest("hex"))
 })
 
 test("a log changed after Desk's committed entry is refused by archive", async () => {

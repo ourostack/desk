@@ -1922,6 +1922,34 @@ test("commitFileContent keeps a deletion of a new log staged during the commit, 
   assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
 })
 
+// R4.2 (#3460), the drain's exact case: the new log is already staged, and the deletion lands AFTER the second index read, just before the
+// refresh would run — there is no read-tree call to hook, so hook the parent lookup (`rev-list --parents`) that follows the second read.
+// The refresh must still be skipped (the staged entry differs from the parent's absent one), so the deletion stands: still `D`, archive refuses.
+test("commitFileContent keeps a new log's deletion staged after the second read, during the parent lookup", async () => {
+  const root = await mkTempRepo()
+  writeFileSync(path.join(root, "other.md"), "x\n")
+  git(root, ["add", "other.md"])
+  git(root, ["commit", "-qm", "c0"]) // the commit's parent has no log.md: a new log
+  writeFileSync(path.join(root, "log.md"), "entry\n")
+  git(root, ["add", "log.md"]) // the new log is staged before the deferred commit
+  let committed = false
+  let raced = false
+  const stageDeletionDuringParentLookup = (cmd, args, opts) => {
+    if (args.includes("update-ref")) committed = true
+    // the second index read is commitFileContent's own `ls-files`; the parent lookup is the `rev-list --parents` right after it
+    if (committed && !raced && args.includes("rev-list") && args.includes("--parents")) {
+      raced = true
+      spawnSync("git", ["-C", root, "rm", "--cached", "-q", "log.md"], { encoding: "utf8" })
+      assert.match(spawnSync("git", ["-C", root, "diff", "--cached", "--name-status", "--", "log.md"], { encoding: "utf8" }).stdout, /^D\t/u, "the new log is staged for deletion (D) before the refresh would run")
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const answer = commitFileContent(root, "log.md", "entry\n", "task_update: log", stageDeletionDuringParentLookup)
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.equal(git(root, ["ls-files", "--", "log.md"]).trim(), "", "the staged deletion stands: the refresh did not add the new log back")
+  assert.notEqual(spawnSync("git", ["-C", root, "diff", "--cached", "--quiet", "--", "log.md"]).status, 0, "the folder still reads as a staged deletion, which archive refuses")
+})
+
 // R4.2 (#3460): when Git cannot read the log's index entry to compare it across the commit, commitFileContent skips the refresh rather
 // than fast-forwarding from an unknown baseline (which could undo a stage it never saw). Only its own index-entry read is failed here,
 // not the commit's. Fails on 0608ebccf, where the refresh ran whenever the commit landed.
@@ -1992,7 +2020,7 @@ test("commitFileContent skips the refresh when it cannot read the parent's entry
 // the id whether it in fact landed. The object was committed before the cut-off (readback unknown), so commit_id is present.
 test("commitFileContent returns the made commit_id when the branch update is cut off", async () => {
   const root = await mkTempRepo()
-  writeFileSync(path.join(root, "seed")); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
+  writeFileSync(path.join(root, "seed"), ""); git(root, ["add", "seed"]); git(root, ["commit", "-qm", "c0"])
   const cutAtUpdateRef = (cmd, args, opts) => {
     if (args.includes("update-ref")) { spawnSync(cmd, args, opts); return etimedoutResult() } // the ref moves, but the call is reported cut off
     return spawnSync(cmd, args, opts)

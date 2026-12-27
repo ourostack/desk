@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn, spawnSync } from "node:child_process"
-import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, statSync, promises as fs } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync, promises as fs } from "node:fs"
+import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { resolveStartupStateBranch } from "../src/runtime/startup-resolve.js"
@@ -285,6 +286,18 @@ export function logCommitLanded(root, env, rel, commitId, headState, headAfter, 
   return String(atHead.stdout).replace(/\r\n/gu, "\n").startsWith(String(atCommit.stdout).replace(/\r\n/gu, "\n"))
 }
 
+// R4.1 point 2 (#3460): a deferred log that stayed `queued` (the file was already dirty, so Desk made no commit and has no id) is still
+// `queued` only if our entry is demonstrably still on disk. task-log.js captured the file's byte length and SHA-256 right after the append;
+// recovery hashes the first that many bytes on disk and compares. A later append keeps the entry (the leading bytes are unchanged); a stale
+// save that put HEAD's log or an older draft back changes those bytes, so it reads `unknown`. The entry text is never read.
+export function deferredEntryIntact(root, rel, marker, read = readFileSync) {
+  if (typeof marker.deferred_bytes !== "number" || typeof marker.deferred_sha256 !== "string") return false
+  let buf
+  try { buf = read(path.join(root, rel)) } catch { return false }
+  if (buf.length < marker.deferred_bytes) return false
+  return createHash("sha256").update(buf.subarray(0, marker.deferred_bytes)).digest("hex") === marker.deferred_sha256
+}
+
 // The qualified namespace of one log: the root and every directory below it down to the leaf, each by exact (dev, ino). Any symbolic link, non-directory parent or non-regular leaf, and a root that is not its own real path, disqualifies it.
 function qualifyLog(root, rel) {
   try {
@@ -497,18 +510,25 @@ export async function runRecovery({
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
       // (committed at the new HEAD) resolves it, and a bare mismatch is never reported as queued for a later session to resend.
       const uncertain = queuedLog.commit === "unknown"
-      // R4.1 (#3460): "observed" rests on the id of the commit Desk made (`commit_id`), read from the raw tool result, not on the entry
-      // text. logCommitLanded confirms that exact commit is in effect at HEAD (an ancestor of headAfter, with HEAD's log still beginning
-      // with the commit's whole log, and disk equal to HEAD). So a bystander card commit, another session's own entry, an identical entry
-      // already present, a longer or fenced entry that contains the text, a quoted example, a correction, and a `child_session` entry are
-      // none of them special: the id either landed and holds or it did not. A cut-off ref update that in fact landed still reads observed,
-      // because the id is checked against history; one that did not land (the id is not an ancestor) stays unknown. The same gate guards
-      // the committed-marker and the uncertain/fall-through branches; the queued branch has no id and keeps main's HEAD-and-disk rule.
+      // R4.1 (#3460): when Desk made the log commit it returned that commit's id (`commit_id`, read from the raw tool result). "observed"
+      // then rests on the id, not the entry text: logCommitLanded confirms that exact commit is in effect at HEAD (an ancestor of headAfter,
+      // with HEAD's log still beginning with the commit's whole log, and disk equal to HEAD). So a bystander card commit, another session's
+      // own entry, an identical entry already present, a longer or fenced entry that contains the text, a quoted example, a correction, and a
+      // `child_session` entry are none of them special: the id either landed and holds or it did not. A cut-off ref update that in fact landed
+      // still reads observed; one that did not (the id is not an ancestor) stays unknown.
+      //   A log with no id of its own takes one of two rules (point 1,2). A deferred log stays `queued` only while our entry is still on disk
+      // (deferredEntryIntact); any other deferred outcome is `unknown`, exit 2, with no future committer. An ordinary log keeps main's weak
+      // rule: a still-pending entry is `queued` for the background worker, one the worker already committed (disk == the moved HEAD) is
+      // `observed`, and a bare mismatch is `unknown`.
       const landed = logCommitLanded(root, env, queuedPath, queuedLog.commit_id, logState, report.git.headAfter)
-      report.effects.log = committedLog
-        ? landed ? "observed" : "unknown"
+      const deferred = queuedLog.desk_push === "deferred"
+      const haveId = typeof queuedLog.commit_id === "string"
+      report.effects.log =
+        haveId ? (landed ? "observed" : "unknown")
+        : deferred ? (queuedLog.commit === "queued" && deferredEntryIntact(root, queuedPath, queuedLog) ? "queued" : "unknown")
         : !uncertain && logState === "pending" ? "queued"
-        : landed ? "observed" : "unknown"
+        : logState === "committed" ? "observed"
+        : "unknown"
       // The entry's path and state are always recorded, so an uncertain or already-committed entry is tracked, not dropped.
       report.log = { path: queuedPath, state: logState }
       // A confirmed commit is not the same as an index ready for archive. When the log is committed at the new HEAD but the real index

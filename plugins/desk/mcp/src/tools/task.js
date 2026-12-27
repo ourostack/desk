@@ -1487,8 +1487,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (contentAdmission !== null) result.content_admission = contentAdmission
   if (logged !== null) result.log = logged.commit === undefined ? { path: logged.path } : { path: logged.path, commit: logged.commit, committer: logged.committer, desk_push: logged.desk_push }
   // R4.1 (#3460): a deferred local commit ("committed"/"unknown") carries the id of the commit Desk made, so recovery can prove the entry
-  // landed from the id; a queued log has no id and is left as it was.
+  // landed from the id; a deferred queued log carries the appended file's byte length and hash so recovery can prove the entry is still on
+  // disk. A log with neither is left as it was.
   if (logged?.commit_id !== undefined) result.log.commit_id = logged.commit_id
+  if (logged?.deferred_sha256 !== undefined) { result.log.deferred_bytes = logged.deferred_bytes; result.log.deferred_sha256 = logged.deferred_sha256 }
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked

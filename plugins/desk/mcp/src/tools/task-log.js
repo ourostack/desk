@@ -129,7 +129,13 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       if (answer.readback === "unknown") return { ...base, commit: "unknown", ...(answer.commit_id === undefined ? {} : { commit_id: answer.commit_id }), desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null
-    return { ...base, ...(onGit ? { commit: "queued", ...receipt } : {}) }
+    // A deferred log left queued (the file was already dirty, so Desk made no commit and has no id) still has to be provable at recovery.
+    // Alongside the receipt, capture the appended file's byte length and SHA-256 so recovery can confirm our entry is still on disk from
+    // the leading bytes, never its text (#3460 point 2). The receipt already marks a deferred log desk_push: "deferred".
+    const deferredIntegrity = onGit && publicationDeferred(env)
+      ? (() => { const buf = readFileSync(file); return { deferred_bytes: buf.length, deferred_sha256: createHash("sha256").update(buf).digest("hex") } })()
+      : {}
+    return { ...base, ...(onGit ? { commit: "queued", ...receipt, ...deferredIntegrity } : {}) }
   }
 }
 
