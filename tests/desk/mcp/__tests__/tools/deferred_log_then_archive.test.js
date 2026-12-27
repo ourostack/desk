@@ -97,6 +97,28 @@ test("a deferred entry on a log with invalid bytes preserves the earlier bytes, 
   assert.ok(ARCHIVED.has((await archive(shared.root)).status))
 })
 
+// R7 (#3460): reading a tracked log over 1 MiB used to hit ENOBUFS (status null) under Node's default 1 MiB `git show` cap, so the deferred
+// commit was skipped (prior.error) and the entry stayed queued — a same-session archive then refused the dirty log. headLogAt now reads up to
+// 64 MiB, so an ordinary large log commits and archives like any other. 1,048,576 bytes already worked; just over it (1,048,577) regressed.
+test("a deferred entry on a tracked log just over 1 MiB is committed, so the session can archive", async () => {
+  const shared = await fixture()
+  const log = path.join(shared.root, "track/existing/log.md")
+  const header = "# Log: track/existing\n\n"
+  const seed = Buffer.concat([Buffer.from(header), Buffer.from("a".repeat(1048577 - header.length))])
+  assert.equal(seed.length, 1048577, "the seed log is one byte over 1 MiB")
+  writeFileSync(log, seed)
+  git(shared.root, ["add", "track/existing/log.md"])
+  git(shared.root, ["commit", "-q", "-m", "seed a large log"])
+  const logged = await update(shared.root, { log: "Note after a large log." })
+  assert.equal(logged.committer, "this_session", "the entry on the large log was committed, not left queued")
+  assert.equal(dirty(shared.root, "track/existing/log.md"), "", "the large log is committed, not waiting")
+  const committed = spawnSync("git", ["-C", shared.root, "show", "HEAD:track/existing/log.md"], { maxBuffer: 64 << 20 }).stdout
+  assert.ok(committed.includes("Note after a large log."), "the new entry is appended to HEAD's large log")
+  assert.ok(committed.length > 1048577, "the earlier megabyte was carried through, not dropped")
+  assert.ok(ARCHIVED.has((await archive(shared.root)).status), "archive proceeds past the large committed log")
+  assert.equal(git(shared.origin, ["rev-parse", "HEAD"]), shared.originHead, "nothing was pushed")
+})
+
 test("a log changed before Desk's entry is not committed, so archive still refuses and nothing is lost", async () => {
   const shared = await fixture()
   const log = path.join(shared.root, "track/existing/log.md")

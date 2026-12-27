@@ -312,20 +312,21 @@ export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, s
   return logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit) === "unchanged" ? "clear" : "unknown"
 }
 
-// R6.1 (#3460): logCommitState hashes the disk file through the path's clean filter, so a filter that maps a different working file (one that
-// keeps the heading but drops the entry text, say) to HEAD's blob reads "committed" though the requested text never reached HEAD. Compare the
-// RAW bytes on disk with HEAD's blob, each with CRLF normalised to LF, so the actual content must match — while an ordinary eol=crlf log that
-// truly landed (disk CRLF, blob LF) still matches. Bytes are compared through a latin1 round-trip, never decoded as UTF-8, so invalid bytes
-// pass through unchanged. Returns true only on a confirmed byte-equal match; any read failure is false, so the caller stays unknown.
-export function diskLogMatchesHeadRaw(root, env, rel, head, spawnGit = spawnSync) {
+// R6.1 (#3460): every disk-based check (logCommitState, a raw disk/HEAD comparison) can be forged — a Git clean filter that keeps the heading
+// but drops the entry maps a different working file onto HEAD's blob, and a stale editor save can put that filtered file back on disk, so disk
+// and HEAD agree while the requested text never reached HEAD. The only sound proof compares HEAD against what Desk MEANT to write: a linked
+// worktree's synchronous publish captured the log's intended bytes and reported their byte length and SHA-256, CRLF-normalised. Recovery hashes
+// the same leading bytes of HEAD's own blob (CRLF-normalised, latin1 so invalid bytes pass through) and requires an exact prefix match. Any
+// read failure, a missing marker, or a HEAD blob too short is false, so the caller stays unknown — disk is never consulted.
+export function headLogMatchesIntended(root, env, rel, head, marker, spawnGit = spawnSync) {
+  if (typeof marker?.published_log_bytes !== "number" || typeof marker?.published_log_sha256 !== "string") return false
   if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/u).includes("..") || typeof head !== "string" || head === "") return false
-  let disk
-  try { disk = readFileSync(path.join(root, rel)) } catch { return false }
   const relFwd = rel.split(path.sep).join("/")
   const blob = spawnGit("git", ["--literal-pathspecs", "show", `${head}:${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true })
   if (blob.status !== 0) return false
-  const norm = (b) => Buffer.from(b).toString("latin1").replace(/\r\n/gu, "\n")
-  return norm(disk) === norm(blob.stdout)
+  const norm = Buffer.from(Buffer.from(blob.stdout).toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
+  if (norm.length < marker.published_log_bytes) return false
+  return createHash("sha256").update(norm.subarray(0, marker.published_log_bytes)).digest("hex") === marker.published_log_sha256
 }
 
 // R6.1 (#3460): positive proof of whether HEAD's own copy of this log changed across the session, three-way so a real change is not confused
@@ -546,25 +547,24 @@ export async function runRecovery({
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
-    // R6.1 (#3460): a confirmed publish reads the log observed only with positive proof it landed this session: HEAD's own log blob changed
-    // (logBlobChangedInHead "changed"), the working file equals HEAD's blob (logCommitState "committed"), AND the raw disk bytes equal HEAD's
-    // blob once CRLF is normalised (diskLogMatchesHeadRaw). Disk matching HEAD through the filter alone is not enough — an older tracked log
-    // still matches when only the card committed, and a filter that keeps the heading but drops the text matches HEAD's changed blob without
-    // the requested text ever reaching HEAD. Any of the three failing falls through to the askedForLog check below: unknown, partial, exit 2.
+    // R6.1 (#3460): a confirmed publish reads the log observed only with positive proof our entry reached HEAD — HEAD's own log blob matches
+    // the bytes Desk meant to write, which the synchronous linked publish reported as published_log_bytes/published_log_sha256
+    // (headLogMatchesIntended). No disk check: a Git clean filter that keeps the heading but drops the entry, plus a stale editor save of that
+    // filtered file, makes disk and HEAD agree while the requested text never reached HEAD. Without the marker or a match it falls through to
+    // the askedForLog check below: unknown, partial, exit 2 — never unexpected_tool_result.
     const publishedLog = published && result.status === "logged" &&
-      logCommitState(root, env, result.path, report.git.headAfter) === "committed" &&
-      logBlobChangedInHead(root, env, result.path, report.git.headBefore, report.git.headAfter) === "changed" &&
-      diskLogMatchesHeadRaw(root, env, result.path, report.git.headAfter)
-    // R5.1 (#3460): a linked worktree also publishes a card+log update synchronously, returning status "updated" with only the log's path
-    // (no commit marker, so queuedLog stays null above). When the publish is verified, confirm that log the same way as a log-only
-    // publication, so a good synchronous update reads observed instead of turning partial.
+      headLogMatchesIntended(root, env, result.path, report.git.headAfter, result)
+    // R5.1 (#3460): a linked worktree also publishes a card+log update synchronously, returning status "updated" with the log on result.log
+    // (no commit marker, so queuedLog stays null above). Confirm it the same way, from what Desk meant to write, so a good synchronous update
+    // reads observed instead of turning partial.
     const publishedUpdateLog = published && result.status !== "logged" && typeof result.log?.path === "string" &&
-      logCommitState(root, env, result.log.path, report.git.headAfter) === "committed" &&
-      logBlobChangedInHead(root, env, result.log.path, report.git.headBefore, report.git.headAfter) === "changed" &&
-      diskLogMatchesHeadRaw(root, env, result.log.path, report.git.headAfter)
+      headLogMatchesIntended(root, env, result.log.path, report.git.headAfter, result.log)
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
-    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
+    // R6.1 (#3460): a log-only result that neither queued a commit nor verified its publish is NOT unexpected — a linked worktree can publish
+    // synchronously yet leave recovery unable to prove the entry reached HEAD (no marker, a clean filter that dropped the entry). That is an
+    // unverified publication: it falls through to the askedForLog check below and reads unknown (partial, exit 2, no resend), not a thrown error.
+    if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status)) {
       throw failure("unexpected_tool_result")
     }
     report.effects.mutation = ["nothing_to_commit", "already_archived"].includes(result.status)
@@ -626,9 +626,9 @@ export async function runRecovery({
     // well as a lost `log`; correctionList rejects an empty or malformed `correct`, so any present `correct` on a non-error result wrote one.
     const askedForLog = (typeof payload?.log === "string" && payload.log.trim() !== "") || payload?.correct != null
     if (askedForLog && report.effects.log === undefined) {
-      // A log-only result with no commit marker and a null path already threw unexpected_tool_result above, so here the log rode with a card
-      // update (status not "logged"); its path, if the tool kept one, is on result.log.
-      const loggedPath = result.log?.path ?? null
+      // The entry's path, if the tool kept one, is on result.path for a log-only call (status "logged") and on result.log for a card update
+      // whose log rode with it. Either way an unsettled entry reads unknown — a linked publish that could not be verified included.
+      const loggedPath = logOnly ? result.path ?? null : result.log?.path ?? null
       report.effects.log = "unknown"
       report.log = { path: loggedPath, state: loggedPath === null ? null : logCommitState(root, env, loggedPath, report.git.headAfter) }
     }

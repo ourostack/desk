@@ -5,7 +5,8 @@ import { PassThrough } from "node:stream"
 import { EventEmitter } from "node:events"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { runRecovery, launchBootstrap, diskLogMatchesHeadRaw } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
+import { createHash } from "node:crypto"
+import { runRecovery, launchBootstrap, headLogMatchesIntended } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 
@@ -786,19 +787,35 @@ test("a recovery with an unrecognized push state on a desk with a remote falls b
   assert.equal(report.effects.push, "pending")
 })
 
-// R6.1 (#3460): diskLogMatchesHeadRaw only confirms a byte-equal match; every rejecting path returns false so the caller stays unknown.
-test("diskLogMatchesHeadRaw rejects a bad path or head before reading anything", () => {
-  const noGit = () => { throw new Error("git must not run for a rejected path or head") }
+// R6.1 (#3460): headLogMatchesIntended confirms HEAD's own blob holds the bytes Desk meant to write; every rejecting path returns false so the
+// caller stays unknown, and it never consults disk.
+const markerFor = (text) => {
+  const norm = Buffer.from(Buffer.from(text, "utf8").toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
+  return { published_log_bytes: norm.length, published_log_sha256: createHash("sha256").update(norm).digest("hex") }
+}
+test("headLogMatchesIntended rejects a missing marker or a bad path or head before reading anything", () => {
+  const noGit = () => { throw new Error("git must not run for a rejected marker, path or head") }
+  const good = markerFor("an entry\n")
+  // A missing or malformed marker is false, whatever the path.
+  for (const marker of [undefined, null, {}, { published_log_bytes: 3 }, { published_log_sha256: "abc" }, { published_log_bytes: "3", published_log_sha256: "abc" }]) {
+    assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", marker, noGit), false, JSON.stringify(marker))
+  }
+  // With a valid marker, a bad path or head is still false, and Git is never run.
   for (const [rel, head] of [[null, "HEAD"], ["", "HEAD"], ["/absolute/log.md", "HEAD"], ["../escape.md", "HEAD"], ["sub/../escape.md", "HEAD"], ["log.md", null], ["log.md", ""]]) {
-    assert.equal(diskLogMatchesHeadRaw(root, {}, rel, head, noGit), false, `${rel} @ ${head}`)
+    assert.equal(headLogMatchesIntended(root, {}, rel, head, good, noGit), false, `${rel} @ ${head}`)
   }
 })
 
-test("diskLogMatchesHeadRaw is false when the disk file is missing or HEAD lacks the blob", () => {
-  // Missing on disk: readFileSync throws before Git is reached.
-  assert.equal(diskLogMatchesHeadRaw(root, {}, `missing-${process.pid}.md`, "HEAD", () => { throw new Error("git must not run when disk read fails") }), false)
-  // Present on disk but HEAD has no such blob: `git show` fails, so the match is false.
-  const rel = `present-${process.pid}.md`
-  writeFileSync(path.join(root, rel), "an entry\n")
-  assert.equal(diskLogMatchesHeadRaw(root, {}, rel, "HEAD", () => ({ status: 128, stdout: Buffer.from("") })), false)
+test("headLogMatchesIntended is false when HEAD lacks the blob, the blob is too short, or the bytes differ, and true on an exact prefix", () => {
+  const good = markerFor("an entry line\n")
+  // HEAD has no such blob: `git show` fails.
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", good, () => ({ status: 128, stdout: Buffer.from("") })), false)
+  // HEAD's blob is shorter than the intended bytes.
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", good, () => ({ status: 0, stdout: Buffer.from("an entry\n") })), false)
+  // Same length, different bytes.
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", markerFor("aaaa\n"), () => ({ status: 0, stdout: Buffer.from("bbbb\n") })), false)
+  // HEAD holds exactly the intended bytes (CRLF on HEAD normalises to the LF-normalised marker).
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", markerFor("line\n"), () => ({ status: 0, stdout: Buffer.from("line\r\n") })), true)
+  // A longer HEAD blob still matches when the intended bytes are an exact leading prefix.
+  assert.equal(headLogMatchesIntended(root, {}, "log.md", "HEAD", good, () => ({ status: 0, stdout: Buffer.from("an entry line\nand more\n") })), true)
 })

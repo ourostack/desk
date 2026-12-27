@@ -1491,6 +1491,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // disk. A log with neither is left as it was.
   if (logged?.commit_id !== undefined) result.log.commit_id = logged.commit_id
   if (logged?.deferred_sha256 !== undefined) { result.log.deferred_bytes = logged.deferred_bytes; result.log.deferred_sha256 = logged.deferred_sha256 }
+  // R6.1 (#3460): a linked worktree's synchronous card+log publish carries what Desk meant the log to hold, so recovery proves the entry
+  // reached HEAD from HEAD's own blob rather than from disk (which a clean filter plus a stale resave could forge).
+  if (logged?.published_log_sha256 !== undefined) { result.log.published_log_bytes = logged.published_log_bytes; result.log.published_log_sha256 = logged.published_log_sha256 }
   if (logged?.commit === "queued" && (logged.desk_push !== "pending" || "desk_push_blocked" in logged)) {
     result.log.desk_note = logged.desk_note
     if ("desk_push_blocked" in logged) result.log.desk_push_blocked = logged.desk_push_blocked

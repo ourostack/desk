@@ -52,6 +52,13 @@ const logDoc = (...texts) => `# Log: work/one\n${texts.map((text, i) => logEntry
 // Report the id of the log commit Desk made, where task.js puts it: on `result.log` for a card+log result, else on `result` (a log-only
 // result). A deferred-log recovery reads `commit_id` from there to confirm the entry landed, so an observed fixture sets it in onDispatch.
 const putCommitId = (result, sha) => { (result.log ?? result).commit_id = sha }
+// R6.1 (#3460): a synchronous linked-worktree publish reports what Desk MEANT the log to hold — its byte length and SHA-256, CRLF-normalised
+// the way task-log.js's logHeadProof and recovery's headLogMatchesIntended both do (a latin1 round-trip so invalid bytes pass through). A
+// card+log result carries it on result.log, a log-only one on result. Recovery proves the entry reached HEAD from HEAD's own blob, not disk.
+const logProof = (text) => {
+  const norm = Buffer.from(Buffer.from(text, "utf8").toString("latin1").replace(/\r\n/gu, "\n"), "latin1")
+  return { published_log_bytes: norm.length, published_log_sha256: createHash("sha256").update(norm).digest("hex") }
+}
 function args(root, operation = "task_update") {
   return ["--root", root, "--operation", operation]
 }
@@ -1456,7 +1463,7 @@ test("a committed-log claim is unknown, not observed, when HEAD does not hold it
 })
 
 test("a verified branch PR and the new committed log agree on successful worktree publication", async () => {
-  const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true }
+  const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true, ...logProof(`# Log\n\n## 2026-12-26 12:00\n\n${logOnly.log}\n`) }
   const { report, exitCode } = await mixed(root => {
     writeLog(root)
     git(root, "add", answer.path)
@@ -1473,7 +1480,7 @@ test("a verified branch PR and the new committed log agree on successful worktre
 // so queuedLog stays null. A verified publish with the log committed at the new HEAD must read observed, not turn the log partial.
 test("a verified worktree card+log update with the log committed at HEAD is observed", async () => {
   const root = fixture()
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof("# Log\n\n## 2026-12-26 12:00\n\nfirst entry\n") }, desk_pushed: true }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
@@ -1492,10 +1499,11 @@ test("a verified worktree card+log update with the log committed at HEAD is obse
   assert.equal(result.exitCode, 0)
 })
 
-// The same verified publish, but the log never reached the new HEAD (only the card landed): the log is unknown, partial, no resend.
+// The same verified publish, but the log never reached the new HEAD (only the card landed): the log is unknown, partial, no resend. The result
+// carries the marker a real publish would, but HEAD has no log blob at all, so headLogMatchesIntended cannot prove the entry and reads unknown.
 test("a verified worktree card+log update whose log never reached HEAD is unknown", async () => {
   const root = fixture()
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof("# Log\n\n## 2026-12-26 12:00\n\nfirst entry\n") }, desk_pushed: true }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
@@ -1515,15 +1523,14 @@ test("a verified worktree card+log update whose log never reached HEAD is unknow
   assert.equal(result.exitCode, 2)
 })
 
-// R6.1 (#3460): an older log was already committed before this session and still equals disk, so logCommitState reads "committed" even though
-// only the card landed this run and the requested new entry was lost. Disk matching HEAD is not proof the entry landed — logBlobChangedInHead is
-// "unchanged" across the session — so the log reads unknown (partial, exit 2), never observed. (On 318640c85 publishedUpdateLog trusted
-// logCommitState alone and read this observed, exit 0.)
+// R6.1 (#3460): an older log was already committed before this session and still equals disk, so every disk-based check read "committed" even
+// though only the card landed this run and the requested new entry was lost. HEAD's blob holds only the old entry, not the bytes Desk meant to
+// write (the old log plus the new entry), so headLogMatchesIntended cannot prove it and the log reads unknown (partial, exit 2), never observed.
 test("a verified worktree card+log update reads unknown when only an older log already in HEAD still matches disk", async () => {
   const root = fixture()
   writeFileSync(path.join(root, "work/one/log.md"), logDoc("old entry"))
   git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "old log") // an earlier entry is committed before the session, and stays on disk
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof(logDoc("old entry", "second entry")) }, desk_pushed: true }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "second entry" }), timeoutMs: 15000,
@@ -1566,49 +1573,59 @@ test("a lost log entry the tool returned no path for reads unknown without an 'a
   assert.equal(result.exitCode, 2)
 })
 
-// R6.1 (#3460): logCommitState hashes disk THROUGH the path's clean filter, so a filter that keeps the heading but drops the entry text reads
-// "committed" and logBlobChangedInHead reads "changed" though the requested text never reached HEAD. The raw-bytes check (diskLogMatchesHeadRaw)
-// catches it: disk still holds the text, HEAD's blob does not, so the log reads unknown, not observed. (Red on 0c6a5b02a, which trusted the two
-// filtered checks alone.)
-test("a verified worktree card+log update reads unknown when a clean filter drops the entry text from HEAD", async () => {
-  const root = fixture()
-  // A clean filter that keeps blank lines and `#`-prefixed lines (header, headings) and drops the entry text. node keeps it portable across runners.
-  const stripClean = `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`
-  git(root, "config", "filter.striptext.clean", stripClean)
+// A clean filter that keeps blank lines and `#`-prefixed lines (header, `##` headings) and drops every other line — the entry text. node keeps
+// it portable across runners. Returns the path to the log the filter governs.
+function stripTextFilter(root) {
+  const clean = `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`
+  git(root, "config", "filter.striptext.clean", clean)
   writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=striptext\n")
   git(root, "add", ".gitattributes"); git(root, "commit", "-m", "attrs")
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
-  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
-  const result = await runRecovery({
-    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "secret entry" }), timeoutMs: 15000,
-    launch: fakeServer(root, {
-      onDispatch: () => {
-        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2026-12-26 12:00\n\nsecret entry\n") // the text is on disk
-        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log") // the filter strips the text; HEAD's blob keeps only the heading
-        answer.desk_root = root
-        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
-      },
-      updateDelayMs: 0, result: answer,
-    }),
+  return path.join(root, "work/one/log.md")
+}
+const headBlobBytes = (root, rel) => spawnSync("git", ["-C", root, "show", `HEAD:${rel}`], { maxBuffer: 1 << 26 }).stdout
+// R6.1 (#3460): a disk-based check can be forged — a Git clean filter that keeps the heading but drops the entry maps a different working file
+// onto HEAD's blob, and a stale editor save of that filtered file puts it back on disk, so disk and HEAD agree while the requested text never
+// reached HEAD. On c7e1c59f3 all three old checks then passed and the log read "observed". headLogMatchesIntended hashes HEAD's own blob
+// against what Desk meant the log to hold (published_log_bytes/published_log_sha256), so the forged entry reads unknown. Both the resave attack
+// (disk == HEAD) and the plain filter-drop (disk still holds the text) must stay unknown.
+for (const resave of [false, true]) {
+  test(`a verified worktree card+log update reads unknown when a clean filter drops the entry text from HEAD (resave ${resave})`, async () => {
+    const root = fixture()
+    const logFile = stripTextFilter(root)
+    const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof(logDoc("secret entry")) }, desk_pushed: true }
+    const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+    const result = await runRecovery({
+      argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "secret entry" }), timeoutMs: 15000,
+      launch: fakeServer(root, {
+        onDispatch: () => {
+          writeFileSync(logFile, logDoc("secret entry")) // the text is on disk
+          git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log") // the filter strips the text; HEAD's blob keeps only the heading
+          if (resave) writeFileSync(logFile, headBlobBytes(root, "work/one/log.md")) // an editor saves the filtered (text-dropped) file back, so disk == HEAD
+          answer.desk_root = root
+          answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+        },
+        updateDelayMs: 0, result: answer,
+      }),
+    })
+    assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+    assert.equal(result.exitCode, 2)
   })
-  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
-  assert.equal(result.exitCode, 2)
-})
+}
 
-// R6.3 (#3460): a mode-only change (chmod) to an older log changes no content, so the requested entry did not land. logBlobChangedInHead compares
-// the blob id only, so it reads "unchanged" though the tree entry's mode moved; the log reads unknown, not observed. (Red on 256730954, which
-// compared mode and blob, so a mode change alone read "changed" and the lost entry read observed.)
-test("a verified worktree card+log update reads unknown when only the old log's mode changed in HEAD", async () => {
+// R6.1 (#3460): the log-only publish (status "logged", marker on result) and a `correct` (its replaced text goes to the log) are forged the same
+// way, and the resave makes disk == HEAD so every old disk check passed. Both must read unknown from HEAD's blob alone.
+test("a verified worktree log-only publish reads unknown when a clean filter drops the entry, even after a resave", async () => {
   const root = fixture()
-  writeFileSync(path.join(root, "work/one/log.md"), logDoc("old entry"))
-  git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "old log") // the old entry is committed at mode 100644 before the session
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const logFile = stripTextFilter(root)
+  const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true, ...logProof(logDoc("secret entry")) }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
-    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "second entry" }), timeoutMs: 15000,
+    argv: [...args(root)], env: env(), cwd: root, input: input({ track: "work", slug: "one", log: "secret entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
-        git(root, "add", "--chmod=+x", "work/one/log.md"); git(root, "commit", "-m", "chmod") // only the mode changes; the blob is identical, the new entry is lost
+        writeFileSync(logFile, logDoc("secret entry"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+        writeFileSync(logFile, headBlobBytes(root, "work/one/log.md")) // the filtered file saved back: disk == HEAD
         answer.desk_root = root
         answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
       },
@@ -1619,19 +1636,63 @@ test("a verified worktree card+log update reads unknown when only the old log's 
   assert.equal(result.exitCode, 2)
 })
 
-// R6.1 (#3460) control: an ordinary eol=crlf log that truly landed still reads observed — diskLogMatchesHeadRaw normalises CRLF on both sides,
-// so disk's CRLF and HEAD's LF blob match. The raw-bytes check must not false-negative a real landing.
+test("a verified worktree correction whose log entry a clean filter drops reads unknown, even after a resave", async () => {
+  const root = fixture()
+  const logFile = stripTextFilter(root)
+  const fix = [{ wrong: "the API listens on 4410", right: "the API listens on 4700", checked: "config/api.json at 48e83cd" }]
+  const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof(logDoc("the API listens on 4410")) }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ track: "work", slug: "one", correct: fix }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(logFile, logDoc("the API listens on 4410"))
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+        writeFileSync(logFile, headBlobBytes(root, "work/one/log.md")) // disk == HEAD
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.queued, undefined, "a lost correction names no future committer")
+  assert.equal(result.exitCode, 2)
+})
+
+// R6.1 (#3460) controls: a real landing still reads observed. headLogMatchesIntended normalises CRLF on HEAD's blob the same way the marker is
+// normalised, so an eol=crlf log that truly landed (disk CRLF, blob LF) matches; a log-only publish that landed matches on its top-level marker.
 test("a verified worktree card+log update under eol=crlf reads observed when the entry truly landed", async () => {
   const root = fixture()
   writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md text eol=crlf\n")
   git(root, "add", ".gitattributes"); git(root, "commit", "-m", "attrs")
-  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const answer = { status: "updated", log: { path: "work/one/log.md", ...logProof("# Log: work/one\r\n\r\n## 2026-12-26 12:00\r\n\r\nfirst entry\r\n") }, desk_pushed: true }
   const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
   const result = await runRecovery({
     argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
     launch: fakeServer(root, {
       onDispatch: () => {
         writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\r\n\r\n## 2026-12-26 12:00\r\n\r\nfirst entry\r\n") // CRLF on disk
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 0)
+})
+
+test("a verified worktree log-only publish reads observed when the entry truly landed", async () => {
+  const root = fixture()
+  const answer = { status: "logged", path: "work/one/log.md", desk_pushed: true, ...logProof(logDoc("first entry")) }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ track: "work", slug: "one", log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), logDoc("first entry"))
         git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
         answer.desk_root = root
         answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
@@ -1918,24 +1979,36 @@ test("log-only update with a missing log path is unknown evidence, not observed"
   assert.match(report.readback, /Do not resend/u)
 })
 
-for (const [name, answer] of [
-  ["a log without the queued marker", { status: "logged", path: "work/one/log.md" }],
-  ["an unknown status", { status: "SOMETHING_NEW" }],
-]) {
-  test(`${name} still ends unexpected and is never resent`, async () => {
-    const root = fixture()
-    let dispatches = 0
-    const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
-    const result = await runRecovery({
-      argv: args(root), env: env(), cwd: root, input: input(logOnly),
-      launch: fakeServer(root, { onDispatch: () => dispatches++, updateDelayMs: 0, result: answer }),
-    })
-    assert.equal(result.report.code, "unexpected_tool_result")
-    assert.equal(result.report.effects.mutation, "unknown")
-    assert.equal(result.exitCode, 2)
-    assert.equal(dispatches, 1)
+test("an unknown status still ends unexpected and is never resent", async () => {
+  const root = fixture()
+  let dispatches = 0
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: args(root), env: env(), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => dispatches++, updateDelayMs: 0, result: { status: "SOMETHING_NEW" } }),
   })
-}
+  assert.equal(result.report.code, "unexpected_tool_result")
+  assert.equal(result.report.effects.mutation, "unknown")
+  assert.equal(result.exitCode, 2)
+  assert.equal(dispatches, 1)
+})
+
+// R6.1 (#3460): a log-only result with a path but no commit marker and no verified publish is no longer thrown as unexpected_tool_result —
+// that lost the entry's evidence. The call asked for a log, so its fate reads unknown (partial, exit 2, no resend), with the path recorded.
+test("a log-only result with no queued marker and no verified publish reads unknown, not unexpected", async () => {
+  const root = fixture()
+  let dispatches = 0
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: args(root), env: env(), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => dispatches++, updateDelayMs: 0, result: { status: "logged", path: "work/one/log.md" } }),
+  })
+  assert.notEqual(result.report.code, "unexpected_tool_result")
+  assert.equal(result.report.effects.log, "unknown")
+  assert.equal(result.report.queued, undefined, "an unverified log-only names no future committer")
+  assert.equal(result.exitCode, 2)
+  assert.equal(dispatches, 1)
+})
 
 test("deferred publication commits a clean log locally and schedules no push", async () => {
   const root = fixture()
