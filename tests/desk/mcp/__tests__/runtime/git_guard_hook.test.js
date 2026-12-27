@@ -1066,15 +1066,69 @@ test("macOS shell guard shows its note before an inline Playwright launch with a
     `cd fixture && env FOO=1 HOME=./scratch node -e 'require("playwright").chromium.launch()'`,
     `env HOME=./scratch node --input-type module - <<'JS'\nawait chromium.launch()\nJS`,
     `node -e 'chromium.launch({args: ["--use-mock-keychain"], env: {...process.env, HOME: folder}})'`,
+    `node -e 'const HOME = scratch; chromium.launch({env: {...process.env, HOME}})'`,
     `node --eval='chromium.launch({env: {HOME: process.env.HOME + "/scratch"}})'`,
     `node <<'JS'\nchromium.launchPersistentContext(profile, { "env": { "HOME": "./capture" } })\nJS`,
     `python3 -c 'p.chromium.launch(env={"HOME": scratch})'`,
+    `HOME=./scratch python3 -c 'p.chromium.launch(env={"HOME": os.environ.get("HOME")})'`,
+    `python3 -c 'p.chromium.launch(env={"HOME": os.environ.get("HOME") + "/test"})'`,
   ]) {
     const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
     assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*normal HOME.*temporary profile)(?=.*temporary HOME.*only.*app)/isu, command)
     assert.deepEqual(decide(payload, { platform: "linux" }), {})
     assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
   }
+})
+
+test("macOS shows the note first when one command writes and runs a standalone Playwright capture", async () => {
+  const env = { HOME: "/fixture/home", XDG_STATE_HOME: await mkTempRoot("note-first-") }
+  const options = { platform: "darwin", env }
+  for (const [call, write, run] of [
+    [copilotCall, `cat > "private capture.mjs" <<'JS'\nawait chromium.launch({env: {...process.env, HOME: scratch}})\nJS`, `node "./private capture.mjs"`],
+    [claudeCall, `cat <<'PY' >private.py\np.chromium.launch(env={"HOME": scratch})\nPY`, `python3 private.py`],
+  ]) {
+    const command = `${write}\n${run}`
+    assertNoteFirst(call(command), options, /normal HOME.*temporary profile/u, command)
+    for (const text of [write, `${write}\nnode other.js`, `${write}\ncd other\n${run}`]) {
+      const note = noteOf(decide(call(text), options), text)
+      assert.match(note, /temporary HOME only to the app/u)
+      assert.doesNotMatch(note, /private|scratch|nothing ran/iu)
+    }
+    const dir = await mkTempRoot("standalone-source-")
+    writeFileSync(path.join(dir, run.startsWith("node") ? "private capture.mjs" : "private.py"), write.split("\n")[1])
+    assert.deepEqual(decide(call(run, dir), options), {}, "the hook does not infer a launch from a file on disk")
+    assert.deepEqual(decide(call(command), { ...options, phase: "post" }), {})
+    assert.deepEqual(decide(call(command), { ...options, platform: "linux" }), {})
+  }
+  const inherited = `cat >capture.cjs <<JS\nchromium.launch()\nJS\nHOME=./scratch node capture.cjs`
+  assertNoteFirst(copilotCall(inherited), options, /normal HOME/u, inherited)
+})
+
+test("macOS recognizes standalone scripts after interpreter flags without mistaking a flag operand for the script", async () => {
+  const options = { platform: "darwin", env: { XDG_STATE_HOME: await mkTempRoot("note-first-") } }
+  for (const [write, run, other] of [
+    [`cat >capture.py <<'PY'\np.chromium.launch(env={"HOME": scratch})\nPY`, "python3 -u capture.py", "python3 -m capture.py"],
+    [`cat >capture.mjs <<'JS'\nchromium.launch({env: {...process.env, HOME: scratch}})\nJS`, "node --no-warnings capture.mjs", "node --check capture.mjs"],
+  ]) {
+    assertNoteFirst(copilotCall(`${write}\n${run}`), options, /normal HOME/u, run)
+    assert.match(noteOf(decide(copilotCall(`${write}\n${other}`), options)), /normal HOME/u)
+  }
+})
+
+test("standalone captures leave app-only isolation and inert examples alone", () => {
+  const source = `chromium.launch({env: {HOME: scratch}})`
+  for (const command of [
+    `cat > capture.mjs <<'JS'\nspawn("app", [], {env: {HOME: scratch}}); chromium.launch()\nJS\nnode capture.mjs`,
+    `cat > capture.mjs <<'JS'\nchromium.launch({env: {HOME: process.env.HOME}})\nJS\nnode capture.mjs`,
+    `cat > capture.mjs <<'JS'
+// ${source}
+console.log('${source}')
+JS
+node capture.mjs`,
+    `cat > notes.md <<'DOC'\n${source}\nDOC\nnode capture.mjs`,
+    `cat 2>capture.mjs <<'JS'\n${source}\nJS\nnode capture.mjs`,
+    `cat '>capture.mjs' <<'JS'\n${source}\nJS\nnode capture.mjs`,
+  ]) assert.deepEqual(decide(copilotCall(command), { platform: "darwin", homeDir: "/fixture/home" }), {}, command)
 })
 
 test("macOS shell guard shows its note before a direct inline native Keychain probe even without HOME, then lets it run", async () => {
@@ -1102,6 +1156,8 @@ test("macOS shell guard leaves app isolation, fresh profiles, inert examples and
     `HOME="$HOME" node -e 'chromium.launch({env: {...process.env, HOME: process.env.HOME}})'`,
     `HOME=./scratch node -e 'chromium.launchPersistentContext(profile, {env: {HOME: "/fixture/home"}})'`,
     `python3 -c 'p.chromium.launch(env={"HOME": os.environ["HOME"]})'`,
+    `python3 -c 'p.chromium.launch(env={"HOME": os.environ.get("HOME")})'`,
+    `node -e 'chromium.launch({env: {APP_HOME: process.env.HOME}})'`,
     `HOME=./scratch node -e 'const chromium = { launch() {} }; chromium.launch()'`,
     `node -e 'spawn("app", [], {env: {HOME: scratch}}); chromium.launch({headless: true})'`,
     `node -e 'chromium.launch(); spawn("app", [], {env: {HOME: scratch}})'`,
