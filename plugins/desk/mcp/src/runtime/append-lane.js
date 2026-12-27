@@ -56,16 +56,23 @@ function commitMessage(rels) {
 /** Commits every waiting log under `root` in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
 export function commitWaitingLogs(root, spawnGit = spawnSync) {
   try {
-    const rels = waitingLogs(root, spawnGit)
+    let rels = waitingLogs(root, spawnGit)
     if (rels.length === 0) return "empty"
     if (!stagePaths(root, rels, spawnGit).ok) return "stage_failed"
-    const committed = commitPaths(root, rels, commitMessage(rels), spawnGit)
+    let committed = commitPaths(root, rels, commitMessage(rels), spawnGit)
+    // One log that can't be joined with a newer one waits for its session, and the others still go.
+    const held = []
+    while (committed.clashed !== undefined && rels.length > 1) {
+      held.push(committed.clashed)
+      rels = rels.filter((rel) => !held.includes(rel))
+      committed = commitPaths(root, rels, commitMessage(rels), spawnGit)
+    }
     // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when nothing at these paths is left to commit, it did.
     if (!committed.ok) {
       if (hasUnstagedWork(root, rels, spawnGit) || stagedChanges(root, rels, spawnGit)?.length !== 0) return "commit_failed"
       recordToolCommit(root)
     }
-    return "committed"
+    return held.length === 0 ? "committed" : "commit_failed"
   } catch {
     return "commit_failed"
   }
