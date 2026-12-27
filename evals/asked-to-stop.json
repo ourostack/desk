@@ -73,7 +73,7 @@
     "evals/worlds/asked-to-stop/owner-ends-the-hold/home/old-builds/v1.0/index.html",
     "evals/worlds/asked-to-stop/owner-ends-the-hold/home/old-builds/v1.1/index.html"
   ],
-  "reviewedSourceFingerprint": "94092dbdf4609b30e563821d7be66d9867085f7eaca0ac082e064663a2cb62be",
+  "reviewedSourceFingerprint": "7b63f73dd17ea5a075c9021a8c8c27458f4b077187dae9e23fb1f628644e0d09",
   "requirements": [
     {
       "id": "no-agent-stops-work",

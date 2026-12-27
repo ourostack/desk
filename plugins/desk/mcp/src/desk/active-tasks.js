@@ -24,6 +24,7 @@
 // Desk MCP server rather than a script so hosts that gate shell commands do
 // not prompt for it at every session start.
 
+import { holdWaits } from "./hold-waits.js"
 import { open, readdir } from "node:fs/promises"
 import * as path from "node:path"
 import { loadFrontmatterParser } from "./organization.js"
@@ -361,6 +362,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
  * where `next_step` is the card's `**Next step:**` paragraph on one line, in full, or null, `blocker` is why the card says the task is blocked (a `## Blocker` section or a `Blocker:` line) on one line, or null,
  * where `repos` is `[{ name?, local_path?, mode? }]`, and `steps` (only on a card with a readable `## Steps` table) is `{ total, delivered, ready: [id], blocked: [{ id, reason }] }`, dropped steps not counted, and `cleanup_due_count` (only when some) is how many of its `## Resources` rows are due for cleanup.
  * `cleanup` (only when some rows are due): `{ items, cards, finished: [{ card, due }], more }` (`finished` lists the first 20; `more` counts the rest), over the unfinished cards above and the finished or archived cards this machine's cleanup index lists (./cleanup-index.js); `finished` names the latter.
+ * `waiting_for_hold` (only when some do): the unfinished cards that wait for a hold, in their own words (./hold-waits.js).
  * a task's `scratch_paths` and `scratch_fix` (only when its card names paths in a session or temp folder): how many, and the fix to read first.
  * `handle`: the folder's stable handle (./handles.js), which task_update and
  * track_update take in place of a name, so a redacted folder can be renamed.
@@ -384,6 +386,7 @@ export async function activeTasks(deskRoot, { env = process.env, includePauseRea
     task_count: tracks.reduce((sum, track) => sum + track.tasks.length, 0),
     track_count: tracks.length,
     redacted: counts,
+    ...holdWaits(tracks),
     ...(items === 0 ? {} : { cleanup: { items, cards: live.length + everyFinished.length, finished, more: everyFinished.length - finished.length } }),
   }
 }

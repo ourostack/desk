@@ -363,6 +363,14 @@ function cleanupLines(result) {
   return ["", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`, ...cleanup.finished.map((entry) => `- ${entry.card} (finished): ${entry.due} due`), ...(cleanup.more > 0 ? [`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`] : [])]
 }
 
+// Every card that waits for a hold, over all the cards boot read: the task list shows only a few, and a parked card is seldom among them.
+function holdLines(result) {
+  const waiting = result.active_tasks?.waiting_for_hold
+  if (waiting === undefined) return []
+  const more = waiting.count - waiting.cards.length
+  return ["", `Cards waiting for a hold (${waiting.count}): ${waiting.fix}`, ...waiting.cards.map(({ card, waits }) => `- ${card}: "${waits}"`), ...(more > 0 ? [`- and ${more} more, listed as these are dealt with`] : [])]
+}
+
 /** The one instruction about the open notes teammates left (`result.notes`, from runtime/inbox.js). */
 export function notesInstruction(notes) {
   const one = notes.count === 1
@@ -449,6 +457,7 @@ export function formatBootText(result) {
   const middle = [...namedTaskLines(result.task)]
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
+  if (result.task_only !== true) middle.push(...holdLines(result))
   middle.push(...cleanupLines(result))
   middle.push(...unsignedLines(result.unsigned_deliveries))
   if ((result.open_prs ?? []).length > 0) middle.push("", "Open pull requests:", ...result.open_prs.map(prLine))

@@ -203,6 +203,7 @@ export function compactStatus(payload) {
     sync: syncLine(payload.sync),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
+    ...(payload.active_tasks?.waiting_for_hold === undefined ? {} : { waiting_for_hold: payload.active_tasks.waiting_for_hold }),
     plugin_version: payload.runtime?.plugin?.version ?? null,
     ...(typeof payload.plugin_update?.line === "string" ? { plugin_update: { line: payload.plugin_update.line, relay: payload.plugin_update.relay } } : {}),
     ...(payload.runtime?.plugin_root === undefined ? {} : { runtime: identityOf(payload.runtime) }),
