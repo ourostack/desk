@@ -1061,6 +1061,12 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     "bash -c 'echo ready; rm /fixture/scratch'",
     'sh -c "rmdir $R/TMP"',
     "sh <<'SH'\nrmdir /fixture/scratch\nSH",
+    "sh -e <<'SH'\nrmdir $R/TMP\nSH",
+    'command -p rm "$target" < "$input"',
+    'command -v rm && rm "$target"',
+    'rm "<$target"',
+    'rm "$target"<"$input"',
+    '<"$input" rm "$target"',
     "(rm /fixture/scratch)",
   ]) {
     assert.match(noteOf(decide(claudeCall(command)), command), /cleanup/u)
@@ -1075,12 +1081,33 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     "rm '$R/TMP'",
     "rm '$1'",
     'rm /fixture/scratch 2>"$log"',
+    'rm /fixture/scratch < "$input"',
+    'rmdir /fixture/scratch 0<"$input"',
+    'rm /fixture/scratch<"$input"',
+    'rm /fixture/scratch <<< "$input"',
+    "command -v rm && echo present",
+    "if command -V rmdir; then echo present; fi",
+    "command -pv -- rm; echo done",
+    "echo $(command -v rm)",
     "printf '%s' 'rmdir $R/TMP'; echo ready",
     "echo ready # rm $R/TMP; declare -A seen",
     "cat <<'TEXT'\nrm $R/TMP\ndeclare -A seen\nTEXT",
     "sh reader.sh <<'TEXT'\nrm $R/TMP\nTEXT",
+    "sh -e reader.sh <<'TEXT'\nrm $R/TMP\nTEXT",
+    "bash -ec 'cat' <<'TEXT'\ndeclare -A seen\nrm $R/TMP\nTEXT",
     "git rm --cached $file",
   ]) assert.deepEqual(decide(claudeCall(command)), {}, command)
+})
+
+test("Claude Bash recognizes both risks in shell heredocs after interpreter options", () => {
+  for (const shell of ["bash -e", "bash -eu", "bash -euo pipefail", "bash -s -- arg"]) {
+    const command = `${shell} <<'SH'\ndeclare -A seen\nrm /fixture/scratch\nSH`
+    const note = noteOf(decide(claudeCall(command)), command)
+    assert.match(note, /associative array/u)
+    assert.match(note, /cleanup/u)
+    assert.deepEqual(decide(copilotCall(command)), {})
+    assert.deepEqual(decide(claudeCall(command, undefined, "PowerShell")), {})
+  }
 })
 
 test("Claude Bash advice preserves the existing macOS sign-in warning", () => {
@@ -1100,6 +1127,7 @@ test("shows a note for bash associative arrays in Claude Code pre-tool calls onl
     "declare -gA cache=()",
     "typeset -A x",
     "for p in 1 2; do\n  declare -A s\ndone",
+    "bash -eu <<'SH'\ndeclare -A seen\nSH",
   ]) {
     const out = claude(command)
     assert.equal(noteOf(out, command), ASSOC_ARRAY_NOTE)

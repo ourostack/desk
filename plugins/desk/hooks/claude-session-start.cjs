@@ -115,8 +115,12 @@ async function bootSection() {
     // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
-    // Keep the startup line, Bash advice and boot status ahead of the foundation in the 2 KB preview.
-    emit(`${direction}\n\n${BASH_ADVICE}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
+    // Long migration notices can fill the preview before Claude sees the Bash advice.
+    const [startup, ...notices] = direction.split("\n\n");
+    const context = [startup, BASH_ADVICE, ...notices];
+    if (bootText) context.push(bootText);
+    context.push(foundation, `${plainLanguagePointer()}${rfc}\n`);
+    emit(context.join("\n\n"));
   } catch {
     // Nothing may fail a session start.
   } finally {

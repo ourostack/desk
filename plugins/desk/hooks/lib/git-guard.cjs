@@ -402,8 +402,8 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false, markPositional = false } = {}) {
-  const parameterStart = markPositional ? /[A-Za-z_{?0-9*@]/u : /[A-Za-z_{?]/u;
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false, bashArgv = false } = {}) {
+  const parameterStart = bashArgv ? /[A-Za-z_{?0-9*@]/u : /[A-Za-z_{?]/u;
   const statements = [];
   let current = [];
   let currentHeredocs = [];
@@ -417,13 +417,15 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
   let tokenDynamic = false;
   let tokenQuoted = false;
   let outputRedirect = false;
+  let redirectTarget = false;
   let quote = null;
 
-  const pushToken = () => {
+  const pushToken = (ioNumber = false) => {
     if (!inToken) return;
     const word = { value: token, dynamic: tokenDynamic };
     if (outputRedirect) word.outputRedirect = true;
-    current.push(word);
+    if (!redirectTarget && !ioNumber) current.push(word);
+    redirectTarget = false;
     token = "";
     inToken = false;
     tokenDynamic = false;
@@ -433,6 +435,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
 
   const pushStatement = (separator = null) => {
     pushToken();
+    redirectTarget = false;
     if (
       current.length > 0 ||
       currentHeredocs.length > 0 ||
@@ -551,6 +554,17 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
     if (ch === ";") {
       pushStatement(";");
       continue;
+    }
+
+    // Only argv operands can be deletion targets. Keep substitutions in redirections, but omit the redirection words.
+    if (bashArgv && (ch === "<" || ch === ">" || ch === "&")) {
+      const op = /^(?:<<<|<(?![<(])[>&]?|>(?!\()[>&|]?|&>>?)/u.exec(input.slice(i));
+      if (op) {
+        pushToken(ch !== "&" && !tokenQuoted && /^\d+$/u.test(token));
+        redirectTarget = true;
+        i += op[0].length - 1;
+        continue;
+      }
     }
 
     // Mark the operator before stripping quotes: >"file name" redirects, but ">file" is an argument.
@@ -886,6 +900,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
   let sawEnvAssign = false;
   let sawExec = false;
   let sawOpaqueWrapper = false;
+  let commandLookup = false;
 
   while (idx < tokens.length) {
     const t = tokens[idx];
@@ -912,6 +927,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
       if (v === "exec") sawExec = true;
       idx += 1;
       while (idx < tokens.length && tokens[idx].value.startsWith("-") && tokens[idx].value !== "--") {
+        if (v === "command" && /^-[pvV]*[vV]/u.test(tokens[idx].value)) commandLookup = true;
         if ((v === "exec" && tokens[idx].value === "-a")) idx += 2;
         else idx += 1;
       }
@@ -978,6 +994,7 @@ function unwrapPrefixes(tokens, cwdState, homeDir) {
     sawEnvAssign,
     sawExec,
     sawOpaqueWrapper,
+    commandLookup,
   };
 }
 
@@ -3201,36 +3218,41 @@ function shellSegments(command) {
   return segments;
 }
 
-function hasDynamicOperand(argv) {
+function shellReadsStdin(argv) {
+  let stdin = false;
   for (let i = 1; i < argv.length; i++) {
-    if (argv[i].outputRedirect) {
-      if (OUTPUT_REDIR_STANDALONE_RE.test(argv[i].value)) i++;
-    } else if (argv[i].dynamic) return true;
+    const flag = argv[i].value;
+    if (flag === "--" || flag === "-") return stdin || i === argv.length - 1;
+    if (!/^-[A-Za-z]+$/u.test(flag)) return stdin;
+    if (flag.includes("c")) return false;
+    if (flag.includes("s")) stdin = true;
+    if (flag.endsWith("o") || flag.endsWith("O")) i++;
   }
-  return false;
+  return true;
 }
 
 // Inspect shell code, not quoted examples, comments or data passed to another program.
 function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
   if (depth > MAX_INLINE_DEPTH || !/\brm(?:dir)?\b|\b(?:declare|typeset|local)\s+-/u.test(command)) return notes;
-  const { statements } = tokenizeStatements(command, { markOutputRedirects: true, markPositional: true });
+  const { statements } = tokenizeStatements(command, { bashArgv: true });
   const nested = (script) => claudeBashNotes(script, home, depth + 1, notes);
   for (const { tokens, heredocs, subshell, substitutions } of statements) {
-    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    if (subshell) nested(subshell);
+    for (const sub of substitutions) nested(sub);
+    const { tokens: argv, commandLookup } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    if (commandLookup) continue;
     const name = baseCommandName(argv[0]?.value);
     if (name === "rm" || name === "rmdir") {
-      if (depth > 0 || statements.length > 1 || hasDynamicOperand(argv)) notes.add(REMOVAL_NOTE);
+      if (depth > 0 || statements.length > 1 || argv.slice(1).some((arg) => arg.dynamic)) notes.add(REMOVAL_NOTE);
     } else if (name === "declare" || name === "typeset" || name === "local") {
       for (const arg of argv.slice(1)) {
         if (!/^-[A-Za-z]+$/u.test(arg.value)) break;
         if (arg.value.includes("A")) notes.add(ASSOC_ARRAY_NOTE);
       }
     }
-    if (subshell) nested(subshell);
-    for (const sub of substitutions) nested(sub);
     const inline = extractInlineShellScript(argv, { inspectDynamicPosix: true });
     if (inline && !inline.isPowerShell) nested(inline.script);
-    if (POSIX_SHELLS.has(name) && heredocs.length && (argv.length === 1 || argv[1].value === "-s")) {
+    if (POSIX_SHELLS.has(name) && heredocs.length && shellReadsStdin(argv)) {
       nested(heredocs.at(-1).body);
     }
   }
