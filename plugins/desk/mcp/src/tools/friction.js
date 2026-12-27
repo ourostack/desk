@@ -48,6 +48,14 @@ const ISSUE_FIXES = {
 
 const ABOUT = new Set(["setup", "system"])
 
+const CREDENTIAL_LABELS = {
+  slack: "a Slack token",
+  assignment: "a password, secret, token or key written with its value",
+  password: "a password written with its value",
+  key: "a word shaped like a key (a long commit ID can look the same)",
+  address: "an IP address (a version number can look the same)",
+}
+
 // The result's account of what `rewritePrivate` changed, or null when it changed nothing.
 function rewroteLine(homePaths, paths, emails) {
   const parts = [
@@ -218,9 +226,12 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   const keepsCard = card !== null && (tool === null || tool === "desk" || tool === "superpowers")
   const deferred = publicationDeferred(env)
   // A public issue can't be taken back, so text that looks like it holds a credential is shown once before anything is saved; the same call again files it.
-  const credential = tool === null || deferred ? null : credentialIn(card.title) ?? credentialIn(body)
+  const check = tool !== null && !deferred
+  const inTitle = check ? credentialIn(card.title) : null
+  const credential = inTitle ?? (check ? credentialIn(body) : null)
   if (credential !== null && firstTime("friction_add", tool, card.title, body)) {
-    throw Object.assign(new Error(`friction_add: Take the credential out of the text, or make the same call again to file it as it is. It seems to hold ${credential}, and it goes on ${OWNED_TOOLS[tool]}, which is public. Nothing was saved or filed yet.`), { code: "friction_add_looks_like_a_credential" })
+    const where = inTitle ? "The title" : `Body line ${credential.line}`
+    throw Object.assign(new Error(`friction_add: Take the credential out of the text, or make the same call again to file it as it is. ${where} seems to hold ${CREDENTIAL_LABELS[credential.category]}, and it goes on ${OWNED_TOOLS[tool]}, which is public. Nothing was saved or filed yet.`), { code: "friction_add_looks_like_a_credential" })
   }
 
   // The desk write must be possible before anything is filed.

@@ -1,0 +1,1 @@
+`friction_add` no longer mistakes numbers at the end of one line and a clock time at the start of the next for an IP address. A warning now points to the title or body line and says what it found without repeating the value.

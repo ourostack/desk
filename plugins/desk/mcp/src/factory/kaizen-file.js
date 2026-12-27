@@ -54,7 +54,7 @@
 import { createHmac } from "node:crypto"
 import * as path from "node:path"
 
-import { isCredentialLike } from "./credential.js"
+import { credentialShapeInText } from "./credential.js"
 import { ghRunner } from "./flush.js"
 import { listMarkers, readConsent, readJobsIndex, readMachineSecret, readStatus, writeStatus } from "./outbox.js"
 import { KAIZEN_LABEL } from "./pipeline/kaizen.js"
@@ -99,11 +99,13 @@ const PRIVATE_TEXT = [
   ...SECRET_TEXT,
 ]
 
-/** What in the text looks like a credential, in words that don't repeat it, or null. */
+/** Only the category and first line of the match may reach the caller. */
 export function credentialIn(text) {
-  if (SLACK_TOKEN.test(text)) return "a Slack token"
-  if (SECRET_TEXT.some((pattern) => pattern.test(text))) return "a password, secret, token or key written with its value"
-  return isCredentialLike(text) || text.split(/\s+/u).some(isCredentialLike) ? "a word shaped like a key or an IP address (a long commit ID or version number can look the same)" : null
+  for (const pattern of SECRET_TEXT) {
+    const match = pattern.exec(text)
+    if (match) return { category: pattern === SLACK_TOKEN ? "slack" : "assignment", line: text.slice(0, match.index).split(/\r\n?|\n/u).length }
+  }
+  return credentialShapeInText(text)
 }
 const holdsCredential = (text) => credentialIn(text) !== null
 
