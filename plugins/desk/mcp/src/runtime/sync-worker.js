@@ -701,10 +701,12 @@ async function upstreamBack({ root, spawnGit, clock }) {
   return false
 }
 
-function pendingUnreadableFixAttempt({ afterDelivery, retried }) {
-  const check = retried
-    ? "retried the git rev-list read once after timeout and checked whether the upstream was absent"
-    : "checked whether the upstream was absent"
+function pendingUnreadableFixAttempt({ afterDelivery, failure }) {
+  const steps = []
+  if (failure.rechecked) steps.push("rechecked the pending commits after Git's answers disagreed")
+  if (failure.retried) steps.push(`retried the ${failure.command} read once after timeout`)
+  steps.push("checked whether the upstream was absent")
+  const check = steps.join(" and ")
   return afterDelivery
     ? `completed an earlier delivery round, then ${check} when re-reading remaining local commits`
     : `${check}; no replay or push ran`
@@ -745,7 +747,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
     const read = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream, patchIds })
     if (read.ok) return { ...read, statusBefore, delivered, head, upstream }
     if (upstreamAbsent(root, spawnGit)) return { result: "skipped", reason: "upstream_gone" }
-    const detail = scrubGitFailureDetail({ command: "git rev-list", ...read.failure })
+    const detail = scrubGitFailureDetail(read.failure)
     // A timeout awaiting retry hasn't been filed, even if a newer worker picked up the retry.
     const deferred = statusBefore?.reason === "pending_unreadable" && statusBefore.pending_read_retry === true
     if (statusBefore?.blocked === true && !deferred) {
@@ -769,7 +771,7 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
       checkpoint: { before: statusBefore ?? {}, preserveBlock: true },
       error: detail,
       unpushed: null,
-      fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), retried: read.failure.retried }),
+      fixAttempt: pendingUnreadableFixAttempt({ afterDelivery: Boolean(target), failure: read.failure }),
     })
   }
   return { acceptsUpstream, onOriginalBranch, pending, patchIds, held, get started() { return Boolean(target) } }

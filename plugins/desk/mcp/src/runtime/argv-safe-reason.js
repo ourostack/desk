@@ -98,9 +98,9 @@ export function scrubPublicGitText(text, { maxLength = GIT_TEXT_MAX } = {}) {
 
 /**
  * Formats a bounded, public-safe summary of a failed Git read (exit status, errno, signal, retry state, and
- * scrubbed first line of stderr or spawn message). Never throws.
+ * scrubbed stderr, failed output check or spawn message). Never throws.
  */
-export function scrubGitFailureDetail({ command = "git", status = null, signal = null, code = null, message = "", stderr = "", retried = false } = {}) {
+export function scrubGitFailureDetail({ command = "git", status = null, signal = null, code = null, message = "", stderr = "", invalidOutput = "", retried = false } = {}) {
   const qualifiers = []
   if (typeof code === "string" && code.trim() !== "") qualifiers.push(code.trim())
   if (typeof signal === "string" && signal.trim() !== "") qualifiers.push(`signal ${signal.trim()}`)
@@ -108,7 +108,9 @@ export function scrubGitFailureDetail({ command = "git", status = null, signal =
   const head = typeof status === "number"
     ? `${command} exited ${status}${qualifiers.length > 0 ? ` (${qualifiers.join(", ")})` : ""}`
     : `${command} failed (${qualifiers.length > 0 ? qualifiers.join(", ") : "status unknown"})`
-  const raw = firstMeaningfulLine(stderr) !== "" ? stderr : (typeof status !== "number" && qualifiers.length === 0 ? message : "")
+  const raw = firstMeaningfulLine(stderr) !== "" ? stderr
+    : status === 0 ? invalidOutput
+      : typeof status !== "number" && qualifiers.length === 0 ? message : ""
   const detail = scrubPublicGitText(raw, { maxLength: GIT_STDERR_MAX })
   if (detail !== "") return `${head}: ${detail}`
   return typeof status === "number" ? `${head} (no stderr)` : head

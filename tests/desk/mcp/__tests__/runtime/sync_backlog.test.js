@@ -83,6 +83,11 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
     }
     assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, `${step} lost a whole record`)
     assert.ok(cut)
+    const outcome = deliver({ root: desk, spawnGit })
+    assert.equal(outcome.reason, "pending_unreadable")
+    const command = step.endsWith("-only") ? "rev-list" : step
+    assert.ok(outcome.error.startsWith(`git ${command} exited 0:`), outcome.error)
+    assert.doesNotMatch(outcome.error, /[0-9a-f]{40}|no stderr/u)
   }
   const inspected = []
   const watch = (cmd, args, opts) => {
