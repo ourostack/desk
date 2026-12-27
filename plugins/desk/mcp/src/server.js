@@ -62,6 +62,7 @@ export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
 import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
+import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
 
@@ -339,6 +340,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
         target.input = rest
       } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
+      if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
+        throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
+      }
     }
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
@@ -349,7 +353,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : invoke()
     const binding = target.statusContext.root?.worktree
-    let result = binding && !NON_WRITE_TOOLS.has(name) ? await withWorktreePublication(deskRoot, binding, env, run) : await run()
+    let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
     if (target.deskRoot !== deskRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
       result = { ...result, cwd_mismatch: statusContext.root.cwd_mismatch.warning }

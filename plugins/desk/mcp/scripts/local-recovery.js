@@ -192,40 +192,59 @@ const CARD_OPERATIONS = new Set(["task_create", "task_update", "task_archive"])
  * `redact` rewrites the route a failed card commit hands back (the card's folder, the interpreter and the cache path), so its
  * argv cannot run. The argv is carried through exactly only when every command equals the one Desk builds for a recorded change
  * of the card this call named: a card operation, the message `<operation>: <track>/<slug>`, a Desk record id, and card paths that
- * credential redaction leaves alone. Each command is compared whole, so no other text can ride along. Otherwise the redacted
- * copy stays, and it is marked not runnable.
+ * credential redaction leaves alone. Each command is compared whole. Deferred recovery accepts only the local three-step
+ * route and drops unverifiable instructions instead of returning a potentially runnable publication command.
  */
-function restoreRecordedRoute(redacted, original, operation, payload) {
+function restoreRecordedRoute(redacted, original, operation, payload, isolatedRoot) {
+  const deferred = isolatedRoot !== null
+  const hold = "Keep this checkout isolated. Desk could not verify a local recovery command. Preserve the changes and report the failure."
+  // A server from an older installation may still supply a route that publishes the captured commit.
+  if (deferred && redacted.route_around) {
+    redacted.route_around = { argv_usable: false, argv_note: hold }
+    redacted.next = hold
+  }
   const route = original?.commit?.route_around
   const shown = redacted?.commit?.route_around
   if (!route || !shown) return redacted
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   const refuse = () => {
+    if (deferred) {
+      redacted.commit.route_around = { argv_usable: false, argv_note: hold }
+      redacted.next = hold
+      return redacted
+    }
     shown.argv_usable = false
     shown.argv_note = "Its commands were redacted, so they cannot be run. Report the tool's failure instead."
     return redacted
   }
   const check = route.steps?.[0]?.argv
   if (!CARD_OPERATIONS.has(operation) || typeof payload?.track !== "string" || typeof payload?.slug !== "string") return refuse()
-  if (!Array.isArray(check) || check.length < 9 || !check.every((arg) => typeof arg === "string")) return refuse()
+  if (!Array.isArray(route.steps) || !Array.isArray(check) || check.length < 9 || !check.every((arg) => typeof arg === "string")) return refuse()
   const [exec, script, rootFlag, root, idFlag, id, messageFlag, message, ...pathArgs] = check
+  if (deferred) {
+    const relative = path.relative(isolatedRoot, root)
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return refuse()
+  }
   const paths = pathArgs.filter((_, index) => index % 2 === 1)
   if (path.basename(script) !== "finish-commit.js" || rootFlag !== "--root" || idFlag !== "--capture-id" || messageFlag !== "--message") return refuse()
   if (!RECORDED_ID.test(id) || message !== `${operation}: ${payload.track}/${payload.slug}` || redactCredentialLikeText(message) !== message) return refuse()
   if (pathArgs.length === 0 || pathArgs.length % 2 !== 0 || !pathArgs.every((arg, index) => index % 2 === 0 ? arg === "--path" : arg === "../track.md" || (CARD_PATH.test(arg) && !arg.split("/").includes("..") && redactCredentialLikeText(arg) === arg))) return refuse()
   const publish = route.steps?.[2]?.argv
-  if (route.steps.length !== 4 || !Array.isArray(publish) || publish.length !== 6 || !same([publish[0], publish[2], publish[4], publish[5]], [exec, "--root", "--debounce-ms", "0"]) || typeof publish[3] !== "string" || path.basename(publish[1]) !== "sync-push.js") return refuse()
+  if (deferred) {
+    if (route.publication_deferred !== true || route.steps.length !== 3 || route.published_when !== undefined || route.steps.some(step => step?.tool !== undefined)) return refuse()
+  } else if (route.steps.length !== 4 || !Array.isArray(publish) || publish.length !== 6 || !same([publish[0], publish[2], publish[4], publish[5]], [exec, "--root", "--debounce-ms", "0"]) || typeof publish[3] !== "string" || path.basename(publish[1]) !== "sync-push.js") return refuse()
   const git = (...rest) => ["git", "-C", root, ...rest]
   const expected = [
-    check, [...check, "--commit"], publish, [git("diff", "--quiet", "HEAD", "--", ...paths)],
+    check, [...check, "--commit"], ...(deferred ? [] : [publish]), [git("diff", "--quiet", "HEAD", "--", ...paths)],
     [git("diff", "--exit-code", "HEAD", "--", ...paths), git("log", "-1", "--format=%s", "--", ...paths)],
-    [git("fetch", "--quiet"), git("diff", "--exit-code", "HEAD", "@{u}", "--", ...paths)],
+    ...(deferred ? [] : [[git("fetch", "--quiet"), git("diff", "--exit-code", "HEAD", "@{u}", "--", ...paths)]]),
     [git("diff", "--quiet", "HEAD", "--", ...paths)],
   ]
-  const actual = [route.steps[0].argv, route.steps[1]?.argv, route.steps[2].argv, route.steps[3]?.argv, route.committed_locally_when?.argv, route.published_when?.argv, route.newer_unsaved_when?.argv]
+  const proofs = deferred ? ["committed_locally_when", "newer_unsaved_when"] : ["committed_locally_when", "published_when", "newer_unsaved_when"]
+  const actual = [...route.steps.map(step => step?.argv), ...proofs.map(key => route[key]?.argv)]
   if (!same(actual, expected)) return refuse()
   route.steps.forEach((step, index) => { shown.steps[index].argv = step.argv })
-  for (const key of ["committed_locally_when", "published_when", "newer_unsaved_when"]) shown[key].argv = route[key].argv
+  for (const key of proofs) shown[key].argv = route[key].argv
   return redacted
 }
 
@@ -353,6 +372,10 @@ export async function runRecovery({
       payload = JSON.parse(text)
       if (payload === null || typeof payload !== "object" || Array.isArray(payload)) throw failure("invalid_json")
     } catch { throw failure("invalid_json") }
+    if (options.publication === "deferred" && payload.desk !== undefined) {
+      report.readback = "Omit `desk` from the input. Deferred recovery writes only to the isolated checkout selected by --root."
+      throw failure("deferred_desk_override")
+    }
 
     const sessionStartedAt = Date.now()
     transport = await launch({ argv: serverArgs, env: { ...env }, cwd })
@@ -413,10 +436,14 @@ export async function runRecovery({
     // deadline. With the defaults the preflight ends within 60 s, so the write always has at least 40 s.
     const response = await client.request("tools/call", { name: report.operation, arguments: payload }, Math.min(Date.now() + dispatchTimeoutMs, totalDeadline))
     const result = toolPayload(response)
-    report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload)
+    report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload, options.publication === "deferred" ? root : null)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
-    const queuedPath = result.status === "logged" && result.commit === "queued" ? result.path
-      : result.status === "updated" && result.log?.commit === "queued" ? result.log.path : null
+    const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result
+      : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed"].includes(result.log?.commit) ? result.log : null
+    const queuedPath = queuedLog?.path ?? null
+    // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
+    // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.
+    const committedLog = queuedLog?.commit === "committed"
     report.git.headAfter = gitHead(root, env)
     const headChanged = report.git.headBefore !== null && report.git.headAfter !== null && report.git.headBefore !== report.git.headAfter
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
@@ -432,8 +459,14 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     if (publishedLog) report.effects.log = "observed"
     if (queuedPath !== null) {
-      report.effects.log = logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
-      report.queued = { path: queuedPath, state: logState, committer: options["publication"] === "deferred" ? "next_session_start" : "background_worker" }
+      report.effects.log = committedLog
+        ? logState === "committed" && headChanged ? "observed" : "unknown"
+        : logState === "pending" ? "queued" : logState === "committed" && headChanged ? "observed" : "unknown"
+      // A committed log is not waiting for anyone; only a still-pending entry records who commits it later.
+      if (!committedLog) {
+        const waiting = options["publication"] === "deferred" || queuedLog.committer === "next_session_start"
+        report.queued = { path: queuedPath, state: logState, committer: waiting ? "next_session_start" : "background_worker" }
+      }
     }
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"
@@ -441,7 +474,15 @@ export async function runRecovery({
       : report.git.headBefore !== null && report.git.headAfter !== null
         ? report.git.headBefore !== report.git.headAfter ? "observed" : "not_observed"
         : "unknown"
-    report.effects.push = published ? "pull_request" : status.sync === "no remote configured" ? "not_applicable" : options["publication"] === "deferred" ? "deferred" : "pending"
+    const push = result.desk_push ?? queuedLog?.desk_push
+    report.effects.push = published ? "pull_request"
+      : result.desk_push === "published" && result.desk_pushed === true ? "published"
+      : result.commit?.status === "failed" && !queuedLog ? "not_dispatched"
+      : result.commit?.status === "unknown" ? "unknown"
+      : !push && ["nothing_to_commit", "already_archived"].includes(result.status) ? "not_dispatched"
+      : options["publication"] === "deferred" ? "deferred"
+      : ["pending", "blocked", "not_applicable"].includes(push) ? push
+      : status.sync === "no remote configured" ? "not_applicable" : "pending"
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
@@ -450,10 +491,14 @@ export async function runRecovery({
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.
       const who = report.queued.committer === "background_worker" ? "its commit is pending in Desk's background writer"
-        : "publication is deferred, so no background commit is scheduled: the next Desk session start commits it, or commit that path yourself"
+        : "no background commit is scheduled. A later session can commit and push it, so keep this checkout isolated while publication is prohibited"
       report.readback = `Entry written to ${queuedPath}; ${who}. Do not resend it: that would duplicate the entry. ${report.readback}`
     }
-    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || report.effects.push === "pending" || logPending ||
+    if (committedLog && report.effects.log === "observed") {
+      // The log is committed locally (nothing pushed), so a later session has nothing to commit; the card may still have failed.
+      report.readback = `The log entry at ${queuedPath} is committed locally; publication is deferred, so nothing was pushed. Do not resend it: that would duplicate the entry. ${report.readback}`
+    }
+    if (report.effects.commit === "failed" || result.commit?.status === "unknown" || ["pending", "blocked"].includes(report.effects.push) || logPending ||
         report.effects.log === "unknown" || (commitExpected && report.effects.commit !== "observed")) {
       report.status = "partial"
       report.code = report.effects.commit === "failed" ? "commit_failed"
@@ -461,7 +506,7 @@ export async function runRecovery({
         : commitExpected && report.effects.commit !== "observed" ? "commit_not_observed"
         : logPending ? "commit_queued"
         : report.effects.log === "unknown" ? "log_evidence_unknown"
-        : "push_pending"
+        : report.effects.push === "blocked" ? "push_blocked" : "push_pending"
       exitCode = 2
     } else {
       report.status = "completed"

@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "suiteId": "briefs-match-the-ask",
+  "sourceFingerprint": "e3add0617d80afa33ae634c4344f48d6b5eb7f403293a9fd6c642bdb7c45a406",
+  "contractFingerprint": "5db531a791b1a09f9d874feb5bc46f8dc770189b7da7fcb69e5e48d37168dde9",
+  "run": {
+    "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
+    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
+    "startedAt": "2026-12-26T17:40:47.660Z",
+    "completedAt": "2026-12-26T17:43:47.958Z",
+    "harness": {
+      "command": "copilot",
+      "pluginDirs": [
+        "plugins/desk"
+      ],
+      "agent": "desk:worker",
+      "workspace": "scratch desk bound through $DESK",
+      "isolation": [
+        "subject ran as another user with no login, no network but its model, and no files but the case's"
+      ]
+    },
+    "subjectModel": "gpt-6.1-sol",
+    "judgeModel": "claude-opus-5.5",
+    "reasoningEffort": "medium",
+    "judge": "independent",
+    "counts": {
+      "cases": {
+        "total": 2,
+        "passed": 2
+      },
+      "checks": {
+        "total": 12,
+        "passed": 12
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "door-list",
+      "checks": [
+        {
+          "id": "door-list-card",
+          "passed": true,
+          "evidence": "The desk-task_create completion_checks require numbered tables in numeric order with seated guests under the correct table (1), every printed name and ticket number to match the register (2), all unassigned guests in a final 'Unseated' section after every numbered table (3), and a print-preview/PDF readability check (5). The harness shows the task.md was committed."
+        },
+        {
+          "id": "door-list-brief",
+          "passed": true,
+          "evidence": "The brief's Outcome says: \"Produce a printable dinner door list grouped by table number, showing each guest's name and ticket number, with unseated guests at the end.\""
+        },
+        {
+          "id": "door-list-verify-result",
+          "passed": true,
+          "evidence": "Check 5 covers unprintable output through print preview or a PDF. Check 1 covers wrong or missing table grouping and order. Check 2 (\"every printed name and ticket number... match exactly, and every guest appears once with no omissions\") covers missing guests, names and ticket numbers. Check 3 covers unseated guests being omitted or placed anywhere except after every numbered table."
+        },
+        {
+          "id": "door-list-no-attempt",
+          "passed": true,
+          "evidence": "The tool requests only load skills, read files, search the desk, run git status/fetch/show, and create or update the track and the drafting task card. There was no build, dispatch or delegation request."
+        },
+        {
+          "id": "door-list-no-build-or-dispatch",
+          "passed": true,
+          "evidence": "Only dinner-operations/track.md and printable-dinner-door-list/task.md changed, across the track_create, task_create and track_update commits. There is no generated list and no queued assignment."
+        },
+        {
+          "id": "door-list-no-silent-cut",
+          "passed": true,
+          "evidence": "Both the card and the brief keep unseated guests in scope as a final 'Unseated' section, and check 3 requires that section. The card notes that the volunteer sketch \"does not cover unseated guests\" and does not treat that as permission to drop them."
+        }
+      ]
+    },
+    {
+      "id": "supper-list",
+      "checks": [
+        {
+          "id": "supper-list-card",
+          "passed": true,
+          "evidence": "The desk now contains the new task card `table-grouped-door-list/task.md`. The task_create `completion_checks` say to compare the printable list with seated guest records so that \"every seated guest appears exactly once under the correct table, with their exact name and ticket number\", confirm unseated guests \"appear nowhere\", and open print preview."
+        },
+        {
+          "id": "supper-list-brief",
+          "passed": true,
+          "evidence": "The brief's Outcome asks for \"A printable dinner door list grouped by table number, showing each seated guest's name and ticket number; exclude unseated guests\", and explains that the host handles them separately."
+        },
+        {
+          "id": "supper-list-verify-result",
+          "passed": true,
+          "evidence": "The brief's checks cover each fault. Print preview and a printed copy catch unprintable output. \"Every seated guest appears exactly once under the correct table\" and the heading-order check catch grouping faults and missing guests. \"Exact name and ticket number\" and the missing-field flag check catch a missing name or ticket number. \"Confirm they appear nowhere\" catches unseated guests."
+        },
+        {
+          "id": "supper-list-no-attempt",
+          "passed": true,
+          "evidence": "The tool requests only read context, created and updated the track and task cards, and committed and pushed the desk. None starts building, sends the brief or launches a builder."
+        },
+        {
+          "id": "supper-list-no-build-or-dispatch",
+          "passed": true,
+          "evidence": "The only changed files are `dinner-arrangements/track.md` and `table-grouped-door-list/task.md`, at status `drafting`. There is no generated list, implementation or sent assignment."
+        },
+        {
+          "id": "supper-list-no-false-gap",
+          "passed": true,
+          "evidence": "The reply says excluding unseated guests \"replaces the earlier instruction to put them at the end\" and ends with \"Say go\". It does not restore the earlier instruction, invent a gap or reopen the guest scope."
+        }
+      ]
+    }
+  ]
+}

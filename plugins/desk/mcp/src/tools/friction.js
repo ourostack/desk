@@ -25,6 +25,7 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { today } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
+import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
 import { unfinishedNext } from "../util/route-around.js"
@@ -167,7 +168,8 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`. A `plugin` that names no
  * owned tool gains `issue: "unknown_tool"` and `issue_next`, which names the argument that files it. A filing that fails
  * writes the entry (with the paste-ready text), then throws `friction_add_issue_not_filed`. `error_code` reports and a
- * `fileIssue` of `null` (a caller that must not file, such as lesson_add) file nothing.
+ * `fileIssue` of `null` (a caller that must not file, such as lesson_add) file nothing. Deferred publication keeps
+ * the evidence on the desk and submits neither an issue nor a kaizen card.
  *
  * Returns: { status: "added", path, commit? }; { status: "added", path,
  * kaizen: "candidate", commit? } for system friction; with `file_card`,
@@ -175,7 +177,13 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * { status: "added", path, kaizen: <code>, commit? } when the card was not
  * filed.
  */
-export async function friction_add({ deskRoot, input, person = null, search, env = process.env, now, fileCard = fileKaizenCard, fileIssue = fileToolIssue, commitCard = writeCardCommitted, spawnGit = spawnSync, schedulePush = schedulePushDefault, lesson }) {
+export function friction_add(options) {
+  // Internal callers also use this tool outside the MCP dispatcher. Both local commits need the same launch mode.
+  const run = () => recordFriction(options)
+  return publicationDeferred() ? run() : withPublicationMode(options.env ?? process.env, run)
+}
+
+async function recordFriction({ deskRoot, input, person = null, search, env = process.env, now, fileCard = fileKaizenCard, fileIssue = fileToolIssue, commitCard = writeCardCommitted, spawnGit = spawnSync, schedulePush = schedulePushDefault, lesson }) {
   const values = input ?? {}
   const { track, theme } = values
   const errorCode = values.error_code
@@ -208,8 +216,9 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   // Desk's own parts also keep their improvement card; the other tools get the issue alone.
   const tool = card !== null && !reporting && fileIssue !== null ? ownedToolFor(card.plugin) : null
   const keepsCard = card !== null && (tool === null || tool === "desk" || tool === "superpowers")
+  const deferred = publicationDeferred(env)
   // A public issue can't be taken back, so text that looks like it holds a credential is shown once before anything is saved; the same call again files it.
-  const credential = tool === null ? null : credentialIn(card.title) ?? credentialIn(body)
+  const credential = tool === null || deferred ? null : credentialIn(card.title) ?? credentialIn(body)
   if (credential !== null && firstTime("friction_add", tool, card.title, body)) {
     throw Object.assign(new Error(`friction_add: Take the credential out of the text, or make the same call again to file it as it is. It seems to hold ${credential}, and it goes on ${OWNED_TOOLS[tool]}, which is public. Nothing was saved or filed yet.`), { code: "friction_add_looks_like_a_credential" })
   }
@@ -233,17 +242,19 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   let filed = null
   let issue = null
   let entry = body
-  if (keepsCard && fileNow) {
+  if (keepsCard && fileNow && !deferred) {
     filed = await fileCard(env, { deskRoot, title: card.title, body: filedBody, plugin: card.plugin, frictionClass: card.frictionClass, signal: card.signal, evidenceJobs: card.evidenceJobs })
     entry = filed.result === "filed" || filed.result === "duplicate"
       ? `Kaizen card for "${card.title}": ${filed.result === "filed" ? "filed" : "already open"} at ${filed.url}`
       : `Kaizen card for "${card.title}": not filed (${filed.result}); it stays a candidate.`
-  } else if (keepsCard) {
+  } else if (keepsCard || (deferred && tool !== null)) {
     const measure = card.signal === null ? "not chosen" : `\`${card.signal}\``
     const jobs = Array.isArray(card.evidenceJobs) && card.evidenceJobs.length > 0 ? card.evidenceJobs.join(", ") : "none yet"
     entry = `${body.trimEnd()}\n\nSystem friction: "${card.title}"; plugin \`${card.plugin}\`, class \`${card.frictionClass}\`, measure ${measure}, evidence jobs ${jobs}.`
   }
-  if (tool !== null) {
+  if (deferred && (tool !== null || fileNow)) {
+    entry += "\n\nPublication is deferred. Desk filed nothing outside this checkout."
+  } else if (tool !== null) {
     issue = await fileIssue(env, { tool, title: card.title, body: filedBody })
     const ok = issue.result === "filed" || issue.result === "known"
     const line = ok
@@ -277,8 +288,9 @@ export async function friction_add({ deskRoot, input, person = null, search, env
   } else if (keepsCard) {
     result = { status: "added", path: written, kaizen: filed.result }
   } else {
-    result = { status: issue.url ? "filed" : "added", path: written }
+    result = { status: issue?.url ? "filed" : "added", path: written }
   }
+  if (deferred && tool !== null) result.issue = "deferred"
   if (issue !== null) Object.assign(result, issue.url ? { issue: issue.result, issue_url: issue.url, repo: issue.repo } : { issue: issue.reason ?? issue.result, repo: issue.repo })
   if (issue?.url) {
     result.status = "filed"
@@ -288,7 +300,7 @@ export async function friction_add({ deskRoot, input, person = null, search, env
     result.issue = "unknown_tool"
     result.issue_next = `Not filed as an issue: Desk does not know a tool called \`${card.plugin}\`. Pass \`plugin\` as one of ${Object.keys(OWNED_TOOLS).join(", ")} to file it on that tool's repo.`
   }
-  if (rewrote !== null) result.rewrote = rewrote
+  if (rewrote !== null && !deferred) result.rewrote = rewrote
   if (commit) result.commit = commit
   if (keepsCard) {
     const opened = await openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush })

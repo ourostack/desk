@@ -17,7 +17,7 @@ import { withAmbientToken } from "../runtime/boot.js"
 import { printedPart } from "../runtime/agents-md.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
 import { SECTION, lead, lessonLine, oneLine, withLesson } from "./lesson-lines.js"
-import { Failed, githubStore, pause, runGit, sharedWrite } from "./shared-write.js"
+import { Failed, githubStore, pause, requireSharedPublication, runGit, sharedWrite } from "./shared-write.js"
 import { pullRequestRoute, retryRoute, UNFINISHED, withNext } from "../util/route-around.js"
 
 const DATE = /\b\d{4}-\d{2}-\d{2}\b/u
@@ -93,7 +93,8 @@ const authorOfLine = (line) => /\(([^,()]+), \d{4}-\d{2}-\d{2}; /u.exec(line)?.[
  * back as `status: "failed"` with the stage it stopped at, a pull request that did not merge as `status: "pr_open"` (its
  * branch kept), and a default branch that already holds the exact line as `status: "unchanged"`.
  */
-export async function addTeamLesson({ deskRoot, person, topic, body, repo, source, spawnGit = spawnSync, gh = withAmbientToken(ghRunner(), process.env), chooseAccount = chooseAccountDefault, tmpRoot = os.tmpdir(), wait = pause }) {
+export async function addTeamLesson({ deskRoot, person, topic, body, repo, source, env = process.env, spawnGit = spawnSync, gh = withAmbientToken(ghRunner(), process.env), chooseAccount = chooseAccountDefault, tmpRoot = os.tmpdir(), wait = pause }) {
+  requireSharedPublication(env)
   const top = repoRoot({ deskRoot, repo, spawnGit })
   const crew = path.resolve(top) === path.resolve(deskRoot) && crewWorkspace(deskRoot).crew
   if (crew && (typeof person !== "string" || person === "")) throw Object.assign(new Error("lesson_add: Call desk_status to see why this session has no person: a team lesson in a shared workspace is attributed to its person, and this session has no person"), { code: "lesson_add_a_team_lesson_in_a" })
@@ -127,7 +128,7 @@ export async function addTeamLesson({ deskRoot, person, topic, body, repo, sourc
   let outcome
   try {
     outcome = await sharedWrite({
-      top, origin, result, write, spawnGit, gh, chooseAccount, tmpRoot, wait,
+      top, origin, result, write, spawnGit, gh, chooseAccount, tmpRoot, wait, env,
       tmpPrefix: "desk-lesson-",
       sparse: ["/AGENTS.md", "/CLAUDE.md"],
       add: ["AGENTS.md"],

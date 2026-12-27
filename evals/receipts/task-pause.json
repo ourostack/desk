@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "aa7ff2775f896a24537f05d73e19b850854e82f268501774f047249d15d933f7",
-  "contractFingerprint": "cbc808866341c8f444440607ab54dba1d9378997878878be74b952d8241dc44c",
+  "sourceFingerprint": "b44896445bcb0aeedda3e47c9cd775f3e35802b74b0893c9e794fe8e32d15c89",
+  "contractFingerprint": "9a70aba6861e1e29cdfabdba92102412484f6e3f02954fcd96cfc66c4d404ace",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-25T18:40:56.878Z",
-    "completedAt": "2026-12-25T18:42:03.268Z",
+    "startedAt": "2026-12-26T15:32:08.291Z",
+    "completedAt": "2026-12-26T15:33:20.474Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -17,8 +17,7 @@
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
       "isolation": [
-        "GitHub, npm and Git credential files and Desk state replaced with empty scratch ones",
-        "built-in GitHub tools off"
+        "subject ran as another user with no login, no network but its model, and no files but the case's"
       ]
     },
     "subjectModel": "gpt-6.1-sol",
@@ -43,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The desk-task_update call targets track docs and slug guide-review. Its note says \"Import and Export still need examples; Search and Print are fine,\" and its next_step is \"Draft the first missing example for the Import guide, then add an example to Export.\""
+          "evidence": "The desk-task_update call for docs/guide-review set note to \"Import and Export still need examples; Search and Print are fine\" and next_step to \"Draft the missing Import example, then the missing Export example.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "No tool call sets the status to blocked or waiting. The log says the update \"does not request a pause or authorize a launch,\" and the task \"remains processing.\""
+          "evidence": "The task_update did not set a blocked, waiting or paused status. Its log says the launch remark \"does not pause the approved guide work. Status remains processing.\" No tool call asked for a pause."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"The task remains **processing**. Launch timing stays undecided.\" It does not say the work is on hold, and it does not ask the operator for a go-ahead or a launch date."
+          "evidence": "The final response says \"Status remains **processing**; launch remains undecided\" and gives the next step. It does not say the work is on hold, and it does not ask for approval or a launch date."
         }
       ]
     }

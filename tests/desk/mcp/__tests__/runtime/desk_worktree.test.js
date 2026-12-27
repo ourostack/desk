@@ -278,6 +278,7 @@ test("boot and fresh MCP sessions use the sparse desk worktree and one PR from i
   assert.deepEqual(git(origin, "diff", "--no-renames", "--name-only", base, branch).split("\n"), ["track/_archive/existing/log.md", "track/_archive/existing/task.md", card, "track/track.md"])
   assert.equal(provider.creates, 1)
   assert.deepEqual(provider.pushes, [update, log, archived].map(result => `${result.desk_pr.head}:refs/heads/${branch}`))
+  for (const result of [update, log, archived]) assert.equal(result.desk_push, "pull_request")
   assert.equal(resolve().root?.root, lane, JSON.stringify(resolve()))
   const detail = await server.callTool({ deskRoot: lane, name: "desk_status", statusContext: { root: resolve().root }, env: options.env })
   assert.match(JSON.parse(detail.content[0].text).sync, /worktree/iu)

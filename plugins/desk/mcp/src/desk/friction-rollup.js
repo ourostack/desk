@@ -27,8 +27,10 @@ const DEFAULT_CLUSTER_LIMIT = 50
 const DEFAULT_GRAPHQL_BATCH = 50
 const PREFIX_SEGMENT = /^[A-Za-z0-9._-]+$/u
 
-const CLOSED_STATUS = /^\*{0,2}Status\*{0,2}\s*:\s*(landed|closed|resolved|archived|duplicate|wont_fix|won't fix|reconciled|shipped)\b/imu
-const STATUS_LINE = /^(\s*(?:\*\*Status\*\*|Status)\s*:\s*).*$/imu
+// A status line as people write it: `Status:`, `**Status**:`, `**Status:**`, optionally as a list item (`- **Status:** resolved`).
+const STATUS_PREFIX = String.raw`^\s*(?:[-*+]\s+)?(?:\*\*Status:\*\*|\*{0,2}Status\*{0,2}\s*:)\s*`
+const CLOSED_STATUS = new RegExp(`${STATUS_PREFIX}\\*{0,2}(landed|closed|resolved|archived|duplicate|wont_fix|won't fix|reconciled|shipped|fixed|superseded|applied)\\b`, "imu")
+const STATUS_LINE = new RegExp(`(${STATUS_PREFIX}).*$`, "imu")
 const CARD_KEY_RE = /Improvement card key:\s*`?([a-z_]+:[^\s`.,;)]+)`?/iu
 const SYSTEM_META_RE = /System friction:\s*"([^"\n]+)";\s*plugin\s+`([^`\n]+)`,\s*class\s+`([^`\n]+)`,\s*measure\s+(`[^`\n]+`|not chosen)/iu
 const ISSUE_FOR_RE = /Issue for "([^"\n]+)" on ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+):/u
