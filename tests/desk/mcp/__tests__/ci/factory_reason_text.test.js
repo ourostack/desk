@@ -4,7 +4,7 @@ import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { tmpdir } from "node:os"
+import { devNull, tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { REASON_TEXT, ATTENTION_REASON_TEXT } from "../../../../../plugins/desk/mcp/src/factory/pipeline/report.js"
@@ -67,8 +67,14 @@ const contentsUrl = "https://api.github.com/repos/ourostack/factory/contents/sit
 test("after a raw 503 the check reads the current public Git main without depending on Contents access", async (t) => {
   const store = mkdtempSync(path.join(tmpdir(), "desk-factory-main-"))
   t.after(() => removeTreeSync(store))
-  const git = (...args) => execFileSync("git", ["-C", store, ...args], { encoding: "utf8" }).trim()
-  git("init", "--quiet", "-b", "main")
+  // Git's inherited repository and index paths take precedence over the fixture directory.
+  const fixtureEnv = {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_EXEC_PATH: process.env.GIT_EXEC_PATH,
+    HOME: store, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: store,
+    GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file",
+  }
+  const git = (...args) => execFileSync("git", args, { cwd: store, env: fixtureEnv, encoding: "utf8", windowsHide: true, timeout: 20_000 }).trim()
+  git("init", "--quiet", "--template=", "-b", "main")
   git("config", "uploadpack.allowFilter", "true")
   mkdirSync(path.join(store, "site", "src"), { recursive: true })
   const reads = []
