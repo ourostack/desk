@@ -939,8 +939,9 @@ test("scripts/migrations.js run from a deleted folder says so instead of crashin
   const folder = path.join(await mkTempRoot("desk-pending-folder-"), "project")
   mkdirSync(folder)
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/migrations.js", import.meta.url))
-  // NODE_OPTIONS is cleared because the coverage run's preload crashes in a deleted folder before the script starts.
-  const run = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && "$2" "$3" run 02-tidy-desk', "bash", folder, process.execPath, script], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } })
+  // The coverage run's preload crashes in a deleted folder before the script starts. It puts itself back into the environment of
+  // every process Node starts, so NODE_OPTIONS is cleared inside bash.
+  const run = spawnSync("bash", ["-c", 'cd "$1" && rmdir "$1" && NODE_OPTIONS= "$2" "$3" run 02-tidy-desk', "bash", folder, process.execPath, script], { encoding: "utf8" })
   assert.equal(run.status, 1, run.stderr)
   assert.match(run.stderr, /the folder this command ran in is missing/u)
   assert.doesNotMatch(run.stderr, /uv_cwd/u)
