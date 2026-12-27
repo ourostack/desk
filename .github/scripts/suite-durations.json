@@ -501,6 +501,7 @@
   "tools/archive_state_boundaries_part2.test.js": 34.4,
   "tools/archive_state_boundaries_part3.test.js": 15,
   "tools/card_commit.test.js": 6.1,
+  "tools/card_elsewhere.test.js": 2,
   "tools/card_tool_workflows.test.js": 18.9,
   "tools/card_write_worktree.test.js": 30,
   "tools/commit_timeout_readback.test.js": 86.6,

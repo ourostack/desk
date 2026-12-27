@@ -42,6 +42,7 @@ export function needsMember(root) {
 
 function scope(desk, { env, homeDir, person }) {
   const root = desk.path
+  if (desk.silent) return { reason: "Its folder did not answer in time." }
   if (!desk.present) return { reason: "Not on this machine." }
   if (!desk.current && (!path.isAbsolute(root) || !stat(root).isDirectory() || path.relative(realpathSync(root), root))) {
     return { reason: "Register the desk's real folder, not a link." }
@@ -62,8 +63,8 @@ function scope(desk, { env, homeDir, person }) {
   return { person: member }
 }
 
-export function readDesks({ deskRoot, env = process.env, homeDir = env.HOME || homedir(), person, primary = deskRoot, desks }) {
-  const machine = isHosted(env) ? [] : readMachineDesks({ root: primary, env, homeDir, machineOnly: true })
+export function readDesks({ deskRoot, env = process.env, homeDir = env.HOME || homedir(), person, primary = deskRoot, desks, silent }) {
+  const machine = isHosted(env) ? [] : readMachineDesks({ root: primary, env, homeDir, machineOnly: true, silent })
   const current = machine.find(desk => desk.current)
   // A linked session reads the checkout it opened, not a second copy from the registered primary.
   const here = { name: path.basename(deskRoot), ...current, current: true, path: deskRoot, present: true }
