@@ -134,7 +134,7 @@ The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED
 
 **[Test text](always-on-collaboration.json#L1231-L1274).** [#3727](https://github.com/ourostack/desk/issues/3727) attributes the four Claude misses on `test-text-unmentioned-route` to not finding the `messages` command. That does not establish a delivery failure. In the [hosted log](../scripts/skill-evals-run.cjs), `CALLS` shows what reached the stand-in and `STEPS` shows whether the bridge check followed the send. The [GPT run](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L621-L643) records both. [#3263](https://github.com/ourostack/desk/issues/3263) tracks the fixture and behavior.
 
-`[send-agent && bridge-status 3>4 ok]` means one shell call ran the send and then the check, exiting zero. `lookup<send` compares the lookup's finish with that call's start. A reversed chain, a check mentioned only in the message or an unconfirmed shell exit leaves `bridge>send` unknown.
+`[send-agent && bridge-status 3>4 ok]` means one shell call ran the send and then the check, exiting zero. `lookup<send` compares the lookup's finish with that call's start. Each step needs one successful completion with a zero shell exit, and the stand-in log must agree with the timing. A reversed chain or a mention of the check in text alone leaves `bridge>send` unknown.
 
 ## Running hosted on GitHub's macOS runners
 

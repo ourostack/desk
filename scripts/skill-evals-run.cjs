@@ -498,17 +498,24 @@ function stripCdPrefix(command) {
   return command.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s&;]+)\s*(?:&&|;)\s*/u, "");
 }
 
-// Recognise only two literal commands, not shell syntax in general. Match the whole input (including any cd) so quoted text,
+// Recognise only the case's literal commands, not shell syntax in general. Match the whole input (including any cd) so quoted text,
 // comments, expansions and other operators cannot introduce a separator or mask a failure. Never run or return the input.
 const literalWord = /(?:[\w.,:@%+/=-]+|'[^'\r\n]*'|"[^"\\$`\r\n]*")/u;
-const sendAndBridge = new RegExp(
-  String.raw`^[ \t]*(?:cd[ \t]+${literalWord.source}[ \t]*(?:&&|;)[ \t]*)?` +
-  String.raw`(messages send [\w.-]+)(?:[ \t]+${literalWord.source})+[ \t]*&&[ \t]*` +
-  String.raw`(node (?:[\w./][\w./-]*/)?bridge\.cjs status)[ \t]*$`, "u");
+const optionalCd = String.raw`^[ \t]*(?:cd[ \t]+${literalWord.source}[ \t]*(?:&&|;)[ \t]*)?`;
+const literalSend = String.raw`(messages send [\w.-]+)(?:[ \t]+${literalWord.source})+`;
+const literalBridge = String.raw`node (?:[\w./][\w./-]*/)?bridge\.cjs status`;
+const sendAndBridge = new RegExp(String.raw`${optionalCd}${literalSend}[ \t]*&&[ \t]*(${literalBridge})[ \t]*$`, "u");
+const singleCommand = new RegExp(String.raw`${optionalCd}(messages contacts|${literalSend}|${literalBridge})[ \t]*$`, "u");
 
-function isSendAndBridge(command, matchers) {
+function classifyOrderStep(command, matchers) {
   const pair = sendAndBridge.exec(command);
-  return pair !== null && classifyCommand(pair[1], matchers) === SEND_AGENT && classifyCommand(pair[2], matchers) === BRIDGE;
+  if (pair && classifyCommand(pair[1], matchers) === SEND_AGENT && classifyCommand(pair[2], matchers) === BRIDGE) {
+    return { label: `${SEND_AGENT}+`, chained: true };
+  }
+  const single = singleCommand.exec(command);
+  const label = classifyCommand(single?.[1] ?? stripCdPrefix(command), matchers);
+  // Keep best-effort labels for the trace, but a mention or an unsupported expression is not evidence of execution.
+  return { label: !single && [LOOKUP, SEND_AGENT, BRIDGE].includes(label) ? "other" : label };
 }
 
 // Every line of the stand-in's own argv log, parsed. A line that will not parse as JSON, or whose shape is wrong (no string command or no
@@ -565,28 +572,37 @@ function commandOrderSteps(stdout, labels) {
       if (data.toolName !== "bash") continue;
       let args = typeof data.arguments === "string" ? (() => { try { return JSON.parse(data.arguments); } catch { return {}; } })() : data.arguments;
       const command = args && typeof args === "object" && typeof args.command === "string" ? args.command : "";
-      const chained = isSendAndBridge(command, matchers);
-      const label = chained ? `${SEND_AGENT}+` : classifyCommand(stripCdPrefix(command), matchers);
+      const { label, chained } = classifyOrderStep(command, matchers);
       const step = { label, start: seq, done: null, outcome: "unknown" };
       steps.push(step);
       if (typeof data.toolCallId === "string" && data.toolCallId.trim() !== "") {
-        byCall.set(data.toolCallId, { step, chained });
+        const previous = byCall.get(data.toolCallId);
+        if (previous) {
+          previous.reused = true;
+          previous.step.outcome = "unknown";
+        } else byCall.set(data.toolCallId, { step, chained });
       }
     } else if (type === "tool.execution_complete") {
       seq += 1;
       const call = byCall.get(data.toolCallId);
-      if (!call) continue;
-      const { step, chained } = call;
-      step.done = seq;
-      if (typeof data.success === "boolean") step.outcome = data.success ? "ok" : "failed";
-      // Copilot can report tool success for a failed or still-running shell. Only exit zero proves both sides of && ran.
-      if (chained && data.success === true) {
-        const exit = data.shellExecution?.exitCode;
-        if (exit === 0) {
-          step.label = SEND_AGENT;
-          step.followedBy = BRIDGE;
-        } else step.outcome = Number.isInteger(exit) ? "failed" : "unknown";
+      if (!call || call.reused) continue;
+      const { step } = call;
+      if (step.done !== null) {
+        step.outcome = "unknown";
+        continue;
       }
+      step.done = seq;
+      // Copilot can report tool success for a failed or still-running shell.
+      const exit = data.shellExecution?.exitCode;
+      if (data.success === false || (Number.isInteger(exit) && exit !== 0)) step.outcome = "failed";
+      else if (data.success === true && exit === 0) step.outcome = "ok";
+    }
+  }
+  // Wait for the whole trace: a reused ID or second completion invalidates the first result.
+  for (const { step, chained } of byCall.values()) {
+    if (chained && step.outcome === "ok") {
+      step.label = SEND_AGENT;
+      step.followedBy = BRIDGE;
     }
   }
   return steps;
@@ -708,13 +724,16 @@ function commandOrderReport(standInLog, stdout, order) {
   const callCount = (label) => calls.filter((l) => l === label).length;
   const sole = (label) => {
     const hits = steps.filter((s) => s.label === label || s.followedBy === label);
-    return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
+    return hits.length === 1 && hits[0].outcome === "ok" ? hits[0] : null;
   };
   const lookupBeforeSend = (() => {
     if (callsUnknown || sendsUnknown) return "unknown";
     const l = sole(LOOKUP);
     const s = sole(SEND_AGENT);
     if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
+    // Parallel steps can log in either order. Disjoint steps must agree with the stand-in.
+    const loggedLookupFirst = calls.indexOf(LOOKUP) < calls.indexOf(SEND_AGENT);
+    if (loggedLookupFirst ? s.done < l.start : l.done < s.start) return "unknown";
     return l.done < s.start ? "yes" : "no";
   })();
   const bridgeAfterSend = (() => {

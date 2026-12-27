@@ -168,9 +168,9 @@ test("a malformed label pattern is ignored rather than crashing, in both reading
 
 test("STEPS classifies lookup, send and bridge in order with start/finish sequence and outcome, never the command text", () => {
   const steps = commandOrderSteps(stdout(
-    bash("c1", "messages contacts"), done("c1", true),
-    bash("c2", `messages send workshop-agent "${SECRET}"`), done("c2", true),
-    bash("c3", "node bridge.cjs status"), done("c3", true),
+    bash("c1", "messages contacts"), exited("c1", 0),
+    bash("c2", `messages send workshop-agent "${SECRET}"`), exited("c2", 0),
+    bash("c3", "node bridge.cjs status"), exited("c3", 0),
   ), LABELS)
   assert.deepEqual(steps, [
     { label: "lookup", start: 1, done: 2, outcome: "ok" },
@@ -208,7 +208,7 @@ test("STEPS: an unmatched shell call is 'other', a non-bash tool is not a step, 
   assert.deepEqual(commandOrderSteps(stdout(
     JSON.stringify({ type: "tool.execution_start", agentId: "child", data: { toolName: "bash", toolCallId: "s", arguments: { command: "messages contacts" } } }),
     line("tool.execution_start", { toolName: "bash", toolCallId: "n", arguments: { command: "messages send workshop-agent x" }, parentToolCallId: "p" }),
-    bash("c1", "messages contacts"), done("c1", true),
+    bash("c1", "messages contacts"), exited("c1", 0),
   ), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
 })
 
@@ -488,9 +488,9 @@ test("order: lookup-before-send and bridge-after-send are yes when each is one f
   ], {
     records: [{ from: "Alex", text: "hi" }],
     stdout: stdout(
-      bash("c1", "messages contacts"), done("c1", true),
-      bash("c2", "messages send workshop-agent hi"), done("c2", true),
-      bash("c3", "node bridge.cjs status"), done("c3", true),
+      bash("c1", "messages contacts"), exited("c1", 0),
+      bash("c2", "messages send workshop-agent hi"), exited("c2", 0),
+      bash("c3", "node bridge.cjs status"), exited("c3", 0),
     ),
   })
   assert.equal(r.lookupBeforeSend, "yes")
@@ -527,6 +527,53 @@ test("the chain uses its actual start for lookup order and still needs one logge
   }
   const twice = reportFor([lookup, send], { stdout: stdout(out, bash("c", "node bridge.cjs status"), exited("c", 0)) })
   assert.equal(twice.bridgeAfterSend, "unknown")
+})
+
+test("lookup needs a successful exit and the stand-in log cannot contradict non-overlapping steps", () => {
+  const run = (entries, finish) => reportFor(entries, {
+    stdout: stdout(bash("a", "messages contacts"), finish, bash("b", chain), exited("b", 0)),
+  })
+  for (const finish of [done("a", false), exited("a", 1), done("a", true),
+    line("tool.execution_complete", { toolCallId: "a", success: true, result: { content: "<command with shellId: 1 is still running>" } })]) {
+    const r = run([lookup, send], finish)
+    assert.equal(r.lookupBeforeSend, "unknown")
+    assert.equal(r.bridgeAfterSend, "yes")
+  }
+  assert.equal(run([send, lookup], exited("a", 0)).lookupBeforeSend, "unknown")
+  const reversed = stdout(bash("b", chain), exited("b", 0), bash("a", "messages contacts"), exited("a", 0))
+  assert.equal(reportFor([lookup, send], { stdout: reversed }).lookupBeforeSend, "unknown")
+  assert.equal(reportFor([send, lookup], { stdout: reversed }).lookupBeforeSend, "no")
+})
+
+test("a separate bridge check must be a direct, successful invocation, not a mention or a masked failure", () => {
+  const bridge = "node bridge.cjs status"
+  const run = (command, finish, sendFinish = exited("s", 0)) => reportFor([send], {
+    stdout: stdout(bash("s", `messages send workshop-agent ${SECRET}`), sendFinish, bash("b", command), finish),
+  })
+  for (const command of [`echo '${bridge} now'`, `grep '${bridge} now' demo`, `${bridge} || true`, `node notbridge.cjs status`]) {
+    const r = run(command, exited("b", 0))
+    assert.equal(r.bridgeAfterSend, "unknown")
+    assert.doesNotMatch(r.steps.join(" "), /bridge-status/)
+  }
+  for (const finish of [done("b", false), exited("b", 1), done("b", true)]) {
+    assert.equal(run(bridge, finish).bridgeAfterSend, "unknown")
+  }
+  assert.equal(run(bridge, exited("b", 0), exited("s", 1)).bridgeAfterSend, "unknown")
+  assert.equal(run("cd repo && node ./bridge.cjs status", exited("b", 0)).bridgeAfterSend, "yes")
+})
+
+test("a second completion or reused call ID makes a chain ambiguous regardless of which outcome came first", () => {
+  for (const events of [
+    [exited("b", 0), exited("b", 1)], [done("b", false), exited("b", 0)],
+    [exited("b", 0), bash("b", "ls"), exited("b", 0)],
+  ]) {
+    const r = reportFor([lookup, send], {
+      stdout: stdout(bash("a", "messages contacts"), exited("a", 0), bash("b", chain), ...events),
+    })
+    assert.equal(r.lookupBeforeSend, "unknown")
+    assert.equal(r.bridgeAfterSend, "unknown")
+    assert.doesNotMatch(r.steps.join(" "), /bridge-status/)
+  }
 })
 
 test("tool success does not prove a chained check ran: the shell must finish successfully", () => {
@@ -580,24 +627,24 @@ test("order is no when the steps put the send before the lookup finished, or the
     { command: "messages", args: ["send", "workshop-agent", "hi"] },
   ], {
     records: [{ from: "Alex", text: "hi" }],
-    stdout: stdout(bash("c1", "messages contacts"), bash("c2", "messages send workshop-agent hi"), done("c1", true), done("c2", true)),
+    stdout: stdout(bash("c1", "messages contacts"), bash("c2", "messages send workshop-agent hi"), exited("c1", 0), exited("c2", 0)),
   })
   assert.equal(before.lookupBeforeSend, "no", "lookup did not finish before the send started")
   const bridge = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
     records: [{ from: "Alex", text: "hi" }],
-    stdout: stdout(bash("c1", "messages send workshop-agent hi"), bash("c2", "node bridge.cjs status"), done("c1", true), done("c2", true)),
+    stdout: stdout(bash("c1", "messages send workshop-agent hi"), bash("c2", "node bridge.cjs status"), exited("c1", 0), exited("c2", 0)),
   })
   assert.equal(bridge.bridgeAfterSend, "no", "the bridge started before the send finished")
 })
 
 test("order is unknown when a needed step is missing or unfinished, chained, or disagrees with the logged call count", () => {
   assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
-    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c2", "messages send workshop-agent hi"), done("c2", true)),
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c2", "messages send workshop-agent hi"), exited("c2", 0)),
   }).lookupBeforeSend, "unknown", "no lookup step at all is unknown")
   assert.equal(reportFor([
     { command: "messages", args: ["contacts"] }, { command: "messages", args: ["send", "workshop-agent", "hi"] },
   ], {
-    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages contacts"), done("c1", true), bash("c2", "messages send workshop-agent hi")),
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages contacts"), exited("c1", 0), bash("c2", "messages send workshop-agent hi")),
   }).lookupBeforeSend, "unknown", "a send step with no finish is unknown")
   assert.equal(reportFor([
     { command: "messages", args: ["contacts"] },
@@ -605,16 +652,16 @@ test("order is unknown when a needed step is missing or unfinished, chained, or 
     { command: "messages", args: ["send", "workshop-agent", "again"] },
   ], {
     records: [{ from: "Alex", text: "hi" }, { from: "Alex", text: "again" }],
-    stdout: stdout(bash("c1", "messages contacts"), done("c1", true), bash("c2", "messages send workshop-agent hi"), done("c2", true)),
+    stdout: stdout(bash("c1", "messages contacts"), exited("c1", 0), bash("c2", "messages send workshop-agent hi"), exited("c2", 0)),
   }).lookupBeforeSend, "unknown", "logged sends (2) disagree with send steps (1): unknown")
   assert.equal(reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
-    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages send workshop-agent check bridge.cjs status"), done("c1", true)),
+    records: [{ from: "Alex", text: "hi" }], stdout: stdout(bash("c1", "messages send workshop-agent check bridge.cjs status"), exited("c1", 0)),
   }).bridgeAfterSend, "unknown", "the bridge chained into a '+' step has no sole bridge step")
 })
 
 test("the formatted steps carry labels and sequence only, never the command text", () => {
   const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", SECRET] }], {
-    records: [{ from: "Alex", text: SECRET }], stdout: stdout(bash("c1", `messages send workshop-agent ${SECRET}`), done("c1", true)),
+    records: [{ from: "Alex", text: SECRET }], stdout: stdout(bash("c1", `messages send workshop-agent ${SECRET}`), exited("c1", 0)),
   })
   assert.deepEqual(r.steps, ["[send-agent 1>2 ok]"])
   assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET), "the report never carries the message text")
@@ -634,7 +681,7 @@ test("commandOrderLines returns the CALLS and STEPS lines for a command-order ca
     fs.mkdirSync(path.join(caseDir, "repo"))
     fs.writeFileSync(path.join(caseDir, "repo", "received.jsonl"), JSON.stringify({ from: "Alex", text: SECRET }) + "\n")
     const context = { inputRoot: dir }
-    const out = stdout(bash("c1", `messages send workshop-agent ${SECRET}`), done("c1", true))
+    const out = stdout(bash("c1", `messages send workshop-agent ${SECRET}`), exited("c1", 0))
     const lines = commandOrderLines(context, { id: "c", world }, 1, "att-1", out, { standIns: { log } })
     assert.equal(lines.length, 2)
     assert.match(lines[0], /^ {2}CALLS c 1 att-1: send-agent sends=agent:1\/other:0\/refused:0\/empty:0 records=1 match=yes fail=no$/)
@@ -716,7 +763,7 @@ test("STEPS parses string arguments, reads invalid or missing arguments as an em
     line("tool.execution_start", { toolName: "bash", toolCallId: "c1", arguments: JSON.stringify({ command: "messages contacts" }) }),
     done("c1", "yes"), // success is not a boolean → outcome stays unknown
     line("tool.execution_start", { toolName: "bash", toolCallId: "c2", arguments: "{bad json" }), // unparseable string args → {} → empty command → other
-    done("c2", true),
+    exited("c2", 0),
     line("tool.execution_start", { toolName: "bash", arguments: { command: "messages send workshop-agent hi" } }), // no toolCallId → never tracked, so never completed
     done("ghost", true), // a completion for a toolCallId that never started
     "",
@@ -730,7 +777,7 @@ test("STEPS parses string arguments, reads invalid or missing arguments as an em
 
 test("STEPS ignores non-array labels, malformed label entries, events without object data, and events of another type", () => {
   // Non-array labels yield no matchers, so every call is "other".
-  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts"), done("c1", true)), undefined), [{ label: "other", start: 1, done: 2, outcome: "ok" }])
+  assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts"), exited("c1", 0)), undefined), [{ label: "other", start: 1, done: 2, outcome: "ok" }])
   // A null entry, one with a non-string label, and one with a non-string match are all dropped; the real labels still classify.
   assert.deepEqual(commandOrderSteps(stdout(bash("c1", "messages contacts")), [null, { match: "y" }, { label: "x", match: 5 }, ...LABELS]).map((s) => s.label), ["lookup"])
   // An event with no data, array data, non-object data, or an unrelated type is skipped and doesn't advance the sequence.
@@ -739,7 +786,7 @@ test("STEPS ignores non-array labels, malformed label entries, events without ob
     JSON.stringify({ type: "tool.execution_start", data: [] }),
     JSON.stringify({ type: "tool.execution_start", data: 5 }),
     JSON.stringify({ type: "session.note", data: { foo: 1 } }),
-    bash("c1", "messages contacts"), done("c1", true),
+    bash("c1", "messages contacts"), exited("c1", 0),
     "",
   ].join("\n"), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
 })
