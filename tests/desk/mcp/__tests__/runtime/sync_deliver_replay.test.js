@@ -538,6 +538,73 @@ test("#3593: a withheld card merges its step and log together without overwritin
   for (const path of [other, otherLog, extra, "release/extra/log.md", same]) assert.equal(checked("show", `${tree}:${path}`), checked("show", `${onto}:${path}`))
 })
 
+test("#3777: an unreadable source date leaves the card pending in replay and quarantine", async (t) => {
+  const fixture = await divergentStepCards(t)
+  const { root, checked, local, onto, base, run, paths, spawnGit, file } = fixture
+  const track = "release/track.md"
+  const other = "release/other/task.md"
+  const extra = "release/extra/task.md"
+  const fails = args => {
+    if (!args.includes("log") || !args.includes("--format=%ct")) return
+    if (args.includes(onto) && args.at(-1).endsWith(track)) return { status: 128, stderr: "read failed" }
+    if (args.includes(onto) && args.at(-1).endsWith(other)) return { status: 0, stdout: "" }
+    if (args.includes(local) && args.at(-1).endsWith(extra)) return { status: 0, stdout: "1e12\n" }
+  }
+  let pathRead
+  const build = replay({
+    git: run, paths, onto, commits: [local], prefix: "", unread: [],
+    spawnGit: (cmd, args, opts) => {
+      if (args.includes("log") && args.includes("--format=%ct")) {
+        if (args.includes(onto)) pathRead = args.at(-1)
+        if (args.includes(local) && pathRead.endsWith(extra)) return { status: 128, stderr: "source missing" }
+      }
+      return fails(args) ?? spawnGit(cmd, args, opts)
+    },
+  })
+  assert.deepEqual(build.skipped, [{ commit: local, paths: [extra, other, track] }])
+  assert.deepEqual(build.replayed, [])
+  assert.equal(build.head, onto)
+
+  let tree
+  const inspect = syntheticTips(fixture, args => {
+    if (args.includes("commit-tree") && args.includes("desk: publish reconciled workspace changes")) {
+      tree = args[args.indexOf("commit-tree") + 1]
+      return { status: 1, stderr: "stop at tree" }
+    }
+    return fails(args)
+  })
+  const held = [track, other, extra, file].map(path => ({
+    path, onto_entry: { mode: "100644", type: "blob", sha: checked("rev-parse", `${base}:${path}`) },
+  }))
+  const result = deliver({ root, spawnGit: inspect,
+    quarantine: { base_head: local, remote_tip: base, withheld_commits: [local], skipped_commits: [], paths: held },
+  })
+  assert.ok(tree, JSON.stringify(result))
+  for (const path of [track, other, extra]) assert.equal(checked("show", `${tree}:${path}`), checked("show", `${onto}:${path}`))
+  assert.match(checked("show", `${tree}:release/ship/log.md`), /Older proof/u, "distinct card times need no Git tie-break")
+})
+
+test("#3777: only a prior save can supply a missing upstream path’s time", async (t) => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "release/ship/task.md"
+  const onto = git(desk, ["rev-parse", "HEAD"]).trim()
+  await commit(desk, file, "---\ntitle: Ship\n---\nLocal line\n", "local")
+  await commit(elsewhere, file, "---\ntitle: Ship\n---\nRemote line\n", "remote")
+  git(desk, ["fetch", "-q", elsewhere, "main"])
+  const commits = ["HEAD", "FETCH_HEAD"].map(ref => git(desk, ["rev-parse", ref]).trim())
+  const paths = deliveryPaths({ root: desk, env: process.env })
+  const run = runner(spawnSync, desk)
+  t.after(() => removeWorktree(run, paths))
+  const build = spawnGit => replay({ git: run, paths, onto, commits, prefix: "", unread: [], spawnGit })
+  const merged = build(spawnSync)
+  assert.deepEqual(merged.replayed, commits)
+  const text = git(desk, ["show", `${merged.head}:${file}`])
+  assert.match(text, /Local line/u)
+  assert.match(text, /Remote line/u)
+  const bad = build(intercept(args => args.includes("--no-walk=unsorted"), () => ({ status: 0, stdout: "99999999999999999999\n" })))
+  assert.deepEqual(bad.skipped, [{ commit: commits[1], paths: [file] }])
+})
+
 test("#3777: sync cannot credit a refused track or discard a header it could not retain", async (t) => {
   const fixture = await divergentStepCards(t)
   const { root, checked, local, onto, run, paths, spawnGit } = fixture

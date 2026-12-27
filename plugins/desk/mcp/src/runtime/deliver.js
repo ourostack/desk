@@ -524,7 +524,7 @@ function retainEarlierHeader(git, ours, theirs) {
  * a header on one side only, or a base with text but no header beside headed sides is unresolved. Task steps merge by
  * name. Earlier edits go to the task's log, or the Progress log for tracks and tasks without a sibling log.
  */
-export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadParser = parserForReplay(), file = "task.md", saveStepLog, keepHeader }) {
+export function mergeDeskText({ base, ours, theirs, oursIsNewer, readOrder, union, loadParser = parserForReplay(), file = "task.md", saveStepLog, keepHeader }) {
   const states = [base, ours, theirs].map(text => headerState(text, loadParser))
   if (states.includes("corrupt")) return null
   const [baseState, oursState, theirsState] = states
@@ -537,7 +537,9 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
   const [b, o, t] = [base, ours, theirs].map((text) => FRONTMATTER.exec(text))
   const [oursAt, theirsAt] = [updatedAt(o[1]), updatedAt(t[1])]
   const ordered = oursAt !== null && theirsAt !== null && oursAt !== theirsAt
-  const newerIsOurs = ordered ? oursAt > theirsAt : oursIsNewer
+  const order = ordered ? undefined : readOrder?.()
+  if (order === null) return null
+  const newerIsOurs = ordered ? oursAt > theirsAt : order?.oursIsNewer ?? oursIsNewer
   const [newer, older] = newerIsOurs ? [o, t] : [t, o]
   const [before, latest, earlier] = [b, newer, older].map(m => m && ({ text: m[1], data: matter(m[0], {}).data }))
   const header = before ? mergeFrontmatter(before, latest, earlier) : addFrontmatter(latest, earlier)
@@ -568,7 +570,7 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, union, loadPars
   if (notes.length) {
     const note = notes.join("\n")
     const at = updatedAt(newer[1])
-    const saved = name === "task.md" ? saveStepLog?.(note, at) : undefined
+    const saved = name === "task.md" ? saveStepLog?.(note, at ?? order?.at) : undefined
     if (saved === false) return null
     if (!saved) body = appendProgressNote(body, note, at === null ? "Concurrent edit" : new Date(at).toISOString().slice(0, 10))
   }
@@ -631,6 +633,33 @@ function stageStepLog(git, tree, file, note, time) {
   return git(["add", "--sparse", "--", literal]).status === 0
 }
 
+function commitStamps(result) {
+  if (result.status !== 0 || result.error || result.signal || result.stderr || !/^(?:(?:0|[1-9]\d*)\r?\n)*$/u.test(result.stdout)) return null
+  const stamps = lines(result.stdout).map(Number)
+  return stamps.every(stamp => Number.isFinite(new Date(stamp * 1000).getTime())) ? stamps : null
+}
+
+// Private picks all carry the batch date. Only the original saves on this path can break a tie.
+// Git can legitimately list no prior picks for this file, but both sides must have a source.
+function commitOrder(git, file, onto, commit, replayed) {
+  const pathArgs = ["--", `:(literal)${file}`]
+  const upstream = commitStamps(git(["log", "-1", "--format=%ct", onto, ...pathArgs]))
+  // A pick names the source commit even if Git followed a rename. Quarantine supplies a branch tip.
+  const incoming = commitStamps(git(["log", "-1", "--format=%ct", commit, ...(replayed ? [] : pathArgs)]))
+  if (!upstream || upstream.length > 1 || incoming?.length !== 1) return null
+  const prior = replayed?.length
+    ? commitStamps(git(["log", "--no-walk=unsorted", "--format=%ct", "--stdin", ...pathArgs], undefined, {}, `${replayed.join("\n")}\n`))
+    : []
+  if (!prior) return null
+  if (!upstream.length) {
+    const source = treeEntryOf(git, onto, file)
+    if (!source.ok || source.entry || !prior.length) return null
+  }
+  let ours = upstream[0] ?? 0
+  for (const time of prior) ours = Math.max(ours, time)
+  return { oursIsNewer: ours > incoming[0], at: Math.max(ours, incoming[0]) * 1000 }
+}
+
 function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, commit, archivedSlug, loadParser }) {
   if (!file.startsWith(prefix)) return false
   const stages = stageEntries(git, file)
@@ -651,16 +680,6 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, com
     writeFileSync(tf, t)
     return git(["merge-file", "-p", "--union", of, bf, tf]).stdout
   }
-  // HEAD's private picks all carry the batch date, even when the last save was on a different
-  // card. Compare only the original saves for this path, excluding skipped and future picks.
-  const literal = `:(literal)${file}`
-  let oursTime = Number(git(["log", "-1", "--format=%ct", onto, "--", literal]).stdout.trim())
-  const theirsTime = Number(git(["log", "-1", "--format=%ct", commit]).stdout.trim())
-  if (replayed.length && FRONTMATTER.test(ours) && FRONTMATTER.test(theirs)) {
-    const prior = git(["log", "--no-walk=unsorted", "--format=%ct", "--stdin", "--", literal], undefined, {}, `${replayed.join("\n")}\n`)
-    if (prior.status !== 0 || prior.error || prior.signal) return false
-    for (const time of lines(prior.stdout)) oursTime = Math.max(oursTime, Number(time))
-  }
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
   const archivedStatus = archivedSlug && file.endsWith("/track.md") && ours && theirs &&
@@ -668,9 +687,10 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, replayed, com
   const merged = archivedStatus
     ? archiveRow(ours, archivedStatus)
     : kept ?? mergeDeskText({
-      base, ours, theirs, oursIsNewer: oursTime > theirsTime, union, loadParser, file,
+      base, ours, theirs, union, loadParser, file,
+      readOrder: () => commitOrder(git, file, onto, commit, replayed),
       keepHeader: retainEarlierHeader(git, stages[2], stages[3]),
-      saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at ?? Math.max(oursTime, theirsTime) * 1000),
+      saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at),
     })
   if (merged === null) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
@@ -1891,19 +1911,18 @@ function reconcileRemoteQuarantinedEntry({ topGit, paths, onto, head, filePath, 
   }
   const changes = []
   try {
-    const oursTime = Number(topGit(["log", "-1", "--format=%ct", onto, "--", filePath]).stdout.trim())
-    const theirsTime = Number(topGit(["log", "-1", "--format=%ct", head, "--", filePath]).stdout.trim())
     const saveStepLog = (note, at) => {
       const log = stepLogPath(filePath)
       // An independently withheld log has its own resolution. Never replace it with this card's copy.
       const { ok, entry } = treeEntryOf(topGit, replayedHead, log)
       if (!ok || withheld.some(item => item.path === log)) return false
       if (entry === null) return undefined
-      changes.push({ path: log, mode: entry.mode, text: stepLogText(topGit, entry, note, at ?? Math.max(oursTime, theirsTime) * 1000) })
+      changes.push({ path: log, mode: entry.mode, text: stepLogText(topGit, entry, note, at) })
       return true
     }
     const text = mergeDeskText({
-      base, ours, theirs, oursIsNewer: oursTime > theirsTime, union, file: filePath, saveStepLog,
+      base, ours, theirs, union, file: filePath, saveStepLog,
+      readOrder: () => commitOrder(topGit, filePath, onto, head),
       keepHeader: retainEarlierHeader(topGit, currentOnto, localEntry),
     })
     changes.push({ path: filePath, mode: currentOnto.mode, text })
