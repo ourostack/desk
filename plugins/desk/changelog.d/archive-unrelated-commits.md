@@ -1,0 +1,1 @@
+`task_archive` waits for a brief Git index lock and finishes the move, even if another writer saved the matching archived log meanwhile. If it still can't finish, unrelated commits and merges no longer stop Desk from helping you recover. Other changes to the task's folders still do.
