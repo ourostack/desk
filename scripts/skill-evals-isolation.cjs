@@ -124,6 +124,14 @@ function removeShared(directory) {
   fs.rmSync(directory, { recursive: true, force: true });
 }
 
+/** The variables that make the Copilot CLI run `model` through the model process at `url`, with no sign-in and no other request to GitHub. */
+const modelEnvironment = (url, model) => ({
+  COPILOT_OFFLINE: "true",
+  COPILOT_PROVIDER_BASE_URL: url,
+  COPILOT_PROVIDER_MODEL_ID: model,
+  ...(model.startsWith("claude-") ? { COPILOT_PROVIDER_TYPE: "anthropic" } : { COPILOT_PROVIDER_WIRE_API: "responses" }),
+});
+
 /** Starts the model process. The login goes to it through a pipe: never a file, an argument or an environment variable. */
 async function startModel(token) {
   const child = spawn(process.execPath, [__filename], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH } });
@@ -158,14 +166,18 @@ function withoutLogin(token) {
 }
 
 // Only inference passes, with the subject's body and none of its headers. The path's random key keeps other local programs from
-// spending the login. An upstream error comes back as its status alone, and no upstream header comes back.
+// spending the login. No upstream header comes back, and an upstream error
+// comes back as its status alone, except a 400: it says what was wrong with the caller's own request, and the CLI reads it to correct itself.
 function serveModel(token, send = https.request) {
   const key = crypto.randomBytes(16).toString("hex");
+  // Claude models answer at Anthropic's address, the others at OpenAI's.
+  const routes = new Map([[`/${key}/responses`, "/responses"], [`/${key}/v1/messages`, "/v1/messages"]]);
   const server = http.createServer(async (request, response) => {
     const refuse = (status, message) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
-    if (request.method !== "POST" || request.url !== `/${key}/responses`) {
+    const route = routes.get(request.url);
+    if (request.method !== "POST" || route === undefined) {
       request.resume();
-      refuse(404, "This endpoint only runs the model: POST /responses.");
+      refuse(404, "This endpoint only runs the model: POST /responses or /v1/messages.");
       return;
     }
     let body;
@@ -187,14 +199,14 @@ function serveModel(token, send = https.request) {
       return;
     }
     // A request that carries an image needs this header, or the API drops the image; the proxy sends only its own headers, so it must add it.
-    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
-    const upstream = send({ host: "api.githubcopilot.com", path: "/responses", method: "POST", headers }, (reply) => {
-      if (reply.statusCode !== 200) {
+    const headers = { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${token}`, "copilot-integration-id": "copilot-developer-cli", ...(route === "/v1/messages" ? { "anthropic-version": "2023-06-01" } : {}), ...(hasImage ? { "copilot-vision-request": "true" } : {}) };
+    const upstream = send({ host: "api.githubcopilot.com", path: route, method: "POST", headers }, (reply) => {
+      if (reply.statusCode !== 200 && reply.statusCode !== 400) {
         reply.resume();
         refuse(reply.statusCode, `The model API answered ${reply.statusCode}.`);
         return;
       }
-      response.writeHead(200, { "content-type": JSON.parse(body).stream === true ? "text/event-stream" : "application/json" });
+      response.writeHead(reply.statusCode, { "content-type": reply.statusCode === 200 && JSON.parse(body).stream === true ? "text/event-stream" : "application/json" });
       reply.pipe(withoutLogin(token)).pipe(response);
     });
     upstream.on("error", () => response.destroy());
@@ -242,4 +254,4 @@ if (require.main === module && process.argv.length > 2) {
   process.stdin.on("end", () => process.exit(0));
 }
 
-module.exports = { confined, freeLoopbackPort, killAsSubject, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };
+module.exports = { confined, freeLoopbackPort, killAsSubject, modelEnvironment, plantedLogin, reachableBySubject, removeShared, serveModel, sharedFolder, startModel, unavailable };

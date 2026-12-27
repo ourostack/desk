@@ -1,0 +1,1 @@
+[Issue drains](docs/issue-drains.md#when-a-batch-stays-unconfirmed) now alert the keeper or a designated owner once when a batch stays unconfirmed. The alert names every affected issue and how long the batch has waited. Its receipt leaves the original wake pending.

@@ -86,7 +86,9 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
 
   const sha = git(desk, ["rev-parse", "HEAD"]).trim()
   let filed = null
-  const stuck = intercept((args) => args.includes("--cherry-pick"), () => ({ status: 0, stdout: `${sha}\n`, stderr: "" }))
+  // A push reports success but neither ref advances. Git still sees the same pending save on every read.
+  const stuck = intercept(args => args.includes("push") || (args.includes("update-ref") && args.includes("refs/remotes/origin/main")),
+    () => ({ status: 0, stdout: "", stderr: "" }))
   const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: stuck, fileProblem: (args) => { filed = args } })
   assert.deepEqual(result, { result: "blocked", reason: "push_incomplete", unpushed: 1 })
   assert.equal(filed.reason, "push_incomplete")

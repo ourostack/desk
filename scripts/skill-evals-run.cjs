@@ -1412,8 +1412,11 @@ function describeSessionError({ errorType, statusCode, message }) {
 
 function describeFailure(run) {
   const error = sessionError(run);
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
+
+// The first line of an error says what failed; the last lines say how it ended.
+const bothEnds = (text) => (text.length <= 800 ? text : `${text.slice(0, 400)} … ${text.slice(-400)}`);
 
 class SuiteTimeout extends Error {}
 
@@ -1716,13 +1719,21 @@ async function runCase(testCase, context) {
 }
 
 // The first readable verdict stands, pass or fail, even from a judge process that then fails. Only output that holds none is asked again.
+// Signing in spends the account's hourly GitHub API allowance, and once that was used up GitHub refused every judge (#3670). An isolated run
+// already has a model process, so its judge uses that and never signs in.
+function judgeEnvironment({ model, options }) {
+  if (model === null) return copilotAccountEnvironment();
+  const { COPILOT_GITHUB_TOKEN: _login, ...env } = copilotAccountEnvironment();
+  return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
+}
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -2014,10 +2025,7 @@ function isolatedSuite(directory, suite, context) {
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       LANG: "en_US.UTF-8",
       COPILOT_CACHE_HOME: cache,
-      COPILOT_OFFLINE: "true",
-      COPILOT_PROVIDER_BASE_URL: model.url,
-      COPILOT_PROVIDER_WIRE_API: "responses",
-      COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      ...isolation.modelEnvironment(model.url, subjectModel),
       COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
