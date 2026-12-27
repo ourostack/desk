@@ -73,7 +73,9 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `task_create`, `task_update`, `task_archive`
 - `track_create`, `track_update` (on a Git desk, each stages the `track.md` it writes; `track_update` skips that when the file already held unstaged changes)
 - `friction_add`, `friction_rollup`, `lesson_add`
-- `desk_save` — commit existing `paths` or write and commit `files`. To save in another desk for this call, pass its registered name, repo or absolute folder as `desk`. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
+- `desk_save` — commit existing files or write and commit the text you supply.
+
+**Saving in another desk.** Pass its registered name, repo or absolute folder as `desk` on each `desk_save` call. Give `paths` for existing files or `files` for text to write. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
 
 **Pausing work.** To set `status: "paused"` in `task_create` or `task_update`, pass a fresh top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
