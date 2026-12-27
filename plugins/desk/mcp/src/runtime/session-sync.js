@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, updateSyncStatus } from "./sync-worker.js"
+import { caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -194,9 +194,11 @@ async function syncCheckout(options) {
     logsChecked.add(options.root)
     if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
   }
-  const result = await runSync(options)
+  const { checkout, ...result } = await runSync(options)
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
-  recordPullOutcome({ root: options.root, env: options.env, result })
+  const recorded = recordPullOutcome({ root: options.root, env: options.env, result, checkout })
+  const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
+  if (warning) result.checkout_warning = warning
   return withDelivery(options, result)
 }
 
@@ -311,7 +313,7 @@ async function runSync({
   if (remaining() <= 0) return deadline()
 
   const refs = read === null ? null : readUpstreamRefs(root)
-  if (refs !== null && refs.head === refs.target) return { state: "synced" }
+  if (refs !== null && refs.head === refs.target) return { state: "synced", checkout: { state: "current" } }
   // Older fetch workers could have proved ancestry through a replacement commit.
   const recorded = readSyncStatus({ root, env })
   const ready = refs === null ? undefined : recorded?.ffReady
@@ -325,8 +327,8 @@ async function runSync({
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
   }[moved.reason]
-  if (problem) return unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
-  return { state: "synced" }
+  if (problem) return { ...unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS }), checkout: moved }
+  return { state: "synced", checkout: moved }
 }
 
 // ---------------------------------------------------------------------------

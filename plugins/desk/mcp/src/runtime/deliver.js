@@ -16,7 +16,7 @@
 //    remote so a writer still on the local history shares a merge base with it. A lost push race starts again at fetch.
 // 4. Move the shared checkout to what was pushed only the way `git checkout` would: files that differ are updated, and
 //    a file another session has changed, or an untracked file in the way, stops the move instead of being overwritten.
-//    An untracked file whose content is exactly what is coming in is the one exception: it is replaced by itself.
+//    Files that already match the incoming bytes can follow without being rewritten. Keep any displaced index first.
 //
 // Never `--force`, never a stash, never a rebase in the shared checkout. Every Git call runs with
 // `GIT_TERMINAL_PROMPT=0` and a timeout. `spawnGit` (over `spawnSync`) is a test seam.
@@ -2601,33 +2601,83 @@ function namedUntrackedPaths(stderr) {
   return stderr.split(/\r?\n/u).flatMap((line) => OVERWRITTEN_ONE.exec(line)?.[1] ?? [])
 }
 
-// An untracked file in the way whose bytes are exactly the incoming file's is removed: the checkout puts the same bytes back.
-function removeIdenticalUntracked(git, target, stderr) {
-  const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
-  let removed = 0
-  for (const file of namedUntrackedPaths(stderr)) {
-    const incoming = git(["rev-parse", "--verify", "--quiet", `${target}:${file}`]).stdout.trim()
-    const local = git(["hash-object", "--path", file, "--", path.join(top, file)]).stdout.trim()
-    if (incoming === "" || incoming !== local) continue
-    unlinkSync(path.join(top, file))
-    removed += 1
-  }
-  return removed
+function keepIndex(git, head) {
+  const tree = git(["write-tree"])
+  if (tree.status !== 0 || tree.error || !OBJECT_ID.test(tree.stdout.trim())) return false
+  const kept = git(["commit-tree", tree.stdout.trim(), "-p", head, "-m", "desk: index before checkout recovery"])
+  const id = kept.stdout.trim()
+  if (kept.status !== 0 || kept.error || !OBJECT_ID.test(id)) return false
+  const ref = `refs/desk/abandoned-index/${Date.now()}-${randomBytes(6).toString("hex")}`
+  const saved = git(["update-ref", "--no-deref", ref, id, "0".repeat(id.length)])
+  return saved.status === 0 && !saved.error && !saved.signal
 }
 
-// A tracked file whose working-tree bytes are exactly the incoming file's is staged: the checkout puts the same bytes back, and a stale index entry no longer refuses the move.
-function stageIdenticalTracked(git, target, stderr) {
-  const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
-  let staged = 0
-  for (const match of stderr.matchAll(/^(?:error: )?Entry '(.+)' not uptodate\./gmu)) {
-    const file = match[1]
-    const incoming = git(["rev-parse", "--verify", "--quiet", `${target}:${file}`]).stdout.trim()
-    const local = git(["hash-object", "--path", file, "--", path.join(top, file)]).stdout.trim()
-    if (incoming !== local) continue
-    git(["add", "--", path.join(top, file)])
-    staged += 1
+// read-tree names only its first refusal. Look at both sides of the index: a staged
+// edit can differ from HEAD even when the working file has been put back, and a
+// path already staged at the target needs no checkout, even with a newer draft.
+function checkoutObstacles(git, head, target) {
+  const layout = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index"])
+  const [top, index, end, ...extra] = layout.stdout.split(/\r?\n/u)
+  if (layout.status !== 0 || layout.error || end !== "" || extra.length || !path.isAbsolute(top) || !path.isAbsolute(index)) return null
+  const paths = args => {
+    const result = git(["-C", top, ...args])
+    if (result.status !== 0 || result.error || result.signal || result.stdout.includes("\uFFFD")) return null
+    const files = result.stdout.split("\0")
+    return files.pop() === "" ? new Set(files) : null
   }
-  return staged
+  const cached = revision => paths(["diff-index", "--cached", "--no-renames", "--name-only", "-z", revision, "--"])
+  const changed = diffNameOnly(git, head, target)
+  const staged = cached(head)
+  const different = cached(target)
+  const work = paths(["ls-files", "--modified", "--others", "-z"])
+  if (!changed || !staged || !different || !work) return null
+  const blocked = []
+  const matches = []
+  for (const file of changed) {
+    if (!different.has(file) || (!staged.has(file) && !work.has(file))) continue
+    const absolute = path.join(top, file)
+    const incoming = treeEntryOf(args => git(["--literal-pathspecs", ...args]), target, file).entry
+    if (incoming?.type === "blob" && incoming.mode.startsWith("100") && lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
+      const local = git(["hash-object", "--no-filters", "--", absolute])
+      if (local.status === 0 && !local.error && local.stdout.trim() === incoming.sha) {
+        matches.push({ file, ...incoming })
+        continue
+      }
+    }
+    blocked.push(file)
+  }
+  return { index, blocked, matches }
+}
+
+// Install only the verified target entries, never `git add` a file that could have
+// changed since the comparison. Hold Git's index lock from the snapshot through
+// the rename so a concurrent staged edit cannot slip past the backup.
+function stageMatchingFiles(git, head, { index, matches }) {
+  const lock = `${index}.lock`
+  const run = (args, input) => git(args, GIT_TIMEOUT_MS, { GIT_INDEX_FILE: lock }, input)
+  try {
+    writeFileSync(lock, "", { flag: "wx" })
+  } catch (error) {
+    if (error.code === "EEXIST") return false
+    throw error
+  }
+  let installed = false
+  try {
+    copyFileSync(index, lock)
+    if (git(["rev-parse", "HEAD"]).stdout.trim() !== head) return false
+    const staged = run(["diff-index", "--cached", "--name-only", "--no-renames", "-z", head, "--"])
+    if (staged.status !== 0 || staged.error || staged.signal) return false
+    const dirty = new Set(staged.stdout.split("\0"))
+    if (matches.some(({ file }) => dirty.has(file)) && !keepIndex(run, head)) return false
+    const entries = matches.map(({ mode, sha, file }) => `${mode} ${sha}\t${file}\0`).join("")
+    const updated = run(["update-index", "-z", "--index-info"], entries)
+    if (updated.status !== 0 || updated.error || updated.signal) return false
+    renameSync(lock, index)
+    installed = true
+    return true
+  } finally {
+    if (!installed) unlinkSync(lock)
+  }
 }
 
 /**
@@ -2648,9 +2698,7 @@ function clearAbandonedMoves(git, head) {
     lines.push(`${mode} ${sha}\t${from}`, `0 ${"0".repeat(sha.length)}\t${to}`)
   }
   if (lines.length === 0) return 0
-  const kept = git(["commit-tree", git(["write-tree"]).stdout.trim(), "-p", head, "-m", "desk: index before clearing abandoned staged moves"]).stdout.trim()
-  const saved = kept !== "" && git(["update-ref", `refs/desk/abandoned-index/${Date.now()}`, kept]).status === 0
-  return saved && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
+  return keepIndex(git, head) && git(["update-index", "-z", "--index-info"], GIT_TIMEOUT_MS, {}, `${lines.join("\0")}\0`).status === 0 ? lines.length / 2 : 0
 }
 
 /**
@@ -2695,12 +2743,16 @@ function catchUp({ git, upstream, head, target }) {
     git(["update-index", "-q", "--refresh"])
     moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   }
-  // `git read-tree -m -u` stops at the first file it refuses, so resolve identical tracked/untracked files until none remain.
-  for (let cleared = false; moved.status !== 0; moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)) {
-    if (stageIdenticalTracked(git, target, moved.stderr) > 0 || removeIdenticalUntracked(git, target, moved.stderr) > 0) continue
-    // Once only: a move still refused after clearing is stopped by someone's work.
-    if (cleared || clearAbandonedMoves(git, head) === 0) break
-    cleared = true
+  if (moved.status !== 0 && clearAbandonedMoves(git, head) > 0) {
+    moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+  }
+  if (moved.status !== 0) {
+    const obstacles = checkoutObstacles(git, head, target)
+    if (obstacles?.blocked.length) return { state: "behind", reason: "local_changes", paths: obstacles.blocked }
+    if (obstacles?.matches.length) {
+      if (!stageMatchingFiles(git, head, obstacles)) return { state: "behind", reason: "local_changes", paths: obstacles.matches.map(match => match.file) }
+      moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
+    }
   }
   if (moved.status !== 0) {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }

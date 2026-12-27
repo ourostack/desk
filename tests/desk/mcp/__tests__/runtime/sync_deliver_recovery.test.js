@@ -697,3 +697,59 @@ test("#2682: catchUp resolves multiple identical tracked and untracked files in 
   assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), bare(origin, ["rev-parse", "main"]).trim())
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
+
+for (const [index, working] of [
+  ["shared notes\n", "incoming\n"],
+  ["intermediate\n", "incoming\n"],
+  ["intermediate\n", "local draft\n"],
+  ["unpublished\n", "incoming\n"],
+]) test(`#3731: working ${working.trim()}, index ${index.trim()}`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  await commit(elsewhere, file, "intermediate\n", "first revision")
+  await commit(elsewhere, file, "incoming\n", "second revision")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  const before = git(desk, ["rev-parse", "HEAD"])
+  await write(desk, file, index)
+  await write(desk, "other.md", "unrelated staged work\n")
+  git(desk, ["add", "--", file, "other.md"])
+  await write(desk, file, working)
+  const result = catchUpBehind({ root: desk })
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), working)
+  assert.equal(git(desk, ["show", ":other.md"]), "unrelated staged work\n")
+  if (working === "local draft\n") {
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [file] })
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), before)
+    assert.equal(git(desk, ["show", `:${file}`]), index)
+  } else {
+    assert.equal(result.state, "caught_up")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "@{u}"]))
+    assert.equal(git(desk, ["status", "--porcelain", "--", file]), "")
+    if (index === "unpublished\n") {
+      const kept = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim()
+      assert.ok(kept)
+      assert.equal(git(desk, ["show", `${kept}:${file}`]), index)
+    }
+  }
+})
+
+test("#3731: refusing the index backup leaves the unique staged version in place", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  await commit(elsewhere, file, "incoming\n", "incoming")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q", "origin"])
+  await write(desk, file, "only in the index\n")
+  git(desk, ["add", "--", file])
+  await write(desk, file, "incoming\n")
+  let refused = false
+  const spawnGit = intercept(args => args.includes("update-ref") && args.some(arg => arg.startsWith("refs/desk/")), () => {
+    refused = true
+    return { status: 1, stdout: "", stderr: "cannot save index" }
+  })
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit }), { state: "behind", reason: "local_changes", paths: [file] })
+  assert.equal(refused, true)
+  assert.equal(git(desk, ["show", `:${file}`]), "only in the index\n")
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
+})

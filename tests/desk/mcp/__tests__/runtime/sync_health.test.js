@@ -8,6 +8,8 @@ import { tmpdir as osTmpdir } from "node:os"
 import * as path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { commit, mkShared, write } from "./_sync_delivery.js"
+import { syncSummary } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { healthWord, pullStillFailing, syncDegradation } from "../../../../../plugins/desk/mcp/src/runtime/health.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { fastForwardStateBranch } from "../../../../../plugins/desk/mcp/src/runtime/desk-health.js"
@@ -115,6 +117,48 @@ const ready = {
   admission: { summary: "ok", blockers: [] },
 }
 const lastPull = { state: "unresolved", reason: "pull_rebase_failed", cause: "unreachable" }
+
+test("#3731: boot and status name every draft and keep the first blocked time across retries and successful pushes", async () => {
+  const { desk: root, elsewhere } = await mkShared()
+  const files = ["notes/shared.md", "tasks/ship.md", "untracked draft.md"]
+  for (const file of [...files, "also incoming.md"]) await commit(elsewhere, file, "incoming\n", `publish ${file}`)
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(root, files[0], "staged only\n")
+  git(root, ["add", "--", files[0]])
+  for (const file of [...files, "local only.md"]) await write(root, file, "my draft\n")
+  await write(root, "also incoming.md", "incoming\n")
+  const sync = () => syncWorkspace({ root, env, scheduleDelivery: noDelivery })
+  const status = () => desk_status({ deskRoot: root, env })
+  const first = await sync()
+  assert.deepEqual(first.conflicted, files)
+  assert.ok(Number.isFinite(Date.parse(readSyncStatus({ root, env }).checkout.since)))
+  assert.doesNotMatch(syncSummary({ sync: first }), /out of date/u)
+  assert.equal((await status()).sync.checkout_warning, undefined)
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(root, env, current => ({ checkout: { ...current.checkout, since } }))
+  const retried = await sync()
+  assert.equal(readSyncStatus({ root, env }).checkout.since, since)
+  updateSyncStatus(root, env, { blocked: false, unpushed: 0, last_push_at: new Date().toISOString(), last_pull: null })
+  const full = await status()
+  assert.equal(full.sync.blocked, false)
+  assert.deepEqual(full.sync.checkout.paths, files)
+  const compact = compactStatus({ ...ready, sync: full.sync })
+  assert.equal(compact.state, "degraded")
+  for (const warning of [syncSummary({ sync: retried }), full.sync.checkout_warning, compact.sync, compact.degraded.join(" ")]) {
+    assert.match(warning, /files .*checkout.*out of date/iu)
+    assert.ok(warning.includes(since), warning)
+    for (const file of files) assert.ok(warning.includes(file), warning)
+    assert.doesNotMatch(warning, /local only|also incoming/u)
+  }
+  for (const file of files) {
+    assert.equal(await fs.readFile(path.join(root, file), "utf8"), "my draft\n")
+    await write(root, file, "incoming\n")
+  }
+  assert.equal(git(root, ["show", `:${files[0]}`]), "staged only\n")
+  assert.equal((await sync()).state, "synced")
+  assert.equal((await status()).sync.checkout_warning, undefined)
+  assert.notEqual(readSyncStatus({ root, env }).checkout.state, "behind")
+})
 
 test("compact desk_status says degraded for a failed sync, the same line and word as boot", () => {
   const compact = compactStatus({ ...ready, sync: { ...ready.sync, last_pull: lastPull } })

@@ -6,6 +6,7 @@ import { activeTasks } from "../desk/active-tasks.js"
 import { frictionBacklogSummary } from "../desk/friction-rollup.js"
 import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
+import { staleCheckoutWarning } from "../runtime/sync-worker.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
 import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
@@ -44,6 +45,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
+  const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
   const delivery = recorded?.crew_delivery
   const countMatches = source => {
     if (!source) return false
@@ -66,6 +69,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
           ? { error: recorded.error }
           : {}),
       ...sloBreaches,
+      ...stale,
       ...lastPull,
     }
   }
@@ -81,6 +85,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
+    ...(counts?.behind === 0 ? {} : stale),
     ...lastPull,
   }
 }

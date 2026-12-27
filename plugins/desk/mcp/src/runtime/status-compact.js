@@ -160,7 +160,8 @@ function compactBacklog(backlog) {
 
 /** The compact answer for a full desk_status payload (already merged with the admission fields). */
 export function compactStatus(payload) {
-  const syncProblem = syncDegradation(payload.sync?.last_pull)
+  const stale = payload.sync?.checkout_warning
+  const syncProblem = stale ?? syncDegradation(payload.sync?.last_pull)
   const base = stateWord(payload)
   // A desk that is otherwise ready is degraded by a failed sync, exactly as the boot script reports it.
   const state = base === "ready" ? healthWord(syncProblem === null ? [] : [syncProblem]) : base
@@ -176,10 +177,10 @@ export function compactStatus(payload) {
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? "Desk works, but the last sync failed." : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? (stale ? "This checkout is out of date." : "Desk works, but the last sync failed.") : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: `Retry the sync: git -C ${shellQuote(payload.root?.path ?? "<desk>")} fetch --no-tags origin. Work continues on local state until it succeeds.` } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: stale ? `Review local edits with git -C ${shellQuote(payload.root?.path ?? "<desk>")} status. Preserve them before retrying sync.` : `Retry the sync: git -C ${shellQuote(payload.root?.path ?? "<desk>")} fetch --no-tags origin. Work continues on local state until it succeeds.` } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),
@@ -198,7 +199,7 @@ export function compactStatus(payload) {
       person: payload.write_scope?.person ?? null,
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
-    sync: syncLine(payload.sync),
+    sync: stale ? `${stale} ${syncLine(payload.sync)}` : syncLine(payload.sync),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     plugin_version: payload.runtime?.plugin?.version ?? null,

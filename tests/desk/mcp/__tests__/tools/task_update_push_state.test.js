@@ -61,6 +61,25 @@ async function conflictWithOrigin(shared) {
 
 const failPending = (cmd, args, opts) => (args.includes("--cherry-pick") ? { status: 128, stdout: "", stderr: "fatal: bad revision" } : spawnSync(cmd, args, opts))
 
+test("#3731: task_update warns about stale files separately from the new save", async () => {
+  const shared = await fixture()
+  await conflictWithOrigin(shared)
+  const { root } = shared
+  git(root, ["fetch", "-q", "origin"])
+  const paths = ["notes.txt", "another draft.md"]
+  const blocked = age => updateSyncStatus(root, process.env, { blocked: false, unpushed: 0,
+    checkout: { state: "behind", reason: "local_changes", paths, since: new Date(Date.now() - age).toISOString() } })
+  blocked(5 * 60_000)
+  assert.doesNotMatch((await update(root, { note: "First change." })).desk_note, /out of date/u)
+  const { checkout } = blocked(61 * 60_000)
+  for (const input of [{ note: "Still working." }, { log: "Recorded progress." }]) {
+    const reply = await update(root, input)
+    assert.equal(reply.desk_push, "pending")
+    assert.match(reply.desk_note, /files .*checkout.*out of date/iu)
+    for (const detail of [checkout.since, ...paths]) assert.ok(reply.desk_note.includes(detail), reply.desk_note)
+  }
+})
+
 test("a diverged clone's retained block is in the next task_update reply, with the commits left and the reason", async () => {
   const shared = await fixture()
   await conflictWithOrigin(shared)

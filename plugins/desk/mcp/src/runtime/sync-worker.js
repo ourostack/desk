@@ -357,6 +357,12 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
     const current = workerStatus(stored, key)
     const changes = typeof patch === "function" ? patch(current) : patch
     next = { ...stored, ...changes }
+    // A new push, fetch or list of obstacles does not make a blocked checkout younger.
+    if (localChanges(changes.checkout)) {
+      const previous = localChanges(current.checkout) ? current.checkout.since : null
+      const since = changes.checkout.since ?? previous
+      next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
+    }
     recordsDelivery = Object.hasOwn(changes, "delivered")
     if (recordsDelivery && key === null) {
       // Keep the IDs and their binding together. Losing the binding would make them
@@ -495,14 +501,15 @@ export function allSyncWarnings({ env }) {
  * records `last_success_at`, which boot shows as "local desk is as of": FETCH_HEAD cannot say that, because a failed
  * fetch touches it too. A desk with nothing to sync against records no success time. Best effort, never throws.
  */
-export function recordPullOutcome({ root, env, result }) {
+export function recordPullOutcome({ root, env, result, checkout }) {
   try {
     const failed = result?.state === "unresolved"
     const at = new Date().toISOString()
-    updateSyncStatus(root, env, {
+    return updateSyncStatus(root, env, current => ({
+      ...(localChanges(checkout) || (checkout?.state === "current" && localChanges(current.checkout)) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
-      ...(failed || result?.nothingToSync ? {} : { last_success_at: at }),
-    })
+      ...(failed || result?.nothingToSync || (!checkout && localChanges(current.checkout)) ? {} : { last_success_at: at }),
+    }))
   } catch {
     // The record is a convenience for the next reader, never a reason to fail a sync.
   }
@@ -531,6 +538,18 @@ export function readFetchOkAt({ root, env }) {
 /** `desk_status`'s own read of the worker's last recorded outcome, or `null` when nothing has run yet. Never throws. */
 export function readSyncStatus({ root, env }) {
   return workerStatus(readJsonIfPresent(syncStatusPath({ root, env })), deliveryKey(root))
+}
+
+const localChanges = checkout => checkout?.state === "behind" && checkout.reason === "local_changes"
+
+export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }) }) {
+  const checkout = recorded?.checkout
+  if (!localChanges(checkout) || !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
+  const refs = readUpstreamRefs(root)
+  if (refs && refs.head === refs.target) return null
+  const paths = Array.isArray(checkout.paths) ? checkout.paths : []
+  const blocking = paths.length ? `: ${paths.join(", ")}` : ""
+  return `Files read from this checkout are out of date. Local changes have blocked updates since ${checkout.since}${blocking}. Review them with git status before syncing.`
 }
 
 function changedBlock(current, observed) {
@@ -1638,7 +1657,15 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 // ---------------------------------------------------------------------------
 
 /** Only a publisher's receipt confirms delivery. A worker can still be committing a log even when there is no remote. */
-export function deskPushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
+export function deskPushReceipt(options) {
+  const receipt = pushReceipt(options)
+  if (receipt.desk_push === "not_applicable" || receipt.desk_push_blocked === "no_upstream") return receipt
+  const warning = staleCheckoutWarning({ root: options.root, env: options.env ?? process.env })
+  if (warning) receipt.desk_note = receipt.desk_note ? `${warning} ${receipt.desk_note}` : warning
+  return receipt
+}
+
+function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
   if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
   const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
   const deferred = publicationDeferred(env) || queued === "deferred"
