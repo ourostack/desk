@@ -15,7 +15,7 @@ import { leftOutFiles } from "../util/left-out-files.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { SHELF_FILE, readShelf, shelfForTask } from "../runtime/lessons-shelf.js"
 import { nextStepOf } from "../desk/active-tasks.js"
-import { settledLinks } from "./settled-links.js"
+import { cardLinkDetails } from "./settled-links.js"
 
 export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
@@ -167,7 +167,7 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
 }
 
 // A missing lookup must not crowd a finished run out of a short answer. Keep each result and its URL together.
-function fitStepRuns(whole, charBudget, cardReserve) {
+function fitStepRuns(whole, charBudget, cardReserve, unchecked) {
   const runs = whole.step_runs
   if (!runs || JSON.stringify(whole).length <= charBudget) return
   const completed = runs.filter((run) => run.status === "completed")
@@ -179,7 +179,7 @@ function fitStepRuns(whole, charBudget, cardReserve) {
   const settled = whole.settled_links
   if (settled && JSON.stringify(whole).length > charBudget) {
     delete settled.note
-    if (settled.not_checked) settled.not_checked = "Check on GitHub."
+    if (settled.not_checked) settled.not_checked = unchecked.join(", ")
     if (settled.links && JSON.stringify(whole).length > charBudget) {
       const links = settled.links
       settled.links = []
@@ -191,6 +191,18 @@ function fitStepRuns(whole, charBudget, cardReserve) {
         settled.links.push(link)
         settled.not_shown -= 1
       }
+    }
+    if (settled.not_checked && JSON.stringify(whole).length > charBudget) {
+      settled.not_checked = ""
+      settled.unchecked_omitted = unchecked.length
+      const space = charBudget - JSON.stringify(whole).length
+      for (const ref of unchecked) {
+        const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
+        if (next.length > space) continue
+        settled.not_checked = next
+        settled.unchecked_omitted -= 1
+      }
+      if (!settled.not_checked) delete settled.not_checked
     }
   }
   let remaining = charBudget - JSON.stringify(whole).length
@@ -218,7 +230,8 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
 
   const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
-  const whole = { ...beforeHandover({ found, card }), ...await settledLinks({ card, env, gh }) }
+  const { answer, unchecked } = await cardLinkDetails({ card, env, gh })
+  const whole = { ...beforeHandover({ found, card }), ...answer }
   const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
@@ -229,7 +242,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
 
   const cardCap = Math.floor(charBudget * 0.55)
   const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  fitStepRuns(whole, charBudget, frontmatterChars + 80)
+  fitStepRuns(whole, charBudget, frontmatterChars + 80, unchecked)
   const wholeUsed = JSON.stringify(whole).length
   let remaining = Math.max(0, charBudget - wholeUsed)
 

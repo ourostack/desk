@@ -252,15 +252,45 @@ test("a wait with PR reminders and run outcomes keeps the facts visible at the m
   assert.equal(budget.truncated, true)
   assert.deepEqual(task.settled_links.links, ["sample/pumps#7 merged 2026-02-03T10:20Z"])
   assert.equal(task.step_runs_not_shown.completed, 1)
-  for (const extra of ["", " sample/unknown#2"]) {
-    const crowded = await cardWith(`${steps(`| test | — | pumps | blocked | ${runUrl(1)} |`)}\n\n**Next step:** Wait for sample/pumps#7 sample/pumps#9 sample/valves#4${extra}.`)
+  for (const extra of ["", " https://github.com/sample/unknown/pull/2"]) {
+    const crowded = await cardWith(`${steps(`| test | — | pumps | blocked | ${runUrl(1)}${extra} |`)}\n\n**Next step:** Wait for sample/pumps#7 sample/pumps#9 sample/valves#4.`)
     const small = await desk_context({ deskRoot: crowded.deskRoot, input: { ...input, token_budget: 200 }, gh })
     assert.ok(small.budget.used_chars <= small.budget.char_budget)
     const pr = small.task.settled_links
     assert.equal(pr.links.length + pr.not_shown, 3)
-    assert.equal(Boolean(pr.not_checked), Boolean(extra))
+    if (extra) assert.match(pr.not_checked, /sample\/unknown#2/u)
+    else assert.equal(pr.not_checked, undefined)
     assert.equal(small.task.step_runs_not_shown.completed, 1)
   }
+})
+
+test("a PR named only in a truncated step stays identifiable when GitHub did not answer", async () => {
+  const gh = async (args) => args[1] === "graphql" ? fakeGh()(args) : runReply(1, "failure")
+  for (const count of [1, 20]) {
+    const prs = Array.from({ length: count }, (_, i) => `https://github.com/sample/unknown/pull/${100 + i}`).join(" ")
+    const table = steps(`| test | — | pumps | in progress | ${runUrl(1)} ${prs} |`)
+    const { deskRoot, input } = await cardWith(`${table}\n\n**Next step:** Wait for checks.`)
+    const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
+    assert.ok(budget.used_chars <= budget.char_budget)
+    assert.equal(budget.truncated, true)
+    assert.doesNotMatch(task.content, /sample\/unknown/u)
+    assert.match(task.settled_links.not_checked, /sample\/unknown#100\b/u)
+    const shown = task.settled_links.not_checked.match(/sample\/unknown#\d+/gu).length
+    if (count > 1) assert.ok(shown < count)
+    assert.equal(shown + (task.settled_links.unchecked_omitted ?? 0), count)
+    assert.equal(task.step_runs_not_shown.completed, 1)
+  }
+})
+
+test("an unchecked reference too long to show is counted, never cut into another PR number", async () => {
+  const ref = `sample/${"p".repeat(90)}#12345`
+  const { deskRoot, input } = await cardWith(`${steps(`| test | — | pumps | in progress | ${runUrl(1)} ${ref} |`)}\n\n**Next step:** Wait for checks.`)
+  const gh = async (args) => args[1] === "graphql" ? fakeGh()(args) : runReply(1, "failure")
+  const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
+  assert.ok(budget.used_chars <= budget.char_budget)
+  assert.deepEqual(task.settled_links, { unchecked_omitted: 1 })
+  const full = await desk_context({ deskRoot, input, gh })
+  assert.ok(full.task.settled_links.not_checked.includes(ref))
 })
 
 test("missing or inconsistent run evidence never turns into success or refuses a card edit", async () => {

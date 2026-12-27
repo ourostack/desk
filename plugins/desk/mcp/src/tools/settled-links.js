@@ -113,13 +113,18 @@ export async function stepRuns(body, { env = process.env, gh, budgetMs = TIMEOUT
   return shown.length === 0 ? {} : { step_runs: shown }
 }
 
-export async function settledLinks({ card, env = process.env, gh }) {
-  if (TERMINAL_STATES.includes(card.data.status) || (gh === undefined && looksLikeNodeTestRunner(env))) return {}
-  const [issues, runs] = await Promise.all([
+export async function settledLinks(input) {
+  return (await cardLinkDetails(input)).answer
+}
+
+// Keep the unchecked references separate from their explanation so a budgeted reply can show the names alone.
+export async function cardLinkDetails({ card, env = process.env, gh }) {
+  if (TERMINAL_STATES.includes(card.data.status) || (gh === undefined && looksLikeNodeTestRunner(env))) return { answer: {} }
+  const [{ unchecked, ...issues }, runs] = await Promise.all([
     settledIssues(card, env, gh),
     stepRuns(card.content, { env, gh }),
   ])
-  return { ...issues, ...runs }
+  return { answer: { ...issues, ...runs }, unchecked }
 }
 
 async function settledIssues(card, env, gh) {
@@ -151,6 +156,7 @@ async function settledIssues(card, env, gh) {
   ]
   if (settled.length + notChecked.length === 0) return {}
   return {
+    unchecked: [...unknown, ...unnamed],
     settled_links: {
       ...(settled.length === 0 ? {} : { note: NOTE, links: settled }),
       ...(notChecked.length === 0 ? {} : { not_checked: `${notChecked.join("; ")}. Check before you rely on what the card says about them.` }),
