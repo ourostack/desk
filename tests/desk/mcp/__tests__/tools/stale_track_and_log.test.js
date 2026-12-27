@@ -269,18 +269,135 @@ test("a refused push leaves both texts here, and the next save publishes them on
   clean(mine)
 })
 
-test("a copy already on main cannot take the place of a local entry dropped by the join", async () => {
+for (const overlap of ["earlier copy", "identical file", "identical prefix", "deduplicated prefix"]) test(`a copy already on main cannot take the place of a local entry dropped by the join: ${overlap}`, async () => {
   const { mine, theirs, origin } = await fixture()
   const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-local-writer" })
   const file = path.join(mine, LOG)
   const before = await fs.readFile(file, "utf8")
   await log(mine, "Identical words", env)
   const copy = (await fs.readFile(file, "utf8")).slice(before.length)
-  await theirs(LOG, text => text + entry(2, "Another entry") + copy)
+  if (overlap === "deduplicated prefix") await log(mine, "Only here", env)
+  await theirs(LOG, text => text + (overlap === "earlier copy" ? entry(2, "Another entry") : "") + copy)
+  if (overlap === "identical prefix") await log(mine, "Only here", env)
   const remote = git(origin, "rev-parse", "main")
   assert.equal(commitWaitingLogs(mine), "commit_failed")
   assert.equal(git(origin, "rev-parse", "main"), remote)
   assert.doesNotMatch(git(origin, "ls-tree", "-r", "--name-only", "main"), /\.desk-place-log-/u)
+})
+
+test("main already holding the same entry and companion is a confirmed publication", async () => {
+  const { mine, other, theirs, origin } = await fixture()
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-confirmed-writer" })
+  await log(mine, "Already delivered", env)
+  const folder = path.dirname(LOG)
+  const name = (await fs.readdir(path.join(mine, folder))).find(item => item.startsWith(".desk-place-log-"))
+  await fs.copyFile(path.join(mine, folder, name), path.join(other, folder, name))
+  const text = await fs.readFile(path.join(mine, LOG), "utf8")
+  await theirs(LOG, () => text)
+  const published = git(origin, "rev-parse", "main")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.equal(git(origin, "rev-parse", "main"), published)
+  clean(mine)
+})
+
+test("an unreadable remote prefix holds the log until both local entries can be checked", async () => {
+  const { mine, origin, main } = await fixture()
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-local-writer" })
+  await log(mine, "Local", env)
+  await log(mine, "Later", env)
+  const remote = git(origin, "rev-parse", `main:${LOG}`).trim()
+  const unreadable = (command, args, options) => args.includes("cat-file") && args.includes(remote)
+    ? { status: 1, stdout: "", stderr: "unreadable" } : spawnSync(command, args, options)
+  assert.equal(commitWaitingLogs(mine, unreadable), "commit_failed")
+  assert.doesNotMatch(main(LOG), /Local|Later/u)
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.match(main(LOG), /Local[\s\S]*Later/u)
+})
+
+for (const hardLinks of [true, false]) test(`a full disk while preserving a later append leaves the original log and identity intact (hard links: ${hardLinks})`, async () => {
+  const { mine, theirs, main } = await fixture()
+  const file = path.join(mine, LOG)
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-late-writer" })
+  await theirs(LOG, text => text + entry(2, "Remote"))
+  await log(mine, "Local", env)
+  const before = await fs.readFile(file, "utf8")
+  const original = await fs.stat(file, { bigint: true })
+  const late = entry(4, "Not in the captured log")
+  let added = false
+  const racing = (command, args, options) => {
+    if (!added && args.includes("fetch")) {
+      added = true
+      nodeFs.writeFileSync(file, late, { flag: "a" })
+    }
+    return spawnSync(command, args, options)
+  }
+  const failure = {
+    ...(!hardLinks && { linkSync: refuse("no hard links") }),
+    appendFileSync: refuse("ENOSPC: cannot preserve the later entry"),
+  }
+  assert.equal(await withFs(failure, () => commitWaitingLogs(mine, racing)), "commit_failed")
+  assert.equal(added, true)
+  assert.equal(await fs.readFile(file, "utf8"), before + late)
+  const current = await fs.stat(file, { bigint: true })
+  assert.deepEqual([current.dev, current.ino], [original.dev, original.ino])
+  assert.doesNotMatch(main(LOG), /Local|Not in the captured log/u)
+  assert.equal(commitWaitingLogs(mine), "committed")
+  assert.equal(count(main(LOG), late), 1)
+  assert.equal(count(main(LOG), "Local"), 1)
+  clean(mine)
+})
+
+for (const failure of ["during preparation", "during rename", "read after rename", "rollback refused", "new writer"]) test(`the original log survives a late append: ${failure}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), COPILOT_AGENT_SESSION_ID: "synthetic-rollback-writer" })
+  const file = path.join(mine, LOG)
+  await theirs(LOG, text => text + entry(2, "Remote"))
+  await log(mine, "Local", env)
+  const original = await fs.stat(file, { bigint: true })
+  const before = await fs.readFile(file, "utf8")
+  const late = entry(4, "After capture")
+  const { renameSync, readFileSync, appendFileSync } = nodeFs
+  let backup
+  let swapped = false
+  let added = false
+  const racing = (command, args, options) => {
+    if (failure === "during preparation" && !added && args.includes("fetch")) {
+      added = true
+      appendFileSync(file, late)
+    }
+    return spawnSync(command, args, options)
+  }
+  const result = await withFs({
+    appendFileSync(target, ...args) {
+      appendFileSync(target, ...args)
+      if (failure === "during preparation" && target.endsWith("-new")) appendFileSync(file, late)
+    },
+    renameSync(from, to) {
+      if (to === file && from.endsWith("-new")) {
+        appendFileSync(file, late)
+        renameSync(from, to)
+        swapped = true
+        if (failure === "new writer") appendFileSync(file, "New work\n")
+        return
+      }
+      if (to === file && failure === "rollback refused") throw Object.assign(new Error("refused"), { code: "EIO" })
+      renameSync(from, to)
+    },
+    readFileSync(target, ...args) {
+      if (swapped && String(target).endsWith("-old")) {
+        backup = target
+        if (failure === "read after rename") throw new Error("read stopped")
+      }
+      return readFileSync(target, ...args)
+    },
+  }, () => commitWaitingLogs(mine, racing))
+  assert.equal(result, "commit_failed")
+  assert.doesNotMatch(main(LOG), /Local|After capture/u)
+  const retained = failure === "rollback refused" || failure === "new writer" ? backup : file
+  const current = await fs.stat(retained, { bigint: true })
+  assert.deepEqual([current.dev, current.ino], [original.dev, original.ino])
+  assert.equal(await fs.readFile(retained, "utf8"), before + late.repeat(failure === "during preparation" ? 2 : 1))
+  if (failure === "new writer") assert.match(await fs.readFile(file, "utf8"), /New work/u)
 })
 
 test("a stopped log swap retries the original file, not a replacement with the same text", async t => {

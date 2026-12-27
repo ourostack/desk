@@ -17,6 +17,7 @@ import * as path from "node:path"
 import { gitEnv } from "../runtime/deliver.js"
 import { swapJoinedLog } from "../runtime/log-places.js"
 import { treeLines } from "./cas-commit.js"
+import { EXACT, sameFile } from "./file-identity.js"
 import { renameWithRetry } from "./rename-retry.js"
 
 export const NEWER_TEXT_FILE = /(?:^|\/)(?:track|log)\.md$/u
@@ -253,6 +254,8 @@ function writeOver({ git, gitDir, live, file, sha, was, logMain }) {
   // Out of the desk when the disk is the same, so a call that is killed leaves nothing a folder save would pick up.
   const near = statSync(gitDir).dev === statSync(folder).dev ? gitDir : folder
   const [fresh, old] = ["new", "old"].map((name) => path.join(near, `desk-newer-text-${process.pid}-${randomBytes(4).toString("hex")}-${name}`))
+  let keepOld = false
+  let linked = false
   try {
     writeFileSync(fresh, text.out, "latin1")
     if (was !== null) {
@@ -260,26 +263,43 @@ function writeOver({ git, gitDir, live, file, sha, was, logMain }) {
       // A second name for the old file: words added to it up to the swap are still there to read after it.
       try {
         linkSync(live, old)
+        linked = true
       } catch {
         copyFileSync(live, old)
       }
     }
     const swap = () => {
-      renameWithRetry(fresh, live)
-      if (was === null) return null
-      const now = readFileSync(old, "latin1")
-      if (now.startsWith(was)) {
-        if (now !== was) appendFileSync(live, now.slice(was.length), "latin1")
+      const changed = "the file changed while Desk was saving it"
+      const now = was === null ? "" : readFileSync(live, "latin1")
+      if (was !== null && !now.startsWith(was)) return changed
+      // Finish the replacement before touching the original. A full disk
+      // must leave the later append and the original file identity intact.
+      const tail = was === null ? "" : now.slice(was.length)
+      if (tail !== "") appendFileSync(fresh, tail, "latin1")
+      if (was !== null && readFileSync(old, "latin1") !== now) return changed
+      const replacement = statSync(fresh, EXACT)
+      // A writer can still hit the old inode during rename. Restore it on
+      // a mismatch or read error; never discard it if rollback itself fails.
+      keepOld = linked
+      try {
+        renameWithRetry(fresh, live)
+        if (linked && readFileSync(old, "latin1") !== now) return changed
+        keepOld = false
         return null
+      } finally {
+        if (keepOld) {
+          const current = statSync(live, EXACT)
+          if (sameFile(current, statSync(old, EXACT))) keepOld = false
+          else if (sameFile(current, replacement) && readFileSync(live, "latin1") === text.out + tail) renameWithRetry(old, live)
+        }
       }
-      renameWithRetry(old, live)
-      return "the file changed while Desk was saving it"
     }
     return logMain === undefined ? swap() : swapJoinedLog({ live, fresh, was, main: logMain }, swap)
   } catch (error) {
     return error.message
   } finally {
-    for (const file of [fresh, old]) rmSync(file, { force: true })
+    rmSync(fresh, { force: true })
+    if (!keepOld) rmSync(old, { force: true })
   }
 }
 
@@ -300,7 +320,7 @@ function stagedText({ git, live, file, sha }) {
  * `{ clash: { file, target, known, lost, main, mine } }` when both changed the same lines (with no texts when they can't be
  * joined for another reason, and `lost` when the file here may have been put back to HEAD's version); or `{ failed }` with the reason. Neither of those publishes anything.
  */
-export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
+export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit, places }) {
   if (full.every((file) => entries.has(file) && !NEWER_TEXT_FILE.test(file))) return { entries, joined: [] }
   const git = gitIn(spawnGit, top)
   const theirs = filesAt(spawnGit, top, onto, full)
@@ -357,6 +377,19 @@ export function takeNewerText({ top, gitDir, entries, full, onto, spawnGit }) {
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+  }
+  // An identical log, a remembered base or a deduplicated prefix can skip
+  // the swap. None proves that an entry already on main belongs to our chat.
+  const boundaries = new Map()
+  for (const { log, file, offset } of places) {
+    const remote = theirs.get(log)
+    if (!remote || next.get(log).sha !== entries.get(log).sha || theirs.get(file)?.sha === entries.get(file).sha) continue
+    if (!boundaries.has(log)) {
+      const source = git(["cat-file", "blob", remote.sha])
+      if (source.status !== 0) return { failed: `Git could not read ${log}: ${source.said}` }
+      boundaries.set(log, Buffer.from(source.out, "latin1").toString("utf8").replaceAll("\r\n", "\n").length)
+    }
+    if (offset < boundaries.get(log)) return { clash: { file: log, target: log, known: held.has(log), main: "", mine: "" } }
   }
   const changed = [...next].filter(([file, entry]) => entry.sha !== entries.get(file)?.sha)
     .map(([file, entry]) => ({ file, ...entry, old: entries.get(file), live: path.join(top, file) }))

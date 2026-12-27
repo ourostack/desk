@@ -266,9 +266,9 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  */
 export function publishCardCommit(options) {
   const { root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null } = options
-  const batch = withLogPlaces(root, relPaths, message, spawnGit, null, (paths, extra) => {
+  const batch = withLogPlaces(root, relPaths, message, spawnGit, null, (paths, extra, logPlaces) => {
     const added = extra.map(entry => `${entry.mode} ${entry.sha}\t${entry.path}`)
-    return publishCardCommit({ ...options, relPaths: paths, expectedEntries: expectedEntries?.concat(added).sort() })
+    return publishCardCommit({ ...options, relPaths: paths, logPlaces, expectedEntries: expectedEntries?.concat(added).sort() })
   })
   if (batch) return batch
   const env = gitEnv()
@@ -277,6 +277,9 @@ export function publishCardCommit(options) {
   const prefix = probe(["rev-parse", "--show-prefix"]).stdout.trim()
   const gitDir = probe(["rev-parse", "--absolute-git-dir"]).stdout.trim()
   const full = relPaths.map((rel) => path.posix.join(prefix, rel.split(path.sep).join("/"), "."))
+  const places = Array.from(options.logPlaces ?? [], ([name, { log, offset }]) => ({
+    file: path.posix.join(prefix, name), log: path.posix.join(prefix, log), offset,
+  }))
   // A requested path that is the repository root would let the build remove every file on the remote.
   const wide = relPaths.find((rel, i) => full[i] === "." || full[i] === "" || full[i].startsWith("../"))
   if (wide !== undefined) return fail(relPaths, `${JSON.stringify(wide)} is the repository root or outside it, not a card`, "a caller passed an empty, root or escaping path", `git -C ${root} status`, "nothing was published; name the card files to publish")
@@ -357,7 +360,7 @@ export function publishCardCommit(options) {
       }
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
       if (!lane && !requireUnchanged) {
-        const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit })
+        const taken = takeNewerText({ top, gitDir, entries, full, onto, spawnGit, places })
         if (taken.failed) return fail(relPaths, taken.failed, "another session or Git process was using the same files", `git -C ${root} status`, "nothing was published; retry the write")
         if (taken.clash) return clashAnswer({ top, relPaths, full, remoteRef, branch: `${REMOTE}/${defaultBranch}`, clash: taken.clash })
         entries = taken.entries

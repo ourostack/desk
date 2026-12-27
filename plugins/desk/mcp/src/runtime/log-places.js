@@ -187,7 +187,7 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
       }
       if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 1024) return refused
       if (pinned(readFileSync(target)) !== expected) return refused
-      pending.set(file, { receipt, expected: expected.split(" ") })
+      pending.set(file, { receipt, expected: expected.split(" "), log, offset })
     }
   }
   if (!pending.size) return null
@@ -197,7 +197,7 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
   if (entries?.length !== names.length || !entries.every(entry => entry.mode === "100644" && entry.stage === "0" && pending.get(entry.path)?.expected.includes(entry.sha))) {
     return refused
   }
-  const result = commit([...paths, ...names], entries)
+  const result = commit([...paths, ...names], entries, pending)
   if (result.ok) for (const { receipt } of pending.values()) rmSync(receipt, { force: true })
   return result
 }
