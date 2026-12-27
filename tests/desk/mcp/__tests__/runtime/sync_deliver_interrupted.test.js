@@ -14,6 +14,7 @@ import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliv
 const posix = { skip: process.platform === "win32" ? "Windows has no such file names, links or modes" : false }
 const timeout = { status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
 const branchUpdate = args => args.includes("update-ref") && args.includes("-m")
+const second = match => { let seen = 0; return args => match(args) && ++seen === 2 }
 const has = (...words) => args => words.every(word => args.includes(word))
 
 async function behind(before, change) {
@@ -119,10 +120,20 @@ for (const [name, prepare, meanwhile] of [
     assert.equal(readFileSync(path.join(desk, "draft.md"), "utf8"), "untracked draft\n", at)
     assert.equal(readFileSync(path.join(desk, "keep.md"), "utf8"), "staged\n", at)
     assert.equal(git(desk, ["show", ":keep.md"]), "staged\n", at)
+    // What was staged is still staged, or in a backup of the index.
+    const isKept = (file, text) => {
+      const backups = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim().split("\n").filter(Boolean)
+      assert.ok(["", ...backups].some(id => spawnSync("git", ["-C", desk, "show", `${id}:${file}`], { encoding: "utf8" }).stdout === text), at)
+    }
     if (prepare === repairable) {
       assert.equal(readFileSync(path.join(desk, "notes/shared.md"), "utf8"), "incoming\n", at)
-      const kept = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim().split("\n").filter(Boolean)
-      assert.ok([":notes/shared.md", ...kept.map(id => `${id}:notes/shared.md`)].some(at => git(desk, ["show", at]) === "staged only\n"), at)
+      isKept("notes/shared.md", "staged only\n")
+    }
+    if (prepare === abandonRename) isKept("new.md", "a file to move, long enough for Git to see a rename\n")
+    if (failing === 0 && !name.includes("save")) assert.equal(result.state, "caught_up", at)
+    if (failing === 0 && name === "an ordinary move that a save overtakes") {
+      assert.equal(git(desk, ["log", "-1", "--format=%s"]), "a save that needs no index\n")
+      assert.equal(git(desk, ["diff", "--cached", "--name-only"]), "keep.md\n")
     }
     if (existsSync(lockOf(desk))) assert.equal(result.reason, "index_unverified", at)
   }
@@ -134,7 +145,8 @@ test("#3731: a draft at a path upstream deleted is named and kept, also once it 
   await write(desk, "old.txt", "my edit\n")
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["old.txt"] })
   git(desk, ["update-index", "--force-remove", "old.txt"])
-  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["old.txt"])
+  await write(desk, "z.txt", "another edit\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["old.txt", "z.txt"])
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my edit\n")
 })
 
@@ -143,7 +155,7 @@ test("#3745: an abandoned rename whose source was edited since is left as it is"
   abandonRename(desk)
   await write(desk, "old.txt", "my edit\n")
   const staged = git(desk, ["ls-files", "--stage"])
-  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new.md"] })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new.md", "old.txt"] })
   assert.equal(git(desk, ["ls-files", "--stage"]), staged)
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my edit\n")
 })
@@ -220,20 +232,21 @@ test("#3745: a checkout with no files or index yet is put back when the branch r
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
-for (const [name, repair, match, when, reason] of [
-  ["an ordinary move, once its files are written", false, has("read-tree"), "after", "moved"],
-  ["a repair, once its files are written", true, args => args.includes("read-tree") && !args.includes("-n"), "after", null],
-  ["a repair, as its branch moves", true, branchUpdate, "after", "index_unverified"],
-  ["a repair, before it writes any file", true, has("update-index", "--index-info"), "after", "moved"],
+for (const [name, repair, match, reason, moved = false] of [
+  ["an ordinary move, once its files are written", false, has("read-tree"), "moved"],
+  ["a repair, once its files are written", true, second(has("read-tree")), "index_unverified"],
+  ["a repair, as its branch moves", true, branchUpdate, "index_unverified", true],
+  ["a repair, before it writes any file", true, has("update-index", "--index-info"), "moved"],
 ]) test(`#3745: a branch switch during ${name} advances only the branch the move was for`, async () => {
   const desk = await usual()
   if (repair) repairable(desk)
   const head = git(desk, ["rev-parse", "HEAD"])
   git(desk, ["branch", "other"])
-  const result = catchUpBehind({ root: desk, spawnGit: during(match, () => { git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"]) }, when) })
+  const result = catchUpBehind({ root: desk, spawnGit: during(match, () => { git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"]) }, "after") })
   assert.equal(result.state, "behind")
-  if (reason) assert.equal(result.reason, reason)
+  assert.equal(result.reason, reason)
   assert.equal(git(desk, ["rev-parse", "other"]), head)
+  assert.equal(git(desk, ["rev-parse", "main"]), moved ? git(desk, ["rev-parse", "origin/main"]) : head)
   if (repair) assert.equal(readFileSync(path.join(desk, "notes/shared.md"), "utf8"), "incoming\n")
 })
 
