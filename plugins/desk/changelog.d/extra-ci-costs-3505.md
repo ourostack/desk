@@ -1,0 +1,1 @@
+[Fast, honest CI](skills/fast-honest-ci/SKILL.md#3-spend-runners-like-money) lets a pull request's ordinary checks run without a cost check or separate approval. For extra runs, agents now tell a verified stop on charges from a forecast of unused compute. If a run could cost money and nobody has approved it, they ask once with the maximum across all jobs and retries.
