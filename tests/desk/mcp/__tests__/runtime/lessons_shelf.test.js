@@ -51,11 +51,19 @@ test("readShelf and shelfIndex read a shelf's lessons, and give null for none", 
   assert.deepEqual(shelfIndex(dir), { path: path.join(dir, "LESSONS.md"), count: 1, topics: ["One"] })
 })
 
-test("topicList names topics within its bound and counts the rest", () => {
-  assert.equal(topicList(["a", "b"]), "a; b")
-  assert.equal(topicList(["alpha", "beta", "gamma"], 15), "alpha; beta; and 1 more")
-  assert.equal(topicList(["a long topic"], 3), "and 1 more")
+test("topicList names the last additions first and fits the count in the same budget", () => {
+  const topics = ["an older topic", "beta", "gamma"]
+  assert.equal(topicList(topics, 23), "gamma; beta; and 1 more")
+  assert.equal(topicList(topics, 22), "gamma; and 2 more")
+  assert.equal(topicList(["a", "b"], 4), "b; a")
   assert.equal(topicList([]), "")
+})
+
+test("a topic longer than the budget still gets a readable start and a count of older topics", () => {
+  assert.equal(topicList(["an older topic", "A long topic"], 19), "A long…; and 1 more")
+  assert.equal(topicList(["A😀long topic"], 3), "A…")
+  assert.equal(topicList(["old", "new"], 1), "…")
+  assert.equal(topicList(["old", "new"], 0), "")
 })
 
 test("shelfForTask puts the lessons sharing words with the task first, then the newest, and counts what does not fit", () => {
