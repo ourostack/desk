@@ -17,6 +17,7 @@ import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runH
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
 import { treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
+import { repeatWaitMs } from "./lib/repeat-wait.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -766,7 +767,7 @@ async function deskTools(ctx, world, session, shared, options) {
       const { results: _results, ...rest } = recall.json ?? {}
       const semantic = recall.json?.semantic_unavailable !== true && !/exact words|getting ready|preparing/iu.test(JSON.stringify(rest))
       return { done: semantic && paths.slice(0, 3).some((p) => p.includes("gardening")), detail: { paths: paths.slice(0, 3), rest } }
-    }, { timeoutMs: options.semanticTimeoutMs, intervalMs: 1000, label: "meaning-based recall finds the garden note" })
+    }, { timeoutMs: repeatWaitMs(results, ctx, "desk_recall.by_meaning", options.semanticTimeoutMs), intervalMs: 1000, label: "meaning-based recall finds the garden note" })
     metric(ctx, "first_meaning_recall_ms", performance.now() - session.started, "ms")
     metric(ctx, "meaning_recall_wait_ms", result.ms, "ms")
   })
