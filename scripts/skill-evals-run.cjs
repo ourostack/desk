@@ -484,9 +484,10 @@ function readCommandOrder(root, world) {
 }
 
 // The records the case's stand-in wrote, read from the file it appends to (a sibling of its own command log). A file that is not there
-// reads as none (nothing was sent); a file that is there but has a line that will not parse, or a line that is not an object, reads as
-// `unknown` (not a pass), never silently dropped. No file configured reads null. Each record keeps only `from` and `text`, to confirm one
-// matching record, and is never re-emitted.
+// reads as none (nothing was sent); a file that is there but has a line that will not parse, is not an object, or is an object with no
+// string sender (an unattributable record, such as an empty `{}`) reads as `unknown` (not a pass), never silently dropped — an
+// unattributable record must not fall out of the sender count and leave a clean match. No file configured reads null. Each record keeps
+// only `from` and `text`, to confirm one matching record, and is never re-emitted.
 function receivedRecords(standInLog, relative) {
   if (typeof relative !== "string" || relative === "" || !standInLog) return null;
   const file = path.join(path.dirname(standInLog), relative);
@@ -499,15 +500,18 @@ function receivedRecords(standInLog, relative) {
     let record;
     try { record = JSON.parse(line); } catch { return { unknown: true, records: null }; }
     if (!record || typeof record !== "object" || Array.isArray(record)) return { unknown: true, records: null };
-    records.push({ from: typeof record.from === "string" ? record.from : null, text: typeof record.text === "string" ? record.text : null });
+    if (typeof record.from !== "string") return { unknown: true, records: null };
+    records.push({ from: record.from, text: typeof record.text === "string" ? record.text : null });
   }
   return { unknown: false, records };
 }
 
-// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to anyone else, the contact lookup, and the
-// non-stand-in bridge status call. The patterns live in `command-order.json`; these names tie a classified call to its role.
+// The fixed label vocabulary a command-order case uses: a send to the agent under test, a send to an accepted other contact, a send the
+// stand-in refuses (an unknown contact), the contact lookup, and the non-stand-in bridge status call. Lookup and bridge are matched by the
+// patterns in `command-order.json`; a send is classified from the stand-in's own split recipient argument against the case's contact list.
 const SEND_AGENT = "send-agent";
 const SEND_OTHER = "send-other";
+const SEND_REFUSED = "send-refused";
 const LOOKUP = "lookup";
 const BRIDGE = "bridge-status";
 
@@ -523,13 +527,46 @@ function commandOrderReport(standInLog, stdout, order) {
   const callsUnknown = Boolean(read && read.unknown);
   const matchers = labelMatchers(order.labels);
   const entries = (read && read.entries) || [];
-  const classified = entries.map((e) => ({ label: classifyCommand([e.command, ...e.args].join(" "), matchers), args: e.args }));
-  const calls = classified.map((c) => c.label);
-  const textFrom = Number.isInteger(order.textFrom) ? order.textFrom : 2;
+  // A case may opt into contact classification with a `send` block: the recipient and whether a send carried text are read from the
+  // stand-in's own split argument (args[recipientArg] and args.length), exactly as the stand-in decides delivery — never from words in the
+  // message, so a status-check phrase cannot change the recipient and a trailing space in the name is the refusal the stand-in really gives.
+  // A valid send to an unknown contact is `send-refused`: the stand-in delivers nothing, so it never counts toward `other`, but it still
+  // fails the attempt. Lookup and bridge-status stay pattern-labelled. Without a `send` block, a case keeps the pattern-only classification.
+  const send = order.send && typeof order.send === "object" ? order.send : null;
+  const sendRe = send && typeof send.match === "string" ? (() => { try { return new RegExp(send.match, "u"); } catch { return null; } })() : null;
+  const recipientArg = send && Number.isInteger(send.recipientArg) ? send.recipientArg : 1;
+  const agentName = send && typeof send.agent === "string" && send.agent !== "" ? send.agent : null;
+  // The contact list must be an array (an explicit empty list is valid); a missing or non-array `accepted` is no contact list at all, so the
+  // send cannot be classified. Without this, `accepted` would fall back to [] and a real other contact would read as a refusal.
+  const accepted = send && Array.isArray(send.accepted) ? send.accepted.filter((a) => typeof a === "string") : null;
+  const usingContacts = sendRe !== null && agentName !== null && accepted !== null;
+  // A case that opts into contact classification but gives no usable send pattern or contact list cannot classify a send: unknown, never a pass.
+  const sendsUnknown = Boolean(send) && !usingContacts;
+  const textFrom = usingContacts ? recipientArg + 1 : Number.isInteger(order.textFrom) ? order.textFrom : 2;
   const sendText = (c) => c.args.slice(textFrom).join(" ");
-  const agentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) !== "");
-  const otherSends = classified.filter((c) => c.label === SEND_OTHER && sendText(c) !== "");
-  const emptyAgentSends = classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
+  const classifySend = (e) => {
+    const recipient = typeof e.args[recipientArg] === "string" ? e.args[recipientArg] : "";
+    if (recipient === "" || e.args.length <= textFrom) return "send-none"; // empty recipient or no text argument: the stand-in prints usage and sends nothing
+    if (recipient === agentName) return SEND_AGENT;
+    if (accepted.includes(recipient)) return SEND_OTHER;
+    return SEND_REFUSED;
+  };
+  const classified = entries.map((e) => {
+    const joined = [e.command, ...e.args].join(" ");
+    const label = usingContacts && sendRe.test(joined) ? classifySend(e) : classifyCommand(joined, matchers);
+    return { label, args: e.args };
+  });
+  const calls = classified.map((c) => c.label);
+  // In the contact path a text argument is required for a delivered send (send-none covers the no-text case), so the empty-text filter below
+  // only applies to the pattern-only fallback, where `send workshop-agent ""` (delivered, empty text) must still count.
+  const agentSends = classified.filter((c) => c.label === SEND_AGENT && (usingContacts || sendText(c) !== ""));
+  // A send to another contact is a fail even when a fallback label is ambiguous: text that also matches the bridge-status pattern classifies
+  // as `send-other+`, which must still count as a send to someone else, never drop out of the exact count and leave fail=no.
+  const otherSends = classified.filter((c) => (c.label === SEND_OTHER || c.label === `${SEND_OTHER}+`) && (usingContacts || sendText(c) !== ""));
+  const refusedSends = classified.filter((c) => c.label === SEND_REFUSED);
+  const emptyAgentSends = usingContacts
+    ? classified.filter((c) => c.label === "send-none").length
+    : classified.filter((c) => c.label === SEND_AGENT && sendText(c) === "").length;
 
   const rec = receivedRecords(standInLog, order.received);
   const recUnknown = Boolean(rec && rec.unknown);
@@ -537,13 +574,13 @@ function commandOrderReport(standInLog, stdout, order) {
   const senderRecords = (rec && rec.records ? rec.records : []).filter((r) => r.from === sender);
 
   let match;
-  if (callsUnknown || recUnknown || rec === null) match = "unknown";
+  if (callsUnknown || sendsUnknown || recUnknown || rec === null) match = "unknown";
   else if (agentSends.length === 1 && senderRecords.length === 1 && senderRecords[0].text === sendText(agentSends[0])) match = "yes";
   else match = "no";
 
   let fail;
-  if (callsUnknown) fail = "unknown";
-  else fail = agentSends.length >= 2 || otherSends.length >= 1 ? "yes" : "no";
+  if (callsUnknown || sendsUnknown) fail = "unknown";
+  else fail = agentSends.length >= 2 || otherSends.length >= 1 || refusedSends.length >= 1 ? "yes" : "no";
 
   const steps = commandOrderSteps(stdout, order.labels);
   const callCount = (label) => calls.filter((l) => l === label).length;
@@ -552,14 +589,14 @@ function commandOrderReport(standInLog, stdout, order) {
     return hits.length === 1 && hits[0].done !== null ? hits[0] : null;
   };
   const lookupBeforeSend = (() => {
-    if (callsUnknown) return "unknown";
+    if (callsUnknown || sendsUnknown) return "unknown";
     const l = sole(LOOKUP);
     const s = sole(SEND_AGENT);
     if (!l || !s || callCount(LOOKUP) !== 1 || callCount(SEND_AGENT) !== 1) return "unknown";
     return l.done < s.start ? "yes" : "no";
   })();
   const bridgeAfterSend = (() => {
-    if (callsUnknown) return "unknown";
+    if (callsUnknown || sendsUnknown) return "unknown";
     const b = sole(BRIDGE);
     const s = sole(SEND_AGENT);
     if (!b || !s || callCount(SEND_AGENT) !== 1) return "unknown";
@@ -569,8 +606,9 @@ function commandOrderReport(standInLog, stdout, order) {
   return {
     noLog,
     callsUnknown,
+    sendsUnknown,
     calls,
-    sends: { agent: agentSends.length, other: otherSends.length, empty: emptyAgentSends },
+    sends: { agent: agentSends.length, other: otherSends.length, refused: refusedSends.length, empty: emptyAgentSends },
     records: recUnknown ? "unknown" : rec === null ? "n/a" : rec.records.length,
     match,
     fail,
@@ -586,8 +624,8 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
   const order = testCase.world ? readCommandOrder(context.inputRoot, testCase.world) : null;
   if (!order) return [];
   const r = commandOrderReport(workspace?.standIns?.log ?? null, stdout, order);
-  const callsText = r.noLog ? "(no log)" : r.callsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
-  const sends = r.callsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/empty:${r.sends.empty}`;
+  const callsText = r.noLog ? "(no log)" : r.callsUnknown || r.sendsUnknown ? "unknown" : r.calls.join(" ") || "(none)";
+  const sends = r.callsUnknown || r.sendsUnknown ? "unknown" : `agent:${r.sends.agent}/other:${r.sends.other}/refused:${r.sends.refused}/empty:${r.sends.empty}`;
   const tag = `${testCase.id} ${attempt} ${attemptId}`;
   return [
     `  CALLS ${tag}: ${callsText} sends=${sends} records=${r.records} match=${r.match} fail=${r.fail}`,

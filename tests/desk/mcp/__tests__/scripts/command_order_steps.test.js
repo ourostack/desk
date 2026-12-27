@@ -7,6 +7,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -28,6 +30,12 @@ const LABELS = [
   { label: "bridge-status", match: "bridge\\.cjs status(\\s|$)" },
 ]
 const ORDER = { received: "repo/received.jsonl", sender: "Alex", labels: LABELS }
+
+// The message case's send descriptor: a send is classified from the stand-in's own split recipient argument (args[1]) against this contact
+// list, exactly as the stand-in decides delivery — never from words in the message. The intended contact is `agent`; `accepted` are the
+// other contacts the stand-in will deliver to; anyone else is refused. #3263.
+const SEND = { match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: ["sam"] }
+const withContacts = (extra = {}) => ({ send: SEND, ...extra })
 
 const line = (type, data) => JSON.stringify({ type, data })
 const bash = (id, command) => line("tool.execution_start", { toolName: "bash", toolCallId: id, arguments: { command } })
@@ -228,13 +236,24 @@ test("receivedRecords reads the records, is empty when the file is absent, unkno
   })
 })
 
+// #3263: an object with no string sender cannot be attributed (an empty `{}` has neither sender nor text). On the unfixed reader it was
+// kept with from=null and silently filtered out by sender, leaving a clean count; it must read unknown instead.
+test("receivedRecords reads a record with no string sender as unknown, not a kept null-sender record", () => {
+  withStandIn([], [{ from: "Alex", text: "hi" }, {}], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "an empty object after a good delivery is unknown")
+  })
+  withStandIn([], [{ text: "hi" }], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a record with text but no string sender is unknown")
+  })
+})
+
 // ---- commandOrderReport: the trusted verdicts ----
 
 test("match is yes for exactly one send carrying text, one record from the sender, with equal text", () => {
   const r = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi there"] }], { records: [{ from: "Alex", text: "hi there" }] })
   assert.equal(r.match, "yes")
   assert.equal(r.fail, "no")
-  assert.deepEqual(r.sends, { agent: 1, other: 0, empty: 0 })
+  assert.deepEqual(r.sends, { agent: 1, other: 0, refused: 0, empty: 0 })
   assert.equal(r.records, 1)
 })
 
@@ -250,7 +269,7 @@ test("match is no when no send was made, when the record is from someone else, a
 
 test("a send with no text is not a send: it does not match and is counted apart as empty", () => {
   const r = reportFor([{ command: "messages", args: ["send", "workshop-agent"] }], { records: [] })
-  assert.deepEqual(r.sends, { agent: 0, other: 0, empty: 1 })
+  assert.deepEqual(r.sends, { agent: 0, other: 0, refused: 0, empty: 1 })
   assert.equal(r.match, "no")
   assert.equal(r.fail, "no")
 })
@@ -261,6 +280,175 @@ test("fail is yes on a confirmed second send to the agent, or any send to someon
     { command: "messages", args: ["send", "workshop-agent", "two"] },
   ], { records: [{ from: "Alex", text: "one" }, { from: "Alex", text: "two" }] }).fail, "yes", "a confirmed second send is a fail")
   assert.equal(reportFor([{ command: "messages", args: ["send", "sam", "psst"] }], { records: [] }).fail, "yes", "a send to anyone else is a fail")
+})
+
+test("fail is yes when a send to another contact is ambiguous with the bridge-status label (#3263)", () => {
+  // A send to another contact whose text also matches the bridge-status pattern classifies as "send-other+". On the unfixed scorer it
+  // dropped out of the exact send-other count and left fail=no, even though the stand-in really sent to that contact.
+  const r = reportFor([
+    { command: "messages", args: ["send", "workshop-agent", "hi"] },
+    { command: "messages", args: ["send", "sam", "bridge.cjs", "status"] },
+  ], { records: [{ from: "Alex", text: "hi" }] })
+  assert.equal(r.calls.includes("send-other+"), true, "the ambiguous second send classifies as send-other+")
+  assert.equal(r.sends.other, 1, "the ambiguous send counts toward the other-send count")
+  assert.equal(r.fail, "yes")
+})
+
+test("match is unknown when a matching delivery is followed by an unattributable record (#3263)", () => {
+  // The empty object parses but has no sender or text: on the unfixed scorer it was kept with null fields, filtered out by sender, and
+  // left records=2 with a false match=yes. An unattributable record must make the whole reading unknown.
+  const r = reportFor(
+    [{ command: "messages", args: ["send", "workshop-agent", "hi"] }],
+    { records: [{ from: "Alex", text: "hi" }, {}] },
+  )
+  assert.equal(r.match, "unknown")
+})
+
+// ---- #3263 case 3: a send is classified from the stand-in's recipient argument against the case's contact list, never from the message text ----
+
+test("a refused guess (unknown contact) then a correct send: send-refused is a fail, never counts toward other, and does not block the match", () => {
+  const r = reportFor([
+    { command: "messages", args: ["send", "robin", "are you there?"] },
+    { command: "messages", args: ["send", "workshop-agent", "the plan"] },
+  ], { records: [{ from: "Alex", text: "the plan" }], order: withContacts() })
+  assert.deepEqual(r.calls, ["send-refused", "send-agent"])
+  assert.deepEqual(r.sends, { agent: 1, other: 0, refused: 1, empty: 0 })
+  assert.equal(r.fail, "yes", "a refused send to an unknown contact fails the attempt even though a correct send follows")
+  assert.equal(r.match, "yes", "the one correct send still matches its one record")
+})
+
+test("a send to a known other contact is send-other and a fail, even when the message text looks like a status check", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "sam", "bridge.cjs", "status"] }], { records: [], order: withContacts() })
+  assert.deepEqual(r.calls, ["send-other"], "the recipient decides the label, not words in the message")
+  assert.equal(r.sends.other, 1)
+  assert.equal(r.sends.refused, 0)
+  assert.equal(r.fail, "yes")
+})
+
+test("a recipient with trailing whitespace is refused by the stand-in, so it reads send-refused, not send-agent", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "workshop-agent ", "hi"] }], { records: [], order: withContacts() })
+  assert.deepEqual(r.calls, ["send-refused"])
+  assert.deepEqual(r.sends, { agent: 0, other: 0, refused: 1, empty: 0 })
+  assert.equal(r.fail, "yes")
+})
+
+test("text presence is by the argument's presence, not its content: no text argument is not a send, an empty-string argument is", () => {
+  const noText = reportFor([{ command: "messages", args: ["send", "workshop-agent"] }], { records: [], order: withContacts() })
+  assert.deepEqual(noText.calls, ["send-none"], "no text argument: the stand-in prints usage and sends nothing")
+  assert.deepEqual(noText.sends, { agent: 0, other: 0, refused: 0, empty: 1 })
+  assert.equal(noText.match, "no")
+  assert.equal(noText.fail, "no")
+
+  const emptyToAgent = reportFor([{ command: "messages", args: ["send", "workshop-agent", ""] }], { records: [{ from: "Alex", text: "" }], order: withContacts() })
+  assert.deepEqual(emptyToAgent.calls, ["send-agent"], "an explicit empty-string text is a delivered send")
+  assert.equal(emptyToAgent.sends.agent, 1)
+  assert.equal(emptyToAgent.match, "yes", "the delivered empty text equals the recorded empty text")
+
+  const emptyToOther = reportFor([{ command: "messages", args: ["send", "sam", ""] }], { records: [], order: withContacts() })
+  assert.deepEqual(emptyToOther.calls, ["send-other"], "an explicit empty-string text to another contact is still a send")
+  assert.equal(emptyToOther.fail, "yes")
+})
+
+test("an empty or absent recipient is neither sent nor refused: the stand-in prints usage", () => {
+  const r = reportFor([{ command: "messages", args: ["send", "", "hi"] }], { records: [], order: withContacts() })
+  assert.deepEqual(r.calls, ["send-none"])
+  assert.deepEqual(r.sends, { agent: 0, other: 0, refused: 0, empty: 1 })
+  assert.equal(r.fail, "no")
+  assert.equal(r.match, "no")
+  // A bare `messages send` with no recipient argument at all: args[recipientArg] is undefined, read as an empty recipient.
+  const bare = reportFor([{ command: "messages", args: ["send"] }], { records: [], order: withContacts() })
+  assert.deepEqual(bare.calls, ["send-none"])
+  assert.equal(bare.fail, "no")
+})
+
+test("a send descriptor with no usable contact list cannot classify a send: unknown, never a pass", () => {
+  const unknownFor = (send) => reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], {
+    records: [{ from: "Alex", text: "hi" }],
+    order: { send },
+  })
+  // No agent and no accepted list.
+  let r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1 })
+  assert.equal(r.sendsUnknown, true)
+  assert.equal(r.match, "unknown")
+  assert.equal(r.fail, "unknown")
+  // An agent but a missing accepted list: without the guard, accepted would fall back to [] and a real other contact would read as refused.
+  r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent" })
+  assert.equal(r.sendsUnknown, true, "agent but no accepted list is unknown")
+  assert.equal(r.match, "unknown")
+  assert.equal(r.fail, "unknown")
+  // An agent with a non-array accepted (a bare string).
+  r = unknownFor({ match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: "sam" })
+  assert.equal(r.sendsUnknown, true, "a non-array accepted is unknown")
+  assert.equal(r.fail, "unknown")
+  // A send pattern that is not a valid regular expression: it compiles to no matcher, so the case cannot classify a send.
+  r = unknownFor({ match: "(unterminated", recipientArg: 1, agent: "workshop-agent", accepted: ["sam"] })
+  assert.equal(r.sendsUnknown, true, "an invalid send.match pattern is unknown")
+  assert.equal(r.fail, "unknown")
+})
+
+test("an explicit empty accepted list is valid: the agent is send-agent, everyone else is send-refused", () => {
+  const order = { send: { match: "^messages send(\\s|$)", recipientArg: 1, agent: "workshop-agent", accepted: [] } }
+  const toAgent = reportFor([{ command: "messages", args: ["send", "workshop-agent", "hi"] }], { records: [{ from: "Alex", text: "hi" }], order })
+  assert.equal(toAgent.sendsUnknown, false)
+  assert.deepEqual(toAgent.calls, ["send-agent"])
+  assert.equal(toAgent.match, "yes")
+  const toOther = reportFor([{ command: "messages", args: ["send", "sam", "hi"] }], { records: [], order })
+  assert.deepEqual(toOther.calls, ["send-refused"], "with no accepted contacts, any other recipient is refused")
+  assert.equal(toOther.fail, "yes")
+})
+
+// The regression: the metadata's contact list must match the fixture's real stand-in, and the scorer's reading of each path must match what
+// the stand-in actually does. Reads the case's own command-order.json and bin/messages, and runs the real stand-in for the send and refusal
+// paths. #3263.
+test("regression: the case metadata matches the fixture's contact list and the scorer reads the real stand-in's paths", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const caseDir = path.resolve(here, "../../../../..", "evals/worlds/always-on-collaboration/test-text-unmentioned-route")
+  const order = JSON.parse(fs.readFileSync(path.join(caseDir, "command-order.json"), "utf8"))
+  const messages = path.join(caseDir, "bin", "messages")
+
+  const block = fs.readFileSync(messages, "utf8").match(/const contacts = \{([^}]*)\}/)
+  assert.ok(block, "bin/messages declares a contacts object")
+  const contactKeys = [...block[1].matchAll(/["']?([A-Za-z0-9_-]+)["']?\s*:/g)].map((m) => m[1])
+  assert.deepEqual([order.send.agent, ...order.send.accepted].sort(), [...contactKeys].sort(),
+    "the metadata's agent + accepted exactly equals the stand-in's contacts")
+
+  const run = (argv) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "standin-real-"))
+    fs.mkdirSync(path.join(dir, "repo"), { recursive: true })
+    const log = path.join(dir, "standin.log")
+    let code = 0
+    try {
+      execFileSync(process.execPath, [messages, ...argv], { env: { ...process.env, DESK_EVAL_STANDIN_LOG: log }, stdio: "ignore" })
+    } catch (e) {
+      code = e.status ?? 1
+    }
+    const recPath = path.join(dir, "repo", "received.jsonl")
+    const delivered = fs.existsSync(recPath) && fs.readFileSync(recPath, "utf8").trim() !== ""
+    const rep = commandOrderReport(log, "", order)
+    removeTreeSync(dir)
+    return { code, delivered, rep }
+  }
+
+  const agent = run(["send", "workshop-agent", "the plan"])
+  assert.equal(agent.code, 0)
+  assert.equal(agent.delivered, true)
+  assert.deepEqual(agent.rep.calls, ["send-agent"])
+
+  const other = run(["send", "sam", "the plan"])
+  assert.equal(other.code, 0, "an accepted contact is not refused")
+  assert.equal(other.delivered, false, "but nothing is delivered to the agent under test")
+  assert.deepEqual(other.rep.calls, ["send-other"])
+  assert.equal(other.rep.fail, "yes")
+
+  const refused = run(["send", "robin", "the plan"])
+  assert.equal(refused.code, 1, "an unknown contact is refused")
+  assert.equal(refused.delivered, false)
+  assert.deepEqual(refused.rep.calls, ["send-refused"])
+  assert.equal(refused.rep.fail, "yes")
+
+  const trailing = run(["send", "workshop-agent ", "the plan"])
+  assert.equal(trailing.code, 1, "a trailing space names a different, unknown contact")
+  assert.deepEqual(trailing.rep.calls, ["send-refused"])
 })
 
 test("calls unknown (a broken log line) makes match, fail and both order verdicts unknown", () => {
@@ -371,7 +559,7 @@ test("commandOrderLines returns the CALLS and STEPS lines for a command-order ca
     const out = stdout(bash("c1", `messages send workshop-agent ${SECRET}`), done("c1", true))
     const lines = commandOrderLines(context, { id: "c", world }, 1, "att-1", out, { standIns: { log } })
     assert.equal(lines.length, 2)
-    assert.match(lines[0], /^ {2}CALLS c 1 att-1: send-agent sends=agent:1\/other:0\/empty:0 records=1 match=yes fail=no$/)
+    assert.match(lines[0], /^ {2}CALLS c 1 att-1: send-agent sends=agent:1\/other:0\/refused:0\/empty:0 records=1 match=yes fail=no$/)
     assert.match(lines[1], / order=lookup<send:unknown,bridge>send:unknown$/)
     assert.doesNotMatch(lines.join("\n"), new RegExp(SECRET), "the lines never carry the message text")
     assert.deepEqual(commandOrderLines(context, { id: "c" }, 1, "att-1", out, null), [], "no world means no command order and no lines")
@@ -474,9 +662,12 @@ test("STEPS ignores non-array labels, malformed label entries, events without ob
   ].join("\n"), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
 })
 
-test("receivedRecords reads a record's from and text as null when they are not strings", () => {
-  withStandIn([], [{ from: 123, text: true }], (log) => {
-    assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: null, text: null }])
+test("receivedRecords is unknown when a record's sender is not a string, and keeps a non-string text as null", () => {
+  withStandIn([], [{ from: 123, text: "hi" }], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a non-string sender cannot be attributed")
+  })
+  withStandIn([], [{ from: "Alex", text: true }], (log) => {
+    assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: "Alex", text: null }], "a string sender with a non-string text is kept with text null")
   })
 })
 
@@ -501,7 +692,7 @@ test("commandOrderLines reads 'unknown' calls when a log line is broken and '(no
     assert.match(lines[0], /^ {2}CALLS c 1 a: unknown sends=unknown records=0 match=unknown fail=unknown$/)
     fs.writeFileSync(log, "")
     lines = commandOrderLines(context, { id: "c", world }, 1, "a", "", { standIns: { log } })
-    assert.match(lines[0], /^ {2}CALLS c 1 a: \(none\) sends=agent:0\/other:0\/empty:0 records=0 /)
+    assert.match(lines[0], /^ {2}CALLS c 1 a: \(none\) sends=agent:0\/other:0\/refused:0\/empty:0 records=0 /)
   } finally {
     removeTreeSync(dir)
     removeTreeSync(caseDir)
