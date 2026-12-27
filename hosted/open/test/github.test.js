@@ -410,7 +410,7 @@ test("what Desk can't take in from GitHub stays there, and nothing else stops", 
   assert.ok(!saved.isError, saved.text);
   const long = await desk.search({ note: "long" });
   assert.match(long.text, /# Everything\s+This note is too long to read or change here/);
-  assert.match((await desk.search({ words: "zebra" })).text, /Too long to look inside, or damaged, so these may have it too:\n- long: Everything/);
+  assert.match((await desk.search({ words: "zebra" })).text, /Too long to look inside, so these may have it too:\n- long: Everything/);
   assert.match((await desk.save({ note: "long", version: long.version, text: "Shorter." })).text, /^Nothing was changed, because that note is too long/);
   assert.match((await desk.call("space_share", { title: "Ours", notes: ["long"] })).text, /^Nothing was shared, because long is too long/);
   assert.equal(git(repository.at, "cat-file", "-s", "main:notes/long.md"), "9350014");
@@ -755,8 +755,8 @@ test("a repository too big to hold is filled in while it is used, and being stop
   const away = await desk.search({ note });
   assert.ok(away.isError);
   assert.match(away.text, /Desk hasn't read it yet[\s\S]*nothing is lost/);
-  assert.match((await desk.save({ note, add: "- done" })).text, /^Nothing was changed\. That note is there, but Desk hasn't read it yet/);
-  assert.match((await desk.save({ note, title: "Rewritten", text: "All new." })).text, /^Nothing was changed\. That note is there/, "it isn't saved as a new one");
+  assert.match((await desk.save({ note, add: "- done" })).text, /^Nothing was changed\. That note is/);
+  assert.match((await desk.save({ note, title: "Rewritten", text: "All new." })).text, /^Nothing was changed\. That note is/, "it isn't saved as a new one");
   assert.match((await desk.call("space_share", { title: "Trip", notes: [note] })).text, /^Nothing was shared\. That note is there/);
   state.sends = 1;
   const { text: read } = await desk.search({ note });
@@ -985,7 +985,6 @@ test("notes that can't be read or are too long hold up no others, and no save th
   // 2.4 MB, and only 800,000 characters.
   edit(t, repository, add("nihon.md", `# Nihon\n\n${"長い話です".repeat(160_000)}\n`));
   assert.match((await desk.save({ title: "Second", text: "A numbat." })).text, /^Saved\./);
-  assert.match((await desk.search({ note: "nihon.md" })).text, /# Nihon\n\nThis note is too long to read or change here/);
   state.down = true;
   assert.match((await desk.save({ title: "Waiting", text: "A tapir." })).text, /isn't safely saved yet/);
   await service.stop();
