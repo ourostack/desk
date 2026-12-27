@@ -59,9 +59,11 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
   assert.equal(first.more, true)
   assert.equal(bare(origin, ["show", `main:${file}`]), "shared notes\n")
   assert.deepEqual(undeliveredCommits({ root: desk }), [last], "even a worker without a receipt must see the reapplication")
-  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner", "patch warning"]) {
+  for (const fault of ["bad count", "range failed", "range short", "wrong patch owner", "patch warning", "diff warning", "no match"]) {
     const spawnGit = (cmd, args, opts) => {
       const result = spawnSync(cmd, args, opts)
+      if (fault === "diff warning" && args.includes("diff-tree")) return { ...result, stderr: "warning: unrelated Git setting\n" }
+      if (fault === "no match" && args.includes("--left-only")) return { ...result, stdout: "1\t0\n" }
       if (args.includes("patch-id") && (fault === "wrong patch owner" || fault === "patch warning")) {
         const stdout = fault === "wrong patch owner" ? result.stdout.replace(last, "0".repeat(last.length)) : result.stdout
         return { ...result, stdout, stderr: "warning: unrelated Git setting\n" }
@@ -75,6 +77,8 @@ test("a linear batch cannot claim a later reapplication of the same change (#355
     assert.equal(undeliveredCommits({ root: desk, spawnGit }), null, fault)
     if (fault === "wrong patch owner") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*mismatched commit/u)
     if (fault === "patch warning") assert.match(deliver({ root: desk, spawnGit }).error, /git patch-id.*unrelated Git setting/u)
+    if (fault === "diff warning") assert.match(deliver({ root: desk, spawnGit }).error, /git diff-tree.*unrelated Git setting/u)
+    if (fault === "no match") assert.match(deliver({ root: desk, spawnGit }).error, /no upstream match for a repeated change/u)
   }
   for (const step of ["diff-tree", "patch-id", "--left-only", "--right-only"]) {
     let cut = false
@@ -239,6 +243,12 @@ test("an empty save alongside a published copy cannot hide a later save (#3551)"
   git(desk, ["fetch", "-q", "origin"])
   await commit(desk, "later.md", "still local\n", "later")
   assert.deepEqual(undeliveredCommits({ root: desk }), [git(desk, ["rev-parse", "HEAD"]).trim()])
+  // The count still agrees if the sole pending row names an upstream commit instead of the local save.
+  const other = git(desk, ["rev-parse", "@{u}"])
+  const wrongRow = intercept(args => args.includes("--cherry-pick"), () => ({ status: 0, stdout: other, stderr: "" }))
+  const outcome = deliver({ root: desk, spawnGit: wrongRow })
+  assert.equal(outcome.reason, "pending_unreadable")
+  assert.match(outcome.error, /pending commits are missing from the local list/u)
 })
 
 test("a refused prefix is checked again with the repair in the final save (#3551)", async () => {
