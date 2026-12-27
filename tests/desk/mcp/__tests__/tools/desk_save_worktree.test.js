@@ -411,7 +411,7 @@ for (const [when, pattern, at] of [
   assert.equal(git(root, ["ls-remote", "origin", "refs/heads/main"]).slice(0, 40), before)
 })
 
-for (const linked of [true, false]) for (const paths of [["notes/*.md"], ["notes/add.md", "notes/edit.md", "notes/gone.md"]]) for (const only of ["add", "edit", "gone", "all"])
+for (const linked of [true, false]) for (const paths of [["notes/*.md"], ["notes", "notes/*.md"], ["notes/add.md", "notes/edit.md", "notes/gone.md"]]) for (const only of ["add", "edit", "gone", "all"])
   test(`desk_save ${JSON.stringify(paths)} commits a change that was already staged (${only}${linked ? ", worktree" : ""})`, async () => {
     const { root, worktree } = await remoteFixture({ "notes/edit.md": "before\n", "notes/gone.md": "doomed\n", "keep.md": "keep\n" })
     const desk = linked ? worktree : root
@@ -427,6 +427,19 @@ for (const linked of [true, false]) for (const paths of [["notes/*.md"], ["notes
     assert.equal(git(root, ["show", `${ref}:notes/edit.md`]), doing("edit") ? "after" : "before")
     assert.equal(git(root, ["show", `${ref}:keep.md`]), "keep")
   })
+
+test("a save that cannot check what is still waiting commits nothing", async () => {
+  const { root, worktree } = await remoteFixture({ "notes/a.md": "before\n" })
+  const before = git(root, ["rev-parse", "origin/main"])
+  await fs.writeFile(path.join(worktree, "notes/a.md"), "after\n")
+  let checks = 0
+  const spawnGit = (command, args, options) => args.includes("--ignore-submodules=dirty") && ++checks
+    ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+  const result = await desk_save({ deskRoot: worktree, input: { paths: ["notes/*.md"], message: "Save notes" }, schedulePush() {}, spawnGit })
+  assert.ok(checks > 0)
+  assert.match(result.commit?.reason ?? "", /could not list the staged changes/u, JSON.stringify(result))
+  assert.equal(git(root, ["ls-remote", "origin", "refs/heads/main"]).slice(0, 40), before)
+})
 
 test("a pattern that covers one side of a staged move is refused, and one that covers both saves it", async () => {
   const { root, worktree } = await remoteFixture({ "notes/old.md": "moved text\n" })

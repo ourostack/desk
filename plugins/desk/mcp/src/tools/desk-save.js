@@ -441,7 +441,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // A listed path with no change (an ignored generated file, say) is not known to Git, and `git commit -- <it>` would refuse the whole
   // commit with a pathspec error; it is left out and named in the answer: `unchanged_paths` for a tracked file already holding these
   // bytes, `unsaved_paths` for one Git never holds (ignored, or not in Git), whose bytes are not protected.
-  const changed = paths.filter((p) => unstaged.includes(p) || captured.get(p).length > 0)
+  const changed = paths.filter((p) => captured.get(p).length > 0)
   const { unchanged, unsaved } = classifyPaths(deskRoot, paths, new Set(changed), spawnGit)
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
@@ -473,7 +473,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   // deletion keeps the plain route, which returns none) quotes no hash and reports the commit unknown rather than reading HEAD (#3460).
   const published = committed.published === true
   // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
-  const deskCommit = committed.commit ? (headSha(deskRoot, spawnGit, committed.commit) ?? committed.commit) : null
+  const deskCommit = committed.commit ? headSha(deskRoot, spawnGit, committed.commit) : null
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   Object.assign(answer, cards)

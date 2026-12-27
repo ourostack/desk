@@ -1150,6 +1150,13 @@ for (const file of [undefined, "notes.md"]) for (const [other, change, expected]
   git(root, "commit", "-m", "notes")
   const from = file ? "work/one/notes.md" : "work/one/task.md"
   const to = file ? "work/one/_archive/notes.md" : "work/_archive/one/task.md"
+  if (file && other === "moves it away") { // an older archive there makes the removal read as a change; a task archive refuses one
+    mkdirSync(path.dirname(path.join(root, to)), { recursive: true })
+    writeFileSync(path.join(root, to), "older\n")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "older archive")
+    git(root, "rm", "-q", to)
+  }
   const launcher = async (options) => {
     const session = await launch(options)
     const seen = new PassThrough()
@@ -1175,6 +1182,13 @@ for (const file of [undefined, "notes.md"]) for (const [other, change, expected]
   const { report } = await recover(root, value, [], launcher, "task_archive")
   assert.equal(report.result?.status, "archived", JSON.stringify(report))
   assert.equal(report.effects.commit, quoted ? expected : "unknown", JSON.stringify(report))
+})
+
+test("a commit effect Git cannot confirm is not credited to this call", async () => {
+  const { archivedAt, savedAt } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const broken = () => ({ status: 128, stdout: "", stderr: "fatal" })
+  assert.equal(savedAt("/anywhere", {}, "abc", "def", ["work/one/task.md"], broken), null)
+  assert.equal(archivedAt("/anywhere", {}, { commit: "abc", before: "def", head: "abc", result: { path: "work/_archive/one/task.md" } }, broken), null)
 })
 
 test("person authority denial preserves card and HEAD", async () => {

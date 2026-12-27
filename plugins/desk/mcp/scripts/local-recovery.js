@@ -422,26 +422,25 @@ function commitReachable(root, env, commit, ref) {
 }
 
 // The object `ref` holds at `rel`: its id, "" when it holds none, null when Git could not say.
-function objectAt(root, env, ref, rel) {
-  const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
+function objectAt(spawn, root, env, ref, rel) {
+  const r = spawn("git", ["rev-parse", "--verify", "--quiet", `${ref}:${rel}`], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
   return r.status === 0 ? r.stdout.trim() : r.status === 1 ? "" : null
 }
 
 // Whether `commit` holds something other than `before` at one of the call's own paths: true yes, false no, null when Git could not decide.
 // desk_commit is HEAD as the tool read it after committing, so a branch switched in between can make it another commit (#3460).
-function savedAt(root, env, commit, before, rels) {
-  const pairs = rels.map((rel) => [objectAt(root, env, commit, rel), objectAt(root, env, before, rel)])
+export function savedAt(root, env, commit, before, rels, spawn = spawnSync) {
+  const pairs = rels.map((rel) => [objectAt(spawn, root, env, commit, rel), objectAt(spawn, root, env, before, rel)])
   if (pairs.some(([now, then]) => now !== null && then !== null && now !== then)) return true
   return pairs.length === 0 || pairs.some((pair) => pair.includes(null)) ? null : false
 }
 
 // Whether archive `commit` made the move it reports, and `head` still holds it: the source is gone at both, and the destination is the commit's
 // own, new since `before`. Null when Git could not decide or a later commit changed either side, so it is not credited (#3460).
-function archivedAt(root, env, { commit, before, head, result }) {
-  const card = /^(.*)\/_archive\/([^/]+)\/task\.md$/u.exec(result.path)
-  const [source, destination] = typeof result.from === "string" ? [result.from, result.path] : card ? [`${card[1]}/${card[2]}`, path.posix.dirname(result.path)] : []
-  if (source === undefined) return null
-  const at = (ref, rel) => objectAt(root, env, ref, rel)
+export function archivedAt(root, env, { commit, before, head, result }, spawn = spawnSync) {
+  const folder = path.posix.dirname(String(result.path))
+  const [source, destination] = typeof result.from === "string" ? [result.from, result.path] : [folder.replace(/\/_archive\/(?=[^/]+$)/u, "/"), folder]
+  const at = (ref, rel) => objectAt(spawn, root, env, ref, rel)
   const made = at(commit, destination)
   const held = made && made !== at(before, destination) && made === at(head, destination)
   return held && at(commit, source) === "" && at(head, source) === "" ? true : null
@@ -683,7 +682,7 @@ export async function runRecovery({
     const ownPaths = report.operation === "desk_save" ? [...(payload.paths ?? []), ...(payload.files ?? []).map((file) => file.path)] : typeof result.path === "string" ? [result.path] : []
     const archiving = report.operation === "task_archive"
     const saved = !inAfter || inBefore !== false ? null
-      : archiving && typeof result.path === "string" ? archivedAt(root, env, { commit: cardCommit, before: report.git.headBefore, head: report.git.headAfter, result })
+      : archiving ? archivedAt(root, env, { commit: cardCommit, before: report.git.headBefore, head: report.git.headAfter, result })
       : savedAt(root, env, cardCommit, report.git.headBefore, ownPaths)
     report.effects.commit = logOnly ? report.effects.log
       : result.commit?.status === "failed" ? "failed"

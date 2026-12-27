@@ -104,10 +104,9 @@ export function capturedChanges(root, typed, spawnGit) {
 }
 
 // The paths a typed save publishes: a plain file or folder as typed (a folder carries its deleted children), and each pattern replaced by the
-// files it staged, since publication reads paths literally. Null when a pattern has nothing staged: nothing then shows what it meant (#3460).
+// files it staged, since publication reads paths literally (#3460).
 function publicationPaths(root, relPaths, captured) {
   const patterns = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
-  if (patterns.some((p) => captured.get(p).length === 0)) return null
   const plain = relPaths.filter((p) => !patterns.includes(p))
   const named = plain.map((p) => path.resolve(root, p))
   const matched = new Set(patterns.flatMap((p) => captured.get(p).map((change) => change.path)))
@@ -251,8 +250,8 @@ export function ignoredUnder(root, relPath, spawnGit) {
  * Whether Git holds any of `relPaths` as a conflict (unmerged index entries): staging such a path marks the conflict resolved with its
  * markers still in the file. `false` when Git cannot say, so the caller's own stage or commit reports Git's failure.
  */
-export function hasUnmergedPath(root, relPaths, spawnGit, { pattern = false } = {}) {
-  const result = run(spawnGit, root, ["ls-files", "-u", "--", ...(pattern ? relPaths : literal(relPaths))])
+export function hasUnmergedPath(root, relPaths, spawnGit) {
+  const result = run(spawnGit, root, ["ls-files", "-u", "--", ...literal(relPaths)])
   return result.status === 0 && result.stdout.trim() !== ""
 }
 
@@ -332,7 +331,7 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
  *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. Reads only.
  */
-function findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern = false } = {}) {
+function findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern }) {
   const unknown = { readback: "unknown" }
   if (before === null) return unknown
   const after = headOf(root, spawnGit)
@@ -381,7 +380,7 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 // A read-back that could not answer is asked once more with three times the room each read had: on a slow machine the commit often did land, and "unknown" is only for a Git that still cannot say.
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
-function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false, { pattern = false } = {}) {
+function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made, { pattern = false } = {}) {
   let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit, { pattern })
   if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit), { pattern })
   const { readback, landed, commit } = answer
@@ -668,7 +667,7 @@ function sparsePatternFile(root, spawnGit) {
  * `mode sha\tpath` lines, when the working tree there matches the index (the case for every Desk caller, which stages first). Null when it does not or
  * Git cannot say: then the commit would take working-tree bytes this read did not hash, so a read-back can never call it committed. Reads only.
  */
-function capturedPaths(root, relPaths, spawnGit, entries, { pattern = false } = {}) {
+function capturedPaths(root, relPaths, spawnGit, entries, { pattern }) {
   if (entries === null || entries.some((entry) => entry.stage !== "0")) return null
   const differs = run(spawnGit, root, ["diff", "--quiet", "--", ...(pattern ? relPaths : literal(relPaths))])
   return differs?.status === 0 ? entryLines(entries) : null
@@ -679,24 +678,14 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
 
 /**
  * The nearest ancestor of `root` under which every path in `relPaths` is index-spelled (plainRelative), with the paths rebased to it:
- * `{ root, relPaths }`. Null when a path is absolute, uses a backslash, or normalises to `.`. A status change saves the card and its
+ * `{ root, relPaths }`. Null when a path has no such spelling, such as the folder itself. A status change saves the card and its
  * track card (`../track.md`); from the card folder that sibling is not index-spelled, so the id-returning fast path would be skipped and
  * the commit would return no id (#3460). Re-rooting to the shared ancestor (here the track folder) keeps the exact same files and index
  * entries and lets the fast path return the commit's id. `root` stays in the same repository, so the branch and HEAD read at the caller's
  * own `root` still apply.
  */
 function fastRoot(root, relPaths) {
-  let up = 0
-  for (const p of relPaths) {
-    if (path.isAbsolute(p) || p.includes("\\")) return null
-    const norm = path.posix.normalize(p)
-    if (norm === "." || norm.startsWith("/")) return null
-    let depth = 0
-    let rest = norm
-    while (rest.startsWith("../")) { depth += 1; rest = rest.slice(3) }
-    if (rest === "" || rest === ".." || rest.startsWith("../")) return null
-    up = Math.max(up, depth)
-  }
+  const up = Math.max(...relPaths.map((p) => /^(?:\.\.\/)*/u.exec(path.posix.normalize(p))[0].length / 3))
   const base = up === 0 ? root : path.resolve(root, "../".repeat(up))
   const rebased = relPaths.map((p) => path.relative(base, path.resolve(root, p)).split(path.sep).join("/"))
   return rebased.every(plainRelative) ? { root: base, relPaths: rebased } : null
@@ -721,9 +710,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   if (typeof stateBranch !== "string") {
     const target = defaultBranchForPublication(root, spawnGit)
     if (target !== null) {
-      const published = pattern ? publicationPaths(root, relPaths, captured) : relPaths
-      if (published === null) return { ok: false, stderr: "nothing the pattern matches is staged, so nothing was published: the files already match the last commit, or another Git process changed the index", readback: "absent" }
-      return publishCardCommit({ root, relPaths: published, message, defaultBranch: target, spawnGit, keepLocal, keepNewer, captured: pattern ? relPaths.flatMap((p) => captured.get(p)) : [] })
+      return publishCardCommit({ root, relPaths: pattern ? publicationPaths(root, relPaths, captured) : relPaths, message, defaultBranch: target, spawnGit, keepLocal, keepNewer, captured: pattern ? relPaths.flatMap((p) => captured.get(p)) : [] })
     }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)

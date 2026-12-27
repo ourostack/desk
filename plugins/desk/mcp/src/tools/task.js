@@ -720,10 +720,10 @@ function reportStep(step) {
   return `${(space > 0 ? cut.slice(0, space) : cut).trimEnd()} ... (see card)`
 }
 
-// The short sha of the desk's HEAD after a card commit, or null when git cannot say.
-function headSha(dir, spawnGit, ref = "HEAD") {
+// The short id of the commit `ref`, or `ref` in full when Git cannot shorten it, so a reply never drops the commit it made (#3460).
+function headSha(dir, spawnGit, ref) {
   const answer = spawnGit("git", ["-C", dir, "rev-parse", "--short", ref], { windowsHide: true, encoding: "utf8", timeout: 5000 })
-  return answer?.status === 0 && typeof answer.stdout === "string" && answer.stdout.trim() !== "" ? answer.stdout.trim() : null
+  return answer?.status === 0 && typeof answer.stdout === "string" && answer.stdout.trim() !== "" ? answer.stdout.trim() : ref
 }
 
 async function assertArchiveSourceIsRelocationSafe({
@@ -1012,7 +1012,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     else {
       // desk_commit is the committed id (`ref`), never HEAD, which a branch switch could move; a commit whose id is unknown quotes no hash (#3460).
       // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag.
-      const hash = ref ? (headSha(path.dirname(filePath), spawnGit, ref) ?? ref) : null
+      const hash = ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
       Object.assign(result, cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }))
       if (hash !== null) Object.assign(result, commitHashAnswer({ env, hash, receipt: result }))
       else result.desk_commit_unknown = true
@@ -1562,7 +1562,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
   const committedNoId = stage && !commit && !ref
   // A known id that cannot be shortened keeps its full form rather than being dropped, so the reply never leaves out both the id and the unknown flag (#3460).
-  const deskCommit = stage && !commit && ref ? (headSha(path.dirname(filePath), spawnGit, ref) ?? ref) : null
+  const deskCommit = stage && !commit && ref ? headSha(path.dirname(filePath), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, filePath))
   if (trackRow !== null) search?.noteChange(relPath(deskRoot, trackRow))
@@ -1618,13 +1618,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // What the delivery check found, in the answer: a pull request GitHub could not vouch for is not refused (a desk offline must still close its tasks), and the answer says so.
   if (deliveryCheck?.status === "delivered") result.delivery_check = `delivered: ${deliveryCheck.basis}`
   if (deliveryCheck?.status === "not_verified") result.delivery_check = `not verified: ${deliveryCheck.reason}. The pull request's delivery was not checked; confirm it is delivered (see the repo's .desk/delivery.json) before telling the operator it shipped.`
-  if (deskCommit !== null) {
-    Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
-    if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
-  } else if (committedNoId && receipt) {
-    // The commit was made but its id is unknown: report the full push receipt, quote no hash, and mark it unknown so recovery reads it unknown rather than from HEAD (#3460).
-    Object.assign(result, receipt)
-    result.desk_commit_unknown = true
+  if (deskCommit !== null || (committedNoId && receipt)) {
+    // A commit whose id is unknown quotes no hash and says so, so recovery reads it unknown rather than from HEAD (#3460).
+    Object.assign(result, deskCommit === null ? { desk_commit_unknown: true } : commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
     if (heldChanges) result.included_uncommitted_changes = INCLUDED_CHANGES_NOTE
   } else if (receipt) result.desk_push = receipt.desk_push
   // A note or a status change that leaves the next step alone is the common way a card ends up describing work that
@@ -2098,9 +2094,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const commit = await prepared.publish(archiveMessage(`task_archive: ${track}/${slug}`, readers))
     published = prepared.git !== null && commit === undefined
     const publishedToDefault = published && prepared.git.published !== undefined
-    // A known id that Git cannot shorten keeps its full form rather than being dropped, so a full archive's reply never leaves out the commit it made (#3460).
-    const madeCommit = published ? prepared.git.published?.commit ?? prepared.git.committed : undefined
-    const deskCommit = madeCommit ? headSha(effectiveRoot, spawnGit, madeCommit) ?? madeCommit : null
+    // A commit made on this checkout's own branch is quoted in full, which saves a Git call (#2657).
+    const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : prepared.git?.committed
     const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
     const result = commit
@@ -2108,8 +2103,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {
-      if (deskCommit !== null) Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }))
-      Object.assign(result, receipt)
+      Object.assign(result, commitHashAnswer({ env, hash: deskCommit, receipt }), receipt)
       if (prepared.git.published?.checkout !== undefined) {
         result.checkout = prepared.git.published.checkout
         result.checkout_note = prepared.git.published.checkout_note
