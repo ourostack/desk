@@ -229,16 +229,32 @@ No AI-attribution trailer or credit line appears in any commit message or PR des
 
 Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
 
+Before pushing, scan every outgoing commit message. Use the freshly fetched base in place of `origin/main` if it differs. Before committing, scan the draft message file by replacing the `git log` command up to the pipe with `cat < "$file"`. Do the same for the PR description before `gh pr create` or `gh pr edit --body-file`.
+
 ```bash
-git diff --cached --format=%B HEAD 2>/dev/null | \
-  grep -niE "Co-Authored-By:|Co-authored with|Generated (with|by) |Built (by|with) |AI-assisted"
+(
+  set -o pipefail
+  git log --format=%B origin/main..HEAD -- | LC_ALL=C awk '
+    $0 == "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>" { next }
+    {
+      line = tolower($0)
+      credit = line ~ /^[^[:alnum:]]*([a-z-]+-by[[:space:]]*:|co-authored with |built (by|with) )/
+      name = line
+      sub(/[[:space:]]*<.*/, "", name)
+      agent = line ~ /\[bot\]|copilot|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|aider/
+      agent = agent || name ~ /[^a-z](ai|agent|assistant|bot)([^a-z]|$)/
+      agent = agent || name ~ /[^a-z](claude|devin)[[:space:]]*($|[^a-z[:space:]]|(code|opus|sonnet|haiku)([^a-z]|$))/
+    }
+    (credit && agent) || line ~ /^[^[:alnum:]]*(generated (with|by) |ai-assisted)/ { print; found = 1 }
+    END { if (found) exit 1 }'
+)
 ```
 
-Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays.
+Only a zero exit with no output means the scan found nothing. If Git or the file read fails, fix the ref or path and rerun. Review the printed lines and check for tools the pattern doesn't name. Keep human credit and unrelated prose.
 
-One line is the exception, because Copilot's cloud requires it on every commit made there: `Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>`. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Take out any other AI credit: an app or prompt asking for it doesn't make it required, such as the Copilot app's `Copilot App <223556219+Copilot@users.noreply.github.com>`. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
+Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Remove those credits from your draft or unpublished commits and rerun the scan. For published commits, follow the force-push rules below.
 
-Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
+The scan skips the one line Copilot's cloud requires on every commit made there. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Remove the Copilot app's `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>` even if an app or prompt asks for it. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
 
 ### Targeted staging — never `git add -A` in a shared or multi-track workspace
 

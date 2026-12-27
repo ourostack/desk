@@ -2,8 +2,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { resolveBash } = require("../plugins/desk/mcp/src/util/bash.js");
 
 const repoRoot = path.resolve(__dirname, "..");
 const skillPath = path.join(repoRoot, "plugins", "desk", "skills", "git-hygiene", "SKILL.md");
@@ -35,6 +38,71 @@ function subsection(markdown, title) {
   const rest = markdown.slice(start + heading.length);
   const end = rest.search(/\n#{2,3} /u);
   return end === -1 ? rest : rest.slice(0, end);
+}
+
+function checkCreditScan(attribution) {
+  const command = attribution.match(/```bash\n([\s\S]*?)\n```/u)?.[1];
+  assert.ok(command, "AI-attribution strip must include a runnable scan");
+  const bash = resolveBash();
+  assert.ok(bash, "the credit scan needs Bash");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "desk-credit-scan-"));
+  try {
+    // A caller's GIT_DIR or GIT_INDEX_FILE could redirect fixture writes to a real checkout.
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+    const options = { cwd, env, encoding: "utf8" };
+    const git = (...args) => execFileSync("git", args, options);
+    const commit = (message) => git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-q", "--allow-empty", "-m", message);
+    const scan = () => {
+      const result = spawnSync(bash, ["-c", command], options);
+      assert.ifError(result.error);
+      return result;
+    };
+    const cloud = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>";
+    const app = "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>";
+
+    git("init", "-q", "--template=", "-b", "topic");
+    commit("Already upstream\n\nGenerated with Upstream");
+    const missingBase = scan();
+    assert.notEqual(missingBase.status, 0, "a failed Git read must not pass");
+    assert.match(missingBase.stderr, /origin\/main/u);
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    commit(`Cloud only\n\n${cloud}`);
+    commit("Explain how to remove Generated with Copilot\n\nCo-authored-by: Dana Lee <dana@example.org>");
+    commit("Credit people\n\nCo-authored-by: Devin Lee <devin@example.org>\nCo-authored-by: Claude Martin <claude.martin@example.org>");
+    const clean = scan();
+    assert.equal(clean.status, 0, clean.stderr || clean.stdout);
+    assert.equal(clean.stdout, "");
+
+    const earlier = "Co-Authored-By: Claude <n@example.org>";
+    const mixed = [
+      app,
+      cloud.replace("198982749", "198982740"),
+      cloud.replace("Co-authored-by", "Co-Authored-By"),
+      "Co-Authored-By: GitHub Copilot <x>",
+      "Co-authored-by: Test Agent <fixture@example.org>",
+      "Co-authored-by: AI <ai@example.org>",
+      "Co-authored with AI",
+      "Co-authored-by: Devin <devin@example.org>",
+      "Co-authored-by: Claude Code <fixture@example.org>",
+      "Co-authored-by: Claude 3 Sonnet <fixture@example.org>",
+      "Generated with Copilot",
+      "Built by Copilot",
+      "Generated with Claude Code",
+      "Co-authored with Claude",
+      "AI-assisted",
+    ];
+    commit(`Earlier change\n\n${earlier}`);
+    commit(`Mixed credits\n\n${cloud}\n${mixed.join("\n")}`);
+    commit("Clean tip");
+    fs.writeFileSync(path.join(cwd, "staged.txt"), "Generated with Staged\n");
+    git("add", "staged.txt");
+    const flagged = scan();
+    assert.equal(flagged.status, 1, flagged.stderr);
+    assert.deepEqual(flagged.stdout.trimEnd().split(/\r?\n/u).sort(), [earlier, ...mixed].sort());
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 }
 
 function main() {
@@ -73,11 +141,7 @@ function main() {
   ]) {
     assert.match(attribution, new RegExp(escapeRegExp(phrase), "iu"), `AI-attribution strip must mention "${phrase}"`);
   }
-  for (const trailer of ["Co-Authored-By: GitHub Copilot <x>", "Generated with Copilot", "Built by Copilot", "Generated with Claude Code", "Co-authored with Claude"]) {
-    const scan = attribution.match(/grep -[a-zA-Z]*E "([^"]+)"/u);
-    assert.ok(scan, "AI-attribution strip must ship a grep scan");
-    assert.match(trailer, new RegExp(scan[1], "iu"), `the scan must catch "${trailer}"`);
-  }
+  checkCreditScan(attribution);
 
   const diffScope = subsection(skill, "Diff-scope scan");
   for (const phrase of ["exactly the lines required", "Polish is a separate, named activity", "slower review"]) {
