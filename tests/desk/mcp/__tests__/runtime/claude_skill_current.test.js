@@ -1,0 +1,186 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { fileURLToPath } from "node:url"
+import { mkTempRoot } from "../_temp_roots.js"
+import { hookEntries, runHook } from "../../../../blackbox/lib/hooks.mjs"
+import { setNote } from "../../../../../plugins/desk/hooks/lib/turn-end-note.cjs"
+
+const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
+const oldText = "Pick the blue ticket."
+const newText = "Pick the rose ticket."
+const load = (skill = "desk:queue") => ({ tool_name: "Skill", tool_input: { skill }, tool_response: { success: true, commandName: skill } })
+
+function write(file, text) {
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, text)
+}
+
+// Run the commands Claude registered from the session's copy, even after another version is installed.
+async function profile() {
+  const home = await mkTempRoot("desk-claude-skills-")
+  const config = path.join(home, "profile")
+  const cache = path.join(config, "plugins", "cache", "ourostack", "desk")
+  const registry = path.join(config, "plugins", "installed_plugins.json")
+  const env = {
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: config,
+    XDG_CACHE_HOME: path.join(home, "cache"), XDG_STATE_HOME: path.join(home, "state"),
+    DESK_AUTO_BOOT: "0", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+  }
+  function install(version, text, dir = path.join(cache, version)) {
+    cpSync(path.join(plugin, "hooks"), path.join(dir, "hooks"), { recursive: true })
+    for (const file of ["package.json", "src/factory/headless-flag.cjs", "src/runtime/last-start.js", "src/runtime/test-state-guard.js", "src/util/rename-retry.js"]) {
+      cpSync(path.join(plugin, "mcp", file), path.join(dir, "mcp", file))
+    }
+    write(path.join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "desk", version }))
+    write(path.join(dir, "skills", "using-desk", "SKILL.md"), "Foundation")
+    write(path.join(dir, "skills", "queue", "SKILL.md"), text)
+    write(path.join(dir, "skills", "unused", "SKILL.md"), `Unused at ${version}`)
+    write(registry, JSON.stringify({ version: 2, plugins: { "desk@ourostack": [{ scope: "user", version, installPath: dir }] } }))
+    return dir
+  }
+  const original = install("1.0.0", oldText)
+  async function event(root, name, fields = {}, extraEnv = {}) {
+    const manifestPath = path.join(root, "hooks", "hooks.json")
+    const payload = { hook_event_name: name, session_id: "invented", cwd: home, ...fields }
+    const contexts = []
+    for (const entry of hookEntries({ host: "claude", pluginRoot: root, manifestPath, event: name })) {
+      if (entry.matcher && !new RegExp(entry.matcher, "u").test(fields.tool_name ?? fields.source)) continue
+      const result = await runHook(entry, { cwd: home, payload, env: { ...env, CLAUDE_PLUGIN_ROOT: root, ...extraEnv } })
+      assert.equal(result.code, 0, result.stderr)
+      assert.equal(result.overBudget, false, entry.command)
+      if (!result.stdout.trim()) continue
+      const output = JSON.parse(result.stdout)
+      assert.deepEqual(Object.keys(output), ["hookSpecificOutput"])
+      assert.deepEqual(Object.keys(output.hookSpecificOutput).sort(), ["additionalContext", "hookEventName"])
+      assert.equal(output.hookSpecificOutput.hookEventName, name)
+      contexts.push(output.hookSpecificOutput.additionalContext)
+    }
+    return contexts.join("\n")
+  }
+  return { home, original, registry, env, install, event }
+}
+
+test("a Skill call in an older Claude session receives the installed Desk text and its location", async () => {
+  const { original, install, event } = await profile()
+  const latest = install("1.0.1", newText)
+  const answer = await event(original, "PostToolUse", load())
+  assert.ok(answer.includes(newText), answer)
+  assert.ok(answer.includes(path.join(latest, "skills", "queue", "SKILL.md")))
+  assert.ok(!answer.includes(oldText))
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+})
+
+for (const source of ["resume", "compact", "running"]) {
+  test(`Claude ${source}: the next turn can read the changed instruction once, only for a loaded skill`, async () => {
+    const { original, install, event } = await profile()
+    assert.equal(await event(original, "PostToolUse", load()), "")
+    install("1.0.1", oldText)
+    assert.equal(await event(original, "UserPromptSubmit"), "", "only the unused skill changed")
+    const latest = install("1.0.2", newText)
+    const root = source === "resume" ? latest : original
+    const notice = source === "running" ? await event(root, "UserPromptSubmit") : await event(root, "SessionStart", { source })
+    assert.match(notice, /desk:queue/u)
+    assert.doesNotMatch(notice, /unused/u)
+    const file = /^desk:queue: (.+)$/mu.exec(notice)?.[1]
+    assert.equal(file, path.join(latest, "skills", "queue", "SKILL.md"))
+    assert.equal(readFileSync(file, "utf8"), newText)
+    assert.equal(await event(root, "UserPromptSubmit"), "")
+    install("1.0.3", newText)
+    assert.equal(await event(root, "UserPromptSubmit"), "", "a new version with identical text stays quiet")
+    install("1.0.4", oldText)
+    assert.match(await event(root, "UserPromptSubmit"), /desk:queue/u, "reverting the instruction is another change")
+    assert.equal(await event(root, "UserPromptSubmit"), "")
+  })
+}
+
+test("a compaction that restores the stale Skill result also restores its correction", async () => {
+  const { original, install, event } = await profile()
+  const latest = install("1.0.1", newText)
+  assert.ok((await event(original, "PostToolUse", load())).includes(newText))
+  const notice = await event(original, "SessionStart", { source: "compact" })
+  assert.ok(notice.includes(path.join(latest, "skills", "queue", "SKILL.md")), notice)
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+  assert.equal(await event(latest, "PostToolUse", load()), "")
+  assert.doesNotMatch(await event(latest, "SessionStart", { source: "compact" }), /desk:queue/u)
+})
+
+test("only a successful Desk load in this session counts, and clear forgets it", async () => {
+  const { original, install, event } = await profile()
+  for (const fields of [
+    load("other:queue"), load("queue"), load("desk:../queue"), { ...load(), tool_response: { success: false } },
+    { ...load(), tool_response: { is_error: true } }, { ...load(), tool_response: "Failed to load" },
+    { ...load(), agent_id: "another-agent" }, { ...load(), session_id: "another-session" },
+  ]) assert.equal(await event(original, "PostToolUse", fields), "")
+  for (const flag of ["DESK_FACTORY_HEADLESS", "DESK_READ_ONLY_CHILD"]) {
+    assert.equal(await event(original, "PostToolUse", load(), { [flag]: "1" }), "")
+  }
+  const latest = install("1.0.1", newText)
+  assert.doesNotMatch(await event(latest, "SessionStart", { source: "resume" }), /desk:queue/u)
+  assert.equal(await event(original, "UserPromptSubmit", { prompt: "desk:queue" }), "")
+  assert.match(await event(original, "UserPromptSubmit", { session_id: "another-session" }), /desk:queue/u)
+  assert.equal(await event(latest, "PostToolUse", load()), "")
+  await event(latest, "SessionStart", { source: "clear" })
+  install("1.0.2", oldText)
+  assert.equal(await event(latest, "UserPromptSubmit"), "")
+})
+
+test("a marketplace session ignores uninstalled cache entries, other profiles and arbitrary install paths", async () => {
+  const { home, original, install, event, registry } = await profile()
+  const local = install("1.0.1", newText, path.join(home, "checkout"))
+  install("1.0.2", newText)
+  write(registry, JSON.stringify({ plugins: { "desk@ourostack": [{ scope: "user", version: "1.0.1", installPath: local }] } }))
+  assert.equal(await event(original, "PostToolUse", load()), "")
+  assert.equal(await event(local, "PostToolUse", load()), "")
+  install("1.0.3", newText)
+  assert.equal(await event(original, "UserPromptSubmit", {}, { CLAUDE_CONFIG_DIR: path.join(home, "other") }), "")
+  assert.match(await event(original, "UserPromptSubmit"), /desk:queue/u)
+})
+
+test("Claude under Agency follows its own release entry and complete Desk copies without delegating the load", async () => {
+  const { home, env, install, event } = await profile()
+  const plugins = path.join(home, "agency", "plugins")
+  const root = install("1.0.0", oldText, path.join(plugins, "sessions", "agency-plugin-abc.p1", "root-0", "desk"))
+  const spec = "claude:github:ourostack/desk:plugins/desk@release"
+  const entries = {}
+  function cached(spec, name, version, text) {
+    install(version, text, path.join(plugins, "cache", "entries", name))
+    entries[spec] = { spec, dir_name: name }
+  }
+  cached(spec, "release", "1.0.1", newText)
+  cached(spec.replace("claude:", "copilot:"), "copilot", "1.0.2", "Wrong host")
+  cached(spec.replace("ourostack", "elsewhere"), "other", "1.0.3", "Wrong source")
+  cached(spec.replace("release", "a".repeat(40)), "pinned", "1.0.4", "Pinned")
+  write(path.join(plugins, "cache", "cache_index.json"), JSON.stringify({ entries }))
+  const copy = install("1.0.5", oldText, path.join(env.XDG_CACHE_HOME, "ouroboros-skills", "desk", "release-copies", "1.0.5"))
+  assert.ok((await event(root, "PostToolUse", load())).includes(newText))
+  assert.equal(await event(root, "UserPromptSubmit"), "")
+  write(path.join(copy, ".complete.json"), "{}")
+  assert.ok((await event(root, "UserPromptSubmit")).includes(path.join(copy, "skills", "queue", "SKILL.md")))
+})
+
+test("parallel loads keep both skills and a pending turn-end note reaches the same prompt", async () => {
+  const { original, env, install, event } = await profile()
+  await Promise.all(["desk:queue", "desk:unused"].map(skill => event(original, "PostToolUse", load(skill))))
+  setNote(env, "invented", "The ticket is open.")
+  install("1.0.1", newText)
+  const notice = await event(original, "UserPromptSubmit")
+  assert.match(notice, /desk:queue/u)
+  assert.match(notice, /desk:unused/u)
+  assert.match(notice, /The ticket is open/u)
+  assert.equal(await event(original, "UserPromptSubmit"), "")
+})
+
+test("a long skill still gives Claude a readable path when session state cannot be written", async () => {
+  const { home, original, install, event } = await profile()
+  const text = newText.repeat(1000)
+  const latest = install("1.0.1", text)
+  const blocked = path.join(home, "not-a-directory")
+  write(blocked, "occupied")
+  const answer = await event(original, "PostToolUse", load(), { XDG_STATE_HOME: blocked })
+  assert.ok(answer.length < 2000)
+  const file = path.join(latest, "skills", "queue", "SKILL.md")
+  assert.ok(answer.includes(file))
+  assert.equal(readFileSync(file, "utf8"), text)
+})

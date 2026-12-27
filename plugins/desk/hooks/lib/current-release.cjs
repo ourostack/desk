@@ -66,13 +66,15 @@ function releaseCopiesDir(env, home) {
 }
 
 /** Every release of plugin `name` on disk beyond the session copy: Agency's unpinned cache entries and, for Desk, Desk's complete release copies. */
-function releasesOf({ name, session, env, home }) {
+function releasesOf({ name, session, env, home, spec }) {
   const found = [];
   const cache = path.join(path.dirname(path.dirname(session)), "cache");
   const entries = readJson(path.join(cache, "cache_index.json"))?.entries;
   // Only this plugin's entries are worth a manifest read: a hook runs on every event.
   const wanted = new RegExp(`[:/]${name.replace(/[^\w-]/gu, "\\$&")}@`, "u");
-  for (const entry of Object.values(entries && typeof entries === "object" ? entries : {})) {
+  const candidates = spec ? [entries?.[spec]] : Object.values(entries && typeof entries === "object" ? entries : {});
+  for (const entry of candidates) {
+    if (spec && (entry?.spec !== spec || !/^[\w-]/u.test(entry.dir_name))) continue;
     if (typeof entry?.spec !== "string" || !wanted.test(entry.spec) || PINNED.test(entry.spec) || typeof entry.dir_name !== "string" || !/^[\w.-]+$/u.test(entry.dir_name)) continue;
     const dir = path.join(cache, "entries", entry.dir_name);
     const there = manifest(dir);
@@ -84,20 +86,49 @@ function releasesOf({ name, session, env, home }) {
       const dir = path.join(copies, version);
       if (!fs.existsSync(path.join(dir, ".complete.json"))) continue;
       const there = manifest(dir);
-      if (there !== null) found.push({ ...there, dir });
+      if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir });
     }
   }
   return found;
 }
 
 /** The newest release of plugin `name` that is newer than `loaded` and passes `usable(dir)`, or null. The first of equal versions wins. */
-function newestBeyond({ name, loaded, session, env, home, usable }) {
+function newestBeyond({ name, loaded, session, env, home, usable, spec }) {
   let best = null;
-  for (const release of releasesOf({ name, session, env, home })) {
+  for (const release of releasesOf({ name, session, env, home, spec })) {
     if (!isNewer(release.version, loaded) || !usable(release.dir)) continue;
     if (best === null || isNewer(release.version, best.version)) best = release;
   }
   return best;
+}
+
+// Claude's marketplace keeps old versions beside the installed one. Only follow the registry's
+// user install in the same profile and marketplace, never an arbitrary sibling or --plugin-dir.
+function claudeDesk({ pluginRoot, env = process.env, home = os.homedir() }) {
+  const loaded = { ...manifest(pluginRoot), dir: pluginRoot };
+  if (loaded.name !== "desk") return null;
+  const session = sessionFolder(pluginRoot);
+  if (session !== null) {
+    const newer = newestBeyond({
+      name: "desk", loaded: loaded.version, session, env, home,
+      spec: "claude:github:ourostack/desk:plugins/desk@release",
+      usable: dir => fs.lstatSync(dir).isDirectory(),
+    });
+    return { loaded, current: newer ?? loaded, origin: path.dirname(session) };
+  }
+  const config = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude");
+  const cache = path.resolve(config, "plugins", "cache", "ourostack", "desk");
+  if (pluginRoot !== path.join(cache, loaded.version)) return null;
+  const installs = readJson(path.join(config, "plugins", "installed_plugins.json"))?.plugins?.["desk@ourostack"];
+  let current = loaded;
+  for (const record of Array.isArray(installs) ? installs : []) {
+    if (record?.scope !== "user" || !isNewer(record.version, current.version)) continue;
+    const dir = path.join(cache, record.version);
+    if (record.installPath !== dir) continue;
+    const found = manifest(dir);
+    if (found?.name === "desk" && found.version === record.version && fs.lstatSync(dir).isDirectory()) current = { ...found, dir };
+  }
+  return { loaded, current, origin: cache };
 }
 
 /** The newest Desk release beyond the copy at `pluginRoot` that has the hook script `hookFile`, or null. */
@@ -159,4 +190,4 @@ function currentSkill({ pluginRoot, name, env = process.env, home = os.homedir()
   return null;
 }
 
-module.exports = { currentSkill, delegate };
+module.exports = { claudeDesk, currentSkill, delegate, isNewer };
