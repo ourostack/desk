@@ -10,6 +10,7 @@ export const defaultTablePath = path.join(path.dirname(fileURLToPath(import.meta
 export const WINDOWS_SHARDS = 26
 // The predicted test time each shard should stay within (docs/ci.md: "When one grows past about 3.5 minutes, add shards"). WINDOWS_SHARDS is the fewest shards that meet it, plus at most one; the test fails a higher count, so shards are added only when the measured table needs them.
 export const SHARD_TARGET_SECONDS = 3.5 * 60
+export const FILE_WARNING_SECONDS = 450
 
 // A missing table is not an error: every file then weighs the same and the plan is an even split by count.
 export function loadDurations(file = defaultTablePath) {

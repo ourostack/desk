@@ -6,6 +6,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
+import { FILE_WARNING_SECONDS } from "./suite-shards.mjs"
 
 const defaultTests = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "tests", "desk", "mcp", "__tests__")
 
@@ -39,6 +40,8 @@ export function verdict(root, expected, testsRoot = defaultTests, only = "") {
     numbers.add(named)
     for (const r of results) {
       reported.set(r.file, (reported.get(r.file) ?? 0) + 1)
+      const longestMs = Math.max(r.ms ?? 0, ...(r.runs ?? []).map((run) => run.ms ?? 0))
+      if (longestMs >= FILE_WARNING_SECONDS * 1000) problems.push(`${folder.name}: ${r.file} took ${Math.round(longestMs / 1000)} s, close to the 600 s limit; split or speed up this file`)
       if (r.timedOut) problems.push(`${folder.name}: ${r.file} timed out`)
       else if (r.exitCode !== 0 || r.fail > 0) problems.push(`${folder.name}: ${r.file} failed (${r.fail} failed tests, exit ${r.exitCode})`)
       // A file that ran no test at all (it crashed while loading, or the runner printed nothing) is not a pass; an all-skipped file still ran its tests, so it counts.

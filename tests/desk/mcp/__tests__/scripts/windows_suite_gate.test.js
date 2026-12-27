@@ -487,6 +487,17 @@ test("the aggregate verdict fails for a failed file, a failed test, a timeout an
   assert.match(missing.out, /1 of 2 shards reported/u)
 })
 
+test("the aggregate verdict catches a passing file near the timeout, including an earlier repeat", () => {
+  const run = (result) => verdictOf(two([ok("a.test.js")], [result]), 2)
+  assert.equal(run({ ...ok("b.test.js"), ms: 449999 }).status, 0)
+  const slow = run({ ...ok("b.test.js"), ms: 450000 })
+  assert.equal(slow.status, 1)
+  assert.match(slow.out, /b\.test\.js.*450.*600/u)
+  const repeated = run({ ...ok("b.test.js"), ms: 1000, runs: [{ ms: 451000 }, { ms: 1000 }] })
+  assert.equal(repeated.status, 1)
+  assert.match(repeated.out, /b\.test\.js.*451.*600/u)
+})
+
 test("shards that all upload no results do not pass, and every unreported file is named", () => {
   const empty = verdictOf(two([], []), 2, ["a.test.js", "sub/b.test.js"])
   assert.equal(empty.status, 1)
