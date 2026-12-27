@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { objectsIn, TOO_MUCH } from "../src/pack.js";
+import { objectsIn } from "../src/pack.js";
+const TOO_MUCH = /too much to hold/;
 
 const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1"));
 const oidOf = (type, object) => sha1(`${type} ${object.length}\0`, object).digest("hex");
