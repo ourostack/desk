@@ -756,6 +756,28 @@ test("a committed log with a failed card reports the card failure, keeps the log
   assert.match(git(root, "show", "HEAD:work/one/log.md"), /committed by the fixture/u)
 })
 
+test("a card-only worktree-check failure with a committed log is not a card commit: the log's HEAD move is not credited to the card (#3460)", async () => {
+  // Deferred next_step + log: the card's own worktree check fails, so task.md's new next step stays on disk uncommitted, but Desk
+  // commits the log. HEAD moves because of the log alone; recovery must read that as incomplete card publication, never a card write.
+  const logCommittedCardOnDisk = (root) => {
+    writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n\nnext step stays on disk\n") // edited, never committed
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    git(root, "add", "work/one/log.md")
+    git(root, "commit", "-m", "log")
+  }
+  const answer = { status: "updated", log: { path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" } }
+  const { report, exitCode, root } = await mixed(logCommittedCardOnDisk, answer, ["--publication", "deferred"])
+  assert.equal(report.effects.commit, "not_observed", JSON.stringify(report))
+  assert.equal(report.effects.log, "observed")
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(report.status, "partial")
+  assert.equal(exitCode, 2)
+  // The only commit the move carried was the log; the card's new next step is still only on disk.
+  assert.equal(git(root, "show", "--format=", "--name-only", "HEAD"), "work/one/log.md")
+  assert.match(git(root, "show", "HEAD:work/one/task.md"), /status: drafting/u)
+  assert.doesNotMatch(git(root, "show", "HEAD:work/one/task.md"), /next step stays on disk/u)
+})
+
 test("a committed-log claim is unknown, not observed, when HEAD does not hold it", async () => {
   // The marker says committed, but the fixture only stages the entry, so HEAD never gains it.
   const stageOnly = (root) => {
