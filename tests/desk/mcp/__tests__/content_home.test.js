@@ -9,7 +9,7 @@ import { mkTempRoot } from "./_temp_roots.js"
 import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
-import { updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { checkoutDelivery, readSyncStatus, updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { recordToolCommit } from "../../../../plugins/desk/mcp/src/util/tool-commits.js"
@@ -638,6 +638,12 @@ for (const [source, record] of [
     await assert.rejects(write(checkout), /content_home_unpublished_base/u)
     assert.equal(git(checkout, ["rev-parse", "HEAD"]), prior)
     assert.equal((await write(path.join(base, "first/desk"))).status, "updated")
+    if (source === "delivery") {
+      assert.deepEqual(readSyncStatus({ root: checkout, env: process.env }).delivered, [])
+      const parent = git(checkout, ["rev-parse", "HEAD^"])
+      const merged = updateSyncStatus(checkout, process.env, current => ({ delivered: [...current.delivered, parent] }))
+      assert.deepEqual(merged.delivered, [parent])
+    }
   })
 }
 
@@ -682,7 +688,13 @@ test("replacing an old link with a physical checkout cannot revive unbound deliv
   const write = () => update(path.join(alias, "member"), { note: "After upgrade.", content_home: context() })
   await assert.rejects(write(), /content_home_unpublished_base/u)
   updateSyncStatus(alias, process.env, { fetchedAt: 1 })
-  updateSyncStatus(alias, process.env, current => ({ delivered: [...(current.delivered ?? []), git(alias, ["rev-parse", "HEAD^"])] }))
+  const parent = git(alias, ["rev-parse", "HEAD^"])
+  const earlier = git(alias, ["rev-parse", "HEAD^^"])
+  for (const id of [parent, earlier]) {
+    updateSyncStatus(alias, process.env, current => ({ delivered: [...current.delivered, id] }))
+  }
+  assert.deepEqual(readSyncStatus({ root: alias, env: process.env }).delivered, [prior, parent, earlier])
+  assert.deepEqual(checkoutDelivery(alias, process.env), [parent, earlier])
   await assert.rejects(write(), /content_home_unpublished_base/u)
   // An older worker updates just the list and leaves the newer fields in place.
   const status = JSON.parse(await fs.readFile(file, "utf8"))
@@ -690,6 +702,22 @@ test("replacing an old link with a physical checkout cannot revive unbound deliv
   await assert.rejects(write(), /content_home_unpublished_base/u)
   updateSyncStatus(alias, process.env, { delivered: [prior] })
   assert.equal((await write()).status, "updated")
+})
+
+test("an unreadable delivery pointer cannot revive a physical record cleared through an alias", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  const physical = await fs.realpath(root)
+  const alias = path.join(await mkTempRoot("desk-content-clear-"), "alias")
+  await fs.symlink(physical, alias, "junction")
+  updateSyncStatus(physical, process.env, { delivered: [prior] })
+  assert.deepEqual(checkoutDelivery(physical, process.env), [prior])
+  updateSyncStatus(alias, process.env, { delivered: [] })
+  assert.deepEqual(checkoutDelivery(physical, process.env), [])
+  const pointer = path.join(resolveDeskStateDir({ env: process.env }), "sync", `${lastStartRootKey(physical)}.delivery.json`)
+  for (const damaged of ["{", "{}", '{"owner":"not a key"}']) {
+    await fs.writeFile(pointer, damaged)
+    await assert.rejects(update(nested, { note: "Stale confirmation.", content_home: context() }), /content_home_unpublished_base/u)
+  }
 })
 
 test("an unreadable physical root cannot use a delivery record under the link name", async (t) => {

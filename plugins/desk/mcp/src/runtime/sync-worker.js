@@ -296,8 +296,34 @@ function deliveryKey(root) {
   }
 }
 
+// Keep the worker's ledger intact across upgrades. Only a known change of checkout
+// makes its IDs inapplicable to the worker reading or extending the record.
+function workerStatus(status, key) {
+  const previous = status?.delivery_proof?.root
+  return previous && key && previous !== key ? { ...status, delivered: [] } : status
+}
+
 // A worker predating this binding can replace `delivered` while preserving unknown fields.
-const deliveryStamp = (key, ids) => lastStartRootKey(JSON.stringify([key, ids]))
+const deliveryStamp = (key, ids, inherited) => lastStartRootKey(JSON.stringify([key, ids, inherited]))
+
+function confirmedDelivery(status, key) {
+  const proof = status?.delivery_proof
+  const ids = status?.delivered
+  if (!Array.isArray(ids) || proof?.root !== key || !Array.isArray(proof.inherited) ||
+      proof.stamp !== deliveryStamp(key, ids, proof.inherited)) return []
+  const inherited = new Set(proof.inherited)
+  return ids.filter((_, index) => !inherited.has(index))
+}
+
+// A merge keeps historical IDs for the worker, but cannot vouch for them. Store
+// their positions in this exact list so reordering or trimming it cannot shift proof.
+function deliveryProof(key, ids, previous) {
+  const unbound = new Set(Array.isArray(previous?.delivered) ? previous.delivered : [])
+  for (const id of confirmedDelivery(previous, key)) unbound.delete(id)
+  const inherited = []
+  ids.forEach((id, index) => { if (unbound.has(id)) inherited.push(index) })
+  return { root: key, inherited, stamp: deliveryStamp(key, ids, inherited) }
+}
 
 // Git reports the physical top to nested desks. The pointer only locates the writer's
 // status; the delivery and its checkout binding must still agree in that atomic record.
@@ -305,10 +331,10 @@ export function checkoutDelivery(root, env) {
   const key = deliveryKey(root)
   if (key === null) return []
   const dir = path.join(resolveDeskStateDir({ env }), "sync")
-  const source = readJsonIfPresent(path.join(dir, `${key}.delivery.json`))?.owner
-  const owner = typeof source === "string" && /^[0-9a-f]{16}$/u.test(source) ? source : key
-  const status = readJsonIfPresent(path.join(dir, `${owner}.status.json`))
-  return Array.isArray(status?.delivered) && status.delivery_stamp === deliveryStamp(key, status.delivered) ? status.delivered : []
+  const pointer = readCheckedObject(path.join(dir, `${key}.delivery.json`))
+  const owner = pointer.state === "none" ? key : pointer.value?.owner
+  if (typeof owner !== "string" || !/^[0-9a-f]{16}$/u.test(owner)) return []
+  return confirmedDelivery(readJsonIfPresent(path.join(dir, `${owner}.status.json`)), key)
 }
 
 /** Merges `patch` into the JSON file at `file`: an object, or a function of the record as it is at the moment of the write, called again if another writer got in first. */
@@ -327,18 +353,15 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
   let next
   let recordsDelivery
   updateFileSync(file, (text) => {
-    const current = jsonObject(text) ?? {}
+    const stored = jsonObject(text) ?? {}
+    const current = workerStatus(stored, key)
     const changes = typeof patch === "function" ? patch(current) : patch
-    next = { ...current, ...changes }
+    next = { ...stored, ...changes }
     recordsDelivery = Object.hasOwn(changes, "delivered")
     if (recordsDelivery) {
-      // A merge can carry forward IDs from an older worker or another checkout. Only
-      // the additions are new evidence when the previous list had no matching binding.
-      if (typeof patch === "function" && Array.isArray(current.delivered) && current.delivery_stamp !== deliveryStamp(key, current.delivered) && Array.isArray(next.delivered)) {
-        const unbound = new Set(current.delivered)
-        next.delivered = next.delivered.filter(sha => !unbound.has(sha))
-      }
-      next.delivery_stamp = deliveryStamp(key, next.delivered)
+      next.delivery_proof = key !== null && Array.isArray(next.delivered)
+        ? deliveryProof(key, next.delivered, typeof patch === "function" ? current : null)
+        : undefined
     }
     return `${JSON.stringify(next)}\n`
   }, { newestWins: true })
@@ -350,7 +373,7 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
       updateFileSync(pointer, () => JSON.stringify({ owner }), { newestWins: true })
     }
   }
-  return next
+  return workerStatus(next, key)
 }
 
 /** Where this root's publication size warnings are kept: diagnostic evidence beside the status record, not a second saves list. */
@@ -502,7 +525,7 @@ export function readFetchOkAt({ root, env }) {
 
 /** `desk_status`'s own read of the worker's last recorded outcome, or `null` when nothing has run yet. Never throws. */
 export function readSyncStatus({ root, env }) {
-  return readJsonIfPresent(syncStatusPath({ root, env }))
+  return workerStatus(readJsonIfPresent(syncStatusPath({ root, env })), deliveryKey(root))
 }
 
 function changedBlock(current, observed) {
