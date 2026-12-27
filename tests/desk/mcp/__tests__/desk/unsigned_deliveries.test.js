@@ -64,6 +64,11 @@ test("a delivered unsigned live task is listed with its age and proof", () => wi
   assert.deepEqual(unsignedLines(found), ["", "Delivered, awaiting sign-off:", "- alpha/ship-it, 3 days, pr https://example.test/pr/1"])
 }))
 
+test("proof Desk could not confirm is listed as not confirmed", () => withDesk(async (desk) => {
+  await put(desk, ["alpha", "ship-it"], card({ extra: ["evidence_gaps:", "  - a/b#1 isn't merged"] }))
+  assert.equal((await scan(desk, { now: NOW })).tasks[0].proof, "pr https://example.test/pr/1 (not confirmed)")
+}))
+
 test("a delivered unsigned archived task is listed", () => withDesk(async (desk) => {
   await put(desk, ["alpha", "_archive", "old-one"], card({ deliveredAt: ago(10) }))
   await put(desk, ["_archive", "gone-track", "older"], card({ deliveredAt: ago(20) }))

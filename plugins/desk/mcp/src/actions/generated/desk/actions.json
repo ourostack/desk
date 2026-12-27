@@ -415,7 +415,7 @@
       "consent": "write",
       "label": "Roll up friction",
       "description": "Cluster open friction by root cause and optionally reconcile closed GitHub issues.",
-      "agent": "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive an entry-only cluster.",
+      "agent": "Use to audit or drain the friction backlog: scans open friction logs and open improvement cards, clusters them by root cause, and reports `drain_due` with ranked `ready_clusters`. Pass `reconcile: true` to check linked GitHub issues and PRs in one batched GraphQL query per repo; add `apply: true` to close or ship resolved cards and archive their entries in one commit, or pass `apply: true` with `archive_cluster` and `resolution` to archive one cluster's entries.",
       "input": {
         "reconcile": {
           "label": "Reconcile GitHub",
@@ -425,13 +425,13 @@
         },
         "apply": {
           "label": "Apply changes",
-          "description": "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive an entry-only cluster in one commit.",
+          "description": "Apply reconciliation (close/ship resolved cards and archive resolved entries) or archive one cluster's entries in one commit.",
           "optional": true,
           "kind": "boolean"
         },
         "archiveCluster": {
           "label": "Archive cluster",
-          "description": "With apply: true, archive all entries in an entry-only cluster_id that has zero open improvement cards.",
+          "description": "With apply: true, archive all entries in this cluster_id. Its open improvement cards stay open, and the reply names them.",
           "optional": true,
           "wire": "archive_cluster",
           "kind": "string"

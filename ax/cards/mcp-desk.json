@@ -14,9 +14,14 @@
       "effect": "write",
       "errors": [
         {
-          "code": "task-create-invalid-slug",
-          "means": "The slug is not 1 to 6 lowercase kebab-case words of at most 48 characters, or reads like a prompt or a credential.",
-          "fix": "Pick a short outcome name such as fix-login-timeout and call again."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
+        },
+        {
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "task-create-task-already-exists-at",
@@ -27,16 +32,6 @@
           "code": "task-create-true-to-bring-it-back",
           "means": "A task with that track and slug sits in the track's archive.",
           "fix": "Bring it back with task_update and unarchive: true, or choose another slug."
-        },
-        {
-          "code": "task-pause-reason-required",
-          "means": "The new card would be paused without an explicit request or evidence of a blocker.",
-          "fix": "Omit the pause or pass pause_reason with the operator's exact request or verified blocker evidence."
-        },
-        {
-          "code": "task-pause-step-unavailable",
-          "means": "The task would wait on a step it does not have or has already finished.",
-          "fix": "Name an unfinished step on this card or supply the external blocker's ID or URL."
         },
         {
           "code": "admitting",
@@ -67,36 +62,6 @@
           "fix": "Pass frontmatter.live_readers as a list of nonempty, single-line names."
         },
         {
-          "code": "task-update-live-readers-changed",
-          "means": "An uncommitted edit changed the reader list.",
-          "fix": "Check who still needs the path and pass the full list in frontmatter.live_readers."
-        },
-        {
-          "code": "task-update-moving-this-task-from-back",
-          "means": "Moving the task to an earlier status is a return, and the call gave no return_reason.",
-          "fix": "Repeat the call with return_reason set to one of the listed values."
-        },
-        {
-          "code": "task-pause-reason-required",
-          "means": "The task would pause without a fresh reason.",
-          "fix": "Keep working or pass pause_reason with the operator's exact request or verified blocker evidence."
-        },
-        {
-          "code": "task-pause-step-unavailable",
-          "means": "The task would wait on an absent or finished step.",
-          "fix": "Check the current steps and name the one still blocking work, or keep working."
-        },
-        {
-          "code": "task-update-uncommitted-pause",
-          "means": "A local edit changed the pause before this update.",
-          "fix": "Restore the committed pause state or set status to paused with a fresh pause_reason."
-        },
-        {
-          "code": "task-pass-evidence-kind-ref-moving",
-          "means": "Moving a task to done needs evidence, and the call gave none.",
-          "fix": "Pass evidence with a kind and ref, such as a merged pull request URL."
-        },
-        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -110,29 +75,9 @@
       "effect": "write",
       "errors": [
         {
-          "code": "task-archive-live-readers",
-          "means": "Named readers still depend on paths in the task folder.",
-          "fix": "Skip this task. Redirect or retire all readers and verify the change before clearing live_readers with task_update."
-        },
-        {
-          "code": "task-archive-invalid-live-readers",
-          "means": "Desk cannot tell which readers depend on this folder.",
-          "fix": "Leave the folder in place. Use task_update to correct frontmatter.live_readers."
-        },
-        {
-          "code": "task-archive-unreadable-card",
-          "means": "Desk could not check the committed card for readers.",
-          "fix": "Check that Git can read the committed task.md and repair any YAML errors before retrying."
-        },
-        {
           "code": "task-archive-task-does-not-exist-at",
           "means": "No task folder exists at that track and slug, live or archived.",
           "fix": "Check the track and slug with desk_search, then call again."
-        },
-        {
-          "code": "task-archive-cancelled-abandoned-work-not-both",
-          "means": "The call passed both evidence and outcome cancelled.",
-          "fix": "Pass evidence for finished work or outcome cancelled for abandoned work, not both."
         },
         {
           "code": "task-archive-archive-destination-already-exists-at",
@@ -191,9 +136,9 @@
           "fix": "Finish the task and move it to done with task_update first."
         },
         {
-          "code": "task-signoff-a-refusal-needs-reason-the",
-          "means": "A refusal came without the operator's reason.",
-          "fix": "Pass reason as one of the listed values."
+          "code": "task-signoff-outcome-must-be-accepted-or",
+          "means": "The outcome was something other than accepted or refused, so nothing was recorded.",
+          "fix": "Pass outcome as accepted or refused."
         },
         {
           "code": "task-signoff-there-is-no-task-in",
@@ -214,14 +159,14 @@
       "effect": "write",
       "errors": [
         {
-          "code": "track-create-invalid-slug",
-          "means": "The slug is not 1 to 6 lowercase kebab-case words of at most 48 characters, or it is a catch-all or a person's name.",
-          "fix": "Pick a short outcome name and call again."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
         },
         {
-          "code": "track-create-invalid-scope",
-          "means": "The scope is missing, spans more than one line, or is longer than 240 characters.",
-          "fix": "Rewrite scope as one line of at most 240 characters, such as what belongs; not what doesn't."
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "track-create-track-already-exists-at",
@@ -247,19 +192,14 @@
           "fix": "Check the slug, then call again."
         },
         {
-          "code": "track-update-invalid-scope",
-          "means": "The new scope is empty, spans more than one line, or is longer than 240 characters, the check track_create applies.",
-          "fix": "Rewrite scope as one line of at most 240 characters."
+          "code": "name-cannot-be-a-folder",
+          "means": "The name has a space, a slash or another character that a desk folder and its links can't carry.",
+          "fix": "Use letters, digits and hyphens, such as fix-login-timeout, and call again."
         },
         {
-          "code": "track-update-rename-cannot-be-combined-with-update",
-          "means": "A rename was sent together with other changes.",
-          "fix": "Send the rename alone, then send the update."
-        },
-        {
-          "code": "task-update-uncommitted-pause",
-          "means": "The rename would commit a local change to a task's pause.",
-          "fix": "Restore the committed pause or record it with task_update and pause_reason before renaming."
+          "code": "name-looks-like-a-secret",
+          "means": "The name's shape looks like it holds a secret's value, and a name goes to GitHub. It is shown once; the guess is often wrong.",
+          "fix": "Make the same call again to keep the name, or pass another one."
         },
         {
           "code": "admitting",
@@ -291,6 +231,11 @@
           "fix": "Act on the reason in the message, such as signing in, then call again; the retry adds a second friction entry."
         },
         {
+          "code": "friction-add-looks-like-a-credential",
+          "means": "The text looks like it holds a credential and would go on a public repository. Nothing was saved yet.",
+          "fix": "Take the credential out, or make the same call again to file the text as it is."
+        },
+        {
           "code": "admitting",
           "means": "Desk was still admitting or verifying this session's desk, so the call was refused before anything ran.",
           "fix": "Call desk_status, then repeat the call once it reports ready."
@@ -308,11 +253,6 @@
           "code": "lesson-add-scope-is-required-personal-this",
           "means": "scope was missing or not personal, desk or team.",
           "fix": "Pass scope as personal, desk or team."
-        },
-        {
-          "code": "lesson-add-must-be-one-line-a",
-          "means": "topic, body, repo or source spans more than one line; a lesson is one rule.",
-          "fix": "Rewrite the lesson as one line and call again."
         },
         {
           "code": "lesson-add-a-team-lesson-needs-repo",
@@ -341,11 +281,6 @@
           "code": "desk-save-path-outside-prefix",
           "means": "A path in files is outside this session's write prefix.",
           "fix": "Pass paths inside the write prefix, such as desks/<alias>/ in a shared workspace."
-        },
-        {
-          "code": "desk-save-true",
-          "means": "paths included a task card, which only the task tools commit.",
-          "fix": "Remove the card from paths and change it with task_update, task_create or task_archive."
         },
         {
           "code": "desk-save-content-too-large",
@@ -464,11 +399,6 @@
           "code": "invalid-name",
           "means": "The name is not lowercase letters, digits and hyphens.",
           "fix": "Pass a skill name from desk_skill's list."
-        },
-        {
-          "code": "hosted-unavailable",
-          "means": "The skill needs a shell, which hosted Desk does not have.",
-          "fix": "Do that step on a machine running Desk locally, or skip that skill."
         }
       ]
     },
@@ -628,14 +558,9 @@
     {
       "id": "mcp:improvement_update",
       "group": "desk-mcp-improvement",
-      "when": "Finishing a claimed card or cluster: shipping with one countermeasure PR, releasing, closing, and optionally archiving matching friction",
+      "when": "Finishing a card or cluster: shipping with one countermeasure PR, recording another kind of fix, releasing, closing, and optionally archiving matching friction",
       "effect": "write",
       "errors": [
-        {
-          "code": "not-your-claim",
-          "means": "The key and claim_id do not match the card's current claim.",
-          "fix": "Pass the key and claim_id improvement_next returned."
-        },
         {
           "code": "invalid-patch",
           "means": "The fields do not form a valid ship, release, close or batch update.",
@@ -683,16 +608,6 @@
           "code": "cluster-not-found",
           "means": "No current open cluster matches archive_cluster.",
           "fix": "Call friction_rollup without archive_cluster first, then pass an existing cluster_id."
-        },
-        {
-          "code": "cluster-has-cards",
-          "means": "archive_cluster targeted a cluster that still holds open improvement cards.",
-          "fix": "Claim the cluster with improvement_next and finish it with improvement_update using card_keys and archive_friction: true."
-        },
-        {
-          "code": "missing-resolution",
-          "means": "archive_cluster was passed without a resolution line.",
-          "fix": "Pass resolution with a PR URL or one-line disposition."
         },
         {
           "code": "dirty-friction-file",
