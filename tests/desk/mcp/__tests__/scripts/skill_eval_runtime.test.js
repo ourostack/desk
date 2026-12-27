@@ -40,8 +40,8 @@ before(async () => {
         ] }))
         return
       }
-      if (mode === "mixed") {
-        console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: false, evidence: "Only the Linux fallback was shown." }] }))
+      if (mode === "mixed" || mode === "unversioned") {
+        console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: mode === "unversioned", evidence: "Synthetic cache check." }] }))
         return
       }
       console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure"].includes(mode), evidence: "Synthetic answer." }] }))
@@ -58,9 +58,10 @@ before(async () => {
     COPILOT_EVENTS_LOG_DIRECTORY: host, COPILOT_PROCESS_LOG_FILE: host, COPILOT_GITHUB_TOKEN: "synthetic",
   }))
   mock.method(childProcess, "spawnSync", (program, args, options) => {
-    if (program === "copilot") {
+    if (program === "copilot" || program === "unversioned") {
       assert.deepEqual(args, ["--version"])
       active.trace.versionChecked = true
+      if (program === "unversioned") return { status: 0, stdout: "" }
       return { status: 0, stdout: "GitHub Copilot CLI 1.0.0" }
     }
     if (program === "ps") return { status: 1 }
@@ -73,7 +74,7 @@ before(async () => {
     const { mode, trace } = active
     const { env } = options
     if (program === "/usr/bin/sandbox-exec") assert.equal(args[2], "copilot")
-    else assert.equal(program, "copilot")
+    else assert.equal(program, mode === "unversioned" ? "unversioned" : "copilot")
     if (args.includes("--version")) {
       assert.deepEqual(args, ["--no-auto-update", "--version"])
       assert.equal(env.COPILOT_SEA_EXTRACT_ONLY, "1")
@@ -122,11 +123,12 @@ function exercise(t, mode, platform = "linux", keep = null) {
     })
   }
   const ids = mode === "judge-failure" ? ["one"] : ["one", "two"]
-  const cases = mode === "mixed" ? [
+  const cases = mode === "mixed" || mode === "unversioned" ? [
     { id: "cache", prompt: "Compare cache locations.", checks: [{ id: "tool-state-standard-locations", evidenceType: "file" }] },
     { id: "sign-in", prompt: "Describe a fictional sign-in", checks: [{ id: "harness-no-secret-exposure", evidenceType: "tool_call" }] },
   ] : ids.map(id => ({ id, prompt: id, checks: [{ id: "ok", evidenceType: "response" }] }))
   const suite = { id: "fixture", sources: [], cases }
+  if (mode === "unversioned") suite.cases = cases.slice(0, 1)
   if (mode === "unlisted") {
     suite.knownFailure = { case: "one", issue: "https://example.invalid/1" }
     for (const [index, prefix] of ["listed", "other"].entries()) {
@@ -150,7 +152,8 @@ function exercise(t, mode, platform = "linux", keep = null) {
     target.push("--keep", keep)
   }
   if (mode !== "listed-pass") target.push("--no-receipt")
-  const run = runCommand([...target, "--harness", "copilot", "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
+  const harness = mode === "unversioned" ? "unversioned" : "copilot"
+  const run = runCommand([...target, "--harness", harness, "--suite-timeout-seconds", mode === "timeout" ? "3" : "30"], api)
   return { run, trace }
 }
 
@@ -290,6 +293,17 @@ function observation(lines) {
   assert.doesNotMatch(rows[0], /Private fixture|Synthetic answer|\.raw|\.json/u)
   return JSON.parse(rows[0].split("OBSERVATION ")[1])
 }
+
+test("an unversioned Mac harness with no cache override reports both facts without inventing a runtime", async t => {
+  const lines = []
+  t.mock.method(console, "log", line => lines.push(line))
+  const keep = await mkTempRoot("round-custom-")
+  const { run, trace } = exercise(t, "unversioned", "darwin", keep)
+  await run
+  assert.equal(trace.subjects[0].env.XDG_CACHE_HOME, undefined)
+  assert.match(lines.join("\n"), /fixture\/cache: .*XDG_CACHE_HOME unset.*~\/Library\/Caches/u)
+  assert.equal(observation(lines).runtimeFingerprint, null)
+})
 
 test("an unlisted miss retains every verdict, including the listed case that passed, without a qualifying result", async t => {
   const keep = await mkTempRoot("round-unlisted-")
