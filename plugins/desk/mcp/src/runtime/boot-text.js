@@ -12,6 +12,7 @@ import { topicList } from "./lessons-shelf.js"
 import { ELSEWHERE_NOTE, saysElsewhere } from "./elsewhere-note.js"
 import { readSyncStatus, WORKTREE_SYNC } from "./sync-worker.js"
 import { sizeClause } from "./unmerged-saves.js"
+import { failedWhen } from "./admission-isolation.js"
 import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
@@ -74,7 +75,8 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkou
 function unpushedText(unpushed) {
   if (!(unpushed?.count > 0)) return ""
   const commits = `${plural(unpushed.count, "local commit")} ${unpushed.count === 1 ? "is" : "are"} not on the remote`
-  const verb = unpushed.partial_delivery === true ? "the last push partially delivered, then stopped because" : "the last push failed because"
+  const when = failedWhen(unpushed.failed_at)
+  const verb = unpushed.partial_delivery === true ? `the last push partially delivered, then stopped${when} because` : `the last push failed${when} because`
   const why = unpushed.reason ? ` (${verb} ${blockedWords(unpushed.reason, unpushed.paths ?? [], unpushed.blocking ?? [])})` : ""
   return unpushed.delivering
     ? `; ${commits}${why}; Desk is delivering them from a clean copy in the background`
