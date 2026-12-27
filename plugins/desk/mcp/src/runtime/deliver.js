@@ -1039,7 +1039,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
     : { state: "diverged" }
   const pair = `${head}:${target}`
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
-  if (head === target) return { state: "current" }
+  if (head === target) return currentCheckout(git)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
@@ -1055,7 +1055,8 @@ export function holdsUpstream({ root, spawnGit }) {
   const git = runner(spawnGit, root)
   const upstream = upstreamOf(git)
   return upstream !== null && upstream.merge === `refs/heads/${upstream.branch}` &&
-    git(["merge-base", "--is-ancestor", upstream.tracking, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 0
+    git(["merge-base", "--is-ancestor", upstream.tracking, "HEAD"], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 0 &&
+    currentCheckout(git).state === "current"
 }
 
 // Unlike a fast-forward, following a squash replaces local history. Never clear a staged
@@ -2672,6 +2673,21 @@ function refusedCheckout({ blocked, matches }) {
   return { state: "behind", reason: "local_changes", paths: blocked.length ? blocked : matches.map(match => match.file) }
 }
 
+// A stopped retry can leave the old index beside the prepared one after
+// update-ref. Equal tips alone do not prove that the index was installed.
+export const INDEX_RECOVERY = "Wait for any Git writer to finish. Preserve both the index and index.lock, then compare git diff --cached and git diff before retrying sync."
+
+function currentCheckout(git) {
+  const index = git(["rev-parse", "--path-format=absolute", "--git-path", "index"])
+  const file = index.stdout.trimEnd()
+  if (index.status === 0 && !index.error && path.isAbsolute(file)) {
+    if (!existsSync(`${file}.lock`)) return { state: "current" }
+    const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
+    if (clean.status === 0 && !clean.error && !clean.signal) return { state: "current" }
+  }
+  return { state: "behind", reason: "index_unverified", detail: "Desk could not confirm that Git finished installing the checkout index", fix: INDEX_RECOVERY }
+}
+
 // Keep both repairs private until Git has accepted the files and moved the
 // branch. A second refusal or interruption must leave the live index alone.
 function retryCheckout(git, head, target, obstacles, stillAtHead, install) {
@@ -2686,6 +2702,7 @@ function retryCheckout(git, head, target, obstacles, stillAtHead, install) {
     throw error
   }
   let installed = false
+  let installing = false
   try {
     copyFileSync(index, lock)
     if (!stillAtHead()) return { state: "behind", reason: "moved" }
@@ -2701,13 +2718,19 @@ function retryCheckout(git, head, target, obstacles, stillAtHead, install) {
     const prepared = run(["write-tree"])
     if (prepared.status !== 0 || prepared.error || !OBJECT_ID.test(prepared.stdout.trim())) return refusedCheckout(obstacles)
     if (!stillAtHead()) return { state: "behind", reason: "moved" }
+    installing = true
     const result = install(run, prepared.stdout.trim())
-    if (result.state !== "caught_up") return result
+    if (result.state !== "caught_up") {
+      installing = false
+      return result
+    }
     renameSync(lock, index)
     installed = true
     return result
   } finally {
-    if (!installed) unlinkSync(lock)
+    // If installation threw after the branch moved, keep the prepared index
+    // for inspection just as a process interruption would.
+    if (!installed && (!installing || stillAtHead())) unlinkSync(lock)
   }
 }
 
@@ -2784,8 +2807,15 @@ function catchUp({ git, upstream, head, target }) {
   }
   const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
-  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return { state: "current" }
+  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return currentCheckout(git)
   if (now !== head || !onBranch()) return changed
+  // Even the first read-tree can accept a file already staged at the target.
+  // Reversing to HEAD would discard that staging if the ref update loses.
+  const original = git(["write-tree"])
+  if (original.status !== 0 || original.error || !OBJECT_ID.test(original.stdout.trim())) {
+    return { state: "behind", reason: "index_unverified", detail: "Git could not save the original index before checkout", fix: INDEX_RECOVERY }
+  }
+  if (!stillAtHead()) return changed
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let moved = git(["read-tree", "-m", "-u", head, target], CHECKOUT_TIMEOUT_MS, smudge)
   if (moved.status !== 0 && /not uptodate/u.test(moved.stderr)) {
@@ -2802,7 +2832,7 @@ function catchUp({ git, upstream, head, target }) {
       })
     }
   }
-  return finish(git, moved, "HEAD")
+  return finish(git, moved, original.stdout.trim())
 
   function finish(run, move, rollback) {
     if (move.status !== 0 || move.error || move.signal) {

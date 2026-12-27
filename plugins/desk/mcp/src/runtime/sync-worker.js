@@ -61,7 +61,7 @@ import { defaultBranchForPublication, deliveryIsPublication, recoverCardPublicat
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, undeliveredCommits } from "./deliver.js"
 import { blockingEntriesFor, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { findNewerReleaseScript } from "./newest-release.js"
@@ -509,7 +509,8 @@ export function recordPullOutcome({ root, env, result, checkout }) {
     const failed = result?.state === "unresolved"
     const at = new Date().toISOString()
     return updateSyncStatus(root, env, current => ({
-      ...(localChanges(checkout) || (checkout?.state === "current" && localChanges(current.checkout)) ? { checkout } : {}),
+      ...(localChanges(checkout) || checkout?.reason === "index_unverified" ||
+          (checkout?.state === "current" && (localChanges(current.checkout) || current.checkout?.reason === "index_unverified")) ? { checkout } : {}),
       last_pull: failed ? { state: "unresolved", reason: result.reason ?? null, cause: result.cause ?? null, at } : null,
       ...(failed || result?.nothingToSync || (checkout?.state !== "current" && localChanges(current.checkout)) ? {} : { last_success_at: at }),
     }))
@@ -547,6 +548,7 @@ const localChanges = checkout => checkout?.state === "behind" && checkout.reason
 
 export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }) }) {
   const checkout = recorded?.checkout
+  if (checkout?.reason === "index_unverified") return `${checkout.detail}. ${INDEX_RECOVERY}`
   if (!localChanges(checkout) || !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
   const refs = readUpstreamRefs(root)
   if (refs && refs.head === refs.target) return null
@@ -848,7 +850,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       }
     })
     if (after?.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed ?? null, preserved: true }
-    return behind && crew ? { result: "behind", reason: checkout.reason, unpushed: 0,
+    return behind && (crew || checkout.reason === "index_unverified") ? { result: "behind", reason: checkout.reason, unpushed: 0,
       ...(pushedAt && deliveredCount ? { published: deliveredCount } : {}) } : { result: "ok" }
   }
   let fewestPending = Infinity
@@ -1517,11 +1519,12 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             code: "sync_push_checkout_behind",
             thing: outcome.published ? "sync-push.js: Crew saves published, but the checkout is still behind" : "sync-push.js: checkout is still behind",
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
+              : reason === "index_unverified" ? "Git may not have finished installing the checkout index"
               : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
               : "the checkout changed during sync",
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
             keepWorking: "use the published files for current results and preserve local changes",
-            fix: "review the differences before updating this checkout",
+            fix: reason === "index_unverified" ? INDEX_RECOVERY : "review the differences before updating this checkout",
           }))
         }
         if (outcome?.result !== undefined && !["ok", "skipped", "test_isolation_refused", "handed_off", "blocked"].includes(outcome.result)) {

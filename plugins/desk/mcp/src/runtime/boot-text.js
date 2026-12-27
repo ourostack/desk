@@ -55,7 +55,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkou
   if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
   if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
-  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes")) return `${checkoutWarning}${unpushed}`
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
     return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`

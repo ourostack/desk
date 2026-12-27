@@ -7,6 +7,8 @@ import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept,
 import { deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 test("a fetch that loses a loose object to a sibling finishes before another worker can see a block (#3312)", async () => {
@@ -859,4 +861,63 @@ for (const tracked of [false, true]) test(`#3745: a later refusal or interruptio
   assert.equal(stopped.status, 77, stopped.stderr)
   assert.deepEqual(await snapshot(), before)
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "1\n")
+})
+
+test("#3745: a refused branch update keeps an already staged incoming version on the first checkout attempt", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  await commit(elsewhere, file, "incoming\n", "new notes")
+  await commit(elsewhere, "z.txt", "new file\n", "another file")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, file, "incoming\n")
+  git(desk, ["add", "--", file])
+  const before = git(desk, ["ls-files", "--stage", "-z"])
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const fail = intercept(args => args.includes("update-ref") && args.includes("-m"), () => ({ status: 1, stderr: "branch busy" }))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: fail }).reason, "moved")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(desk, ["ls-files", "--stage", "-z"]), before)
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
+  assert.equal(existsSync(path.join(desk, "z.txt")), false)
+})
+
+test("#3745: interruption between branch and index installation cannot report current or consume either index", async () => {
+  const { desk, elsewhere } = await mkShared()
+  const file = "notes/shared.md"
+  await commit(elsewhere, file, "incoming\n", "new notes")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, file, "only in original index\n")
+  git(desk, ["add", "--", file])
+  await write(desk, file, "incoming\n")
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
+      const result = spawnSync(cmd, args, opts)
+      if (args.includes("update-ref") && args.includes("-m") && result.status === 0) process.exit(78)
+      return result
+    } })
+  `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
+  assert.equal(stopped.status, 78, stopped.stderr)
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "@{u}"]))
+  const lock = path.join(desk, ".git", "index.lock")
+  const prepared = await fs.readFile(lock)
+  const attempt = catchUpBehind({ root: desk })
+  assert.equal(attempt.state, "behind")
+  assert.match(attempt.fix, /index\.lock.*git diff --cached/iu)
+  const worker = await runPushWorker({ root: desk, clock: instantClock, fileProblem: () => assert.fail("must not file") })
+  assert.equal(worker.result, "behind")
+  const status = compactStatus(await desk_status({ deskRoot: desk }))
+  assert.equal(status.state, "degraded")
+  assert.match(status.fix, /index\.lock.*git diff --cached/iu)
+  assert.doesNotMatch(status.sync, /in sync/iu)
+  const sync = await syncWorkspace({ root: desk, env: process.env, scheduleDelivery: () => assert.fail("must not start a worker") })
+  assert.equal(sync.state, "unresolved")
+  assert.match(sync.diagnostic, /index\.lock.*git diff --cached/isu)
+  assert.equal(git(desk, ["show", `:${file}`]), "only in original index\n")
+  assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
+  assert.deepEqual(await fs.readFile(lock), prepared)
 })

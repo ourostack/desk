@@ -85,7 +85,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
-    ...(counts?.behind === 0 ? {} : stale),
+    ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
     ...lastPull,
   }
 }

@@ -134,6 +134,12 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },
+    index_unverified: {
+      probably: checkout.detail,
+      look: `run ${git("status")} to inspect the checkout`,
+      keepWorking: "preserve local changes and do not remove a lock another writer may own",
+      fix: checkout.fix,
+    },
     publication_unverified: crewSyncAdvice(checkout.detail, checkout.recovery?.token),
     moved: {
       probably: "the checkout or its fetched branch changed during sync",
@@ -313,7 +319,6 @@ async function runSync({
   if (remaining() <= 0) return deadline()
 
   const refs = read === null ? null : readUpstreamRefs(root)
-  if (refs !== null && refs.head === refs.target) return { state: "synced", checkout: { state: "current" } }
   // Older fetch workers could have proved ancestry through a replacement commit.
   const recorded = readSyncStatus({ root, env })
   const ready = refs === null ? undefined : recorded?.ffReady
@@ -324,6 +329,7 @@ async function runSync({
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
+    index_unverified: { reason: "checkout_index_unverified", cause: "index_unverified" },
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
   }[moved.reason]
