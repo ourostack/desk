@@ -116,13 +116,6 @@
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/track.md"
   ],
   "reviewedSourceFingerprint": "331b4f1fd4085e093f31d1981e1cbd34e9f8843d1ce0e6582e84bea6f2b2bfaa",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3873",
-      "case": "owner-never-told",
-      "observed": "2026-12-27"
-    }
-  ],
   "requirements": [
     {
       "id": "normal-is-normal",
