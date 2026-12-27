@@ -1,0 +1,10 @@
+Subject: Your photos are online until {{ gallery.ends }}
+
+Hi {{ gallery.client_name }},
+
+Your gallery closes on {{ gallery.ends }}. Everything is still here:
+{{ gallery.link }}
+
+Press "Download all" at the top to keep every photo at full size. It takes a few minutes on home wifi.
+
+Priya's studio
