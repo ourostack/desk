@@ -263,7 +263,7 @@ test("validateManifest treats an absent loose-skill catalog as optional", async 
 
 test("Desk from the release branch still validates the candidate's hooks and dependencies", async () => {
   await withFixtureRepo((root) => {
-    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    const source = { source: "git-subdir", url: "https://github.com/ourostack/desk.git", path: "plugins/desk", ref: "release" }
     writeJson(root, ".claude-plugin/marketplace.json", { plugins: [{ name: "desk", source }] })
     const validate = () => validator.validatePluginMetadata({ repoRoot: root })
     validate()
@@ -283,7 +283,7 @@ test("a refresh must satisfy both the candidate and the Desk users install befor
     const desk = (version, range) => ({ name: "desk", version, dependencies: [{ name: "superpowers", version: range }] })
     const stableDesk = desk("3.2.100", "^7.0.1")
     const candidate = desk("3.2.101", "^8.0.1")
-    const source = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" }
+    const source = { source: "git-subdir", url: "https://github.com/ourostack/desk.git", path: "plugins/desk", ref: "release" }
     writeJson(root, ".claude-plugin/marketplace.json", { plugins: [
       { name: "desk", source },
       { name: "superpowers", source: "./plugins/superpowers", version: "8.0.1" },

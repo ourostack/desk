@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { classifyPullFailure, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 
-// These tests are about the fetch; the detached delivery a pull may start is covered in sync_deliver.test.js.
+// These tests are about the fetch; the detached delivery a pull may start is covered in sync_deliver_recovery.test.js.
 const noDelivery = () => {}
 
 
