@@ -107,6 +107,111 @@ function readJson(file) {
   }
 }
 
+const queueUsage = `gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue [--base <ref>]
+The comment starts with "Ready for evals: #12@<commit> then #34@<commit> + #56@<commit>" or "Ready for evals: none".
+Use at least 7 hex digits per commit. + groups changes. Order comes only from the comment.
+Reads local Git objects against origin/main by default. No checkout, model run or receipt.`;
+
+function queueGit(args, input) {
+  const result = require("node:child_process").spawnSync("git", args, {
+    input, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+  });
+  if (result.status !== 0) fail(`Queue unavailable: git ${args.join(" ")} failed. Check that the base, commits and their history are available locally.`);
+  return result.stdout;
+}
+
+// A handoff can precede source review. Read declarations as data in one batch per tree, without checking it out.
+function queueSuites(commit) {
+  const files = queueGit(["ls-tree", "--full-tree", "-z", "--name-only", `${commit}:evals`]).toString().split("\0").filter(name => name.endsWith(".json"));
+  if (!files.length) fail(`Queue unavailable: no suite declarations in ${commit}:evals/. Check the base and commits.`);
+  if (!files.every(identifier)) fail(`Queue unavailable: check the suite filenames in ${commit}:evals/.`);
+  const raw = queueGit(["cat-file", "--batch=%(objectsize)"], files.map(name => `${commit}:evals/${name}\n`).join(""));
+  const suites = new Map();
+  let offset = 0;
+  for (const name of files) {
+    const file = `evals/${name}`;
+    const start = raw.indexOf(10, offset) + 1;
+    const size = Number(raw.subarray(offset, start - 1).toString());
+    let suite;
+    try {
+      suite = JSON.parse(raw.subarray(start, start + size).toString());
+    } catch {
+      fail(`Queue unavailable: check the JSON in ${commit}:${file}.`);
+    }
+    offset = start + size + 1;
+    if (!identifier(suite?.id) || suites.has(suite.id) || !Array.isArray(suite.sources) || !suite.sources.length || !suite.sources.every(repoRelativePath)) {
+      fail(`Queue unavailable: check the suite id and sources in ${commit}:${file}.`);
+    }
+    suites.set(suite.id, { file, sources: new Set(suite.sources), contract: contractFingerprint(suite) });
+  }
+  return suites;
+}
+
+function queueReport(input, baseRef) {
+  let comment;
+  try {
+    comment = JSON.parse(input);
+  } catch {
+    fail(`Queue unavailable: expected one GitHub comment as JSON. Fix: ${queueUsage}`);
+  }
+  const commentUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#issuecomment-\d+$/u;
+  if (!hasText(comment?.html_url) || !commentUrl.test(comment.html_url) || !hasText(comment.updated_at) || !Number.isFinite(Date.parse(comment.updated_at)) || !hasText(comment.body)) {
+    fail(`Queue unavailable: need the comment URL, edit time and body. Fix: ${queueUsage}`);
+  }
+  const source = { html_url: comment.html_url, updated_at: comment.updated_at };
+  const lines = comment.body.trim().split(/\r?\n/u);
+  const prefix = "Ready for evals:";
+  if (!lines[0].startsWith(prefix) || lines.slice(1).some(line => line.trim().startsWith(prefix))) {
+    fail(`Queue unavailable: need one "${prefix}" line at the start of the handoff. Fix: ${queueUsage}`);
+  }
+
+  const resolve = ref => queueGit(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).toString().trim();
+  const base = resolve(baseRef);
+  const order = lines[0].slice(prefix.length).trim();
+  const changes = new Set();
+  const heads = new Set();
+  const declaredOrder = order === "none" ? [] : order.split(" then ").map(group => group.split(" + ").map(item => {
+    const match = /^(#[1-9]\d*)@([a-f0-9]{7,40})$/u.exec(item);
+    if (!match) fail(`Queue unavailable: expected #number@commit. Fix: ${queueUsage}`);
+    const [, change, short] = match;
+    const head = resolve(short);
+    if (!head.startsWith(short)) fail(`Queue unavailable: ${short} does not identify that commit. Use the full commit id.`);
+    if (changes.has(change) || heads.has(head)) fail(`Queue unavailable: duplicate change or commit for ${change}. Check the handoff.`);
+    changes.add(change);
+    heads.add(head);
+    const mergeBase = queueGit(["merge-base", "--all", base, head]).toString().trim();
+    if (!commitId(mergeBase)) fail(`Queue unavailable: ${change} has multiple merge bases. Check the integration before comparing paths.`);
+    if (mergeBase === head) fail(`Queue unavailable: ${change} is already in the base. Check the handoff.`);
+    return { change, head, mergeBase };
+  }));
+
+  const maps = new Map();
+  function suitesAt(commit) {
+    if (!maps.has(commit)) maps.set(commit, queueSuites(commit));
+    return maps.get(commit);
+  }
+  const bySuite = Object.create(null);
+  for (const [index, group] of declaredOrder.entries()) {
+    // Main or a peer in the same group may have added a suite since this change branched.
+    const owners = [suitesAt(base), ...group.map(({ head }) => suitesAt(head))];
+    const ids = owners.flatMap(suites => [...suites.keys()]);
+    for (const { change, head, mergeBase } of group) {
+      const paths = queueGit(["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", mergeBase, head, "--"]).toString().split("\0");
+      const before = suitesAt(mergeBase);
+      const after = suitesAt(head);
+      for (const id of new Set([...ids, ...before.keys()])) {
+        const old = before.get(id);
+        const next = after.get(id);
+        const touched = paths.filter(file => owners.some(suites => suites.get(id)?.sources.has(file)));
+        if (old?.contract !== next?.contract) touched.push((next ?? old).file);
+        if (touched.length) (bySuite[id] ??= []).push({ group: index + 1, change, paths: touched });
+      }
+    }
+  }
+  return { source, base, declaredOrder, bySuite, scope: "The comment declares readiness and order. Changed paths show possible overlap. Measure the exact integration once. Never retry a failure for a pass." };
+}
+
 const revisionKinds = { request: "relevant_revision_request", controls: "trusted_evaluation_controls", status: "relevant_revision_status" };
 const requestKeys = ["schemaVersion", "kind", "repository", "ref", "head", "previousHeads", "changedPaths", "events"];
 const controlsKeys = ["schemaVersion", "kind", "source", "approvedRevision", "controls"];
@@ -719,6 +824,13 @@ function usage() {
 async function main(args) {
   const [command, first, second, extra] = args;
   if (!command) fail(usage());
+  if (command === "--help" && args.length === 1) return console.log(`${usage()}\n${queueUsage}`);
+  if (command === "queue") {
+    if (first === "--help" && args.length === 2) return console.log(queueUsage);
+    if (process.stdin.isTTY || (args.length !== 1 && !(args.length === 3 && first === "--base" && hasText(second)))) fail(queueUsage);
+    console.log(JSON.stringify(queueReport(await readStdin(), second ?? "origin/main"), null, 2));
+    return;
+  }
   if (command === "revision") {
     console.log(JSON.stringify(revisionCommand(args.slice(1))));
     return;
