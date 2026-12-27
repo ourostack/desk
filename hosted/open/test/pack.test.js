@@ -4,8 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { objectsIn } from "../src/pack.js";
-const TOO_MUCH = /too much to hold/;
+import { objectsIn, TOO_MUCH } from "../src/pack.js";
 
 const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1"));
 const oidOf = (type, object) => sha1(`${type} ${object.length}\0`, object).digest("hex");
@@ -91,6 +90,17 @@ test("what comes to too much is refused before it is unpacked, by itself or as a
   const all = right.reduce((sum, [, , text]) => sum + text.length, 0);
   assert.equal([...objectsIn(pack, -1, all)].length, 6);
   assert.throws(() => [...objectsIn(pack, -1, all - 1)], TOO_MUCH);
+});
+
+test("it says so once, before it makes what takes all that came past a size", () => {
+  const names = (pack, large) => [...objectsIn(pack, -1, Infinity, large)].map((one) => one && Buffer.from(one[2]).toString().slice(0, 5));
+  const [small, zeros] = [Buffer.from("small"), Buffer.alloc(50_000, "0")];
+  assert.deepEqual(names(packed([[3, small], [3, zeros], [3, zeros]]), 20_000), ["small", null, "00000", "00000"]);
+  assert.deepEqual(names(packed([[3, small], [3, zeros]]), 60_000), ["small", "00000"]);
+  // Made as a change, and one that comes before what it is a change to.
+  const grows = change(small, 5, Buffer.alloc(100, "1"));
+  assert.deepEqual(names(packed([[3, small], [6, grows, 0]]), 1000), ["small", null, "small"]);
+  assert.deepEqual(names(packed([[7, grows, oidOf("blob", small)], [3, small]]), 1000), ["small", null, "small"]);
 });
 
 test("a pack that is cut off, or has one byte that isn't what was sent, gives nothing", () => {
