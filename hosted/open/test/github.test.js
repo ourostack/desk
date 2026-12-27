@@ -699,13 +699,14 @@ test("a desk held whole that grows past what can be stays whole until it is load
     await lost;
   }
   assert.equal(factsOf("narwhal").taking, "2");
-  // The try that was stopped had put it back.
-  lose(repository, "narwhal", "track-7/task-7");
+  // The try that was stopped had put it back. The folder that the waiting save is in is lost as well, and isn't in the part that comes.
+  for (const path of ["track-7/task-7", "notes"]) lose(repository, "narwhal", path);
+  edit(t, repository, add("notes/new.md", "# New\n\nA caracal.\n"));
   await service.start();
   assert.match((await desk.search({ words: "tapir" })).text, /# Waiting/);
   const { text } = await desk.save({ note: "track-7/task-7/task.md", add: "- a lynx" });
   assert.match(text, /^(Saved|Already saved)/);
-  await finds(desk, "tapir", "lynx", "narwhal", "word9");
+  await finds(desk, "tapir", "lynx", "narwhal", "caracal", "word9");
   for (const word of ["tapir", "lynx", "narwhal"]) assert.equal(git(repository.at, "grep", "-c", word, "main", "--", "*.md").split("\n").length, 1, `${word} is on GitHub once`);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Waiting/i.test(one)).length, 1);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
