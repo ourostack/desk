@@ -1026,8 +1026,18 @@ test("git-guard.cjs CLI entry handles Copilot and Claude payloads end-to-end and
   assert.match(oversized.stderr, /input_too_large.*262144 bytes/u)
 })
 
-test("Claude Bash pre-tool fixtures get only advice for uncertain deletions and associative arrays", () => {
-  const env = { HOME: process.env.HOME, SystemRoot: process.env.SystemRoot }
+function bashFirstNote(out, command) {
+  const note = out.hookSpecificOutput?.permissionDecisionReason
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: note } }, command)
+  assertActionable(assert, note, command)
+  assert.match(note, /permission prompt/iu)
+  assert.match(note, /nothing ran/iu)
+  assert.doesNotMatch(note, /bypass|send the same command|try again|\/dev\/null|\$R|\/fixture\//iu)
+  return note
+}
+
+test("Claude Bash returns advice before the first call per command and agent, never approval", () => {
+  const env = { HOME: process.env.HOME, XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-first"), SystemRoot: process.env.SystemRoot }
   const script = `R=$(mktemp -d)
 for item in a b; do
   cat <<'TEXT'
@@ -1035,22 +1045,39 @@ fixture
 TEXT
   rm -rf /dev/null
 done`
-  for (const command of [script, "rmdir $R/TMP", "declare -A seen"]) {
-    const payload = { ...claudeCall(command), agent_id: "fixture-child" }
-    const { out } = invokeHook(["claude", "pre"], payload, { env })
-    const note = noteOf(out, command)
-    assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } })
-    assertActionable(assert, note, command)
-    assert.match(note, /permission prompt/iu)
-    assert.doesNotMatch(note, /bypass|send the same command|nothing ran|\/dev\/null|\$R/iu)
-    if (command === "declare -A seen") assert.match(note, /associative array/iu)
-    else assert.match(note, /leave out.*cleanup.*exact paths/iu)
-    assert.deepEqual(decide(payload, { env }), out, "repetition must not change permissions")
+  const run = (payload) => invokeHook(["claude", "pre"], payload, { env }).out
+  for (const command of [script, "rmdir $R/TMP", "declare -A seen", "S=/fixture/scratch; rm -rf $S/a $S/{b,c}"]) {
+    for (const agent_id of [undefined, "fixture-child"]) {
+      const payload = { ...claudeCall(command), agent_id }
+      const note = bashFirstNote(run(payload), command)
+      if (command === "declare -A seen") assert.match(note, /associative array/iu)
+      else assert.match(note, /leave out.*cleanup.*exact paths/iu)
+      assert.deepEqual(decide(payload, { env }), {}, "a repeat still goes through the host's own checks")
+    }
   }
-  assert.deepEqual(invokeHook(["claude", "pre"], claudeCall("rm /fixture/scratch"), { env }).out, {})
+  assert.deepEqual(run(claudeCall("rm /fixture/scratch")), {})
+  const markers = path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk", "notes-shown")
+  for (const file of readdirSync(markers)) {
+    assert.match(file, /^[0-9a-f]{64}$/u)
+    assert.equal(readFileSync(path.join(markers, file), "utf8"), "")
+  }
+})
+
+test("Claude Bash keeps the credential warning and does not claim to have stopped an untracked call", () => {
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-combined") }
+  const payload = claudeCall("cat .env; rmdir $R/TMP")
+  const note = bashFirstNote(decide(payload, { env }), "both risks")
+  assert.match(note, /passwords and tokens/u)
+  assert.match(note, /cleanup/u)
+  assert.deepEqual(decide(payload, { env }), {})
+  const untracked = { ...claudeCall("rmdir $R/TMP"), session_id: undefined }
+  const late = noteOf(decide(untracked, { env }), "no session")
+  assert.match(late, /exact paths/u)
+  assert.doesNotMatch(late, /nothing ran|secret|dialog/iu)
 })
 
 test("Claude Bash recognizes deletions in command position, not examples or single literal paths", () => {
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-targets") }
   for (const command of [
     'rm -f -- "$R/TMP"',
     'rmdir "${ROOT}/scratch"',
@@ -1058,6 +1085,7 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     'rmdir "$@"',
     "for item in a b; do rmdir /fixture/scratch; done",
     "echo ready && /bin/rm -f /fixture/scratch",
+    "echo ready && rm -- -file",
     "bash -c 'echo ready; rm /fixture/scratch'",
     'sh -c "rmdir $R/TMP"',
     "sh <<'SH'\nrmdir /fixture/scratch\nSH",
@@ -1069,13 +1097,14 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     '<"$input" rm "$target"',
     "(rm /fixture/scratch)",
   ]) {
-    assert.match(noteOf(decide(claudeCall(command)), command), /cleanup/u)
+    assert.match(bashFirstNote(decide(claudeCall(command), { env }), command), /cleanup/u)
     assert.deepEqual(decide(claudeCall(command), { phase: "post" }), {}, command)
     assert.deepEqual(decide(claudeCall(command, undefined, "PowerShell")), {}, command)
     assert.deepEqual(decide(copilotCall(command)), {}, command)
   }
   for (const command of [
     "rm /fixture/scratch",
+    "rm -- -file",
     'rm -f -- "/fixture/a b"',
     "rmdir /fixture/scratch",
     "rm '$R/TMP'",
@@ -1088,6 +1117,8 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     "command -v rm && echo present",
     "if command -V rmdir; then echo present; fi",
     "command -pv -- rm; echo done",
+    "rm --help | head",
+    "rmdir --version; echo done",
     "echo $(command -v rm)",
     "printf '%s' 'rmdir $R/TMP'; echo ready",
     "echo ready # rm $R/TMP; declare -A seen",
@@ -1096,13 +1127,14 @@ test("Claude Bash recognizes deletions in command position, not examples or sing
     "sh -e reader.sh <<'TEXT'\nrm $R/TMP\nTEXT",
     "bash -ec 'cat' <<'TEXT'\ndeclare -A seen\nrm $R/TMP\nTEXT",
     "git rm --cached $file",
-  ]) assert.deepEqual(decide(claudeCall(command)), {}, command)
+  ]) assert.deepEqual(decide(claudeCall(command), { env }), {}, command)
 })
 
 test("Claude Bash recognizes both risks in shell heredocs after interpreter options", () => {
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-heredocs") }
   for (const shell of ["bash -e", "bash -eu", "bash -euo pipefail", "bash -s -- arg"]) {
     const command = `${shell} <<'SH'\ndeclare -A seen\nrm /fixture/scratch\nSH`
-    const note = noteOf(decide(claudeCall(command)), command)
+    const note = bashFirstNote(decide(claudeCall(command), { env }), command)
     assert.match(note, /associative array/u)
     assert.match(note, /cleanup/u)
     assert.deepEqual(decide(copilotCall(command)), {})
@@ -1111,11 +1143,16 @@ test("Claude Bash recognizes both risks in shell heredocs after interpreter opti
 })
 
 test("Claude Bash advice preserves the existing macOS sign-in warning", () => {
-  const inspect = (command) => decide(claudeCall(command), { platform: "darwin", homeDir: "/fixture/home" })
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-mac") }
+  const inspect = (command) => decide(claudeCall(command), { platform: "darwin", homeDir: "/fixture/home", env })
   const check = "HOME=./private-fixture agent-cli plugin check"
   const mixed = inspect(`${check}; rmdir $R/TMP`)
-  assert.match(noteOf(mixed), /cleanup/u)
+  assert.equal(mixed.hookSpecificOutput.permissionDecision, "deny")
+  assert.match(mixed.hookSpecificOutput.permissionDecisionReason, /cleanup/u)
   assert.equal(mixed.systemMessage, inspect(check).systemMessage)
+  const untracked = decide({ ...claudeCall(`${check}; rmdir $R/TMP`), session_id: undefined }, { platform: "darwin", env })
+  assert.match(noteOf(untracked), /cleanup/u)
+  assert.equal(untracked.systemMessage, mixed.systemMessage)
 })
 
 test("shows a note for bash associative arrays in Claude Code pre-tool calls only, since its parser stalls on them", () => {

@@ -20,8 +20,6 @@ const { pathToFileURL } = require("node:url");
 const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, "..");
 const foundationPath = process.argv[2] || `${pluginRoot}/skills/using-desk/SKILL.md`;
 const BOOT_STAND_DOWN = "The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them.";
-// Claude reads PreToolUse context with the result, which a permission prompt can delay.
-const BASH_ADVICE = "Leave out optional rm or rmdir calls. Check the exact paths you or a helper would delete against what the person authorized. Variable paths, deletions in loops or scripts, and Bash associative arrays can trigger a permission prompt.";
 
 // A shell command substitution strips trailing newlines; the output this hook replaces was built from such substitutions.
 function stripTrailingNewlines(text) {
@@ -115,12 +113,8 @@ async function bootSection() {
     // A Windows plugin root keeps its backslash separators, so the separator follows the root's own spelling.
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
-    // Long migration notices can fill the preview before Claude sees the Bash advice.
-    const [startup, ...notices] = direction.split("\n\n");
-    const context = [startup, BASH_ADVICE, ...notices];
-    if (bootText) context.push(bootText);
-    context.push(foundation, `${plainLanguagePointer()}${rfc}\n`);
-    emit(context.join("\n\n"));
+    // The startup line goes first, then the head of the boot: they have to sit inside the 2 KB preview, so the foundation and the RFC line come after them.
+    emit(`${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {
     // Nothing may fail a session start.
   } finally {

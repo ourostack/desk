@@ -307,8 +307,8 @@ function expectedContext(host, env, desk, checks = "") {
   const rfc = path.join(PLUGIN, "docs", "agentic-engineering-v3-rfc.md")
   // Copilot's hook drops the foundation's frontmatter and adds the worker pointer, which Claude Code's agent setting makes unnecessary.
   if (host === "copilot") return `${copilotStartupDirection({ env, sessionFolder: desk })}${checks}\n\n${PLAIN_LANGUAGE_POINTER}\n\nUnless started with \`--agent\` or the stand-down rule above applies (then skip this read too), act as Desk's worker: read ${path.join(PLUGIN, "agents", "worker.agent.md")} first.\n\n${skill.replace(/^---\n[\s\S]*?\n---\n\s*/u, "").trimEnd()}\n\nDesk RFC: ${rfc}`
-  const bashAdvice = "Leave out optional rm or rmdir calls. Check the exact paths you or a helper would delete against what the person authorized. Variable paths, deletions in loops or scripts, and Bash associative arrays can trigger a permission prompt."
-  return `${claudeStartupDirection({ env })}\n\n${bashAdvice}${checks}\n\n${skill.replace(/\n+$/u, "")}\n\n${PLAIN_LANGUAGE_POINTER}\n\nDesk RFC: ${rfc}\n`
+  // Bash command substitution drops the file's trailing newlines, as `trimEnd` does for the newline-only tail.
+  return `${claudeStartupDirection({ env })}${checks}\n\n${skill.replace(/\n+$/u, "")}\n\n${PLAIN_LANGUAGE_POINTER}\n\nDesk RFC: ${rfc}\n`
 }
 
 function envelope(host, context) {
@@ -446,10 +446,6 @@ module.exports = {
     const LONG_DESK = "/Users/someone.long-name/code/organization-engineering/personal-workspaces/operator-desk-checkout"
     const measured = [[desk, LONG_DESK], [root, CACHE_ROOT], [await fs.realpath(PLUGIN), CACHE_ROOT]].reduce((text, [from, to]) => text.split(from).join(to), context)
     assert.ok(measured.indexOf("Desk runs the session boot itself") >= 0 && measured.indexOf("Desk runs the session boot itself") < 2000, "the boot is explained inside the first 2,000 characters, where Claude Code's preview reaches")
-    if (host === "claude") {
-      const preview = measured.slice(0, Math.min(2000, measured.indexOf("Desk migrations:")))
-      assert.match(preview, /rm or rmdir.*exact paths.*associative arrays.*permission prompt/u, "keep the Bash warning in the preview ahead of long migration notices")
-    }
     if (pending === 1) assert.ok(measured.length <= CONTEXT_BUDGET, `the SessionStart context is ${measured.length} characters with typical long paths; it must stay at most ${CONTEXT_BUDGET} so Claude Code (limit 10,000) shows all of it. Tighten the foundation or the startup line.`)
   }))
 }

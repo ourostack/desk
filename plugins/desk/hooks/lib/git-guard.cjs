@@ -7,14 +7,12 @@
 //      `--force-with-lease=<branch>:<sha>` push to a single-writer PR on a rebase merge queue gets no note, nor does a branch
 //      named in DESK_ALLOW_OPEN_PR_FORCE_PUSH.
 //   2. `git add -A` that stages a symlink (mode 120000) or a `node_modules` path.
-//   3. In Claude Code only, rm or rmdir with a variable path or in a script, and Bash associative arrays. SessionStart
-//      gives the warning before Claude writes the command: a permission prompt can delay this note until the result.
-//   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
+//   3. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
-//   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
-// Two notes come before the command, because their harm can't be undone: printing a credential file and risking a Mac
-// Keychain prompt (an inline native call or a browser HOME override in an inline or just-written script). The first try
-// returns the note and the same command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
+//   4. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+// Desk stops the first try per agent for credential prints, Mac Keychain risks, and (Claude Bash only) variable or
+// scripted removals and associative arrays. A permission prompt can stall a helper before it gets result context.
+// A repeat goes to the host's usual checks. Without tracking, the note can only accompany the result.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
 
@@ -96,12 +94,13 @@ const SHOWN_LATE = "This note arrived with the result. If a secret printed or a 
 const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
 const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
+const BASH_FIRST_TRY = "Nothing ran. Revise this command rather than repeating it. Claude Code still checks permissions.";
 
 const ASSOC_ARRAY_NOTE =
-  "Make sure any deletion is intentional. Claude Code can show an rm permission prompt for a Bash associative array even when the script deletes nothing.";
+  "Leave out unused Bash associative arrays and check what each key expands to. Claude Code can show an rm permission prompt even when the script deletes nothing.";
 const REMOVAL_NOTE =
-  "Leave out optional cleanup. Before using rm or rmdir, check the exact paths you have permission to delete. " +
-  "An empty variable can change the target. Claude Code may show a permission prompt when it can't verify the paths in a script.";
+  "Leave out optional cleanup. For necessary removals, check the exact paths against what the person authorized. " +
+  "An empty variable can change the target. Claude Code may show a permission prompt for rm or rmdir in a loop or script.";
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
 const WATCH_INTERVAL_NOTE =
@@ -3138,9 +3137,9 @@ function inspectPostAdd(inv, parsedAdd, hasLaterCommit, ctx) {
   return formatStagingWarning({ ...findings, verb: "staged" });
 }
 
-/** Shows a note before the command runs. Only for harm that can't be undone; the same command sent again runs. */
-function formatNoteFirst(host, note) {
-  const reason = `${note} ${HELD_FIRST_TRY}`;
+/** Stop this attempt so the agent sees the note before the command runs. Never approve another attempt. */
+function formatNoteFirst(host, note, ending = HELD_FIRST_TRY) {
+  const reason = `${note} ${ending}`;
   if (host === "claude") {
     return {
       hookSpecificOutput: {
@@ -3243,7 +3242,15 @@ function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
     if (commandLookup) continue;
     const name = baseCommandName(argv[0]?.value);
     if (name === "rm" || name === "rmdir") {
-      if (depth > 0 || statements.length > 1 || argv.slice(1).some((arg) => arg.dynamic)) notes.add(REMOVAL_NOTE);
+      const scripted = depth > 0 || statements.length > 1;
+      let options = true;
+      for (const arg of argv.slice(1)) {
+        if (options && arg.value === "--") { options = false; continue; }
+        if (arg.dynamic || (scripted && (!options || !arg.value.startsWith("-") || arg.value === "-"))) {
+          notes.add(REMOVAL_NOTE);
+          break;
+        }
+      }
     } else if (name === "declare" || name === "typeset" || name === "local") {
       for (const arg of argv.slice(1)) {
         if (!/^-[A-Za-z]+$/u.test(arg.value)) break;
@@ -3555,11 +3562,11 @@ function decide(payload, options = {}) {
     const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const notes = [];
     let advisory = {};
+    let lateBash = [];
     const answer = () => {
-      // Bash context for the agent must not replace a warning the person would otherwise see.
-      const output = notes.length ? {} : advisory;
-      if (phase === "pre" && host === "claude" && !isPowerShell) notes.push(...claudeBashNotes(command, homeDir));
-      return notes.length ? { ...output, ...formatNote(host, phase, notes.join("\n\n")) } : output;
+      if (notes.length) return formatNote(host, phase, [...notes, ...lateBash].join("\n\n"));
+      if (lateBash.length) return { ...advisory, ...formatNote(host, phase, lateBash.join("\n\n")) };
+      return advisory;
     };
 
     if (phase === "pre") {
@@ -3575,10 +3582,17 @@ function decide(payload, options = {}) {
         if (warn && draftNote) notes.push(PLUGIN_HOME_WARNING);
         else if (warn) advisory = host === "claude" ? { systemMessage: PLUGIN_HOME_WARNING } : { type: "progress", message: PLUGIN_HOME_WARNING };
       }
-      if (first.length > 0) {
+      const bash = host === "claude" && !isPowerShell ? [...claudeBashNotes(command, homeDir)] : [];
+      if (first.length || bash.length) {
         const seen = noteSeen(payload, command, { env, homeDir });
-        if (seen === "first") return formatNoteFirst(host, first.join(" "));
-        if (seen === "unknown") notes.push(...first, SHOWN_LATE);
+        if (seen === "first") {
+          if (bash.length) return { ...advisory, ...formatNoteFirst(host, [...first, ...bash].join(" "), BASH_FIRST_TRY) };
+          return formatNoteFirst(host, first.join(" "));
+        }
+        if (seen === "unknown") {
+          if (first.length) notes.push(...first, SHOWN_LATE);
+          lateBash = bash;
+        }
       }
     }
     if (!/\bgit(?:\.exe)?\b/iu.test(command)) return answer();
