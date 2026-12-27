@@ -2033,6 +2033,12 @@ test("polls every drain once, one wake per repository, and forgets repositories 
   assert.deepEqual(readDrainStates(path.join(dir, "missing.json")), {})
 })
 
+test("the issue-drain-intake eval wakes its agent with the text a drain really gets", () => {
+  const suite = JSON.parse(readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
+  const events = [{ number: 7, title: "See Diary's released fixes working", why: "comment 41 by github-actions[bot]" }]
+  assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
+})
+
 test("wakeMessage shortens long titles and long lists", () => {
   const events = Array.from({ length: 22 }, (_, i) => ({ number: i + 1, title: i === 0 ? "x".repeat(200) : "t", updatedAt: "u" }))
   const text = wakeMessage("a/b", events)
