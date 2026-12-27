@@ -905,7 +905,8 @@ test("#3745: interruption between branch and index installation cannot report cu
   assert.equal(stopped.status, 78, stopped.stderr)
   assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "@{u}"]))
   const lock = path.join(desk, ".git", "index.lock")
-  const prepared = await fs.readFile(lock)
+  const named = /Its prepared index is (index\.desk-\d+)\./u.exec(await fs.readFile(lock, "utf8"))[1]
+  const prepared = await fs.readFile(path.join(desk, ".git", named))
   const attempt = catchUpBehind({ root: desk })
   assert.equal(attempt.state, "behind")
   assert.match(attempt.fix, /index\.lock.*git diff --cached/iu)
@@ -920,10 +921,11 @@ test("#3745: interruption between branch and index installation cannot report cu
   assert.match(sync.diagnostic, /index\.lock.*git diff --cached/isu)
   assert.equal(git(desk, ["show", `:${file}`]), "only in original index\n")
   assert.equal(await fs.readFile(path.join(desk, file), "utf8"), "incoming\n")
-  assert.deepEqual(await fs.readFile(lock), prepared)
+  assert.ok(existsSync(lock))
+  assert.deepEqual(await fs.readFile(path.join(desk, ".git", named)), prepared)
 })
 
-test("#3745: a matching file arriving after the rollback snapshot survives a rejected branch update", async () => {
+test("#3745: a matching file arriving once the move has locked the index survives a rejected branch update", async () => {
   const { desk, elsewhere } = await mkShared()
   const file = "friends/.gitattributes"
   const absolute = path.join(desk, file)
@@ -937,22 +939,17 @@ test("#3745: a matching file arriving after the rollback snapshot survives a rej
   let expectedIndex
   const spawnGit = (cmd, args, opts) => {
     if (args.includes("update-ref") && args.includes("-m")) return { status: 1, stderr: "branch busy" }
-    const result = spawnSync(cmd, args, opts)
-    if (!writer && args.includes("write-tree") && result.status === 0) {
+    if (!writer && args.includes("read-tree")) {
       writeFileSync(absolute, "attr\n", { mode: 0o641, flag: "wx" })
       mode = statSync(absolute).mode
       writer = spawnSync("git", ["-C", desk, "add", "--", file], { encoding: "utf8" })
       expectedIndex = git(desk, ["ls-files", "--stage", "-z"])
     }
-    return result
+    return spawnSync(cmd, args, opts)
   }
   const result = catchUpBehind({ root: desk, spawnGit })
-  assert.ok(writer)
-  if (writer.status === 0) assert.equal(result.reason, "moved")
-  else {
-    assert.match(writer.stderr, /index\.lock/u)
-    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [file] })
-  }
+  assert.match(writer.stderr, /index\.lock/u, "nothing can be staged between the snapshot and the move")
+  assert.equal(result.reason, "moved")
   assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
   assert.equal(await fs.readFile(absolute, "utf8"), "attr\n")
   assert.equal((await fs.stat(absolute)).mode, mode)
@@ -1006,4 +1003,65 @@ for (const unreadable of [false, true]) test(`#3745: a timed-out branch update t
     assert.equal(catchUpBehind({ root: desk }).state, "current")
     assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
   }
+})
+
+// Runs a catch-up that dies at its first read-tree, before or after Git has written the files, and never unwinds.
+function dieMoving(desk, when) {
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
+      const moving = args.includes("read-tree")
+      if (moving && ${when === "before"}) process.exit(79)
+      const result = spawnSync(cmd, args, opts)
+      if (moving) process.exit(79)
+      return result
+    } })
+  `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
+  assert.equal(stopped.status, 79, stopped.stderr)
+}
+
+const indexFiles = async desk => (await fs.readdir(path.join(desk, ".git"))).filter(name => name.startsWith("index"))
+
+async function behindByTwo() {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "notes/shared.md", "incoming\n", "edited notes")
+  await commit(elsewhere, "z.txt", "arrived\n", "new file")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  return desk
+}
+
+for (const when of ["before", "after"]) test(`#3745: a Desk that dies ${when} an ordinary move's files are written does not stop the next catch-up or save`, async () => {
+  const desk = await behindByTwo()
+  dieMoving(desk, when)
+  assert.ok((await indexFiles(desk)).includes("index.lock"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+  await commit(desk, "saved.md", "saved\n", "a later save")
+})
+
+test("#3745: a catch-up leaves a lock alone while its Desk, that Desk's Git call or another Git writer may still be using it", async () => {
+  const desk = await behindByTwo()
+  dieMoving(desk, "before")
+  const lock = path.join(desk, ".git", "index.lock")
+  const dead = await fs.readFile(lock, "utf8")
+  const refuses = async (text) => {
+    await fs.writeFile(lock, text)
+    assert.equal(catchUpBehind({ root: desk }).state, "behind")
+    assert.equal(await fs.readFile(lock, "utf8"), text)
+    assert.equal(existsSync(path.join(desk, "z.txt")), false)
+  }
+  await refuses("another Git writer's index")
+  await refuses(dead.replace(/(process |desk-)\d+/gu, `$1${process.pid}`))
+  const writing = path.join(desk, ".git", `${/index\.desk-\d+/u.exec(dead)[0]}.lock`)
+  writeFileSync(writing, "")
+  await refuses(dead)
+  // A Git call that stopped with its Desk, as in a power cut, leaves a lock that nothing will finish.
+  const old = new Date(Date.now() - 60 * 60_000)
+  await fs.utimes(writing, old, old)
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual(await indexFiles(desk), ["index"])
 })

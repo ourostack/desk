@@ -162,7 +162,8 @@ test("another worker installing the same merge just before update-ref is a clean
 
 for (const [step, race] of [
   ["merge-base", "early draft"],
-  ["read-tree", "index busy"],
+  // The move locks the index, so another worker can finish only before it does.
+  ["index", "installed first"],
   ["update-ref", "dirty"],
   ["update-ref", "branch switch"],
   ["update-ref", "later fetch"],
@@ -182,7 +183,6 @@ for (const [step, race] of [
     if (!installed && args.includes(step)) {
       installed = true
       assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
-      if (race === "index busy") return { status: 128, stderr: "fatal: Unable to create index.lock" }
       if (race === "early draft") writeFileSync(path.join(desk, "another.md"), "untracked\n")
       if (race === "branch switch") git(desk, ["checkout", "-qb", "other", "--track", "origin/main"])
       if (race === "later fetch") git(desk, ["fetch", "-q"])
@@ -200,7 +200,7 @@ for (const [step, race] of [
   const result = catchUpBehind({ root: desk, spawnGit })
   assert.ok(installed)
   assert.equal(git(desk, ["rev-parse", "HEAD"]), target)
-  assert.equal(result.state, race === "index busy" ? "current" : "behind")
+  assert.equal(result.state, race === "installed first" ? "current" : "behind")
   if (race === "dirty") {
     assert.equal(git(desk, ["show", ":notes/shared.md"]), "staged\n")
     assert.equal(await fs.readFile(path.join(desk, "notes/shared.md"), "utf8"), "draft\n")

@@ -333,7 +333,10 @@ async function runSync({
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
   }[moved.reason]
-  if (problem) return { ...unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS }), checkout: moved }
+  if (problem) {
+    const failed = unresolved({ root, ...problem, paths: moved.paths, checkout: moved, spawnGit, timeoutMs: GIT_TIMEOUT_MS })
+    return { ...failed, checkout: moved }
+  }
   return { state: "synced", checkout: moved }
 }
 
