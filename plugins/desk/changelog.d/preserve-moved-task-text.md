@@ -1,0 +1,1 @@
+If moving a task or renaming a track would erase a newer task card on the default branch, Desk leaves the move staged and publishes nothing. The reply shows what differs and how to compare the two versions.

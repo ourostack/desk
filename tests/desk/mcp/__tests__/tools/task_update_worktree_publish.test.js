@@ -6,6 +6,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { defaultBranchForPublication } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -26,7 +27,7 @@ function git(cwd, args) {
   return result.stdout.trim()
 }
 
-async function fixture({ policy = true } = {}) {
+async function fixture({ policy = true, track = false } = {}) {
   const root = await mkTempDeskRoot()
   const origin = `${root}-origin.git`
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin], { encoding: "utf8" })
@@ -36,6 +37,7 @@ async function fixture({ policy = true } = {}) {
   await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
   await fs.mkdir(path.join(root, ".desk"))
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD)
+  if (track) await fs.writeFile(path.join(root, "track/track.md"), "---\ntitle: Track\n---\n\n# Track\n")
   if (policy) await fs.writeFile(path.join(root, ".desk/content-home.json"), JSON.stringify(POLICY))
   git(root, ["add", "."])
   git(root, ["commit", "-q", "-m", "Published context"])
@@ -49,6 +51,64 @@ async function fixture({ policy = true } = {}) {
 
 const update = (deskRoot, input, spawnGit) => task_update({ deskRoot, input: { track: "track", slug: "existing", content_home: CONTEXT, ...input }, schedulePush() {}, ...(spawnGit ? { spawnGit } : {}) })
 const remoteCard = (origin) => spawnSync("git", ["--git-dir", origin, "show", "main:track/existing/task.md"], { encoding: "utf8" }).stdout
+
+for (const kind of ["task", "track"]) {
+  for (const diverged of [false, true]) test(`a ${kind} rename from a ${diverged ? "divergent" : "stale"} branch keeps both task texts`, async () => {
+    const { origin, root, worktree } = await fixture({ policy: false, track: true })
+    const source = "track/existing/task.md"
+    const dest = kind === "task" ? "track/result/task.md" : "renamed/existing/task.md"
+    if (diverged) {
+      await fs.appendFile(path.join(worktree, source), "\nKeep this branch's paragraph.\n")
+      git(worktree, ["commit", "-qam", "Local paragraph"])
+    }
+    await fs.appendFile(path.join(root, source), "\nAnother session's paragraph.\n")
+    git(root, ["commit", "-qam", "Published paragraph"])
+    git(root, ["push", "-q", "origin", "main"])
+    const before = git(origin, ["rev-parse", "main"])
+    let queued = false
+    const args = { deskRoot: worktree, schedulePush() { queued = true } }
+    const result = kind === "task"
+      ? await TOOL_IMPLS.task_update({ ...args, input: { track: "track", slug: "existing", to_slug: "result", ...(diverged && { note: "Next change." }) } })
+      : await TOOL_IMPLS.track_update({ ...args, input: { slug: "track", rename_to: "renamed", ...(diverged && { body_append: "Next change." }) } })
+
+    assert.match(remoteCard(origin) || git(origin, ["show", `main:${dest}`]), /Another session's paragraph/u)
+    assert.equal(git(origin, ["rev-parse", "main"]), before)
+    assert.equal(queued, false)
+    assert.equal(result.desk_push, undefined)
+    assert.equal(result.update, undefined)
+    assert.equal(result.commit.status, "failed")
+    assert.match(result.commit.reason, /task\.md.*Another session's paragraph/su)
+    const staged = git(worktree, ["show", `:${dest}`])
+    const [command, ...compare] = result.commit.route_around.steps[0].argv
+    assert.equal(command, "git")
+    const diff = spawnSync(command, compare, { encoding: "utf8" })
+    assert.equal(diff.status, 1, diff.stderr)
+    assert.match(diff.stdout, /-Another session's paragraph/u)
+    if (diverged) {
+      assert.match(result.commit.reason, /Keep this branch's paragraph/u)
+      assert.match(staged, /Keep this branch's paragraph/u)
+      assert.match(diff.stdout, /\+Keep this branch's paragraph/u)
+    }
+  })
+}
+
+test("a rejected track rename rechecks even a task added only on main", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const added = "track/added/task.md"
+  await fs.mkdir(path.join(root, "track/added"))
+  await fs.writeFile(path.join(root, added), CARD + "\nLate addition.\n")
+  git(root, ["add", added])
+  git(root, ["commit", "-qm", "Add a task"])
+  let pushes = 0
+  const spawnGit = (command, args, options) => {
+    if (args.includes("push") && ++pushes === 1) git(root, ["push", "-q", "origin", "main"])
+    return spawnSync(command, args, options)
+  }
+  const result = await TOOL_IMPLS.track_update({ deskRoot: worktree, input: { slug: "track", rename_to: "renamed" }, spawnGit, schedulePush() {} })
+  assert.equal(pushes, 1)
+  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+  assert.match(result.commit.reason, /track\/added\/task\.md/u)
+})
 
 test("a task_update from a worktree is published, leaves nothing staged, and does not block the next one", async () => {
   const { origin, worktree } = await fixture()

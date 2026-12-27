@@ -259,8 +259,8 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.newer) {
-    const { top, files, remoteRef, again } = committed.newer
-    const compare = ["git", "-C", top, "diff", "--exit-code", remoteRef, "--", ...files]
+    const { top, files, remoteRef, again, staged } = committed.newer
+    const compare = ["git", "-C", top, "diff", "--exit-code", ...(staged ? ["--cached", "--no-renames"] : []), remoteRef, "--", ...files]
     return {
       status: "failed", reason: committed.stderr,
       route_around: {

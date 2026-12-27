@@ -30,6 +30,7 @@ import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, 
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths } from "./git-stage.js"
 import { operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
+import { redactCredentialLikeText } from "./redact.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const NETWORK_TIMEOUT_MS = 60_000
@@ -149,6 +150,33 @@ function catchUp(git, target) {
     : { state: "behind", reason: "local_changes" }
 }
 
+// Compare the captured blobs, even when Git would not recognize the rename. The full comparison stays in the recovery step.
+function movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries }) {
+  const [meta, file] = changed.split("\t")
+  const [from, to] = folders
+  let target = file.startsWith(`${from}/`) ? to + file.slice(from.length) : file
+  if (target === `${to}/task.md` && !entries.has(target) && entries.has(`${to}/merged-task.md`)) target = `${to}/merged-task.md`
+  const staged = entries.get(target)
+  const files = [...new Set([file, target])]
+  let detail = "There is no matching staged card"
+  if (staged) {
+    const diff = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", meta.split(" ")[1], staged.sha])
+    const hunks = diff.stdout.split(/^@@ .*@@.*$/mu).slice(1).join("\n").split("\n")
+    const side = (sign) => {
+      const text = hunks.filter(line => line.startsWith(sign)).map(line => redactCredentialLikeText(line.slice(1))).join("\n")
+      return JSON.stringify(text.length > 400 ? `${text.slice(0, 400)}...` : text)
+    }
+    detail = diff.status === 0 && hunks.some(line => /^[+-]/u.test(line))
+      ? `On the default branch: ${side("-")}; staged here: ${side("+")}` : "See the full comparison in the recovery step"
+  }
+  const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch, then repeat the move there"
+  return {
+    ...fail(relPaths, `${file} changed on the default branch. ${detail}`, "this move would replace a task card this checkout did not have",
+      "compare both paths with commit.route_around.steps[0]", `nothing was published. ${again}`),
+    newer: { top, files, remoteRef, again, staged: true },
+  }
+}
+
 function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
@@ -196,10 +224,11 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
  * `expectedEntries`, when supplied, pins the caller's sorted `mode sha\tpath` capture across the handoff.
  * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
  * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
+ * `movedFolders` names the source and destination of a move. Check both trees, including cards added only on the remote.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [] }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, keepNewer = [], movedFolders = null }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -234,6 +263,11 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
+  // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
+  const folders = movedFolders?.map(folder => path.posix.join(prefix, folder))
+  const beforeMove = folders && treeLines(spawnGit, top, cardBase, folders)
+  if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
+  const knownCards = folders && new Set([...beforeMove, ...wanted])
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
   const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
@@ -256,6 +290,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       const readers = message.startsWith("task_archive: ") && !same(previous, wanted) ? { readers: protectedArchivePaths(git, onto, full, prefix).flatMap((item) => item.readers) } : {}
       if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
         return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
+      if (folders) {
+        const changed = previous.find(line => line.endsWith("/task.md") && !knownCards.has(line))
+        if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
+      }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
         const known = readToolCommits(top)

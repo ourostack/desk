@@ -129,6 +129,7 @@ export async function moveTaskWith(update, args) {
     throw Object.assign(new Error("task_update: Make the same call with `unarchive: true` to bring the task back and change it, or send only the move to rename it in the archive: an archived card takes nothing but the `disposition` of a resource it lists. Nothing was changed."), { code: "task_update_move_archived_with_update" })
   }
   const moved = await moveTask(move)
+  if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
 }
@@ -148,6 +149,7 @@ export async function renameTrackWith(update, args) {
   const hide = hideNames([track])
   if (to === undefined || to === track) return hide(await update({ ...args, input: { ...rest, slug: track } }))
   const renamed = await renameTrack({ ...args, input })
+  if (renamed.commit) return { ...renamed, next: `${renamed.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `track_update: Send only the update again, for the track at ${renamed.to}: the rename is saved.`, hide)
   return { ...renamed, update: updated }
 }
@@ -304,11 +306,13 @@ function stageWrites({ root, files, spawnGit }) {
  */
 function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive }) {
   if (!isGitRepository(root, spawnGit)) return {}
-  const relPaths = [...new Set([...movedDirs, ...writtenFiles].map((p) => relPath(root, p)))]
+  const folders = movedDirs.map((p) => relPath(root, p))
+  const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
-    const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit, requireUnchanged: unarchive })
+    const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders })
     return published.ok ? { published: published.published === true } : { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
@@ -883,7 +887,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (nameNote !== undefined) result.name_note = nameNote
   if (mergeNote !== undefined) result.merge_note = mergeNote
-  if (commit) result.commit = commit
+  if (commit) result.commit = hideNames([track, slug])(commit)
   if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
     result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: resumeStatus(srcCard.data, readCommittedCard(destFile, spawnGit)) })
   // The held focus follows the card it names (a merge follows into the card that keeps the job); with nothing
@@ -992,7 +996,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     mentions: mentions.map(shownPath),
   }
   if (nameNote !== undefined) result.name_note = nameNote
-  if (commit) result.commit = commit
+  if (commit) result.commit = hideNames([track])(commit)
   const current = statusContext.focus?.get() ?? null
   if (current !== null && current.track === track) statusContext.focus.set({ track: to, slug: current.slug })
   return withNext(result)
