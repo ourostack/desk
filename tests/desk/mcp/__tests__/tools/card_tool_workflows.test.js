@@ -41,6 +41,34 @@ async function registry(...desks) {
 const call = (root, name, input, env) => callTool({ deskRoot: root, name, input, env })
 const answer = (res) => JSON.parse(res.content[0].text)
 
+test("deferred card writes cannot leave the selected checkout through a registered name or path", async () => {
+  const root = await gitDesk()
+  const sibling = await gitDesk()
+  await card(sibling, {})
+  const { env } = await registry(["isolated", root], ["syncing", sibling])
+  env.DESK_PUBLICATION = "deferred"
+  const before = git(sibling, "rev-parse", "HEAD")
+  for (const desk of ["syncing", sibling]) {
+    const rejected = await call(root, "task_update", { desk, track: "t", slug: "work", note: "Stay here." }, env)
+    assert.equal(answer(rejected).code, "deferred_desk_override")
+    assert.equal(git(sibling, "rev-parse", "HEAD"), before)
+    assert.equal(git(sibling, "status", "--porcelain"), "")
+  }
+})
+
+test("a card tool takes the session's own desk by its folder, registered or not", async () => {
+  const bound = await gitDesk()
+  const link = path.join(realpathSync(await mkTempDeskRoot()), "linked-desk")
+  await fs.symlink(bound, link)
+  const { env } = await registry()
+  const created = answer(await call(bound, "task_create", { desk: bound, track: "t", slug: "work", title: "Work" }, env))
+  assert.equal(created.status, "created", JSON.stringify(created))
+  assert.equal(created.desk_root, undefined, "it is this session's desk, so the answer names no other")
+  assert.equal(answer(await call(bound, "task_update", { desk: ` ${link}/ `, track: "t", slug: "work", note: "through a link" }, env)).status, "updated")
+  assert.match(await fs.readFile(path.join(bound, "t", "work", "task.md"), "utf8"), /through a link/)
+  assert.equal(answer(await call(bound, "task_update", { desk: 7, track: "t", slug: "work", note: "no" }, env)).code, "card_tool_desk_not_registered")
+})
+
 test("task_update writes a card in a second registered desk, by name or path, and refuses an unregistered root", async () => {
   const bound = await gitDesk()
   const sibling = await gitDesk()
@@ -107,7 +135,7 @@ test("a bad row in resources refuses the whole call and writes nothing", async (
   const root = await gitDesk()
   await card(root, {})
   const before = count(root)
-  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: [{ identity: "branch:sample/widgets#ok" }, { identity: "nonsense" }] }, ...noPush }))
+  await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: [{ identity: "branch:sample/widgets#ok" }, { identity: "" }] }, ...noPush }))
   await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "work", resources: "x" }, ...noPush }), /array/u)
   assert.equal(count(root), before)
   assert.doesNotMatch(await fs.readFile(path.join(root, "t", "work", "task.md"), "utf8"), /sample\/widgets#ok/u)
@@ -124,11 +152,30 @@ test("task_signoff at validating names the exact task_update call, for a card wi
   await assert.rejects(taskSignoff({ deskRoot: root, input: { track: "t", slug: "stepped", outcome: "accepted" }, ...noPush }), /"evidence":\{"kind":"steps"\}/u)
 })
 
-test("a hosted desk's answers carry no commit hash, only that the push is pending; a local desk's still do", async () => {
+test("hosted commits without a remote do not claim a pending push or give a speculative hash", async () => {
+  const deskRoot = await gitDesk()
+  const env = { ...process.env, DESK_HOSTED: "1" }
+  const result = await task_create({ deskRoot, env, input: { track: "t", slug: "work", title: "Work" }, ...noPush })
+  assert.equal(result.desk_push, "not_applicable")
+  assert.equal(result.desk_commit, undefined)
+  assert.equal(result.desk_commit_pending, undefined)
+  assert.match(result.desk_note, /no remote/u)
+})
+
+test("a hosted desk's answers carry no speculative hash and only call a scheduled push pending", async () => {
   const root = await gitDesk()
   await card(root, {})
   const hosted = { ...process.env, DESK_HOSTED: "1" }
+  const remote = await mkTempDeskRoot()
+  git(remote, "init", "--bare", "-q", "-b", "main")
+  git(root, "remote", "add", "origin", remote)
+  git(root, "push", "-qu", "origin", "main")
+  const blocked = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "blocked" }, env: hosted, schedulePush: () => "blocked" })
+  assert.equal(blocked.desk_push, "blocked")
+  assert.equal(blocked.desk_commit, undefined)
+  assert.equal(blocked.desk_commit_pending, undefined)
   const updated = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "hosted" }, env: hosted, ...noPush })
+  assert.equal(updated.desk_push, "pending")
   assert.equal(updated.desk_commit, undefined)
   assert.equal(updated.desk_commit_note, undefined)
   assert.match(updated.desk_commit_pending, /push is pending/u)
@@ -137,6 +184,11 @@ test("a hosted desk's answers carry no commit hash, only that the push is pendin
   assert.equal(saved.status, "committed")
   assert.equal(saved.desk_commit, undefined)
   assert.match(saved.desk_commit_pending, /push is pending/u)
+  await fs.writeFile(path.join(root, "notes.md"), "local\n")
+  const held = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save locally" }, env: { ...hosted, DESK_PUBLICATION: "deferred" }, ...noPush })
+  assert.equal(held.desk_push, "deferred")
+  assert.equal(held.desk_commit, undefined)
+  assert.equal(held.desk_commit_pending, undefined)
   const local = await task_update({ deskRoot: root, input: { track: "t", slug: "work", note: "local" }, env: { ...process.env, DESK_HOSTED: "" }, ...noPush })
   assert.match(local.desk_commit, /^[0-9a-f]{7,}$/u)
 })

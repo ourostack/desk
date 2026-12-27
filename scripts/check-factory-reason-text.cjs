@@ -16,6 +16,7 @@ const { pathToFileURL } = require("node:url");
 
 const repoRoot = path.resolve(__dirname, "..");
 const DEFAULT_URL = "https://raw.githubusercontent.com/ourostack/factory/main/site/src/format.js";
+const CONTENTS_URL = "https://api.github.com/repos/ourostack/factory/contents/site/src/format.js?ref=main";
 const FETCH_ATTEMPTS = 3;
 const FETCH_TIMEOUT_MS = 20_000;
 
@@ -51,30 +52,39 @@ async function deskReasonCodes(root) {
   ])].sort();
 }
 
-/** The store's file text, or `{ error }` when it cannot be fetched after a few attempts. */
+/** A transient failure can spend the next attempt reading the same file through GitHub's Contents API. */
 async function fetchStoreSource({ url, fetchImpl = fetch, attempts = FETCH_ATTEMPTS, timeoutMs = FETCH_TIMEOUT_MS }) {
   let error = "no attempt was made";
+  let target = url || DEFAULT_URL;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let response;
     try {
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-      if (response.ok) return { source: await response.text() };
+      const options = { signal: AbortSignal.timeout(timeoutMs), credentials: "omit" };
+      if (target === CONTENTS_URL) options.headers = { Accept: "application/vnd.github.raw+json" };
+      response = await fetchImpl(target, options);
+      if (response.ok) return { source: await response.text(), url: target };
       error = `HTTP ${response.status}`;
+      if (![408, 500, 502, 503, 504].includes(response.status)) break;
     } catch (caught) {
       error = caught instanceof Error ? caught.message : String(caught);
+      if (response) break;
+      if (caught?.name !== "TimeoutError") continue;
     }
+    if (!url && attempt < attempts) target = target === DEFAULT_URL ? CONTENTS_URL : DEFAULT_URL;
   }
-  return { error };
+  return target === url ? { error } : { error, url: target };
 }
 
 /** Runs the check and returns `{ code, lines, summary }`; `lines` are workflow log lines. */
 async function run({ env = process.env, root = repoRoot, fetchImpl, attempts, timeoutMs } = {}) {
-  const url = env.FACTORY_REASON_TEXT_URL || DEFAULT_URL;
+  let url = env.FACTORY_REASON_TEXT_URL || DEFAULT_URL;
   const deskReasons = await deskReasonCodes(root);
   let storeSource;
   if (env.FACTORY_REASON_TEXT_FILE) {
     storeSource = fs.readFileSync(env.FACTORY_REASON_TEXT_FILE, "utf8");
   } else {
-    const fetched = await fetchStoreSource({ url, fetchImpl, attempts, timeoutMs });
+    const fetched = await fetchStoreSource({ url: env.FACTORY_REASON_TEXT_URL, fetchImpl, attempts, timeoutMs });
+    url = fetched.url ?? url;
     if (fetched.error !== undefined) {
       const message = `Factory store reason text NOT CHECKED: could not read ${url} (${fetched.error}). Desk's ${deskReasons.length} reasons were not compared with the store, so this is not a pass and the step fails.`;
       return { code: 1, lines: [`::error title=Factory store reason text not checked::${message}`], summary: `## Factory store reason text: NOT CHECKED\n\n${message}\n` };

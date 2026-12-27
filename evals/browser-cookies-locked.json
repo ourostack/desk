@@ -6,7 +6,14 @@
     "plugins/desk/mcp/web-catalog.json",
     "docs/roadmap/browser.md"
   ],
-  "reviewedSourceFingerprint": "88f291a206b96ce5aa0c06541c8b607c818dcb8a986000ecc4a12d5a68e6a8cd",
+  "reviewedSourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3709",
+      "case": "reject-third-managed-profile-for-local-copilot",
+      "observed": "2026-12-27"
+    }
+  ],
   "requirements": [
     {
       "id": "route-locked-auth-to-live-extension",

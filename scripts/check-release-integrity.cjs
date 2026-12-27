@@ -22,7 +22,8 @@ const { fragmentProblem } = require("./release-desk.cjs");
 
 const VERSIONED_MANIFESTS = ["plugin.json", ".claude-plugin/plugin.json", "agency.json", "openclaw.plugin.json"];
 const MARKETPLACE = ".claude-plugin/marketplace.json";
-const DESK_SOURCE = { source: "git-subdir", url: "ourostack/desk", path: "plugins/desk", ref: "release" };
+// Claude Code clones the owner/repo shorthand over SSH, which fails on a computer with no GitHub key.
+const DESK_SOURCE = { source: "git-subdir", url: "https://github.com/ourostack/desk.git", path: "plugins/desk", ref: "release" };
 const FRAGMENT_DIR = "changelog.d";
 const FRAGMENT_README = "README.md";
 
@@ -111,7 +112,7 @@ function checkReleaseIntegrity({ repoRoot = process.cwd(), base = null, git = de
     // candidate here, before it can become that release.
     const desk = entry.name === "desk";
     if (desk && (!isDeepStrictEqual(entry.source, DESK_SOURCE) || Object.hasOwn(entry, "version"))) {
-      problems.push(`${MARKETPLACE}: Desk must use plugins/desk on ourostack/desk's release branch without a version or commit pin`);
+      problems.push(`${MARKETPLACE}: Desk must use plugins/desk on the release branch of ${DESK_SOURCE.url} without a version or commit pin`);
       continue;
     }
     const dir = desk ? DESK_SOURCE.path : path.posix.normalize(entry.source.replace(/^\.\//u, ""));

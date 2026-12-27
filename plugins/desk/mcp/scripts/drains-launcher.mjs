@@ -30,6 +30,23 @@ const HOLD = /^([a-f0-9]{64}\.[a-f0-9]{64})\.(wake|schedule)\.[0-9a-f-]{36}$/u
 const RUNNER = /^([1-9][0-9]*)-[0-9a-f-]{36}(\.pruning)?$/u
 const POLL_LIMIT = 10 * 1024 * 1024
 
+// Never infer non-delivery from a missing receipt or a dead launcher. Only the launcher that
+// discarded the entire poll before writing stdout can leave this positive proof.
+const withheldFile = (dir, runner, kind) => path.join(dir, `.${kind}-withheld-${runner}`)
+export function reservePoll(dir, runner) {
+  if (RUNNER.exec(runner)?.[1] !== String(process.ppid)) return
+  const shown = path.join(dir, "runners", runner)
+  if (!lstatSync(shown, { throwIfNoEntry: false })?.isFile()) return
+  writeFileSync(shown, "reserved", { flag: "r+" })
+  return runner
+}
+
+export function withheldPoll(dir, runner, kind = "schedule") {
+  if (!RUNNER.test(runner)) return false
+  const file = withheldFile(dir, runner, kind)
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() && file
+}
+
 function stateDir(env, home) {
   const configured = typeof env.XDG_STATE_HOME === "string" ? env.XDG_STATE_HOME.trim() : ""
   const stateHome = path.isAbsolute(configured) ? configured : path.join(home, ".local", "state")
@@ -515,6 +532,13 @@ function compatibleGuest(script, group, action, complain, pickup) {
 }
 
 function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now, dir, runner }) {
+  // AX accepts leading boolean globals. A help topic or flag value named "poll" is not a poll.
+  let lead = 0
+  while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
+  const group = argv[lead], action = argv[lead + 1]
+  // The runner's two minutes include release lookup. Keep at least half for polling and returning the wakes.
+  const started = Date.now()
+  const lookup = group === "poll" ? (args, timeout) => git(args, Math.min(timeout, Math.max(1, started + 60_000 - Date.now()))) : git
   const cache = env.AGENCY_PLUGIN_CACHE ?? path.join(home, ".local", "agency", "plugins", "cache")
   const lastGood = path.join(dir, "last-good-script")
   const complain = (code, text) => {
@@ -527,7 +551,7 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
   let copy = null
   let fetchError = null
   try {
-    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git, now, runner, home, complain })
+    copy = latestCopy({ dir, url: env.DESK_DRAINS_RELEASE_URL ?? RELEASE_URL, git: lookup, now, runner, home, complain })
     fetchError = copy?.fetchError
   } catch (error) {
     fetchError = error
@@ -561,34 +585,42 @@ function runRelease({ argv, env, home, spawn, git, stderr, stdout, execPath, now
       complain("fetch-failed", `could not fetch the released Desk (${fetchError.message}); using the Agency cache`)
     }
   }
-  // AX accepts leading boolean globals. A help topic or flag value named "poll" is not a poll.
-  let lead = 0
-  while (/^--(?:json|help)(?:=|$)/u.test(argv[lead])) lead++
-  const group = argv[lead], action = argv[lead + 1]
   const pickup = (group === "poll" && argv.some(arg => /^--pickup-receipts(?:=|$)/u.test(arg))) ||
     (group === "ack" && argv.some((arg, index) => arg.startsWith("--wake=pickup-") || (argv[index - 1] === "--wake" && arg.startsWith("pickup-"))))
   if (!compatibleGuest(script, group, action, complain, pickup)) return 1
   const poll = group === "poll" || (action === "poll" && ["schedule", "stalled", "keepers", "relays", "hooks"].includes(group))
   // Shepherd limits decoded UTF-16 units; each can take three UTF-8 bytes in spawnSync's buffer.
-  const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) } })
+  const schedulePoll = poll && group === "schedule"
+  const childEnv = { ...process.env, ...(release ? { DESK_DRAINS_RELEASE: release } : {}) }
+  if (group === "poll") {
+    childEnv.DESK_DRAINS_POLL_STARTED_AT = String(started)
+    childEnv.DESK_DRAINS_RUNNER = runner
+  }
+  if (schedulePoll) childEnv.DESK_SCHEDULE_RUNNER = runner
+  const result = spawn(execPath, [script, ...argv], { stdio: poll ? ["inherit", "pipe", "inherit"] : "inherit", maxBuffer: 3 * POLL_LIMIT, windowsHide: true, env: childEnv })
   if (poll) {
+    const withheld = (status = 1) => {
+      const shown = path.join(dir, "runners", runner)
+      if ((schedulePoll || group === "poll") && lstatSync(shown).size) renameSync(shown, withheldFile(dir, runner, schedulePoll ? "schedule" : "issue"))
+      return status
+    }
     const output = String(result.stdout ?? "")
     if (result.error || result.signal || result.status === null || output.length > POLL_LIMIT) {
       complain("poll-output", "the poll failed or exceeded the output limit; no wakes were printed")
-      return 1
+      return withheld()
     }
-    if (!output && result.status !== 0) return result.status // The CLI already printed the error on stderr.
+    if (!output && result.status !== 0) return withheld(result.status) // The CLI already printed the error on stderr.
     let parsed
     try { parsed = JSON.parse(output) } catch {
       const help = argv.includes("--help") || argv.includes("-h")
       if (!help || !output.trim() || /^\s*[\[{]/u.test(output)) {
         complain("poll-output", "the poll did not return complete JSON; no wakes were printed. Check the poll and retry")
-        return 1
+        return withheld()
       }
     }
     try { if (release) protectOutput(dir, parsed) } catch {
       complain("callback-unrecorded", "could not protect this release for wake callbacks; check the drains release folder and retry the poll")
-      return 1
+      return withheld()
     }
     if (output) stdout.write(result.stdout)
   }

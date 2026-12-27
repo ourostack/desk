@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { deskFailure } from "./desk-failure.js"
 import { deliveryStatus, dispatchState, mergeDispatchPoll, reconcileDispatch, saveDispatchEvidence } from "./dispatch-journal.js"
 import { drainsHome, quotaHold, rateLimitMessage, readDrainConfig, readDrainStates } from "./drains.js"
+import { hasCloudLine, withCloudLine, withoutAiCredit } from "./merge-credit.js"
 import { MERGE_RECEIPT, mergeCard, openRelayJournal, relayCard, validateRelayJournal } from "./relay-journal.js"
 import { movedSince, readStates, savePolled, writeStates } from "./poll-state.js"
 
@@ -213,7 +214,7 @@ async function cached(ctx, state, route, reduce) {
     answer = await reader.get(route, {})
     if (answer.notModified) throw Object.assign(new Error(`Try the poll again later, and report it if it keeps happening: GitHub answered 304 Not Modified to ${route.split("?")[0]} although no ETag was sent, so there is nothing stored to reuse`), { code: "relays_unexpected_304", status: 304 })
   }
-  const value = await reduce(answer.body)
+  const value = await reduce(answer.body, answer.next)
   if (value?.volatile) delete state.cache[route]
   else state.cache[route] = { etag: answer.etag, value, ...(epoch === undefined ? {} : { epoch }) }
   return value
@@ -331,6 +332,8 @@ async function runDispatch(relay, state, ctx) {
 const pullSummary = (body) => ({
   state: body.state,
   draft: Boolean(body.draft),
+  commits: body.commits,
+  comments: body.comments,
   headSha: body.head?.sha,
   headRef: body.head?.ref,
   headRepo: body.head?.repo?.full_name ?? null,
@@ -344,15 +347,85 @@ const pullSummary = (body) => ({
   body: body.body ?? "",
 })
 
-const AI_TRAILER = /^[ \t]*Co-authored-by:[^\n]*(?:\[bot\]|copilot|claude|anthropic|openai|chatgpt|gemini)[^\n]*$/gimu
+// Whether a commit being squashed has the credit line Copilot's cloud requires, or what to wait for before that is known.
+// GitHub caps the pull's commit list at 250. Compare the exact base and head instead, so a push cannot mix two branches' pages.
+async function squashCredit(ctx, state, relay, pr) {
+  if (relay.method !== "squash") return { cloud: false }
+  const incomplete = "GitHub to return every commit on this branch before the relay can squash it"
+  let cloud = false
+  if (!isText(pr.baseSha) || !isText(pr.headSha) || !Number.isSafeInteger(pr.commits) || pr.commits < 1) return { hold: incomplete }
+  const seen = new Set()
+  for (let page = 1; page <= Math.ceil(pr.commits / CHECKS_PAGE); page++) {
+    const route = `/repos/${relay.repo}/compare/${pr.baseSha}...${pr.headSha}?per_page=${CHECKS_PAGE}&page=${page}`
+    // A page saved before this read looked for the line can't say whether it has it.
+    if (state.cache[route] && typeof state.cache[route].value?.cloud !== "boolean") delete state.cache[route]
+    const part = await cached(ctx, state, route, ({ total_commits, commits }) => {
+      const cloud = commits.some(({ commit }) => hasCloudLine(commit?.message))
+      // An older Desk that reads this page pauses on `credited`. Without it, that Desk would merge and leave the line out.
+      return { total: total_commits, ids: commits.map(({ sha, commit }) => typeof commit?.message === "string" ? sha : null), cloud, credited: cloud }
+    })
+    if (part.total !== pr.commits || !part.ids.every(isText)) return { hold: incomplete }
+    for (const id of part.ids) seen.add(id)
+    cloud ||= part.cloud
+  }
+  return seen.size === pr.commits && seen.has(pr.headSha) ? { cloud } : { hold: incomplete }
+}
+
+// GitHub lists comments oldest first. Store only each page's trusted gh ouro-pr marks: a hold's comment id, or an end with
+// the id of the hold it names, if any.
+function waitPage(comments, next) {
+  const marks = []
+  for (const { id, author_association, body } of comments) {
+    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(author_association)) continue
+    if (typeof body !== "string") return { incomplete: true }
+    const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
+    if (/^waiting on/iu.test(line)) marks.push({ hold: String(id) })
+    else if (/^no longer waiting( on|:|$)/iu.test(line)) marks.push({ ends: /<!-- ouro-hold-ended: (\d+) -->/u.exec(body)?.[1] ?? null })
+  }
+  return { marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+}
+
+/** Whether a hold still stands. An end that names none counts only while one hold stands and no end before it named one, as in gh ouro-pr. */
+function stillHeld(marks) {
+  let holds = []
+  let named = false
+  for (const { hold, ends } of marks) {
+    if (hold) holds.push(hold)
+    else if (ends) holds = holds.filter((id) => id !== ends)
+    else if (holds.length === 1 && !named) holds = []
+    named ||= Boolean(ends)
+  }
+  return holds.length > 0
+}
+
+async function ouroPrHold(ctx, state, relay, number, pr) {
+  const incomplete = "GitHub to return every comment so the relay can check for a gh ouro-pr wait"
+  if (!Number.isSafeInteger(pr.comments) || pr.comments < 0) return incomplete
+  const marks = []
+  let seen = 0
+  for (let page = 1; ; page++) {
+    const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
+    // A page saved before every hold counted kept only its newest, so read it again.
+    if (!state.cache[route]?.value?.marks) delete state.cache[route]
+    const part = await cached(ctx, state, route, waitPage)
+    if (part.incomplete) return incomplete
+    marks.push(...part.marks)
+    seen += part.count
+    if (!part.more) break
+    if (!part.count || seen > pr.comments) return incomplete
+  }
+  if (seen !== pr.comments) return incomplete
+  return stillHeld(marks) ? "A gh ouro-pr hold hasn't ended. `gh ouro-pr merge <pull request>` lists each hold and how to end it, and merges when none is left." : null
+}
 
 /**
  * The message a merge lands with. GitHub copies the branch commits' co-author trailers into a squash commit unless the
- * message is given, and a cloud signer forces the AI trailer onto those commits, so the relay always gives the message.
+ * message is given, and most AI credit must stay out, so the relay always gives the message. `cloud` says a squashed
+ * commit has the one line that stays.
  */
-function mergeMessage(pr, number, method) {
+function mergeMessage(pr, number, method, cloud) {
   if (method === "rebase") return {}
-  const body = pr.body.replace(/\r\n/gu, "\n").replace(AI_TRAILER, "").replace(/\n{3,}/gu, "\n\n").trim()
+  const body = cloud ? withCloudLine(pr.body) : withoutAiCredit(pr.body)
   return { commit_title: method === "squash" ? `${pr.title} (#${number})` : `Merge pull request #${number} from ${pr.headRef}`, commit_message: body }
 }
 
@@ -714,7 +787,7 @@ export const waitReadMs = (record, now) => Math.min(record.waitingOn?.length > 0
 function skipRead(relay, state, ctx, number) {
   const record = state.prs[number]
   if (record?.status !== "waiting" || !record.readAt || ctx.now >= Date.parse(record.readAt) + waitReadMs(record, ctx.now)) return false
-  for (const route of Object.keys(state.cache)) if (route.endsWith(`/pulls/${number}`) || (record.headSha && route.includes(`/commits/${record.headSha}/`)) || route === `/repos/${relay.repo}` || route.includes("/workflows/") || route.includes("/contents/") || route.includes("/actions/runs") || route.includes("/compare/")) ctx.touched.add(route)
+  for (const route of Object.keys(state.cache)) if (route.endsWith(`/pulls/${number}`) || route.includes(`/issues/${number}/comments?`) || (record.headSha && route.includes(`/commits/${record.headSha}/`)) || route === `/repos/${relay.repo}` || route.includes("/workflows/") || route.includes("/contents/") || route.includes("/actions/runs") || route.includes("/compare/")) ctx.touched.add(route)
   return true
 }
 
@@ -806,7 +879,7 @@ async function currentPull(relay, state, ctx, number, pr, progress = false) {
   const latest = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
   if (latest.state !== "open" || latest.headSha !== pr.headSha || latest.headRef !== pr.headRef || latest.headRepo !== pr.headRepo ||
       latest.baseRef !== pr.baseRef || latest.baseSha !== pr.baseSha || latest.baseRepo !== pr.baseRepo || !latest.labels.includes(relay.label) ||
-      (!progress && waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), true).length)) return null
+      (!progress && (latest.comments !== pr.comments || latest.commits !== pr.commits || waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), Boolean(ctx.queue)).length))) return null
   return latest
 }
 
@@ -867,7 +940,9 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
     const updating = method === "PUT" && route.endsWith("/update-branch")
     await admit(updating && relay.strict?.serial !== false)
     const progress = !finalSha && state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
-    if ((updating || progress || route.endsWith("/dispatches")) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    const repair = updating || route.endsWith("/dispatches")
+    if ((repair || progress) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    if (repair && await ouroPrHold(ctx, state, relay, number, pr)) throw lostAdmission
     const deadline = await ctx.queue.verify(number, ticket)
     if (deadline > ctx.now) {
       // This ticket still belongs to us, and GitHub has not seen this edit.
@@ -928,7 +1003,9 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
 async function handlePull(relay, state, ctx, number) {
   const prs = state.prs
   if (skipRead(relay, state, ctx, number)) return
-  const pr = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
+  const route = `/repos/${relay.repo}/pulls/${number}`
+  if (state.cache[route]?.value?.comments === undefined) delete state.cache[route]
+  const pr = await cached(ctx, state, route, pullSummary)
   if (pr.state !== "open") return delete prs[number]
   if (ctx.mergeJournalOf !== undefined) return observePull(relay, state, ctx, number, pr)
   return processPull(relay, state, ctx, number, pr)
@@ -940,7 +1017,13 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   let mainBranch
   let judged
   let warnings = []
+  let cloud
   if (!pr.labels.includes(relay.label)) waiting = [`the ${relay.label} label is gone`]
+  if (waiting.length === 0) {
+    const credit = await squashCredit(ctx, state, relay, pr)
+    cloud = credit.cloud
+    waiting = [credit.hold, await ouroPrHold(ctx, state, relay, number, pr)].filter(Boolean)
+  }
   if (waiting.length === 0 && strict?.requireCurrentBase && (await headIsBehind(ctx, state, relay, pr))) {
     if (ctx.rechecking) waiting = [`it is behind ${pr.baseRef}`]
     else waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
@@ -977,7 +1060,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
     }
   }
   if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + REFUSED_MS).toISOString()}`]
-  return { waiting, judged, warnings }
+  return { waiting, judged, warnings, cloud }
 }
 
 async function processPull(relay, state, ctx, number, pr) {
@@ -986,12 +1069,15 @@ async function processPull(relay, state, ctx, number, pr) {
   if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
   record.readAt = new Date(ctx.now).toISOString()
   record.headSha = pr.headSha
-  let { waiting, judged, warnings } = await qualifyPull(relay, state, ctx, number, pr, record)
-  if (ctx.admit && waiting.length === 0) {
-    await ctx.admit()
-    // Admission can be slow. Repeat the same gates without cached absence, then read the pull last. Only the SHA binds the PUT.
-    delete state.noMergeChecks?.[pr.baseRef]
-    ;({ waiting, judged, warnings } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
+  let { waiting, judged, warnings, cloud } = await qualifyPull(relay, state, ctx, number, pr, record)
+  if (waiting.length === 0) {
+    if (ctx.admit) {
+      await ctx.admit()
+      // Admission can be slow. Repeat the same gates without cached absence.
+      delete state.noMergeChecks?.[pr.baseRef]
+      ;({ waiting, judged, warnings, cloud } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
+    }
+    // Read the pull last. Only the SHA binds the PUT.
     pr = await currentPull(relay, state, ctx, number, pr)
     if (!pr) return delete prs[number]
   }
@@ -1002,7 +1088,7 @@ async function processPull(relay, state, ctx, number, pr) {
     return
   }
   // The head sha makes GitHub refuse the merge if a push landed after the checks were read.
-  const response = await ctx.api.send("PUT", `/repos/${relay.repo}/pulls/${number}/merge`, { merge_method: relay.method, sha: pr.headSha, ...mergeMessage(pr, number, relay.method) })
+  const response = await ctx.api.send("PUT", `/repos/${relay.repo}/pulls/${number}/merge`, { merge_method: relay.method, sha: pr.headSha, ...mergeMessage(pr, number, relay.method, cloud) })
   if (!response.ok && response.status === 405 && mergeabilityUnknown(pr, Boolean(ctx.admit))) {
     // GitHub works mergeability out when asked, so this refusal is "not yet": read the pull request again next poll, never after the five-minute pause.
     delete state.cache[`/repos/${relay.repo}/pulls/${number}`]

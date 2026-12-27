@@ -19,6 +19,7 @@ case "$*" in
   *"rollback old"*) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";;
 esac`,
   npm: "exit 0",
+  gh: `case "$*" in *statuses*) echo recorded >> "$STATE/log";; *) cat > /dev/null; [ "$FAIL" = record ] && exit 1; echo 7;; esac`,
   // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still
   // bash, before it becomes node, and bash runs the deploy's EXIT trap in it. Taking a moment here makes that happen every time.
   openssl: `[ "$FAIL" = gateway ] || command -p sleep 0.5; echo 00`,
@@ -51,12 +52,18 @@ function deploy(t, fail = "") {
 test("a version that passes its check stays", (t) => {
   const { status, stderr, hooks, desk, log } = deploy(t);
   assert.equal(status, 0, stderr);
-  assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new"] });
+  assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new", "recorded"] });
+});
+
+test("a record GitHub refuses leaves the checked version live, and says how to make it", (t) => {
+  const { status, stderr, desk, log } = deploy(t, "record");
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new"] });
+  assert.match(stderr, /^not-recorded: run hosted\/infra\/record-live\.sh/m);
 });
 
 test("a check that finds no room is asked again, and proves nothing until it answers", (t) => {
   const { status, desk, log } = deploy(t, "busy");
-  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new"] });
+  assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new", "checked new", "checked new", "recorded"] });
 });
 
 for (const [fail, says, log] of [

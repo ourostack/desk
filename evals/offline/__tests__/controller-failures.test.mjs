@@ -15,12 +15,11 @@ function input(f) {
   return { cell: f.cell, plan: f.plan, input: f.input, output, outputRoot };
 }
 
-// TAP may still be buffered when the shard stops. Keep completed observations beside its file timings.
+// Stage progress in the checkout. The guarded worker cannot write to the runner's shard directory.
 async function scenario(variant, setup) {
-  const timings = process.env.DESK_COVERAGE_TIMINGS_PATH;
+  const filename = process.env.DESK_CONTROLLER_FAILURES_OUTPUT;
   async function measure(phase, work) {
-    if (!timings || !path.isAbsolute(timings)) return work();
-    const filename = path.join(path.dirname(timings), "controller-failures.jsonl");
+    if (!filename || !path.isAbsolute(filename)) return work();
     const start = performance.now();
     const totals = { reads: 0, runtimeBytes: 0, runtimeMs: 0 };
     const record = event => fs.appendFileSync(filename, `${JSON.stringify({ variant, phase, event, elapsedMs: performance.now() - start, ...totals })}\n`);

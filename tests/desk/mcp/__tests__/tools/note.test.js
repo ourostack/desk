@@ -132,6 +132,31 @@ test("note_leave writes only the recipient's inbox, through a pull request it me
   assert.equal(branches(ws.bare), "")
 })
 
+test("a long note with a broken subject and many links is left whole, and the answer says what may go unread", async () => {
+  const ws = await workspace()
+  const fake = fakeGh(ws.bare)
+  const related = Array.from({ length: 11 }, (_, i) => `https://example.com/${i}`)
+  const result = await leave(ws, { gh: fake.gh, input: { to: "saranya", subject: `two \r\n lines ${"x".repeat(300)}`, body: "y".repeat(8001), related } })
+  assert.equal(result.status, "merged")
+  assert.match(result.length_note, /^Keep a note short so it gets read\. .*first 120 characters.*8001 characters.*11 links\.$/u)
+  assert.equal("self_note" in result, false)
+  const written = parseNote(onMain(ws.bare, result.note))
+  assert.equal(written.subject, `two lines ${"x".repeat(300)}`)
+  assert.ok(written.content.includes("y".repeat(8001)))
+  assert.deepEqual(written.related, related)
+  const create = fake.calls.find((args) => args[1] === "create")
+  assert.ok(create[create.indexOf("--title") + 1].length <= 256)
+})
+
+test("a note to yourself lands in your own inbox, and the answer says where one belongs", async () => {
+  const ws = await workspace()
+  const result = await leave(ws, { gh: fakeGh(ws.bare).gh, input: { ...INPUT, to: "ari" } })
+  assert.equal(result.status, "merged")
+  assert.match(result.note, /^desks\/ari\/_inbox\//u)
+  assert.match(result.self_note, /^Use a task or desk_save/u)
+  assert.equal("length_note" in result, false)
+})
+
 test("note_leave refuses, before any remote work, what a teammate's note cannot be", async () => {
   const ws = await workspace()
   const gh = async () => assert.fail("no gh call")
@@ -144,14 +169,9 @@ test("note_leave refuses, before any remote work, what a teammate's note cannot 
   await assert.rejects(() => run({ to: undefined }), /`to` is required/u)
   await assert.rejects(() => run({ to: "../x" }), /`to` must be a member's alias/u)
   await assert.rejects(() => run({ to: "bo" }), /bo has not joined this workspace \(no row in _meta\/desks\.md\)/u)
-  await assert.rejects(() => run({ to: "ari" }), /a note to yourself/u)
   await assert.rejects(() => run({ subject: "" }), /`subject` is required/u)
-  await assert.rejects(() => run({ subject: "two\nlines" }), /`subject` must be one line of at most 120 characters/u)
-  await assert.rejects(() => run({ subject: "x".repeat(121) }), /at most 120 characters/u)
   await assert.rejects(() => run({ body: " " }), /`body` is required/u)
-  await assert.rejects(() => run({ body: "x".repeat(8001) }), /`body` must be at most 8000 characters/u)
   await assert.rejects(() => run({ related: "one" }), /`related` must be a list/u)
-  await assert.rejects(() => run({ related: Array.from({ length: 11 }, (_, i) => `https://example.com/${i}`) }), /at most 10/u)
   for (const bad of [7, "", "http://example.com", "https://user:pw@example.com/x", "https://", "/etc/passwd", "../outside.md", "a/../../b", "a\\b", "C:/x", "two\nlines", "."]) {
     await assert.rejects(() => run({ related: [bad] }), /each `related` entry must be an https URL or a path in this repository/u, JSON.stringify(bad))
   }

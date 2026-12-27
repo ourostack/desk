@@ -1,1 +1,0 @@
-Desk now gives Claude Code’s [background update](mcp/src/runtime/stale-desk-refresh.js) 30 seconds to refresh the marketplace and install Desk. The old eight-second limit could stop the update before installation. Sessions still start without waiting, and Desk still tries at most once an hour.

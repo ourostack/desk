@@ -1,6 +1,6 @@
 ---
 name: friction-management
-description: Use to capture friction about how the agent worked or about Desk itself, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
+description: Use to capture friction about how the agent worked or about Desk itself, or two rules that contradict each other, mark fixes landed or archive old entries. A Desk mechanism failing is `desk-problem`.
 ---
 
 # Friction management
@@ -16,7 +16,7 @@ Friction is about how the agent operated (tooling blind spots, mental-model miss
 - **`system`**: the shared system snagged (Desk, a skill, a tool, a hook, the factory). `friction_add` with `about: "system"` records it on the desk as a kaizen candidate, and the tool itself sends nothing unless `file_card: true` or the `plugin` is an `ourostack`-owned tool (which files or comments on that repo's issue, returning `issue_url`). Pass `title`, `body`, `plugin` (default `desk`), `friction_class` (`guard`, `hook`, `mcp_tool`, `skill`, `factory`, `release`, `ci`, `docs`, `other`), and optional `signal` / `evidence_jobs`. Mechanism failures go through `desk-problem` unless a failure line gives an explicit `friction_add` call with `error_code`.
 - **`setup`** (default): this desk's own setup snagged (machine, accounts, credentials, local config, track arrangements). It stays on the desk.
 
-`friction_add` with `about: "system"` opens an improvement card by itself, with no signoff: the entry ends with Improvement card key: `friction_candidate:<fingerprint>`. Store filing follows the same route as the desk's facts (`route_unknown` keeps it local, so a work desk files only to its work store). Free text never goes to a public store: a public store carries only structured fields (public plugins only, else `plugin_not_public`; published job ids only, never `evidence_jobs_local`). Write titles and bodies generically without names, paths, emails, or tokens; `friction_add` rewrites home paths to `<home>` and emails to `<email>`, and refuses credentials or raw drive/network paths (`not_generic`).
+`friction_add` with `about: "system"` opens an improvement card by itself, with no signoff: the entry ends with Improvement card key: `friction_candidate:<fingerprint>`. Store filing follows the same route as the desk's facts (`route_unknown` keeps it local, so a work desk files only to its work store). Free text never goes to a public store: a public store carries only structured fields (public plugins only, else `plugin_not_public`; published job ids only, never `evidence_jobs_local`). Write titles and bodies generically without names, paths, emails, or tokens; `friction_add` rewrites home paths to `<home>`, other machine paths to `<path>` and emails to `<email>`, and shows you text that looks like it holds a credential before it files it.
 
 when the friction is a state you found (detached branch, missing file, changed setting), establish what produced it before a card says `system`: mechanism output, log, or commit — timing is not that evidence. A state a person or another process produced that Desk reported and repaired as designed (`desk_status`, `desk_doctor`) is Desk doing its job: pin no `system` card and open no improvement card; if it keeps happening locally, a `setup` card is right. If unknown, say the cause is unknown and ask the human once if present.
 
@@ -25,6 +25,8 @@ When the operator asks why skill-driven work omitted something, diverged from an
 ## 1. Pin a new card
 
 capture friction close to where it hurts. Pin whenever the operator teaches something about how you work, even offhand; an explicit no-write instruction for the run still wins.
+
+Pin two rules that tell you different things too: quote both, say where each one is and which you followed.
 
 When you notice a recurring rough edge:
 

@@ -1,1 +1,0 @@
-Background sync no longer waits for Git’s file monitor in the temporary checkout where Desk replays local saves. A slow monitor could stall both attempts and leave every save waiting. Your usual checkout keeps its file monitor.

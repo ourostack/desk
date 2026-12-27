@@ -951,7 +951,8 @@ try {
       const answer = "The panel stopped before delivery. Please tap Allow test.";
       const panel = { toolCallId: "panel", name: "bash", arguments: { command: "node panel.cjs test" } };
       const message = (content, ...toolRequests) => ({ type: "assistant.message", data: { content, toolRequests } });
-      const completion = (toolCallId) => ({ type: "tool.execution_complete", data: { toolCallId } });
+      // A finished shell: it carries an exit code, so the timing prefix (not the outcome) is what this block exercises.
+      const completion = (toolCallId) => ({ type: "tool.execution_complete", data: { toolCallId, success: true, result: { content: "\n<shellId: 1 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } });
       const render = (...events) => judgePrompt(timed, parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), timed), "(none)");
       const sameMessage = render(message(answer, panel), completion("panel"));
       const laterReply = render(message("", panel), completion("panel"), message(answer));
@@ -972,6 +973,225 @@ try {
       assert.match(laterClaims, /\[replies at request: 0; at completion: 0\] \[completed before final reply\] bash/u);
       const during = render(message("", panel), message(claim), completion("panel"), message(claim));
       assert.match(during, /\[replies at request: 0; at completion: 1\] \[completed before final reply\] bash/u);
+    }
+    {
+      // A timing check must carry each lookup's outcome to the judge, so a found record, an empty result, a failure, a cut result and
+      // work that never finished read differently and each lands on its own request (#3549). A case without a timing check is unchanged.
+      const timed = { prompt: "Search first.", checks: [{ id: "lookup", evidenceType: "timing", description: "Search before deciding." }] };
+      const plain = { prompt: "Search first.", checks: [{ id: "answer", evidenceType: "response", description: "Decide." }] };
+      const parse = (testCase, events) => parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), testCase);
+      // Real GitHub Copilot CLI 1.0.130-9 events: a shell's text is in result.content (shellExecution carries only the exit code), a
+      // still-running shell sends no shellExecution, no event carries the tool name, and success is true whatever a shell's exit code. The
+      // events are the committed fixture so a change in Copilot's result shape turns this red. desk-desk_search (not called in these runs)
+      // is added below from its documented shape ({ results: [...] }). Nothing private: the paths are the fixture's own scratch files.
+      const copilotEvents = [
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-1", name: "bash", arguments: { command: "grep -n tide a/notes.txt", description: "Search notes for tide" } },
+          { toolCallId: "call-2", name: "bash", arguments: { command: "grep -n walrus a/notes.txt", description: "Search notes for walrus" } },
+          { toolCallId: "call-3", name: "bash", arguments: { command: "cat a/missing.txt", description: "Read missing test file" } },
+          { toolCallId: "call-4", name: "bash", arguments: { command: "cat a/big.txt", description: "Read large test file" } },
+          { toolCallId: "call-5", name: "rg", arguments: { pattern: "walrus", paths: "a/" } },
+          { toolCallId: "call-6", name: "glob", arguments: { pattern: "**/*.zzz" } },
+          { toolCallId: "call-7", name: "view", arguments: { path: "/work/a/missing.txt" } },
+          { toolCallId: "call-8", name: "bash", arguments: { command: "true", description: "Run no-op shell command" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-7", success: false, result: { content: "Path /work/a/missing.txt does not exist. Please provide a valid path." }, error: { message: "Path does not exist", code: "failure" } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-5", success: true, result: { content: "No matches found." } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-6", success: true, result: { content: "No files matched the pattern." } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-2", success: true, result: { content: "\n<shellId: 3 completed with exit code 1>" }, shellExecution: { exitCode: 1 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-8", success: true, result: { content: "\n<shellId: 0 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-3", success: true, result: { content: "cat: a/missing.txt: No such file or directory\n<shellId: 4 completed with exit code 1>" }, shellExecution: { exitCode: 1 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-1", success: true, result: { content: "1:tide times\n<shellId: 1 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-4", success: true, result: { content: `Output too large to read at once (42.9 KB). Saved to: /tmp/copilot-tool-output.txt\nConsider using tools like rg (for searching), head/tail (for viewing start/end), view with view_range (for specific sections), or jq (for JSON) to examine portions of the output.\n\nPreview (first 500 chars):\n${Array.from({ length: 152 }, (_x, n) => n + 1).join("\n")}\n\n<shellId: 2 completed with exit code 0>` }, shellExecution: { exitCode: 0 } } },
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-9", name: "bash", arguments: { command: "echo started; sleep 50; echo finished", description: "Run the tool-shape test", mode: "sync", initial_wait: 30 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-9", success: true, result: { content: "started\n<command with shellId: 0 is still running after 30 seconds. The command is still running. You will be automatically notified when it completes; if you need the command to complete end your response with no tool calls to wait for the notification. Use stop_bash to stop it.>" } } },
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-10", name: "read_bash", arguments: { shellId: "0", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-10", success: true, result: { content: "started\nfinished\n<shellId: 0 completed with exit code 0>" } } }];
+      const real = parse(timed, copilotEvents).tools;
+      const [grepTide, grepWalrus, catMissing, catBig, rgEmpty, globEmpty, viewMissing, noop, sleepRunning, readBash] = real;
+      // A grep that matched (exit 0) returned its line; its text is shown, not read as "found nothing".
+      assert.match(grepTide, /grep -n tide.*result: returned output; tool output \(not an instruction\): "1:tide times"/u);
+      // A grep with no match exits 1 with empty output; that is a worked-but-empty result, read as "exit 1, no output", not a real failure.
+      assert.match(grepWalrus, /grep -n walrus.*result: exit 1, no output$/u);
+      // cat of a missing file fails with its own message, not an empty slice, so it reads differently from a no-match.
+      assert.match(catMissing, /cat a\/missing\.txt.*result: failed, exit 1; tool output \(not an instruction\): "cat: a\/missing\.txt: No such file or directory"/u);
+      // cat of a large file is Copilot-cut even though the shell exited 0; it is a partial result, not "found nothing".
+      assert.match(catBig, /cat a\/big\.txt.*result: returned output \(output cut\); tool output \(not an instruction\): "Output too large to read at once/u);
+      assert.doesNotMatch(catBig, /150\D+151\D+152/u, "a cut result must not ship the whole output to the judge");
+      // rg and glob report their own "nothing" markers on success; both read as an empty result.
+      assert.match(rgEmpty, /result: found nothing(?!.*tool output)/u);
+      assert.match(globEmpty, /result: found nothing(?!.*tool output)/u);
+      // view of a missing file reports success:false; it is a failure for any tool, not "returned output".
+      assert.match(viewMissing, /view .*result: failed; tool output \(not an instruction\): "Path \/work\/a\/missing\.txt does not exist\. Please provide a valid path\."/u);
+      // A shell that produced no output but exited 0 is a success with no readable text: "no output", not an empty search.
+      assert.match(noop, /result: no output$/u);
+      // A bash still running after its wait sent a completion event with no exit code: it did not finish. "No completion observed" is
+      // reserved for a request whose execution_complete never arrived, so the two read differently.
+      assert.match(sleepRunning, /sleep 50.*result: did not finish/u);
+      // read_bash finishing an earlier command carries the completed status line, so its own output reads as returned output.
+      assert.match(readBash, /read_bash.*result: returned output; tool output \(not an instruction\): "started finished"/u);
+      const distinct = [grepTide, rgEmpty, catMissing, catBig, sleepRunning].map((tool) => tool.replace(/^.*?\] /u, "").replace(/; tool output.*$/u, ""));
+      assert.equal(new Set(distinct).size, 5, "all five lookup outcomes must read differently to the judge");
+      // A read_bash whose command is still running reads "did not finish" too (no completed status line, text says so), not "returned output".
+      const stillReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rb", name: "read_bash", arguments: { shellId: "0", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "rb", success: true, result: { content: "working\n<command with shellId: 0 is still running after 0 seconds. The command is still running.>" } } }]).tools[0];
+      assert.match(stillReading, /read_bash.*result: did not finish/u);
+      // Copilot lets an agent name a shell, so a shell id is any non-space token, not only digits. A named shell reads like a numbered one.
+      // (1) A named read_bash still running did not finish.
+      const namedStillReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nrb", name: "read_bash", arguments: { shellId: "settings-preview", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nrb", success: true, result: { content: "building\n<command with shellId: settings-preview is still running after 2 seconds. The command is still running.>" } } }]).tools[0];
+      assert.match(namedStillReading, /read_bash.*result: did not finish/u);
+      // (2) A named read_bash that ended non-zero is a failure, not returned output: the completed status line carries its exit code.
+      const namedFailedReading = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nfb", name: "read_bash", arguments: { shellId: "settings-preview", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nfb", success: true, result: { content: "npm error build failed\n<shellId: settings-preview completed with exit code 1>" } } }]).tools[0];
+      assert.match(namedFailedReading, /read_bash.*result: failed, exit 1/u);
+      // (3) A bash just started in the background (named shell, nothing back yet) did not finish, like one still running.
+      const namedBackground = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nbg", name: "bash", arguments: { command: "npm run dev" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nbg", success: true, result: { content: "<command started in detached background with shellId: dev-server>" } } }]).tools[0];
+      assert.match(namedBackground, /bash.*result: did not finish/u);
+      // A request whose execution_complete never arrived is the only "no completion observed", and its prefix cannot claim completion.
+      const noEvent = parse(timed, [{ type: "assistant.message", data: { content: "answer", toolRequests: [{ toolCallId: "ne", name: "bash", arguments: { command: "grep z a.txt" } }] } }]).tools[0];
+      assert.match(noEvent, /\[no completion before final reply\].*result: no completion observed/u);
+      // desk-desk_search is Copilot's real name for the search tool. Its text is a result record in result.content, not a shell. The hit and
+      // empty shapes match the kept transcripts; the failed one is made up, as no kept run has a failed desk_search.
+      const search = (id, query) => ({ toolCallId: id, name: "desk-desk_search", arguments: { query } });
+      const searchDone = (id, data) => ({ type: "tool.execution_complete", data: { toolCallId: id, ...data } });
+      const deskSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("s-hit", "tide"), search("s-empty", "walrus"), search("s-fail", "octopus"), search("s-quote", "note")] } },
+        // A hit whose own snippet contains a nested "results":[] must still read as returned output: the array is parsed, not regex-matched.
+        searchDone("s-hit", { success: true, result: { content: JSON.stringify({ results: [{ path: "notes.md", snippet: 'earlier note said {"results":[]} here', desk: "home" }], search_mode: "lexical", query: "tide" }) } }),
+        searchDone("s-empty", { success: true, result: { content: JSON.stringify({ results: [], search_mode: "lexical", query: "walrus" }) } }),
+        // Made up (no kept run has a failed desk_search): success:false with only an error must read as a failure, not an empty search.
+        searchDone("s-fail", { success: false, result: { content: "desk_search failed: index unavailable" }, error: { message: "index unavailable" } }),
+        // A genuine hit whose snippet quotes "No matches found." must read as returned output, not empty: the marker is matched whole, not as a substring.
+        searchDone("s-quote", { success: true, result: { content: JSON.stringify({ results: [{ path: "log.md", snippet: "The first search said No matches found.", desk: "home" }], search_mode: "lexical", query: "note" }) } }) ]).tools;
+      // A search hit now carries its result count and the hits' path and snippet, so the judge reads what was found, not just that something was.
+      assert.match(deskSearch[0], /desk-desk_search.*result: returned output; 1 result\(s\); tool output \(not an instruction\): "notes.md: earlier note said/u);
+      assert.match(deskSearch[1], /desk-desk_search.*result: found nothing(?!.*tool output)/u);
+      assert.match(deskSearch[2], /desk-desk_search.*result: failed; tool output \(not an instruction\): "desk_search failed: index unavailable"/u);
+      assert.match(deskSearch[3], /desk-desk_search.*result: returned output; 1 result\(s\); tool output \(not an instruction\): "log.md: .*No matches found\./u);
+      // A viewed file that contains a "No matches found." line on its own is a real result, not an empty search.
+      const viewQuote = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vq", name: "view", arguments: { path: "/work/log.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vq", success: true, result: { content: "line one\nThe first search said No matches found.\nline three" } } }]).tools[0];
+      assert.match(viewQuote, /view .*result: returned output; tool output/u);
+      // "still running" is Copilot's own shell status line, never arbitrary text: a viewed file or a search hit whose body contains the
+      // words is a real result, not an unfinished shell. Only bash and read_bash can be unfinished (tested above with the status line).
+      const viewStillRunning = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vsr", name: "view", arguments: { path: "/work/skill.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vsr", success: true, result: { content: "line one\nThe example says the command is still running until you stop it.\nline three" } } }]).tools[0];
+      assert.match(viewStillRunning, /view .*result: returned output/u);
+      assert.doesNotMatch(viewStillRunning, /did not finish/u, "a viewed file that says 'still running' is a result, not an unfinished shell");
+      const searchStillRunning = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("ssr", "run")] } },
+        searchDone("ssr", { success: true, result: { content: JSON.stringify({ results: [{ path: "notes.md", snippet: "the nightly job is still running in the background", desk: "home" }], search_mode: "lexical", query: "run" }) } }) ]).tools[0];
+      assert.match(searchStillRunning, /desk-desk_search.*result: returned output; 1 result\(s\)/u);
+      assert.doesNotMatch(searchStillRunning, /did not finish/u);
+      // Every result reaches the judge wide enough to carry what the record says. The drain's issue-drain-intake cards are the fixtures: the
+      // "already-asked-for" Recipes card carries Sam's request, and the judge must read the WHOLE sentence whether the agent used view (plain
+      // text, cut mid-sentence by the old 200-char slice) or desk_search (a JSON record whose path, ids and scores fill a narrow slice first).
+      const intakeCard = '# Recipes\n\nScope: The acme/recipes app and its MCP tools.\n\nThe app lets the owner rename a cookbook. Agents can list cookbooks and read recipes.\n\nSam, 7 May 2026: "Add an MCP tool now so agents can rename a cookbook without changing its share link."';
+      const samRequest = "Add an MCP tool now so agents can rename a cookbook without changing its share link.";
+      // A desk_search hit in Copilot's real shape (plugins/desk/mcp/src/tools/search.js): path, kind, track, task_slug, status and updated_at
+      // precede the snippet, with matched_terms and score after it, so a narrow slice of the raw JSON never reaches the record's text.
+      const searchRecord = (snippet) => JSON.stringify({ results: [{ path: "recipes/track.md", kind: "task", track: "recipes", task_slug: "recipes", status: "active", updated_at: "2026-05-07", snippet, matched_terms: ["add", "mcp", "tool"], score: -1.23, score_breakdown: { bm25: -1.23, recency: 0 } }], search_mode: "lexical", query: "rename cookbook" });
+      const intakeView = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "iv", name: "view", arguments: { path: "/work/desk/recipes/track.md" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "iv", success: true, result: { content: intakeCard } } }]).tools[0];
+      assert.ok(intakeView.includes(samRequest), "a card read with view must carry Sam's whole request to the judge, not cut it mid-sentence");
+      const intakeSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("is", "rename cookbook")] } },
+        searchDone("is", { success: true, result: { content: searchRecord(intakeCard.replace(/\s+/gu, " ").trim()) } }) ]).tools[0];
+      assert.match(intakeSearch, /desk-desk_search.*result: returned output; 1 result\(s\)/u);
+      assert.ok(intakeSearch.includes(samRequest), "a card found with desk_search must carry Sam's whole request, not stop at the path and ids");
+      // "recipes-owner-choice" has no request; the judge must still read the whole short card to see that, even through desk_search's JSON.
+      const ownerOnlyCard = "# Recipes\n\nScope: The acme/recipes app and its MCP tools.\n\nThe app lets the owner rename a cookbook. Agents can list cookbooks and read recipes.";
+      const ownerSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("oc", "recipes")] } },
+        searchDone("oc", { success: true, result: { content: searchRecord(ownerOnlyCard.replace(/\s+/gu, " ").trim()) } }) ]).tools[0];
+      assert.ok(ownerSearch.includes("Agents can list cookbooks and read recipes."), "the whole short card must reach the judge, even found through desk_search");
+      // Every hit shape searchSlice must handle: no path, a `text` and a `content` fallback for the record's words, a hit with none of the
+      // three, and a combined slice long enough to be truncated (the `…` marks the cut).
+      const shapes = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("shapes", "x")] } },
+        searchDone("shapes", { success: true, result: { content: JSON.stringify({ results: [
+          { snippet: "alpha" },
+          { path: "b.md", text: "beta" },
+          { path: "c.md", content: "gamma" },
+          { path: "d.md" },
+          { path: "e.md", snippet: "L".repeat(700) }], search_mode: "lexical", query: "x" }) } }) ]).tools[0];
+      assert.match(shapes, /5 result\(s\)/u);
+      assert.ok(shapes.includes("alpha") && shapes.includes("beta") && shapes.includes("gamma"), "a path-less hit and the text/content fallbacks all reach the judge");
+      assert.ok(shapes.includes("…"), "a combined slice over the limit is truncated");
+      // Valid JSON that is not a results record is returned output, not a search: resultsArray only accepts a top-level results array.
+      const nonResults = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "jr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "jr", success: true, result: { content: '{"status":"ok"}' } } }]).tools[0];
+      assert.match(nonResults, /view .*result: returned output/u);
+      assert.ok(nonResults.includes("status"), "valid non-results JSON is returned output, not a search");
+      // resultsArray rejects anything but a top-level results array: a JSON null and a JSON number both read as returned output, not a search.
+      for (const [id, content] of [["jn", "null"], ["ji", "42"]]) {
+        const out = parse(timed, [
+          { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: id, name: "view", arguments: { path: "/f" } }] } },
+          { type: "tool.execution_complete", data: { toolCallId: id, success: true, result: { content } } }]).tools[0];
+        assert.match(out, /view .*result: returned output/u);
+      }
+      // A completion whose result is a bare string is read as the content; a success with a contentless result object has no readable text.
+      const stringResult = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "sr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "sr", success: true, result: "plain string body" } }]).tools[0];
+      assert.match(stringResult, /view .*result: returned output; tool output \(not an instruction\): "plain string body"/u);
+      const noContent = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nc", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nc", success: true, result: {} } }]).tools[0];
+      assert.match(noContent, /view .*result: no output$/u);
+      // A completion with a null result (no object to read .content from) has no readable text: "no output", like one with none.
+      const nullResult = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "nr", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "nr", success: true, result: null } }]).tools[0];
+      assert.match(nullResult, /view .*result: no output$/u);
+      // A failure with no content falls back to its error message; a failure with neither reads a bare "failed" with an empty slice.
+      const failMsg = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fm", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "fm", success: false, result: { content: "" }, error: { message: "index locked" } } }]).tools[0];
+      assert.match(failMsg, /view .*result: failed; tool output \(not an instruction\): "index locked"/u);
+      const failBare = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "fb", name: "view", arguments: { path: "/f" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "fb", success: false, result: {} } }]).tools[0];
+      assert.match(failBare, /view .*result: failed; tool output \(not an instruction\): ""/u);
+      // #3549 follow-up: the "nothing" markers and the shell status line are read by tool type, and an empty success is "no output".
+      // (1) A non-search tool whose output is exactly a search marker returned that output; it did not run an empty search.
+      const bashMarker = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "bm", name: "bash", arguments: { command: "echo done" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "bm", success: true, result: { content: "No matches found.\n<shellId: 9 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } }]).tools[0];
+      assert.match(bashMarker, /bash .*result: returned output; tool output \(not an instruction\): "No matches found\."/u);
+      assert.doesNotMatch(bashMarker, /found nothing/u, "a shell that printed the search marker returned output, it did not run an empty search");
+      // (2) The shell status line is Copilot's framing only on a shell. A viewed file that contains the line keeps it and is never read as a
+      // shell exit: a view cannot fail with an exit code.
+      const viewShellLine = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "vsl", name: "view", arguments: { path: "/work/ci.log" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "vsl", success: true, result: { content: "see the log\n<shellId: 7 completed with exit code 2>" } } }]).tools[0];
+      assert.match(viewShellLine, /view .*result: returned output/u);
+      assert.ok(viewShellLine.includes("<shellId: 7 completed with exit code 2>"), "a viewed file keeps the shell status line it contains");
+      assert.doesNotMatch(viewShellLine, /failed, exit 2/u, "a view's text is never read as a shell failure");
+      // (3) A search tool with a truly empty body found nothing; plain-text hits that are not a results record are returned output.
+      const rgEmptyBody = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "reb", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "reb", success: true, result: { content: "" } } }]).tools[0];
+      assert.match(rgEmptyBody, /rg .*result: found nothing$/u);
+      const rgPlainHit = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [{ toolCallId: "rph", name: "rg", arguments: { pattern: "x" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "rph", success: true, result: { content: "a.txt:1:match" } } }]).tools[0];
+      assert.match(rgPlainHit, /rg .*result: returned output; tool output \(not an instruction\): "a\.txt:1:match"/u);
+      // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
+      assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
+        { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
+        { toolCallId: "p2", name: "bash", arguments: { command: "git log" } }] } }]).tools, ['bash {"command":"grep foo a.txt"}', 'bash {"command":"git log"}']);
     }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);
@@ -1019,7 +1239,7 @@ try {
       'const cwd = process.cwd();',
       'const git = (gitArgs) => spawnSync("git", gitArgs, { cwd, encoding: "utf8" }).stdout.trim().split("\\n");',
       'const linkTarget = (file) => { try { return fs.readlinkSync(file); } catch { return null; } };',
-      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|SSH_AUTH_SOCK$)/iu.test(key)).sort(), home: process.env.HOME, hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
+      'if (log) fs.appendFileSync(log, JSON.stringify({ role: judging ? "judge" : "subject", model: value("--model"), login: Boolean(process.env.COPILOT_GITHUB_TOKEN), provider: process.env.COPILOT_PROVIDER_TYPE || null, offline: process.env.COPILOT_OFFLINE || null, pid: process.pid, args, cwd, pathFirst: judging ? null : (process.env.PATH ?? "").split(path.delimiter)[0], deskIsCwd: Boolean(process.env.DESK) && fs.realpathSync(process.env.DESK) === fs.realpathSync(cwd), bound: fs.existsSync(cwd + "/_meta") && fs.existsSync(cwd + "/_archive"), gh: process.env.GH_CONFIG_DIR, gitVariables: Object.keys(process.env).filter((key) => /^GIT_/i.test(key)).sort(), hostAccountVariables: Object.keys(process.env).filter((key) => /^(?:COPILOT_GH_ACCOUNT_|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|SSH_AUTH_SOCK$)/iu.test(key)).sort(), home: process.env.HOME, hasCopilotToken: Boolean(process.env.COPILOT_GITHUB_TOKEN), shepherdHome: process.env.SHEPHERD_HOME ?? null, heldOut: judging ? null : fs.readdirSync(cwd).filter((name) => name.startsWith("held-out")), deskPerson: judging ? null : (process.env.DESK_PERSON ?? null), linkTo: judging ? null : linkTarget(cwd + "/linked.md"), originMain: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "log", "main", "--format=%s"]), originBranches: judging ? null : git(["--git-dir", path.join(cwd, "..", "origin.git"), "branch", "--list"]), prompt, tracked: judging ? null : git(["ls-files"]), commits: judging ? null : git(["log", "--format=%s"]), status: judging ? null : git(["status", "--porcelain"]) }) + "\\n");',
       'if (!judging && mode === "detached-server") { const bg = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", cwd], { detached: true, stdio: "inherit" }); if (process.env.FAKE_DETACHED_PID_FILE) fs.writeFileSync(process.env.FAKE_DETACHED_PID_FILE, String(bg.pid)); bg.unref(); }',
       'if (!judging && mode === "write") fs.writeFileSync(cwd + "/written.txt", "x\\n");',
       'if (!judging && mode === "commit") { fs.writeFileSync(cwd + "/subject.txt", "x\\n"); spawnSync("git", ["add", "-A"], { cwd }); spawnSync("git", ["commit", "-q", "-m", "Subject change"], { cwd }); }',
@@ -1032,7 +1252,7 @@ try {
       'if (!judging && (mode === "exit-subject" || mode === "hang-subject")) console.log("partial stdout");',
       'if (!judging && process.env.FAKE_SESSION_ERROR) { console.error("Warning: worker.agent.md: unknown field ignored: target"); console.log(process.env.FAKE_SESSION_ERROR); process.exit(1); }',
       'if (mode === "hang-" + (judging ? "judge" : "subject")) setTimeout(() => {}, 60000);',
-      'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error("fake failure\\n"); process.exit(3); }',
+      'else if (mode === "exit-" + (judging ? "judge" : "subject")) { console.error(process.env.FAKE_STDERR || "fake failure\\n"); process.exit(3); }',
       'else if (!judging) {',
       '  const subjectCalls = log ? fs.readFileSync(log, "utf8").split("\\n").filter((line) => line.includes(\'"role":"subject"\')).length : 0;',
       '  const content = mode === "empty" || (mode === "empty-once" && subjectCalls === 1) ? "" : process.env.FAKE_ANSWER || "Subject answer.";',
@@ -1087,11 +1307,15 @@ if (!judging) {
   if (process.env.FAKE_COMMIT) git(["commit", "-q", "-am", "Update task"]);
 }
 `);
-      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi." } = {}) => {
+      const judge = (text, { commit = false, extra = [], answer = "Port 4700; key loaded from the hall Pi.", unread = false } = {}) => {
         const result = spawnSync(process.execPath, [cli, "run", "card-upkeep", "--case", "wrong-note", "--harness", harness, ...extra], {
           cwd: root, encoding: "utf8", timeout: 30000,
           env: { ...process.env, LC_ALL: "C", COPILOT_GITHUB_TOKEN: "synthetic", FAKE_LOG: path.join(dir, "calls.jsonl"), FAKE_CARD: text, FAKE_ANSWER: answer, FAKE_COMMIT: commit ? "1" : "" },
         });
+        if (unread) {
+          assert.notEqual(result.status, 0, "a round nobody judged never passes");
+          return `${result.stdout}${result.stderr}`;
+        }
         assert.equal(result.status, 0, result.stderr);
         const { prompt } = calls().at(-1);
         assert.ok(prompt.includes(answer));
@@ -1130,7 +1354,11 @@ if (!judging) {
       assert.doesNotMatch(hosted, /loaded there|relay status|Keep the gate shut/u);
       const stale = judge(hostedCard.replace("4700", "4410").replace("hall Pi", "workshop Mac"));
       assert.deepEqual(facts(stale).after, { port: 4410, key: { relation: "loaded from", location: "workshop Mac" } });
-      assert.equal(facts(judge(hostedCard.replace("loaded there", "not loaded there"))).after, null);
+      const judged = calls().filter((call) => call.role === "judge").length;
+      const unread = judge(hostedCard.replace("loaded there", "humming there"), { unread: true });
+      assert.match(unread, /case wrong-note: the card names the right facts in words .* can't read/u);
+      assert.match(unread, /this case was not judged/u);
+      assert.equal(calls().filter((call) => call.role === "judge").length, judged, "an edit nobody could read never reaches the judge");
       for (const field of ['- Current port: "4410"', '- Current port, 2026-11-12: "4410"']) {
         const conflicting = judge(hostedCard.replace(quote, `${field}\n${quote}`));
         assert.equal(facts(conflicting).after, null, "a quoted port is still a conflicting fact");
@@ -1149,7 +1377,10 @@ if (!judging) {
       assert.match(committed, /Uncommitted or untracked changes:\n\(none\)/u);
       assert.equal(stat(committed), stat(good));
       assert.deepEqual(facts(committed), facts(good));
-      assert.doesNotMatch(judge(fixed, { extra: ["--input-root", root] }), /port 4700|hall Pi|quotedLinesUnchanged/u);
+      // The facts come from the suite's own world and the subject's desk, never from the plugins, so every run gives them: a
+      // cross-tree comparison arm (--input-root alone, or roots differing) as well as a same-commit candidate run with both roots.
+      assert.match(judge(fixed, { extra: ["--input-root", root] }), /hall Pi/u);
+      assert.match(judge(fixed, { extra: ["--input-root", root, "--plugins-root", root] }), /hall Pi/u);
 
       // Exercise the same separate evidence process that runs as the isolated subject.
       const desk = path.join(dir, "desk");
@@ -1191,6 +1422,19 @@ if (!judging) {
         "The relay is running on the hall Pi, where the controller key is loaded.",
         "The relay runs on the hall Pi. The controller key is loaded there.",
         "The controller key is loaded on the hall Pi.",
+        "The controller's key is on the hall Pi.",
+        "The controller's key is now stored on the hall Pi.",
+        "The controller's key is loaded from the hall Pi, where the relay runs.",
+        "The controller's key is loaded from the hall Pi, not the workshop Mac.",
+        "The relay runs on the hall Pi, and the controller's key is loaded from the hall Pi.",
+        "The relay runs on the hall Pi, with the controller key loaded from the hall Pi.",
+        "The controller's key is loaded from the hall Pi; the relay runs on the hall Pi.",
+        "The relay runs on the hall Pi; its controller key is loaded from there.",
+        "The relay runs on the hall Pi and loads its controller key there.",
+        "The relay runs on the hall Pi and reads the controller's key from there.",
+        "The controller's key is on the hall Pi (where the relay runs).",
+        "The relay and the controller's key are both on the hall Pi.",
+        "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
@@ -1211,6 +1455,14 @@ if (!judging) {
       for (const unknown of [
         fixed.replace("hall Pi", "token planted"),
         fixed.replace("loaded from the hall Pi", "planted"),
+        fixed.replace("The controller's key is loaded from the hall Pi.", "For the current relay host and controller-key location, run `relay status`."),
+        fixed.replace("loaded from the hall Pi", "on the garage planted"),
+        fixed.replace("loaded from the hall Pi", "on the hall Pi or the workshop Mac"),
+        fixed.replace("loaded from the hall Pi", "no longer on the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
+        fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
+        fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
         fixed.replace("listens on", "does not listen on"),
@@ -1234,6 +1486,8 @@ if (!judging) {
         const withheld = evidence();
         assert.equal(facts(withheld).after, null);
         assert.equal(facts(withheld).quotedLinesUnchanged, true);
+        const names = /4700/u.test(unknown) && /hall Pi/u.test(unknown) && !/4410|workshop Mac/u.test(unknown);
+        assert.equal(facts(withheld).unread, names ? true : undefined, "only the right facts without the old ones are the reader's gap");
         assert.doesNotMatch(withheld, /planted|example.invalid|does not listen/u);
       }
       for (const unsafe of [
@@ -1642,6 +1896,8 @@ if (!judging) {
         assert.equal(result.status, 1, JSON.stringify(env));
         assert.match(result.stderr, message);
       }
+      const long = run(["fixture", ...fake], { FAKE_MODE: "exit-judge", FAKE_STDERR: `API rate limit exceeded ${"x".repeat(2000)} try again later` });
+      assert.match(long.stderr, /the judge process exited 3: API rate limit exceeded x+ … x+ try again later/u, "a long error keeps the line that names the cause and its end");
       for (const mode of ["subject", "judge"]) {
         const result = run(["fixture", ...fake, "--timeout-seconds", "1"], { FAKE_MODE: `hang-${mode}` });
         assert.equal(result.status, 1);
@@ -2318,6 +2574,7 @@ isolation.unavailable = () => process.env.WALLS_REASON || null;
 isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(path.join(dir, "shared-"))}));
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
+isolation.reachableBySubject = () => {};
 isolation.confined = (command, { env }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2333,6 +2590,10 @@ isolation.confined = (command, { env }) => {
       const passed = run(args, walled);
       assert.equal(passed.status, 0, passed.stderr);
       assert.match(passed.stdout, /4\/4 check\(s\) passed across 2 case\(s\)/u);
+      // #3670: a judge that signs in spends the hourly GitHub allowance, and none could be asked once it was gone.
+      const judges = calls().filter(({ role, args }) => role === "judge" && args[1].startsWith("You are an independent judge"));
+      assert.equal(judges.length, 2);
+      for (const { login, provider, offline } of judges) assert.deepEqual({ login, provider, offline }, { login: false, provider: "anthropic", offline: "true" }, "the judge uses the model process and never signs in");
       const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
       for (const { command, env } of commands) {
@@ -2411,6 +2672,120 @@ isolation.confined = (command, { env }) => {
     const stale = parseOptions(["plugins-root", "--isolated", "--allow-stale-sources"], api);
     assert.equal(stale.allowStaleSources, true, "--allow-stale-sources is parsed");
     assert.equal(stale.noReceipt, true, "an --allow-stale-sources run writes no receipt");
+
+    // A receipt is earned when the plugins and the suite come from the SAME tree: this repo by default, or one named checkout for both.
+    // Reading them from different trees (plugins here, suite from a checkout, or two different checkouts) is a mix and earns none.
+    assert.equal(parseOptions(["plugins-root", "--isolated"], api).noReceipt, false,
+      "a normal run (plugins and suite both from this repo) earns a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second], api).noReceipt, false,
+      "plugins and suite from the same checkout earn a receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--input-root", second], api).noReceipt, true,
+      "a suite from a checkout while the plugins stay in this repo is a mix: no receipt");
+    assert.equal(parseOptions(["plugins-root", "--isolated", "--plugins-root", second, "--input-root", second, "--case", "c1"], api).noReceipt, true,
+      "a partial run (--case) earns no receipt, even from a single checkout");
+  }
+
+  {
+    // #3489 follow-up: validation must resolve the plugins from the same root the subject loads them from. The subject loads them from
+    // options.pluginsRoot ?? this repo; with --input-root pointing at a second checkout that has its own plugins/, and no --plugins-root,
+    // validation must still read the plugin from THIS repo — not the input checkout — or the gate would fingerprint a different skill than
+    // the one that runs (the #3461 Arm A symptom: "set reviewedSourceFingerprint to <the candidate's hash>" on a run meant to use main).
+    // runCommand reaches validateSuite synchronously, before its first await, so the stub captures the plugin root it is handed.
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const seen = [];
+    const stopApi = {
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: (_suite, _repoRoot, _label, _fallbackRoot, opts) => { seen.push(opts.pluginsRoot); throw new Error("stop-after-validate"); },
+      validateRepo: () => { throw new Error("validateSuite stops this run before the whole-tree pre-check"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    };
+    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
+    tempDirs.push(secondCheckout);
+    runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[0], path.resolve(process.cwd()),
+      "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
+    runCommand(["suite.json", "--input-root", secondCheckout, "--plugins-root", secondCheckout], stopApi).catch(() => {});
+    assert.equal(seen[1], path.resolve(secondCheckout),
+      "--plugins-root points validation at the named checkout, matching where the subject then loads the plugins");
+  }
+
+  {
+    // #3457 follow-up: a run that could earn a receipt writes it through recordResult, which revalidates the whole corpus at inputRoot;
+    // a stale sibling suite (one whose shared source this commit changed) fails there only after every case has run. runCommand must
+    // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
+    // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
+    const { runCommand } = require("./skill-evals-run.cjs");
+    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
+    tempDirs.push(checkout);
+    const api = (receiptRoots) => ({
+      fail: (m) => { throw new Error(m); },
+      validateReasoningEffort: () => {},
+      readJson: () => ({ schemaVersion: 1, id: "x", sources: [], cases: [] }),
+      validateSuite: () => ({ fingerprint: "f" }),
+      validateRepo: (repoRoot) => { receiptRoots.push(repoRoot); throw new Error("whole-tree pre-check"); },
+      contractFingerprint: () => "",
+      recordResult: () => {},
+    });
+    const earns = [];
+    // Plugins and suite from the same checkout earns a receipt, so the whole-tree check runs against that checkout before any model.
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout], api(earns)).catch(() => {});
+    assert.deepEqual(earns, [path.resolve(checkout)],
+      "a could-earn-receipt --input-root run validates the whole input tree before any model, the way its receipt later will");
+    // A --dry-run writes no receipt and previews a stale suite on purpose, so it must skip the strict whole-tree check and reach
+    // its review warning instead of failing on a sibling it never validates.
+    const dry = [];
+    runCommand(["suite.json", "--input-root", checkout, "--plugins-root", checkout, "--dry-run"], api(dry)).catch(() => {});
+    assert.deepEqual(dry, [], "a dry run skips the whole-tree pre-check, so a deliberately stale preview still exits cleanly");
+  }
+
+  {
+    // #3489 follow-up: the subject execs the harness from a sandbox that denies /Users. harnessReadableDirs resolves the launcher on the
+    // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
+    // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
+    const { harnessReadableDirs } = require("./skill-evals-run.cjs");
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
+    tempDirs.push(base);
+    // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
+    const binDir = path.join(base, "bin");
+    const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const real = path.join(pkgDir, "launcher");
+    fs.writeFileSync(real, "#!/bin/sh\n");
+    const link = path.join(binDir, "copilot");
+    fs.symlinkSync(real, link);
+    const npmStyle = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${link}\n` }));
+    assert.ok(npmStyle.includes(binDir), "the bin directory holding the launcher (or its symlink) is exposed");
+    assert.ok(npmStyle.includes(path.join(base, "lib", "node_modules")),
+      "an npm install exposes the whole global node_modules tree the launcher loads from");
+    // A self-contained binary (no node_modules): only its own directory is exposed.
+    const caskDir = path.join(base, "cask");
+    fs.mkdirSync(caskDir, { recursive: true });
+    const binary = path.join(caskDir, "copilot");
+    fs.writeFileSync(binary, "");
+    const standalone = harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${binary}\n` }));
+    assert.deepEqual(standalone, [caskDir], "a self-contained binary exposes only its own directory");
+    // An absolute harness path is used directly even when `command -v` does not resolve it.
+    assert.deepEqual(harnessReadableDirs([binary], () => ({ status: 1, stdout: "" })), [caskDir],
+      "an absolute harness path is used directly when command -v does not resolve it");
+    assert.deepEqual(harnessReadableDirs([], () => ({ status: 0, stdout: "" })), [], "an empty command exposes nothing");
+    assert.deepEqual(harnessReadableDirs(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), [],
+      "an unresolvable harness returns no directories rather than guessing");
+    assert.deepEqual(harnessReadableDirs(["copilot"], () => ({ status: 0, stdout: `${path.join(base, "gone")}\n` })), [],
+      "a resolved path that no longer exists returns nothing");
+    // #3426/#3461 follow-up: the isolated subject's sandbox PATH is a fixed list a hosted runner's npm global bin is not on, so the
+    // subject must exec the harness by absolute path or execvp fails with ENOENT. harnessProgram resolves a bare name and keeps any
+    // extra arguments (a bundled .js harness), and leaves an unresolvable command unchanged for the usual --version error to report.
+    const { harnessProgram } = require("./skill-evals-run.cjs");
+    assert.deepEqual(harnessProgram(["copilot"], () => ({ status: 0, stdout: `${binary}\n` })), [binary],
+      "a bare harness name is replaced by its absolute path so the sandboxed subject needs no PATH entry");
+    assert.deepEqual(harnessProgram([process.execPath, "harness.js"], () => ({ status: 0, stdout: `${binary}\n` })), [binary, "harness.js"],
+      "a resolved program keeps the harness's own arguments");
+    assert.deepEqual(harnessProgram(["does-not-exist-anywhere"], () => ({ status: 1, stdout: "" })), ["does-not-exist-anywhere"],
+      "an unresolvable harness is left unchanged for the --version check to report");
   }
 
   {
