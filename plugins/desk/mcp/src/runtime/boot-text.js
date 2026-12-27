@@ -367,6 +367,8 @@ function cleanupLines(result) {
 function holdLines(result) {
   const waiting = result.active_tasks?.waiting_for_hold
   if (waiting === undefined) return []
+  // A named task leads; the rest is one line, as in taskSection.
+  if (result.task?.status === "resolved") return ["", `Cards waiting for a hold: ${waiting.count} (desk_status lists them)`]
   const more = waiting.count - waiting.cards.length
   return ["", `Cards waiting for a hold (${waiting.count}): ${waiting.fix}`, ...waiting.cards.map(({ card, waits }) => `- ${card}: "${waits}"`), ...(more > 0 ? [`- and ${more} more, listed as these are dealt with`] : [])]
 }

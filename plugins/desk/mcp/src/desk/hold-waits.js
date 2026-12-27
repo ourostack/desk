@@ -1,26 +1,25 @@
 // Cards that wait for a hold. Nothing tells a parked card that its hold is over, so the boot and desk_status list each one, in its own words, until its next step stops waiting (ourostack/desk#3718).
 
 // "Hold" as a thing someone called, not the verb ("the conditions hold", "a release holds it").
-const HOLD = String.raw`(?:on hold|(?:the|a|this|that|any|\w+['’]s?|\w+ation|evidence) hold)\b`
+const HOLD = String.raw`(?:on hold|(?:the|a|this|that|any|\w+['’]s?)\s+(?:[\w'’-]+[^\Ws]\s+|(?:records|logs|builds)\s+)?hold|\w+ation hold|evidence hold)\b`
 const WAITS_FOR_HOLD = new RegExp([
   String.raw`\bon hold\b(?!\s+(?:of|to)\b)`,
-  String.raw`\b(?:until|once|when|after|only|waits?|waiting)\b[^.;]{0,100}\b${HOLD}`,
-  String.raw`\b(?:lifts?|ends?)\s+(?:\S+\s+){1,3}hold\b`,
-  String.raw`\b\w+ hold\b[^.;]{0,60}\b(?:since|lifts|is (?:lifted|over)|(?:still )?waits?)\b`,
+  String.raw`\b(?:until|once|when|while|before|after|only|waits?|waiting|blocked|paused)\b[^.;]{0,100}\b${HOLD}`,
+  String.raw`\b\w+ hold\b[^.;]{0,60}\b(?:since|lifts|ends|is (?:lifted|(?:still )?on)|(?:still )?waits?)\b`,
   // "Wait only for the word that files may go. Alex ended the rest of the hold": a part that outlived the hold.
   String.raw`\bwaits?\b[^;]{0,160}\bended\b[^.;]{0,30}\b${HOLD}`,
 ].join("|"), "iu")
-// A note about when a fact was checked isn't a wait.
-const CHECKED = /\s*\(checked \d{4}-\d\d-\d\d:[^)]*\)/gu
+// Words that aren't a wait: a hold already over, a phone call or key press, and a note about when a fact was checked.
+const NOT_WAITING = /\s*\(checked \d{4}-\d\d-\d\d:[^)]*\)|\b(?:no longer|not|when|while) on hold\b|\bnow that\b[^,.;:]*|\bhold is over\b|\ba hold of\b/giu
 const QUOTE_CHARS = 160
 const SHOWN = 10
 
-export const HOLD_FIX = "Nothing tells a card that its hold is over. For each, find who called the hold and whether they still want it. If a person has ended it, or no named person called it, all of it is over: do what the card waited to do, unless a running session has it, and rewrite its next step with task_update."
+export const HOLD_FIX = "Nothing tells a card that its hold is over, so after what the operator asked for, read each of yours and find who called the hold. If they or the operator have ended it, all of it is over, except a part they said stays: do what the card waited to do, unless a running session has it. If no person called it, follow preflight-actions, \"Told to stop, or about to tell others to\". Then rewrite the card's next step with task_update. Tell a teammate about theirs instead."
 
 /** The words in which a task waits for a hold, or null. Reads its next step, its blocker and its blocked steps' reasons. */
 export function holdWait({ next_step: next, blocker, steps }) {
   for (const text of [next, blocker, ...(steps?.blocked ?? []).map(({ reason }) => reason)]) {
-    const words = (text ?? "").replace(CHECKED, "")
+    const words = (text ?? "").replace(NOT_WAITING, "")
     const found = WAITS_FOR_HOLD.exec(words)
     if (found === null) continue
     const start = found.index <= 30 ? 0 : words.indexOf(" ", found.index - 30) + 1

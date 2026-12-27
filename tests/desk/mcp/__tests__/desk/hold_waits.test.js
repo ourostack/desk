@@ -20,6 +20,13 @@ test("a next step that waits for a hold is found, however it is worded", () => {
     "When an explicit decision lifts the evaluation hold, verify the base.",
     "The hold ended on 14 November: only deleting still waits.",
     "Wait only for Alex's word that old files may be deleted. Alex ended the rest of the hold on 14 November.",
+    "Waiting for the legal hold to end.",
+    "Wait for the records hold to end.",
+    "Waiting until the deletion hold ends.",
+    "Blocked by the hold.",
+    "Paused by the hold Marlow called.",
+    "Delete nothing while the hold is on.",
+    "The hold is still on; clean up afterwards.",
   ]) assert.notEqual(waits(next), null, next)
 })
 
@@ -31,6 +38,12 @@ test("a hold that is over, a note about one, and the everyday verb aren't waits"
     "Merge when the conditions hold, and check the release holds it.",
     "Wait for the review, then hold a check-in.",
     "Take the note out of the hold section.",
+    "The hold is over: clear the old builds.",
+    "No longer on hold: ship it.",
+    "Now that the hold is over, clear the old builds.",
+    "Fix the bug where the phone call drops when on hold.",
+    "It fires only after a hold of 500 ms.",
+    "Ship once the conditions hold.",
     null,
   ]) assert.equal(waits(next), null, String(next))
 })
@@ -65,6 +78,8 @@ test("boot and desk_status list every waiting card, longest-waiting first, and c
   const text = formatBootText(boot)
   assert.ok(text.includes(`Cards waiting for a hold (11): ${HOLD_FIX}\n- desks/alex/site/clear-old-builds: "Once the hold is lifted, clear the old builds."\n`), text)
   assert.match(text, /\n- and 1 more, listed as these are dealt with/u)
+  const named = formatBootText({ ...boot, task: { status: "resolved", task: { ...tasks.tracks.find((track) => track.track === "site").tasks[0], track: "site" } } })
+  assert.match(named, /\nCards waiting for a hold: 11 \(desk_status lists them\)\n/u)
   assert.doesNotMatch(formatBootText({ ...boot, task_only: true }), /waiting for a hold/u)
   assert.doesNotMatch(formatBootText({ status: "ready", active_tasks: { ...tasks, waiting_for_hold: undefined } }), /waiting for a hold/u)
 
