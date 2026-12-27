@@ -12,6 +12,7 @@ const comment = {
   html_url: "https://github.com/example/project/issues/5#issuecomment-123",
   updated_at: "2026-01-01T00:00:00Z",
 };
+const header = "| Group | What lands together | Who puts it together | Suites | State |\n|---|---|---|---|---|";
 
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), "eval-order-"));
@@ -74,6 +75,115 @@ test("the handoff gives order and groups; different files can affect the same su
   });
   assert.equal(git("status", "--porcelain"), before);
   assert.equal(git("rev-parse", "HEAD"), third);
+});
+
+test("the evaluator table orders commits only from What lands together and keeps declarations separate from Git evidence", (t) => {
+  const { git, write, commit, queue, base } = fixture(t);
+  git("switch", "-qc", "one");
+  write("source.txt", "first change\n");
+  const a = commit();
+  git("switch", "-qc", "two", "main");
+  write("peer.txt", "second change\n");
+  const b = commit();
+  git("switch", "-qc", "three", "main");
+  write("source.txt", "third change\n");
+  const c = commit();
+  const first = `#81 with #82, \`${a.slice(0, 9)}\``;
+  const second = `One \`source.txt\` line from #37 (\`${c}\`), then #14 with #15 (#19, \`${b}\`)`;
+  const run = queue([
+    "Order from the evaluation owner. Ref: `fedcba987`.", "",
+    header,
+    `| 2 | ${first} | #81's worker | \`promised\` | runs queued |`,
+    `| 3 | ${second} | worker on \`abc123456\` | every suite that \`validate\` reports out of date | after group 2 |`,
+    "", `Not waiting: #12 at \`${base}\`.`,
+  ].join("\r\n"));
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.deepEqual(result.declaredGroups, [
+    { group: 2, changes: first, owner: "#81's worker", suites: "`promised`", state: "runs queued" },
+    { group: 3, changes: second, owner: "worker on `abc123456`", suites: "every suite that `validate` reports out of date", state: "after group 2" },
+  ]);
+  assert.deepEqual(result.declaredOrder.map(group => group.map(item => item.head)), [[a], [c, b]]);
+  assert.deepEqual(result.bySuite.shared, [
+    { group: 2, change: a.slice(0, 9), paths: ["source.txt"] },
+    { group: 3, change: c, paths: ["source.txt"] },
+    { group: 3, change: b, paths: ["peer.txt"] },
+  ]);
+  assert.equal(result.bySuite.promised, undefined);
+  assert.equal(result.commitEvidence, "named heads only");
+  assert.match(result.scope, /not authorization/iu);
+});
+
+test("paths to a stacked head include its parent; a short ID beside valid references stays visible", (t) => {
+  const { write, commit, queue, base } = fixture(t);
+  write("source.txt", "first change\n");
+  const parent = commit();
+  write("peer.txt", "second change\n");
+  const tip = commit();
+  const short = tip.slice(0, 6);
+  const run = queue(`${header}
+| 1 | #11 (\`${parent}\`), then #12 (\`${short}\`), then #13 (\`${tip.toUpperCase()}\`) | owner | shared | waiting |`);
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.commitEvidence, "partial");
+  const [row] = result.declaredOrder;
+  assert.deepEqual(row.map(entry => entry.head), [parent, null, tip]);
+  assert.equal(row[1].change, short);
+  assert.match(row[1].unavailable, /7.*40/u);
+  assert.equal(row[2].mergeBase, base);
+  assert.deepEqual(result.bySuite.shared.map(entry => entry.paths), [["source.txt"], ["peer.txt", "source.txt"]]);
+  assert.match(result.scope, /merge base.*head.*earlier/iu);
+});
+
+test("a missing pin or local object retains the declared group without fabricating paths or an empty queue", (t) => {
+  const { queue, base, write, commit } = fixture(t);
+  const run = queue(`${header}
+| 1 | #12, \`${base}\` | owner | shared | landed |
+| 2 | #34 on \`topic\` | owner | shared | waiting |
+| 3 | #56 (\`bbbbbbbbb\`) | owner | shared | waiting |`);
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.declaredGroups.length, 3);
+  assert.equal(result.commitEvidence, "unavailable");
+  assert.equal(result.bySuite, null);
+  assert.equal(result.declaredOrder[0][0].head, base);
+  assert.match(result.declaredOrder[0][0].unavailable, /already in the base/u);
+  assert.equal(result.declaredOrder[1][0].head, null);
+  assert.match(result.declaredOrder[1][0].unavailable, /no commit/iu);
+  assert.equal(result.declaredOrder[2][0].head, null);
+  assert.equal(result.declaredOrder[2][0].change, "bbbbbbbbb");
+  assert.match(result.declaredOrder[2][0].unavailable, /locally/u);
+
+  write("peer.txt", "changed\n");
+  const head = commit();
+  const partial = queue(`${header}
+| 3 | #56 (\`bbbbbbbbb\`) with #57, then #60 (\`${head}\`) | owner | shared | waiting |`);
+  assert.equal(partial.status, 0, partial.stderr);
+  const visible = JSON.parse(partial.stdout);
+  assert.equal(visible.commitEvidence, "partial");
+  assert.deepEqual(visible.declaredOrder[0].map(entry => entry.head), [null, head]);
+  assert.deepEqual(visible.bySuite, { shared: [{ group: 3, change: head, paths: ["peer.txt"] }] });
+});
+
+test("a broken, repeated or mixed declaration cannot silently reorder or drop groups", (t) => {
+  const { queue } = fixture(t);
+  const row = "| 2 | #12 (`abcdef123`) | worker | shared | waiting |";
+  for (const body of [
+    header, `${header}\n${row}\n${row}`, `${header}\n${row}\n| 3 | truncated |`,
+    `${header}\n${row}\n\n${header}\n${row}`, `Ready for evals: none\n\n${header}\n${row}`,
+    `${header}\n${row}\n| 1 | #7 | worker | shared | pending |`,
+    `${header}\n${row}\n| 3 | #7 (\`abcdef123\`) | worker | shared | pending |`,
+    `${header}\n${row}\n\n| 3 | #7 | worker | shared | pending |`,
+    `${header.replace("State", "Notes")}\n${row}`,
+    `${header}\n| 3 | #7 | worker | | pending |`,
+    `${header}\n| 1.5 | #7 | worker | shared | pending |`,
+    `${header}\n| 01 | #7 | worker | shared | pending |`,
+  ]) {
+    const run = queue(body);
+    assert.notEqual(run.status, 0);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, /Queue unavailable/u);
+  }
 });
 
 test("an unavailable or contradictory handoff never looks like an empty queue", (t) => {

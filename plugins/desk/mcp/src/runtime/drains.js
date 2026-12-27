@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -271,6 +271,23 @@ const oneLine = (text) => {
 /** What every wake for a repository starts with: a runner uses it to take older undelivered wakes back before it sends a newer one. */
 const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
+const CARRY_ACTION = [
+  "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
+  "Confirm ownership.",
+  "If the only copy of the work is with its worker, save it somewhere else before anything else.",
+  "Do not start another writer.",
+  "Review the work.",
+  "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
+  "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
+  "If the claim says it belongs in another pull request, take it there.",
+  "Publish only a clean copy without private history.",
+  "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
+  "If the work must wait, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back with other news, at most once a day.",
+  "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
+  "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it. Give its exact words and ask whoever can change it.",
+  "If you give the work up, save it where another worker can reach it, then release the claim.",
+].join(" ")
+
 export function wakeMessage(repo, events, claimAs) {
   const claims = events.filter(event => event.carryOn)
   const ordinary = events.filter(event => !event.carryOn)
@@ -285,7 +302,7 @@ export function wakeMessage(repo, events, claimAs) {
   for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
   const extra = overflow.filter(event => !hasReview(event)).length
   const more = extra ? `, and ${extra} more` : ""
-  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. Confirm ownership and the saved copy. Do not start another writer. Review the work, deliver if accepted and authorized, name the blocker and who can clear it, or release the claim.` : ""
+  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && "Drain them.", ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
@@ -976,7 +993,7 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
   const entries = Object.entries(state.seen)
   if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       (handoffDue(marker) || dueReviews(drain, state, key, now).length))) {
-    for (const [key, marker] of entries) if (marker.claim && marker.goneAt === undefined) extra.add(Number(key))
+    for (const [key, marker] of entries) if (marker.claim && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
   }
   const offset = listed.issues.length
   deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra }))
@@ -1396,6 +1413,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     if (refresh) refresh.done[key] = false
     seen[key] = { updatedAt: issue.updated_at, digest, title: issue.title, ...(ignored ? { ignored } : {}), ...(before?.edits && before.digest === digest ? { edits: before.edits } : {}) }
     if (before?.notifiedHandoffs) seen[key].notifiedHandoffs = before.notifiedHandoffs
+    if (before?.dailyOffer) seen[key].dailyOffer = before.dailyOffer
     const baseline = !state.seeded || before?.updatedAt === issue.updated_at
     // Timestamps and counts cannot distinguish an in-place comment edit in the same second.
     // Recheck listed comments even on a refresh. A 304 still skips this path entirely.
@@ -1470,7 +1488,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
         if (drain.claimAs) Object.assign(seen[key], readClaim(drain, issue, replies, seen[key].lookAgain))
         if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
-        if (why === "new issue" && seen[key].claimed) why = seen[key].claim ? CARRY : null
+        if (why === "new issue" && seen[key].claimed) why = offersNow(seen[key].claim) ? CARRY : null
       }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
@@ -1507,12 +1525,12 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
     if (event.why === CARRY && !event.firstClaim) continue
-    if (event.firstClaim && !marker.claim) continue
+    if (event.firstClaim && !offersNow(marker.claim)) continue
     if ((drain.claimAs || hasReview(event)) && left.has(event.number)) {
       pending.set(event.number, { ...event, waitForRead: true })
       continue
     }
-    if (event.why === "new issue" && marker.claimed && !marker.claim) {
+    if (event.why === "new issue" && marker.claimed && !offersNow(marker.claim)) {
       if (!hasReview(event)) continue
       event = { ...event, why: REVIEW }
     }
@@ -2039,6 +2057,10 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     recoverReviewOffers(state, undefined, now)
     for (const event of events) {
       if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
+      if (offeredDaily(event.carryOn)) {
+        const { id, at } = event.carryOn
+        state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }
+      }
       if (!event.carryOn?.handoff) continue
       const sent = state.seen[event.number].notifiedHandoffs ??= []
       if (!sent.includes(event.carryOn.handoff)) sent.push(event.carryOn.handoff)

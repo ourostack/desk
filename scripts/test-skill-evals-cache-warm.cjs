@@ -43,6 +43,12 @@ try {
   assert.deepEqual(leftover, [], "warming must wait until no `.extracting-*` temp remains");
   assert.ok(elapsed < 60_000, "warming must return promptly after the runtime extracts, not hang on the model");
 
+  const gone = path.join(workdir, "exits.cjs");
+  fs.writeFileSync(gone, "");
+  const exitStarted = Date.now();
+  warmCopilotCache([process.execPath, gone], path.join(workdir, "empty-cache"));
+  assert.ok(Date.now() - exitStarted < 30_000, "warming must stop once the CLI has exited, not wait out its limit for a runtime that can't come");
+
   console.log("cache-warm: ok");
   testSubjectCache(path.join(workdir, "subjects"));
 } finally {

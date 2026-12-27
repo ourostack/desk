@@ -9,7 +9,8 @@ import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { pathExists } from "../util/fm.js"
-import { isGitRepository, stagePaths, commitPaths } from "../util/git-stage.js"
+import { beforeWrite } from "../util/newer-text.js"
+import { stagePaths, commitPaths } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
@@ -65,7 +66,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const header = `# Log: ${track}/${slug}\n\nAppend-only record for this task, oldest first: rulings, decisions and where the evidence is. Write entries with task_update's \`log\`.\n`
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
-    const onGit = !worktreePublication() && isGitRepository(path.dirname(card), spawnGit)
+    const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
     const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
     if (exists) appendFileSync(file, entry)
     else writeFileSync(file, `${header}${entry}`, { flag: "wx" })

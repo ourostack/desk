@@ -1,7 +1,6 @@
 // lesson_add — a correction lands where something loads it, and the reply says whether it is in effect.
 //
-// personal: a line in the person's AGENTS.md, which every session start prints, or on the LESSONS.md shelf beside it once
-// AGENTS.md outgrows what session start prints.
+// personal: a line on the LESSONS.md shelf beside the person's AGENTS.md.
 // desk: a system friction entry plus an improvement card against the named owner.
 // team: lesson_team.test.js.
 
@@ -53,7 +52,7 @@ const personal = (topic, body) => ({ scope: "personal", topic, body })
 
 const SHELF_LESSONS = (rule) => new RegExp(`^# Shelved lessons\\n[\\s\\S]*## Lessons\\n\\n${rule}$`, "u")
 
-test("lesson_add personal writes the lesson to LESSONS.md, never AGENTS.md, and says session start lists it", async () => {
+test("lesson_add personal writes only to LESSONS.md and explains the limit on topics shown at session start", async () => {
   const root = await mkTempDeskRoot()
   const agents = "# Desk\n\nRules.\n"
   await fs.writeFile(path.join(root, "AGENTS.md"), agents, "utf8")
@@ -63,9 +62,12 @@ test("lesson_add personal writes the lesson to LESSONS.md, never AGENTS.md, and 
   assert.equal(result.path, "LESSONS.md")
   assert.equal(result.tier, "shelf")
   assert.equal(result.in_effect, true)
-  assert.match(result.message, /session start lists this topic/u)
+  const visibility = /Session start lists the newest topics first and counts the rest/u
+  assert.match(result.message, visibility)
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), agents)
-  assert.match(await fs.readFile(path.join(root, "LESSONS.md"), "utf8"), SHELF_LESSONS(`- \\*\\*Answer before a long wait\\.\\*\\* Reply to the operator before starting a blocking wait\\. \\(${DAY}\\)\\n`))
+  const shelf = await fs.readFile(path.join(root, "LESSONS.md"), "utf8")
+  assert.match(shelf, visibility)
+  assert.match(shelf, SHELF_LESSONS(`- \\*\\*Answer before a long wait\\.\\*\\* Reply to the operator before starting a blocking wait\\. \\(${DAY}\\)\\n`))
 })
 
 test("lesson_add personal creates no AGENTS.md when the desk has none", async () => {
@@ -271,7 +273,7 @@ test("lesson_add personal commits exactly LESSONS.md and schedules one push", as
   const result = await lesson_add({ deskRoot: root, input: personal("Rule", "Do it."), schedulePush: (opts) => calls.push(opts) })
   assert.equal(result.commit, undefined)
   assert.equal(result.in_effect, true)
-  assert.equal(result.message, "In effect: the lesson is in LESSONS.md, the lesson shelf: AGENTS.md stays small, so session start lists this topic and task_focus returns the lesson for the task you focus.")
+  assert.equal(result.message, "In effect: the lesson is in LESSONS.md. Session start lists the newest topics first and counts the rest. task_focus returns the lessons that fit, closest to your task first.")
   assert.equal(git(root, ["log", "-1", "--format=%s"]).trim(), "lesson_add: personal rule")
   assert.deepEqual(git(root, ["show", "--name-only", "--format=", "HEAD"]).split("\n").filter(Boolean), ["LESSONS.md"])
   assert.match(git(root, ["status", "--short"]), /^A  other\.md$/mu)
