@@ -2161,8 +2161,8 @@ function warmCopilotCache(command, cache) {
   fs.mkdirSync(cache, { recursive: true });
   const quoted = command.map((part) => `'${String(part).replaceAll("'", "'\\''")}'`).join(" ");
   // Wait until a platform runtime has fully extracted (a versioned dir under pkg, with no `.extracting-*` temp left), so the
-  // read-only subject never has to finish the unpack itself.
-  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && [ -n "$ok" ] && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
+  // read-only subject never has to finish the unpack itself. A run that has already ended will unpack nothing more, so don't wait for it.
+  const script = `${quoted} -p warm -s --no-ask-user --no-auto-update >/dev/null 2>&1 & p=$!; n=0; while [ $n -lt 300 ]; do ex=$(find "$1/pkg" -name '.extracting-*' 2>/dev/null | head -1); ok=$(find "$1/pkg" -mindepth 2 -maxdepth 2 -type d ! -name '.*' 2>/dev/null | head -1); [ -z "$ex" ] && { [ -n "$ok" ] || ! kill -0 $p 2>/dev/null; } && break; n=$((n+1)); sleep 0.2; done; kill $p 2>/dev/null; wait $p 2>/dev/null; :`;
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
