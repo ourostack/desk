@@ -148,7 +148,7 @@ function recordedCardRoute({ root, paths, message, readback, card, captureId, de
  * it, never a nested `root`, because the push worker's delivery state is keyed by it (R6), and Desk tool steps name
  * paths relative to it.
  */
-export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null }) {
+export function commitRoute({ root, paths, message, readback = "unknown", card = null, deskRoot = root, capture = null, captureId = null, archiveRetry = null, unstagedArchive = null }) {
   const publish = { step: "Publish through Desk's push worker.", argv: publishArgv(deskRoot) }
   const published_when = publishedWhen(root, paths)
   if (archiveRetry) {
@@ -177,6 +177,15 @@ export function commitRoute({ root, paths, message, readback = "unknown", card =
     const newer = [["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths]]
     const proof = captureId === null ? { argv: check, expect: "exits 0 and prints \"state\":\"committed\"" } : recordedCommittedWhen(root, paths, message)
     if (publicationDeferred()) return localFinish(check, argvFor(true), proof, newer)
+    if (unstagedArchive) return {
+      summary: "Git refused to stage the archive. Check whether another commit saved just the matching log.",
+      steps: [
+        { step: `Check the captured move on ${capture.branch}. ${READS_ONLY} Exit 0: the move is already committed. Exit 3: go on. ${STOP}`, argv: [...check, "--check-archive"] },
+        { step: `Only on exit 3, run task_archive in this checkout on ${capture.branch}. It checks the moved files before staging them. If it reports archive_pending, preserve the files and report its reason.`, tool: "task_archive", arguments: unstagedArchive },
+      ],
+      committed_locally_when: proof,
+      published_when,
+    }
     const finish = [{ step: "Only if step 1 exited 3 (ready): commit exactly the captured change, once. Git runs the repository's hooks on a private index. If an unrelated commit wins the race, Desk checks again automatically before moving the branch. The shared index and working tree stay untouched. Exit 0 means it is committed; on any other exit, read back again with step 1 and stop unless it now exits 0.", argv: argvFor(true) }]
     return {
       summary: readback === "absent"
