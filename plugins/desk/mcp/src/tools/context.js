@@ -86,11 +86,21 @@ function unfinishedSteps(content) {
   return items.length ? items : null
 }
 
-function decisionReview(entries, maxChars) {
+const LOG_REVIEW_NOTE = "Excerpts, not permission. Check task.frontmatter for pause_reason or pause_at_cancellation and use desk_search with read_full for the dated words, scope and later entries. The owner's changes or withdrawals override an earlier yes; guesses and archive status don't."
+const CARD_REVIEW_NOTE = "Excerpts from the part of the card left out below, not permission. Use desk_search with this card's path for the dated words, scope and later changes."
+
+// A `note` puts the owner's words on the card, below a plan that can be too long to return.
+function cutPassages(body, shown) {
+  if (!shown.truncated) return []
+  // Bullets and paragraphs, each with its own continuation lines.
+  return body.split(/\n(?=[-*+] |#|\s*\n)/u).map(part => ({ text: part.trim() })).filter(({ text }) => !shown.text.includes(text))
+}
+
+function decisionReview(entries, maxChars, note = LOG_REVIEW_NOTE) {
   const matches = entries.filter(entry => LOG_PASSAGE.test(withoutFences(entry.text)))
   if (!matches.length) return null
   const review = {
-    note: "Excerpts, not permission. Check task.frontmatter for pause_reason or pause_at_cancellation and use desk_search with read_full for the dated words, scope and later entries. The owner's changes or withdrawals override an earlier yes; guesses and archive status don't.",
+    note,
     entries: [],
     truncated: false,
   }
@@ -259,7 +269,8 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   const fieldsUsed = frontmatterChars + (stepsTruncated ? 0 : stepChars)
   const bodyCap = Math.max(80, Math.min(remaining, cardCap) - fieldsUsed)
   const budgetedBody = truncateText(cleanBody, bodyCap)
-  const cardUsed = fieldsUsed + budgetedBody.text.length
+  const cutReview = decisionReview(cutPassages(cleanBody, budgetedBody), Math.min(remaining - fieldsUsed - budgetedBody.text.length, Math.floor(charBudget * 0.15)), CARD_REVIEW_NOTE)
+  const cardUsed = fieldsUsed + budgetedBody.text.length + (cutReview ? JSON.stringify(cutReview).length : 0)
   remaining = Math.max(0, remaining - cardUsed)
 
   // 2. Parent track.md scope (up to 15% of total budget or remaining).
@@ -320,6 +331,7 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
       updated,
       next_step: nextStep,
       ...(steps && !stepsTruncated ? { unfinished_steps: steps } : {}),
+      ...(cutReview ? { decision_review: cutReview } : {}),
       ...whole,
       frontmatter: card.data,
       content: budgetedBody.text,

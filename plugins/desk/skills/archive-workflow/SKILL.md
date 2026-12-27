@@ -17,7 +17,7 @@ when a task is done — merged or set aside — i slide it toward the back of th
 
 ## Archive a task
 
-Before putting away an untouched card, check the actual target. Here, use `desk_context` with `track` and `slug`. Compare `task.unfinished_steps` and `log_tail.decision_review` with the plan. Check the full log for later changes with `desk_search` using `log_tail.read_full`. Excerpts can miss a decision.
+Before putting away an untouched card, check the actual target. Here, use `desk_context` with `track` and `slug`. Compare `task.unfinished_steps`, `log_tail.decision_review` and, on a long card, `task.decision_review` with the plan. Check the full log for later changes with `desk_search` using `log_tail.read_full`. Excerpts can miss a decision.
 
 When passing `desk` to `task_archive`, **don't use this session's `desk_context`**. Resolve the target's registered name with `desk_status`. Read that member's `task.md`, `log.md` and any linked plan with `desk_search`, passing `desks: [registered name]` on every read. Verify the returned desk and paths. Never substitute another desk's same-named task. An unavailable source leaves the decision unknown.
 

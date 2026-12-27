@@ -1271,6 +1271,12 @@ test("identical free-text waiting labels bind distinct canonical condition IDs a
   assert.equal((await ledger(ctx)).at(-1).ending.person_source, "git_user")
 }))
 
+test("classifyPauseIntent reads long blank stretches without slowing down", () => {
+  const started = performance.now()
+  assert.equal(classifyPauseIntent(`Here is the file.${"\n".repeat(50_000)}${" ".repeat(50_000)}Pause this task.`), "pause")
+  assert.ok(performance.now() - started < 2_000)
+})
+
 test("classifyPauseIntent distinguishes explicit operator pause and resume directives from neutral questions and code nouns (#2734)", () => {
   assert.equal(classifyPauseIntent(null), null)
   for (const prompt of [
@@ -1284,6 +1290,21 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Put this on hold.",
     "Stop working on this for now.",
     "Please do not start work on this task yet.",
+    "Actually, don't start yet",
+    "No, don't start yet",
+    "Looks good, don't start yet",
+    "I like it, please don't start yet",
+    "Sounds good please don't start yet",
+    "Looks great, but don't start yet.",
+    "Sam: don't start yet",
+    "ok\ndon't start yet",
+    "The plan: build it all.\nLooks good\nDon't start yet",
+    "Meet at 10:30, don't start yet",
+    "Unpause it in March if CI is green; hold off for now",
+    "When CI is green unpause this; hold off until then.",
+    "If CI fails again, pause it.",
+    'Make the bar 5" wide. Pause this task. The other is 6" tall.',
+    "Fix the '26 report. Pause this task. The users' list can wait.",
     "For this task, please don’t start execution yet.",
     "Okay, don't start yet.",
     "Approved, don't start yet.",
@@ -1341,6 +1362,9 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Okay, resume now.",
     "Unpause and continue.",
     "Please unpause it now.",
+    "Unpause this. If CI fails again, pause it.",
+    "Take it off hold. If you get stuck, stop for now and tell me.",
+    "Don't pause this; if you hit a blocker, hold off until I'm back.",
     "Approved and please proceed.",
     "Don't pause, keep going.",
     "Don't hold off on this.",
@@ -1388,6 +1412,8 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Don't start execution of the tests yet.",
     "Don't start work on src/parser.js yet.",
     "Don't start this server yet.",
+    "The tests run but don't start yet.",
+    "Example: don't start yet",
     "For the upload, please don’t start it yet.",
     "For the print job, don’t start it yet; resume work on it in March.",
     "Translate this: don’t start execution yet; resume work in March.",

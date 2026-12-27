@@ -225,6 +225,22 @@ test("a legacy log keeps the date in the quote; the budget never cuts off a cond
   assert.equal((await read()).log_tail.decision_review.entries.at(-1).stamp, "2026-03-05")
 })
 
+test("a go saved with a note stays in view when a long plan pushes it out of the card's excerpt", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "garden", slug: "spring-plan" }
+  await task_create({ deskRoot, input: { ...input, title: "Garden", status: "processing", body: `## Plan\n\n${"Lay the next path. ".repeat(800)}\n` } })
+  await task_update({ deskRoot, input: { ...input, note: 'GO from Sam, 3 March: "yes, check 192.0.2.1 and build all of it"' } })
+  const { task, budget } = await desk_context({ deskRoot, input })
+  assert.equal(task.truncated, true)
+  assert.doesNotMatch(task.content, /GO from Sam/u)
+  assert.equal(task.decision_review.entries.length, 1)
+  assert.match(task.decision_review.entries[0].text, /GO from Sam, 3 March: "yes, check <redacted segment> and build all of it"/u)
+  assert.ok(budget.used_chars <= budget.char_budget)
+  const whole = await desk_context({ deskRoot, input: { ...input, token_budget: 32000 } })
+  assert.match(whole.task.content, /GO from Sam/u)
+  assert.equal(whole.task.decision_review, undefined)
+})
+
 test("a decision excerpt does not reveal credential-like text in the quote or unfinished work", async () => {
   const deskRoot = await mkTempDeskRoot()
   const input = { track: "garden", slug: "spring-plan" }
