@@ -9,6 +9,7 @@ import { mkTempRoot } from "./_temp_roots.js"
 import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { catchUpBehind } from "../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { checkoutDelivery, readSyncStatus, updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { lastStartRootKey, resolveDeskStateDir } from "../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { readPendingIsolations, recordedPublication } from "../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
@@ -720,21 +721,62 @@ test("an unreadable delivery pointer cannot revive a physical record cleared thr
   }
 })
 
+function failResolution(t, alias) {
+  const resolve = realpathSync.native
+  return t.mock.method(realpathSync, "native", (dir, ...args) => {
+    if (dir === alias) throw Object.assign(new Error("unreadable root"), { code: "EACCES" })
+    return resolve(dir, ...args)
+  })
+}
+
 test("an unreadable physical root cannot use a delivery record under the link name", async (t) => {
   const { root, prior } = await nestedWithHeldCommit(t)
   const alias = path.join(await mkTempRoot("desk-content-unresolved-"), "desk")
   await fs.symlink(root, alias, "junction")
   await legacyStatus(alias, { delivered: [prior] })
-  const resolve = realpathSync.native
-  const mock = t.mock.method(realpathSync, "native", (dir, ...args) => {
-    if (dir === alias) throw Object.assign(new Error("unreadable root"), { code: "EACCES" })
-    return resolve(dir, ...args)
-  })
+  const mock = failResolution(t, alias)
   const write = () => update(alias, { note: "No identity.", content_home: context() })
   await assert.rejects(write(), /content_home_unpublished_base/u)
   updateSyncStatus(alias, process.env, { delivered: [prior] })
   mock.mock.restore()
   await assert.rejects(write(), /content_home_unpublished_base/u)
+})
+
+test("a transient lookup failure cannot let catch-up move a retargeted checkout or lose the original delivery", async (t) => {
+  const { root, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-transient-")
+  const alias = path.join(base, "desk")
+  const other = path.join(base, "other")
+  await fs.cp(root, other, { recursive: true })
+  await fs.symlink(root, alias, "junction")
+  const options = { root: alias, env: process.env }
+  const pending = [{ candidate: prior }]
+  updateSyncStatus(alias, process.env, { delivered: [prior], pending_isolations: pending })
+  await fs.rename(alias, path.join(base, "previous"))
+  await fs.symlink(other, alias, "junction")
+  const mock = failResolution(t, alias)
+  const checkHeld = () => {
+    const { delivered } = readSyncStatus(options)
+    const spawnGit = (command, args, opts) => {
+      assert.ok(!args.includes("read-tree") && !args.includes("update-ref"), `unexpected checkout move: ${args.join(" ")}`)
+      return spawnSync(command, args, opts)
+    }
+    assert.equal(catchUpBehind({ ...options, delivered, spawnGit }).state, "diverged")
+    assert.deepEqual(delivered, [])
+    assert.deepEqual(readPendingIsolations(options), pending)
+  }
+  checkHeld()
+  const parent = git(other, ["rev-parse", "HEAD^"])
+  const merged = updateSyncStatus(alias, process.env, current => {
+    assert.deepEqual(current.delivered, [])
+    return { delivered: [...current.delivered, parent], fetchedAt: 42 }
+  })
+  assert.deepEqual(merged.delivered, [])
+  mock.mock.restore()
+  checkHeld()
+  assert.equal(readSyncStatus(options).fetchedAt, 42)
+  assert.deepEqual(checkoutDelivery(root, process.env), [prior])
+  assert.equal(git(other, ["rev-parse", "HEAD"]), prior)
 })
 
 test("an upgrade keeps isolation and checkout recovery records under the original alias", async (t) => {

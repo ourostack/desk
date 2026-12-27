@@ -296,11 +296,11 @@ function deliveryKey(root) {
   }
 }
 
-// Keep the worker's ledger intact across upgrades. Only a known change of checkout
-// makes its IDs inapplicable to the worker reading or extending the record.
+// Keep the worker's legacy ledger across upgrades. A bound ledger can be used only
+// while the path resolves to its original checkout.
 function workerStatus(status, key) {
   const previous = status?.delivery_proof?.root
-  return previous && key && previous !== key ? { ...status, delivered: [] } : status
+  return previous && previous !== key ? { ...status, delivered: [] } : status
 }
 
 // A worker predating this binding can replace `delivered` while preserving unknown fields.
@@ -358,8 +358,13 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
     const changes = typeof patch === "function" ? patch(current) : patch
     next = { ...stored, ...changes }
     recordsDelivery = Object.hasOwn(changes, "delivered")
-    if (recordsDelivery) {
-      next.delivery_proof = key !== null && Array.isArray(next.delivered)
+    if (recordsDelivery && key === null) {
+      // Keep the IDs and their binding together. Losing the binding would make them
+      // look like legacy IDs to the next worker, even after the link moved.
+      next.delivered = stored.delivered
+      next.delivery_proof = stored.delivery_proof
+    } else if (recordsDelivery) {
+      next.delivery_proof = Array.isArray(next.delivered)
         ? deliveryProof(key, next.delivered, typeof patch === "function" ? current : null)
         : undefined
     }
