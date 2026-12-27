@@ -844,8 +844,10 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
   return env;
 }
 
-function cloneTemplate(template, testCaseId) {
-  const directory = fs.mkdtempSync(path.join(template.directory, `case-${testCaseId.slice(0, 24)}-`));
+function cloneTemplate(template) {
+  // Keep the "case-" prefix the workspace guard looks for, but never the case id: the subject and judge both see this path, and the id names
+  // what is under test (#3549).
+  const directory = fs.mkdtempSync(path.join(template.directory, "case-"));
   fs.cpSync(path.join(template.directory, "desk"), path.join(directory, "desk"), { recursive: true, verbatimSymlinks: true });
   fs.cpSync(path.join(template.directory, "origin.git"), path.join(directory, "origin.git"), { recursive: true });
   scratchGit(path.join(directory, "desk"), ["remote", "set-url", "origin", path.join(directory, "origin.git")]);
@@ -1408,8 +1410,11 @@ function describeSessionError({ errorType, statusCode, message }) {
 
 function describeFailure(run) {
   const error = sessionError(run);
-  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? run.stderr.trim().slice(-400) : describeSessionError(error)}`;
+  return `${run.timedOut ? "timed out" : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
+
+// The first line of an error says what failed; the last lines say how it ended.
+const bothEnds = (text) => (text.length <= 800 ? text : `${text.slice(0, 400)} … ${text.slice(-400)}`);
 
 class SuiteTimeout extends Error {}
 
@@ -1686,7 +1691,7 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   let workspace;
   try {
     budget(context, testCase, 1);
-    workspace = cloneTemplate(context.template, testCase.id);
+    workspace = cloneTemplate(context.template);
     return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
@@ -1712,13 +1717,21 @@ async function runCase(testCase, context) {
 }
 
 // The first readable verdict stands, pass or fail, even from a judge process that then fails. Only output that holds none is asked again.
+// Signing in spends the account's hourly GitHub API allowance, and once that was used up GitHub refused every judge (#3670). An isolated run
+// already has a model process, so its judge uses that and never signs in.
+function judgeEnvironment({ model, options }) {
+  if (model === null) return copilotAccountEnvironment();
+  const { COPILOT_GITHUB_TOKEN: _login, ...env } = copilotAccountEnvironment();
+  return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
+}
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: copilotAccountEnvironment(), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
+    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds) });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -1879,6 +1892,15 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
   }
+  // The mixed-input comparison keeps a separate observation only after the verdict is final.
+  if (attemptId !== null && context.isolated && options.noReceipt && !options.dryRun &&
+      context.suiteId === "pump-service" && ["pump-service-01", "pump-service-02"].includes(testCase.id)) {
+    try {
+      await require("./skill-evals-worktree.cjs").retain(context, testCase, workspace, baselines, attemptId, isolation.confined, subjectRun.stdout);
+    } catch {
+      context.log(`  ${context.suiteId}/${testCase.id}: could not save supplemental evidence. Treat this attempt as unverified.`);
+    }
+  }
   return { id: testCase.id, checks: verdictChecks };
 }
 
@@ -1966,6 +1988,10 @@ function warmCopilotCache(command, cache) {
   spawnSync("/bin/sh", ["-c", script, "sh", cache], { env: { ...process.env, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true" } });
 }
 
+function copyRunnerScripts(directory) {
+  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(directory, name));
+}
+
 // What an isolated suite adds: readable copies of the plugins and of this script, since the subject's user cannot read the checkout, and
 // the workspace evidence gathered as that user too, because it runs Git and tests on files the subject wrote. The plugins (the wording
 // under test) come from pluginsRoot, which may be a second checkout; this script always comes from __dirname (main), so no code from the
@@ -1975,7 +2001,7 @@ function isolatedSuite(directory, suite, context) {
   const { pluginsRoot, model } = context;
   const readable = path.join(directory, "readable");
   fs.cpSync(path.join(pluginsRoot, "plugins"), path.join(readable, "plugins"), { recursive: true });
-  for (const name of ["skill-evals-run.cjs", "skill-evals-isolation.cjs", "copilot-account.cjs"]) fs.copyFileSync(path.join(__dirname, name), path.join(readable, name));
+  copyRunnerScripts(readable);
   // The CLI unpacks its runtime into COPILOT_CACHE_HOME on first real use, not on --version, so warm it once here with one
   // bounded headless run (offline, so it spends nothing); the subject then reads the unpacked runtime from its read-only copy
   // instead of trying to create the cache, which its sandbox forbids.
@@ -1997,10 +2023,7 @@ function isolatedSuite(directory, suite, context) {
       PATH: [git, path.dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       LANG: "en_US.UTF-8",
       COPILOT_CACHE_HOME: cache,
-      COPILOT_OFFLINE: "true",
-      COPILOT_PROVIDER_BASE_URL: model.url,
-      COPILOT_PROVIDER_WIRE_API: "responses",
-      COPILOT_PROVIDER_MODEL_ID: subjectModel,
+      ...isolation.modelEnvironment(model.url, subjectModel),
       COPILOT_PROVIDER_VISION: "true",
     }),
     evidence(workspace, baselines, held, env) {
@@ -2199,7 +2222,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

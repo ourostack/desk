@@ -1,3 +1,0 @@
-One agent's "hold" could stop everyone's work for days with no person behind it. An agent handed one now looks for the person who asked. If nobody is named and no specific harm is described, it asks which exact records to keep, copies any its own work would overwrite, and carries on. A stop that a named person asked for is followed, and the owner hears straight away. The rule is in [`preflight-actions`](skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to), and `work-orchestration` no longer describes merge holds between agents.
-
-When an issue's look-again time passes, the wake now says to end a wait that names no issue, event or person, instead of renewing it until someone with authority lifts it.

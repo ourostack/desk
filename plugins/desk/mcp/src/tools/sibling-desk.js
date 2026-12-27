@@ -16,6 +16,9 @@ const real = (p) => {
   }
 }
 
+/** Whether `desk` is the folder of the desk this session already writes to, which needs no registration. */
+export const isBoundDesk = (desk, boundRoot) => typeof desk === "string" && path.isAbsolute(desk.trim()) && real(desk.trim()) === real(boundRoot)
+
 function refusal(tool, problem) {
   return Object.assign(new Error(`${tool}: Pass a registered desk, or leave \`desk\` out: ${problem} Nothing was changed.`), { code: "card_tool_desk_not_registered" })
 }
