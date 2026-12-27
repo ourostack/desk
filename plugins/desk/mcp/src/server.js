@@ -41,6 +41,7 @@ import {
 } from "./tools/task.js"
 import { taskFocus, findCard } from "./tools/task-focus.js"
 import { validateWriteSegment } from "./util/paths.js"
+import { redactCredentialLikeText } from "./util/redact.js"
 import { taskSignoff } from "./tools/task-signoff.js"
 import { track_create, track_update } from "./tools/track.js"
 import { taskMoveRequested, moveTaskWith, trackRenameRequested, renameTrackWith } from "./tools/move.js"
@@ -377,7 +378,13 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
     // Doctor reports can leave this desk. Keep log excerpts in the session.
     if (name !== "desk_doctor" && result !== null && typeof result === "object" && !Array.isArray(result)) {
-      result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal }) }
+      const { siblingLogs } = statusContext
+      const log = result.log ?? result
+      if (siblingLogs && name === "task_update" && target.deskRoot !== deskRoot && log.commit === "queued") {
+        if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: redactCredentialLikeText(desk), paths: new Set() })
+        siblingLogs.get(target.deskRoot).paths.add(log.path)
+      }
+      result = { ...result, ...await logConflictFields({ root: target.deskRoot, env, person: targetPerson, signal, siblingLogs: target.deskRoot === deskRoot ? siblingLogs : undefined }) }
     }
     // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
     return {

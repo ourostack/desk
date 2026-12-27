@@ -223,6 +223,7 @@ export function createDeskSession(deps) {
     },
   })
   const staleCard = createStaleCardLead({ env, focus, context })
+  const siblingLogs = new Map()
   let headWatch = null
   let headTimer = null
   let headBinding = null
@@ -399,6 +400,7 @@ export function createDeskSession(deps) {
 
   function forgetAuthority() {
     invalidateStatus()
+    siblingLogs.clear()
     forgetSearch()
     context.authority = null
     context.person = null
@@ -998,6 +1000,7 @@ export function createDeskSession(deps) {
       activation: context.activation,
       runtime: context.runtime,
       member: context.member ?? null,
+      siblingLogs,
       focus,
       search,
     }
@@ -1240,6 +1243,8 @@ export function createDeskSession(deps) {
         : { ...payload, status_detail_from: detailFrom,
           status_detail: `${payload.status_detail ?? "cached: this detail belongs to the currently admitted context."} Destination verification is pending; this detail is not permission to dispatch an operation.` }
     }
+    // A joined or cached detail may predate an edit or a resolution. Never replay its recovery commands.
+    if (payload.status_detail_from) delete payload.desk_log_conflicts
     // Search status comes straight from the session's search engine, which answers at once. The runtime status run
     // also carries it, but on a large desk that run rarely finishes within this call's budget.
     if (context.search) payload = { ...payload, search: context.search.searchStatus() }
@@ -1290,7 +1295,7 @@ export function createDeskSession(deps) {
     run.signal = signal ? AbortSignal.any([signal, run.controller.signal]) : run.controller.signal
     // Capture before the asynchronous status call yields to a new admission.
     const request = {
-      deskRoot: context.root.root, name: "desk_status", input, person: context.person ?? null,
+      deskRoot: context.root.root, name: "desk_status", input, person: context.person ?? null, env,
       statusContext: statusContext(context.search),
       signal: run.signal,
     }

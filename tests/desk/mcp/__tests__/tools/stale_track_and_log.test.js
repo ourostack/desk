@@ -11,7 +11,8 @@ import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/
 import { commitWaitingLogs, waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { holdsOtherText, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { beforeWrite, logMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
-import { runPushWorker, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { commitPendingLogs, runPushWorker, readSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
@@ -537,16 +538,27 @@ test("text a save took in from main is not called somebody else's draft", async 
   assert.equal(commitWaitingLogs(mine), "committed")
 })
 
-async function waitingConflict({ mine = "My ruling", other = "Their ruling" } = {}) {
-  const { origin, theirs, main } = await fixture()
-  const root = path.join(path.dirname(origin), "desk")
+async function waitingConflict({ mine = "My ruling", other = "Their ruling", second = false, queue = true } = {}) {
+  const { origin, theirs, main, other: writer } = await fixture()
+  const root = path.join(await fs.realpath(path.dirname(origin)), "desk")
+  const next = "track/next/log.md"
+  if (second) {
+    await fs.mkdir(path.join(writer, "track/next"))
+    await fs.writeFile(path.join(writer, "track/next/task.md"), CARD)
+    await theirs(next, () => HEADER + entry(1, "Old text"))
+  }
   git(path.dirname(origin), "clone", "-q", origin, root)
   git(root, "config", "user.email", "test@example.com")
   git(root, "config", "user.name", "Test")
   git(root, "switch", "-qc", "work")
+  if (second) {
+    await theirs(next, () => HEADER + entry(1, "Their second ruling"))
+    await fs.writeFile(path.join(root, next), HEADER + entry(1, "My second ruling"))
+    await task_update({ deskRoot: root, input: { track: "track", slug: "next", log: "Second update" }, schedulePush: push })
+  }
   await theirs(LOG, (text) => text.replace("Seed entry", other))
   await fs.writeFile(path.join(root, LOG), HEADER + entry(1, mine))
-  assert.equal((await log(root, "My later entry")).commit, "queued")
+  if (queue) assert.equal((await log(root, "My later entry")).commit, "queued")
   const env = { ...process.env, DESK: root, XDG_STATE_HOME: path.join(path.dirname(origin), "state") }
   const read = async (options = {}) => {
     const reply = await callTool({ deskRoot: root, name: "desk_ready", input: {}, env, ...options })
@@ -555,6 +567,69 @@ async function waitingConflict({ mine = "My ruling", other = "Their ruling" } = 
   }
   return { root, main, read, env }
 }
+
+test("unstaging or editing a waiting log keeps the warning but removes unsafe recovery advice", async () => {
+  const { root, env, read } = await waitingConflict()
+  commitPendingLogs({ root, env })
+  const live = path.join(root, LOG)
+  await fs.appendFile(live, "Private new draft\n")
+  const changed = (await read()).desk_log_conflicts
+  git(root, "restore", "--staged", "--", LOG)
+  const unstaged = (await read()).desk_log_conflicts
+  for (const notices of [changed, unstaged]) {
+    assert.equal(notices?.[0].path, LOG)
+    assert.match(notices[0].reason, /compare|diff/iu)
+    assert.doesNotMatch(JSON.stringify(notices), /restore|checkout|Private new draft|My ruling/u)
+  }
+  assert.match(await fs.readFile(live, "utf8"), /Private new draft/u)
+})
+
+test("a failed fetch after a recurring clash and a failed listing cannot erase unseen waiting conflicts", async () => {
+  const { root, env, read } = await waitingConflict({ second: true })
+  commitPendingLogs({ root, env })
+  const paths = async () => (await read()).desk_log_conflicts?.map(item => item.path).sort()
+  const expected = ["track/next/log.md", LOG]
+  assert.deepEqual(await paths(), expected)
+  let fetches = 0
+  const refuse = (when) => (cmd, args, options) => when(args) ? { status: 1, stdout: "", stderr: "refused" } : spawnSync(cmd, args, options)
+  commitPendingLogs({ root, env, spawnGit: refuse(args => args.includes("fetch") && ++fetches === 2) })
+  assert.equal(fetches, 2)
+  const afterFetch = await paths()
+  commitPendingLogs({ root, env, spawnGit: refuse(args => args.includes("status")) })
+  assert.deepEqual({ afterFetch, afterList: await paths() }, { afterFetch: expected, afterList: expected })
+})
+
+test("only the session that queued a sibling log gets a pointer back there on its next bound reply", async (t) => {
+  const { root } = await waitingConflict({ queue: false })
+  const bound = await mkTempDeskRoot()
+  const registry = path.join(bound, "desks.md")
+  await fs.writeFile(registry, `| desk | local path | repo |\n|---|---|---|\n| sibling | ${root} | sample/sibling |\n`)
+  const sessionEnv = { ...process.env, DESK: bound, DESK_REGISTRY: registry }
+  const open = async () => {
+    const base = await mkTempDeskRoot()
+    const session = createDeskSession({
+      args: { person: null }, env: sessionEnv, deskStateDir: path.join(base, "state"), readinessStateHome: path.join(base, "readiness"),
+      resolveInputs: async () => ({ root: { root: bound, source: "explicit-root" }, activation: { activationStatus: null,
+        readinessPolicy: { lexical: "required", semantic: "unsupported", write_authority: "workspace", authority_provider: null, root: "workspace" }, stateBranch: null } }),
+      loadRuntime: async () => ({ runtimeServer: { callTool, createSearchEngine: () => ({ warm() {}, searchStatus: () => ({ state: "idle" }), async close() {} }) }, runtimeStatus: { state: "ready" } }),
+    })
+    t.after(() => session.dispose())
+    await session.admission.refresh()
+    return async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  }
+  const owner = await open()
+  const other = await open()
+  const queued = await owner("task_update", { desk: "sibling", track: "track", slug: "outcome", log: "New entry" })
+  assert.equal(queued.commit, "queued", JSON.stringify(queued))
+  await t.waitFor(() => assert.equal(readSyncStatus({ root, env: sessionEnv })?.log_conflicts?.length, 1), { timeout: 90_000, interval: 100 })
+  assert.equal((await other("desk_ready")).desk_log_conflicts, undefined)
+  const notice = (await owner("desk_ready")).desk_log_conflicts
+  assert.match(notice?.[0].reason ?? "", /sibling/u)
+  assert.doesNotMatch(JSON.stringify(notice), /Their ruling|My ruling|New entry|restore/u)
+  assert.equal(readSyncStatus({ root: bound, env: sessionEnv })?.log_conflicts, undefined)
+  git(root, "restore", "--staged", "--worktree", "--", LOG)
+  assert.equal((await owner("desk_ready")).desk_log_conflicts, undefined)
+})
 
 test("the next Desk reply explains a waiting log conflict without publishing it or reporting other logs as failed", async () => {
   const { root, main, read, env } = await waitingConflict()

@@ -139,17 +139,30 @@ export function clearLogsPending({ root, env }) {
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
+const logStatusArgs = records => ["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain=v1", "-z",
+  "--no-renames", "--untracked-files=all", "--", ...records.map(record => record.path)]
+
+// A missing path in a complete listing is clean. A failed listing proves nothing about any log.
+function logStates(result) {
+  if (result.status !== 0 || result.error || typeof result.stdout !== "string" || (result.stdout && !result.stdout.endsWith("\0"))) return null
+  return new Map(result.stdout.split("\0").filter(Boolean).map(entry => [entry.slice(3), entry.slice(0, 2)]))
+}
+
 /** The push worker and session start both leave the same notice for the next reply. Never clear a concurrent worker's notice. */
-export function commitPendingLogs({ root, env, spawnGit }) {
+export function commitPendingLogs({ root, env, spawnGit = spawnSync }) {
   const observed = readSyncStatus({ root, env })?.log_conflicts
-  const previous = Array.isArray(observed) ? observed : []
+  const previous = Array.isArray(observed) ? observed.filter(record => typeof record?.path === "string") : []
   const conflicts = []
   const result = commitWaitingLogs(root, spawnGit, conflicts)
-  if (conflicts.length || (previous.length && ["empty", "committed"].includes(result))) {
+  if (conflicts.length || previous.length) {
     try {
+      const changed = previous.length ? logStates(run(spawnGit, root, logStatusArgs(previous))) : null
+      const replaced = new Set(conflicts.map(record => record.path))
+      const cleared = previous.filter(record => replaced.has(record.path) || (changed && !changed.has(record.gitPath ?? record.path)))
+      if (!cleared.length && !conflicts.length) return result
       updateSyncStatus(root, env, (current) => {
         const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
-        const kept = records.filter(entry => entry && !previous.some(seen => isDeepStrictEqual(entry, seen)))
+        const kept = records.filter(entry => entry && !cleared.some(seen => isDeepStrictEqual(entry, seen)))
         const next = [...kept, ...conflicts.filter(entry => !kept.some(other => other.path === entry.path))]
         return { log_conflicts: next.length ? next : undefined }
       })
@@ -197,6 +210,11 @@ export function reportGitReadFailure(reason) {
 }
 
 const gitReads = createGitReader({ onError: reportGitReadFailure })
+
+/** Local status of just the logs named in a notice. */
+export async function readLogStates(root, records, signal) {
+  return logStates(await runAsync(root, logStatusArgs(records), signal, NO_NETWORK))
+}
 
 /** Read the two sides of all waiting log conflicts in one local Git call, off the thread serving desk_status. */
 export function readLogBlobs(root, records, signal) {

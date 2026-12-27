@@ -2433,9 +2433,11 @@ test("desk_status serves a fresh detail once no older computation is running, an
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })
   await session.admission.refresh()
-  runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "fresh" } }) }] })
+  const conflicts = [{ path: "t/job/log.md", reason: "Keep both versions before restoring the file" }]
+  runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "fresh" }, desk_log_conflicts: conflicts }) }] })
   const fresh = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
   assert.equal(fresh.local_db.state, "fresh")
+  assert.deepEqual(fresh.desk_log_conflicts, conflicts)
   assert.equal(fresh.status_detail, undefined)
   assert.equal(fresh.status_detail_from, undefined)
   assert.equal(fresh.detail_pending, undefined)
@@ -2444,6 +2446,7 @@ test("desk_status serves a fresh detail once no older computation is running, an
   const cached = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
   assert.ok(Date.now() - cachedStarted < 200, `desk_status took ${Date.now() - cachedStarted} ms`)
   assert.equal(cached.local_db.state, "fresh")
+  assert.equal(cached.desk_log_conflicts, undefined, "cached status must not repeat old recovery commands")
   assert.match(cached.status_detail, /^cached: .*this detail is from \d{4}-/u)
 })
 
@@ -2480,13 +2483,14 @@ test("desk_status: a call that arrives while a computation runs waits its own bu
   let computations = 0
   runtime.callTool = () => {
     computations += 1
-    return new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "shared" } }) }] }), 30))
+    return new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "shared" }, desk_log_conflicts: [{ path: "t/job/log.md" }] }) }] }), 30))
   }
   const replies = (await Promise.all([session.callTool({ name: "desk_status", input: { detail: true } }), session.callTool({ name: "desk_status", input: { detail: true } })])).map(payload)
   assert.equal(computations, 1)
   assert.deepEqual(replies.map((reply) => reply.local_db.state), ["shared", "shared"])
   const joined = replies.filter((reply) => reply.status_detail !== undefined)
   assert.equal(joined.length, 1, "the call that started the computation gets a fresh detail, the one that joined it a detail marked with its start")
+  assert.equal(joined[0].desk_log_conflicts, undefined)
   assert.match(joined[0].status_detail, /^cached: this detail comes from a runtime status computation .* already running when this call arrived; it started at \d{4}-/u)
   assert.equal(typeof joined[0].status_detail_from, "string")
 })

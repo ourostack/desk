@@ -6,7 +6,7 @@ import { commitFailure } from "../util/route-around.js"
 import { attributeDeskPath } from "./admission-isolation.js"
 import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
-import { readLogBlobs, readSyncStatus } from "./sync-worker.js"
+import { readLogBlobs, readLogStates, readSyncStatus } from "./sync-worker.js"
 
 function ownLog(record, person) {
   const file = record?.path
@@ -36,23 +36,21 @@ function passageReader(output) {
   }
 }
 
-/** Only this desk's own task logs. No Git reads on a desk without a recorded conflict. */
-export async function logConflictFields({ root, env, person = null, signal }) {
-  if (!root || isHosted(env) || startupChangesNothing(env)) return {}
+async function ownConflicts({ root, env, person = null, signal }) {
   const records = readSyncStatus({ root, env })?.log_conflicts
-  if (!Array.isArray(records) || (!person && isCrewWorkspace(root))) return {}
+  if (!Array.isArray(records) || (!person && isCrewWorkspace(root))) return []
   const own = records.filter(record => ownLog(record, person))
-  if (!own.length) return {}
-  const result = await readLogBlobs(root, own, signal)
+  if (!own.length) return []
+  const [result, states] = await Promise.all([readLogBlobs(root, own, signal), readLogStates(root, own, signal)])
   const read = passageReader(result.stdout)
   const conflicts = []
-  for (const { path: file, branch, blobs, passages, known, lost } of own) {
+  for (const { path: file, gitPath = file, branch, blobs, passages, known, lost } of own) {
     const main = read(blobs[0], passages?.[0])
     const mine = read(blobs[1], passages?.[1])
-    // A restore or another save can settle the conflict before the worker runs again.
-    if (result.status === 0 && mine === null) continue
-    if (result.status !== 0 || main === null) {
-      conflicts.push({ path: file, status: "unknown", reason: `Desk could not recheck a log conflict in ${file}. Run git status in the desk and compare the log with ${branch} before saving it.` })
+    // Unstaging is not a resolution. Only suggest restoring the exact staged version, with no later edits on disk.
+    if (states && !states.has(gitPath)) continue
+    if (main === null || mine === null || !["M ", "A "].includes(states?.get(gitPath))) {
+      conflicts.push({ path: file, status: "unknown", reason: `Desk found a log conflict in ${file} and can't confirm both versions still match what it saw. Keep all edits. Run git status in the desk and compare the working file and the staged version with ${branch} before saving it.` })
       continue
     }
     const committed = clashAnswer({
@@ -60,6 +58,26 @@ export async function logConflictFields({ root, env, person = null, signal }) {
       clash: { file, target: file, known, lost, main, mine },
     })
     conflicts.push({ path: file, ...commitFailure({ root, paths: [file], committed }) })
+  }
+  return conflicts
+}
+
+/** A sibling's log stays in that desk. Only the session that queued it gets a pointer back, without any excerpts. */
+export async function logConflictFields({ root, env, person, signal, siblingLogs }) {
+  if (!root || isHosted(env) || startupChangesNothing(env)) return {}
+  const conflicts = await ownConflicts({ root, env, person, signal })
+  for (const [sibling, { name, paths }] of siblingLogs ?? []) {
+    if (sibling === root) continue
+    const records = readSyncStatus({ root: sibling, env })?.log_conflicts
+    if (!Array.isArray(records)) continue
+    const ours = records.filter(record => paths.has(record?.path))
+    if (!ours.length) continue
+    const states = await readLogStates(sibling, ours, signal)
+    if (states) {
+      for (const record of ours) if (!states.has(record.gitPath ?? record.path)) paths.delete(record.path)
+      if (!paths.size) siblingLogs.delete(sibling)
+    }
+    if (!states || states.size) conflicts.push({ status: "waiting", reason: `A log you queued in ${name} conflicts with the default branch. Open that desk and call desk_status to compare the versions before saving.` })
   }
   return conflicts.length ? { desk_log_conflicts: conflicts } : {}
 }

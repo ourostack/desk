@@ -220,7 +220,7 @@ export function clashAnswer({ top, relPaths, full, remoteRef, branch, preview = 
     ...fail(relPaths, what, "another session changed the file after this branch last took in the default branch", `git -C ${inTop} diff HEAD ${remoteRef} -- ${named}`, `nothing was published. ${again}`),
     newer: { top, files: [file], remoteRef, again },
     clashed: relPaths[full.indexOf(target)],
-    conflict: { branch, known, lost, blobs, passages },
+    conflict: { branch, known, lost, blobs, passages, gitPath: file },
   }
 }
 
