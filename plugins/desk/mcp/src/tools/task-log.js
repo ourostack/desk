@@ -45,7 +45,7 @@ const digest = (file) => createHash("sha256").update(readFileSync(file)).digest(
 const pad = (value) => String(value).padStart(2, "0")
 const stamp = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 
-/** Commits the task's log when all it holds beyond Git is what this process wrote and its worker hasn't committed yet, so a move that follows isn't told another session is working there. */
+/** Commits the task's log when it is still as this process last wrote it and the worker hasn't committed it yet, so a move that follows isn't told another session is working there. */
 export function commitOwnLog(root, taskDir, spawnGit, env) {
   const file = path.join(taskDir, LOG_FILE)
   if (!written.has(file) || !existsSync(file) || written.get(file) !== digest(file)) return

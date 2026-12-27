@@ -11,8 +11,8 @@
 // session's main agent because a subagent shares the session's server.
 
 import * as path from "node:path"
-import { readMarkdown, pathExists } from "../util/fm.js"
-import { EFFECTIVE_ROOT_MISSING, deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
+import { readMarkdown } from "../util/fm.js"
+import { deskRelativePath, resolveWriteTarget, validateWriteSegment } from "../util/paths.js"
 import { recentProgress } from "./task-body.js"
 import { nextStepOf } from "../desk/active-tasks.js"
 import { settledLinks } from "./settled-links.js"

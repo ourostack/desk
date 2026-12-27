@@ -68,7 +68,7 @@ import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { prepareCardLog } from "./task-log.js"
-import { archivedAnswer, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
+import { archivedAnswer, assertKnownStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
@@ -1278,9 +1278,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     example: DONE_EVIDENCE_EXAMPLE,
   })
 
-  if (frontmatter != null && Object.hasOwn(frontmatter, "status") && !LIFECYCLE_STATES.includes(frontmatter.status)) {
-    throw Object.assign(new Error(`task_update: ${invalidStatusMessage(frontmatter.status)} (set in \`status\` or \`frontmatter.status\`)`), { code: "task_update_set_in_status_or_frontmatter" })
-  }
+  if (frontmatter != null && Object.hasOwn(frontmatter, "status")) assertKnownStatus(frontmatter.status)
 
   // An archived card is changed where it is and stays archived.
   const found = await findCard({ deskRoot, person, track, slug })

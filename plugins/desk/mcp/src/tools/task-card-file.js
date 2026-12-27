@@ -2,7 +2,7 @@
 
 import { existsSync } from "node:fs"
 import * as path from "node:path"
-import { TERMINAL_STATES } from "../desk/lifecycle.js"
+import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
 import { pathExists } from "../util/fm.js"
 import { EFFECTIVE_ROOT_MISSING, deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 
@@ -48,12 +48,20 @@ export function archivedAnswer({ deskRoot, found, track, slug }) {
   return { archived_note: `The task is archived and stays there; this change is saved in the archive. ${back}` }
 }
 
+/** Refuses a status no card can have. */
+export function assertKnownStatus(status) {
+  if (LIFECYCLE_STATES.includes(status)) return
+  throw Object.assign(new Error(`task_update: ${invalidStatusMessage(status)} (set in \`status\` or \`frontmatter.status\`)`), { code: "task_update_set_in_status_or_frontmatter" })
+}
+
 /** Live work belongs in the track, where boot and the reminders look, so a status that carries an archived task on needs the task brought back. `current` is the status the card has now. */
 export function assertStaysFinished({ deskRoot, found, track, slug, status, current, code }) {
   if (!found.archived || status === undefined || status === current || TERMINAL_STATES.includes(status)) return
   const why = `the task is in the archive, and ${status} is a status for live work. Nothing was changed.`
+  // Bringing the whole track back leaves a task that sat in the track's own archive there.
+  const inTrackArchive = found.trackArchived && path.basename(path.dirname(path.dirname(found.file))) === "_archive" && !existsSync(path.join(path.dirname(path.dirname(path.dirname(trackCardOf(found.file)))), track))
   throw Object.assign(new Error(found.trackArchived
-    ? `task_update: Bring the task back, commit that, then make the same call: ${why} ${trackBackCommand({ deskRoot, file: found.file, track, slug })}.`
+    ? `task_update: Bring the task back, commit that, then make the same call${inTrackArchive ? " with `unarchive: true`" : ""}: ${why} ${trackBackCommand({ deskRoot, file: found.file, track, slug })}.`
     : `task_update: Make the same call with \`unarchive: true\` to bring the task back and carry it on: ${why}`), { code })
 }
 

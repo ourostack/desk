@@ -37,7 +37,7 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
-import { assertStaysFinished } from "./task-card-file.js"
+import { assertKnownStatus, assertStaysFinished } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
@@ -129,11 +129,13 @@ export async function moveTaskWith(update, args) {
     const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
     return { ...moved, update: updated }
   }
-  // Both would stop the update once the move is saved, so they are said first.
+  // Each would stop the update once the move is saved, so they are said first.
   const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
+  const status = rest.status ?? frontmatter?.status
+  if (status !== undefined) assertKnownStatus(status)
   if (planned.staysArchived) {
     const { data } = await readMarkdown(planned.file)
-    assertStaysFinished({ deskRoot, found: { file: planned.file, archived: true }, track, slug, status: rest.status ?? frontmatter?.status, current: data.status, code: "task_update_move_archived_with_update" })
+    assertStaysFinished({ deskRoot, found: { file: planned.file, archived: true }, track, slug, status, current: data.status, code: "task_update_move_archived_with_update" })
   }
   const moved = await moveTask(move)
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)

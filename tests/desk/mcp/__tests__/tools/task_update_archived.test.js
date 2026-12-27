@@ -84,6 +84,7 @@ test("a rename with a live status, or with frontmatter that can't be read, is re
   for (const [input, code] of [
     [{ status: "processing" }, "task_update_move_archived_with_update"],
     [{ frontmatter: '{"status":"processing"}' }, "task_update_move_archived_with_update"],
+    [{ status: "doing" }, "task_update_set_in_status_or_frontmatter"],
     [{ frontmatter: "{status" }, "object_input_pass_as_a_json_object"],
   ]) {
     assert.equal((await call({ to_slug: "new", ...input })).code, code)
@@ -113,6 +114,7 @@ test("a task whose whole track is archived is changed there, and the answer name
   assert.equal(answer.log.path, "_archive/t/_archive/old/log.md")
   assert.match(answer.archived_note, /Its track is archived too\. From the desk root, bring the track back with `git mv _archive\/t t` and commit that\.$/u)
   assert.match(await fs.readFile(path.join(root, "_archive", "t", "track.md"), "utf8"), /\| done \|/u)
+  await assert.rejects(update({ status: "processing" }), /make the same call with `unarchive: true`: .*bring the track back with `git mv _archive\/t t`\.$/u)
   await fs.mkdir(path.join(root, "t"))
   await assert.rejects(update({ status: "processing" }), /Bring the task back, commit that, then make the same call.*move the task into it with `git mv _archive\/t\/_archive\/old t\/old`\.$/u)
 })
