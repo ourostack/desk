@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { acceptedAtRest, aliasFailures, CARRY, checkClaims, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, readClaim } from "./issue-claims.js"
+import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, readClaim } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -273,7 +273,8 @@ const wakePrefix = (repo) => `New or changed issues in ${repo}:`
 
 const CARRY_ACTION = [
   "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-  "Confirm ownership and the saved copy.",
+  "Confirm ownership.",
+  "If the only copy of the work is with its worker, save it somewhere else before anything else.",
   "Do not start another writer.",
   "Review the work.",
   "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
@@ -281,8 +282,9 @@ const CARRY_ACTION = [
   "If the claim says it belongs in another pull request, take it there.",
   "Publish only a clean copy without private history.",
   "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
-  "If the work must wait, write `Blocked: <reason, and who can clear it>` or `Waiting for <who or what>` on its own line in the claim.",
-  "Name a session, agent or person who can be reached and ask them where they will see it; a role such as \"the release owner\" is nobody.",
+  "If the work must wait, write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next. Without that time the claim comes back every day.",
+  "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody. Find out who holds it and ask them where they will see it; an issue comment alone may reach nobody.",
+  "If no person or written rule asks for the approval, it is not a reason to wait.",
   "If you give the work up, save it where another worker can reach it, then release the claim.",
 ].join(" ")
 
@@ -991,7 +993,7 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
   const entries = Object.entries(state.seen)
   if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       (handoffDue(marker) || dueReviews(drain, state, key, now).length))) {
-    for (const [key, marker] of entries) if (marker.claim && marker.goneAt === undefined && !acceptedAtRest(marker, now)) extra.add(Number(key))
+    for (const [key, marker] of entries) if (marker.claim && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
   }
   const offset = listed.issues.length
   deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra }))
@@ -2055,7 +2057,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     recoverReviewOffers(state, undefined, now)
     for (const event of events) {
       if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
-      if (event.carryOn?.accepted) {
+      if (offeredDaily(event.carryOn)) {
         const { id, at } = event.carryOn
         state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }
       }

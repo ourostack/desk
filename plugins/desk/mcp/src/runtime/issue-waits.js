@@ -4,7 +4,7 @@ export const REVIEW = "look-again time passed"
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
-export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
+export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for (a role with no name is not a person), link what shows it if public, remove its line and carry on. Otherwise, write what you found and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ."
 
 export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
 export function validHoldKey(key) {
