@@ -16,7 +16,7 @@ import {
   parseAdmissionRefusal,
   summarizePushFailure,
 } from "../../../../../plugins/desk/mcp/src/runtime/admission-isolation.js"
-import { deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
+import { blockedWords, deliver, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import {
   deskPushNote,
   readSyncStatus,
@@ -130,6 +130,11 @@ test("parseAdmissionRefusal strictly requires local authoritative guard markers 
   assert.deepEqual(blockingEntriesFor({ paths: ["desks/alice/tandem-design/_archive/old/a.html"] }), [
     { path: "desks/alice/tandem-design/_archive/old/a.html", task: "tandem-design/old", desk: "alice", archived: true },
   ])
+  assert.deepEqual(blockingEntriesFor({ blocking: [
+    { path: "solo/task/a.html", reason: "HTML" }, { path: "solo/task/b.html" }, { path: "solo/task/a.html", reason: "too big" }, { path: "solo/task/a.html", reason: "HTML" },
+  ] }), [{ path: "solo/task/a.html", task: "solo/task", reason: "HTML; too big" }, { path: "solo/task/b.html", task: "solo/task" }], "each path once, with its reasons")
+  assert.match(blockedWords("admission_blocked", [], [{ path: "solo/task/a.html", reason: "HTML" }, { path: "solo/task/a.html", reason: "too big" }]), /: solo\/task\/a\.html: HTML; too big$/u)
+  assert.equal(blockingEntriesFor({ paths: Array(85).fill("solo/task/a.html") }).length, 1)
   assert.deepEqual(blockingEntriesFor({ paths: ["solo-track/solo-task/a.html"] }), [
     { path: "solo-track/solo-task/a.html", task: "solo-track/solo-task" },
   ])
