@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -226,7 +226,7 @@ test("Claude under Agency follows its own release entry and complete Desk copies
 
 for (const action of ["running", "resume", "compact", "load"]) {
   test(`Agency ${action}: a complete older download cannot override an explicit rollback`, async () => {
-    const { root, event, cached, download, select } = await agencyProfile()
+    const { root, event, index, cached, download, select } = await agencyProfile()
     const rollback = cached("rollback", "1.0.0", oldText)
     cached("latest", "1.0.6", newText)
     const copy = download("1.0.5", "Pick the purple ticket.")
@@ -243,13 +243,24 @@ for (const action of ["running", "resume", "compact", "load"]) {
       assert.ok(!notice.includes(path.join(copy, "skills", "queue", "SKILL.md")))
     }
     assert.equal(await event(root, "UserPromptSubmit"), "")
+    renameSync(index, `${index}.saved`)
+    if (action === "load") {
+      assert.equal(await event(root, "PostToolUse", { ...load(), session_id: "new-without-index" }), "")
+      assert.equal(await event(root, "PostToolUse", load()), "")
+    } else if (action === "running") {
+      assert.equal(await event(root, "UserPromptSubmit"), "")
+    } else {
+      assert.doesNotMatch(await event(root, "SessionStart", { source: action }), /desk:queue/u)
+    }
+    renameSync(`${index}.saved`, index)
+    assert.equal(await event(root, "UserPromptSubmit"), "", "restoring the same selection cannot repeat the rollback")
     select("latest")
     assert.match(await event(root, "UserPromptSubmit"), /desk:queue/u)
   })
 }
 
 test("a newer Desk download can advance a dated Agency entry, but a later fetch of that entry wins", async () => {
-  const { root, event, cached, download, select } = await agencyProfile()
+  const { root, event, index, cached, download, select } = await agencyProfile()
   const release = cached("release", "1.0.1", "Pick the green ticket.")
   const copy = download("1.0.2", newText)
   write(path.join(copy, ".complete.json"), JSON.stringify({ version: "1.0.2", fetched_at: "2026-01-01T00:00:10.000Z" }))
@@ -259,6 +270,13 @@ test("a newer Desk download can advance a dated Agency entry, but a later fetch 
   select("release", epoch + 15)
   assert.ok((await event(root, "UserPromptSubmit")).includes(path.join(release, "skills", "queue", "SKILL.md")))
   assert.ok((await event(root, "PostToolUse", load())).includes("Pick the green ticket."))
+  assert.equal(await event(root, "UserPromptSubmit"), "")
+  write(index, "{}")
+  assert.equal(await event(root, "UserPromptSubmit"), "")
+  const newer = download("1.0.3", "Pick the amber ticket.")
+  write(path.join(newer, ".complete.json"), JSON.stringify({ version: "1.0.3", fetched_at: "2026-01-01T00:00:20.000Z" }))
+  assert.ok((await event(root, "UserPromptSubmit")).includes(path.join(newer, "skills", "queue", "SKILL.md")))
+  select("release", epoch + 15)
   assert.equal(await event(root, "UserPromptSubmit"), "")
 })
 

@@ -37,22 +37,47 @@ async function skillContext(payload) {
   const requested = event === "PostToolUse" ? loadedSkill(payload) : null;
   if (!requested && event !== "UserPromptSubmit" && !(event === "SessionStart" && ["resume", "compact", "clear"].includes(source))) return "";
 
-  const desk = claudeDesk({ pluginRoot });
-  if (!desk) return "";
-  const current = desk.installed ?? desk.loaded;
   const { resolveDeskStateDir } = await import("../../mcp/src/runtime/last-start.js");
   const { assertNotRealStateUnderTest } = await import("../../mcp/src/runtime/test-state-guard.js");
-  const dir = path.join(resolveDeskStateDir(), "claude-skills", digest(`${desk.origin}\0${id}`));
-  assertNotRealStateUnderTest(dir);
+  const state = path.join(resolveDeskStateDir(), "claude-skills");
+  assertNotRealStateUnderTest(state);
   const { renameWithRetry } = await import("../../mcp/src/util/rename-retry.js");
-  function record(name, loaded, hash, version) {
-    const target = path.join(dir, name);
+  function replace(target, value) {
     const draft = `${target}.${process.pid}`;
-    fs.writeFileSync(draft, JSON.stringify({ version, loaded, hash }), { flag: "wx", mode: 0o600 });
+    fs.writeFileSync(draft, JSON.stringify(value), { flag: "wx", mode: 0o600 });
     try { renameWithRetry(draft, target); } catch (error) {
       fs.unlinkSync(draft);
       throw error;
     }
+  }
+
+  // The release choice belongs to the profile, not one session. Never use saved state to select a path.
+  function rememberSelection(origin, selection) {
+    const target = path.join(state, `${digest(origin)}.agency`);
+    let previous;
+    try {
+      const info = fs.lstatSync(target);
+      if (info.isFile() && info.size <= 256) previous = fs.readFileSync(target, "utf8");
+    } catch { /* No previous selection. */ }
+    if (!selection) {
+      if (!previous) return null;
+      const saved = JSON.parse(previous);
+      return typeof saved?.version === "string" && Number.isFinite(saved.mtimeMs) ? saved : null;
+    }
+    if (previous !== JSON.stringify(selection)) {
+      try {
+        fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+        replace(target, selection);
+      } catch { /* The live selection still applies to this call. */ }
+    }
+    return selection;
+  }
+  const desk = claudeDesk({ pluginRoot, rememberSelection });
+  if (!desk) return "";
+  const current = desk.installed ?? desk.loaded;
+  const dir = path.join(state, digest(`${desk.origin}\0${id}`));
+  function record(name, loaded, hash, version) {
+    replace(path.join(dir, name), { version, loaded, hash });
   }
 
   if (requested) {

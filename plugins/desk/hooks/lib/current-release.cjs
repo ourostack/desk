@@ -67,12 +67,11 @@ function releaseCopiesDir(env, home) {
 
 // Agency dates its release entry in epoch seconds; Desk dates the completed download in ISO time.
 // A retained download can't override a later channel selection, even if its version sorts higher.
-function downloadedAfter(marker, index, fetched) {
+function downloadedAfter(marker, { fetchedMs, mtimeMs }) {
   const completed = Date.parse(readJson(marker)?.fetched_at);
-  const selected = Number.isFinite(Number(fetched)) ? Number(fetched) * 1000 : Date.parse(fetched);
-  if (completed > 0 && selected > 0) return Math.floor(completed / 1000) > Math.floor(selected / 1000);
+  if (completed > 0 && fetchedMs > 0) return Math.floor(completed / 1000) > Math.floor(fetchedMs / 1000);
   // Older records may lack fetch times. Require the completion marker to postdate the index itself.
-  return fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs > fs.statSync(index, { throwIfNoEntry: false })?.mtimeMs;
+  return fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs > mtimeMs;
 }
 
 /** Every release of plugin `name` on disk beyond the session copy: Agency's unpinned cache entries and, for Desk, Desk's complete release copies. */
@@ -89,15 +88,20 @@ function releasesOf({ name, session, env, home, spec }) {
     if (typeof entry?.spec !== "string" || !wanted.test(entry.spec) || PINNED.test(entry.spec) || typeof entry.dir_name !== "string" || !/^[\w.-]+$/u.test(entry.dir_name)) continue;
     const dir = path.join(cache, "entries", entry.dir_name);
     const there = manifest(dir);
-    if (there !== null && there.name === name) found.push({ ...there, dir });
+    if (there === null || there.name !== name) continue;
+    if (spec) {
+      const seconds = Number(entry.fetched_at);
+      const fetchedMs = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(entry.fetched_at);
+      there.selection = { version: there.version, fetchedMs: fetchedMs > 0 ? fetchedMs : null, mtimeMs: fs.statSync(index).mtimeMs };
+    }
+    found.push({ ...there, dir });
   }
   if (name === "desk") {
     const copies = releaseCopiesDir(env, home);
-    const selected = spec && found.length ? entries[spec] : null;
     for (const version of list(copies)) {
       const dir = path.join(copies, version);
       const marker = path.join(dir, ".complete.json");
-      if (!fs.existsSync(marker) || (selected && !downloadedAfter(marker, index, selected.fetched_at))) continue;
+      if (!fs.existsSync(marker)) continue;
       const there = manifest(dir);
       if (there !== null && (!spec || (there.name === name && there.version === version))) found.push({ ...there, dir, fromCopy: true });
     }
@@ -105,12 +109,11 @@ function releasesOf({ name, session, env, home, spec }) {
   return found;
 }
 
-/** Only an exact Agency spec can identify a rollback. Other cache entries and release copies must be newer than `loaded`. */
-function newestBeyond({ name, loaded, session, env, home, usable, spec }) {
+/** The newest release of plugin `name` that is newer than `loaded` and passes `usable(dir)`, or null. The first of equal versions wins. */
+function newestBeyond({ name, loaded, session, env, home, usable }) {
   let best = null;
-  for (const release of releasesOf({ name, session, env, home, spec })) {
-    if ((!spec || release.fromCopy) && !isNewer(release.version, loaded)) continue;
-    if (!usable(release.dir)) continue;
+  for (const release of releasesOf({ name, session, env, home })) {
+    if (!isNewer(release.version, loaded) || !usable(release.dir)) continue;
     if (best === null || isNewer(release.version, best.version)) best = release;
   }
   return best;
@@ -118,18 +121,25 @@ function newestBeyond({ name, loaded, session, env, home, usable, spec }) {
 
 // Claude's marketplace keeps old versions beside the installed one. Only follow the registry's
 // user install in the same profile and marketplace, never an arbitrary sibling or --plugin-dir.
-function claudeDesk({ pluginRoot, env = process.env, home = os.homedir() }) {
+function claudeDesk({ pluginRoot, rememberSelection, env = process.env, home = os.homedir() }) {
   const loaded = { ...manifest(pluginRoot), dir: pluginRoot };
   if (loaded.name !== "desk") return null;
   const config = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || home, ".claude"));
   const session = sessionFolder(pluginRoot);
   if (session !== null) {
-    const installed = newestBeyond({
-      name: "desk", loaded: loaded.version, session, env, home,
-      spec: "claude:github:ourostack/desk:plugins/desk@release",
-      usable: dir => fs.lstatSync(dir).isDirectory(),
-    });
-    return { loaded, installed, origin: `${path.dirname(session)}\0${config}` };
+    const origin = `${path.dirname(session)}\0${config}`;
+    const releases = releasesOf({ name: "desk", session, env, home, spec: "claude:github:ourostack/desk:plugins/desk@release" });
+    const exact = releases.find(release => release.selection && fs.lstatSync(release.dir).isDirectory());
+    // Only the live channel entry can select an older release. Its last fetch still rules out
+    // stale downloads while the index is missing, including for a skill the session just loaded.
+    const selected = rememberSelection(origin, exact?.selection);
+    let installed = exact ?? null;
+    for (const release of releases) {
+      if (!release.fromCopy || !isNewer(release.version, loaded.version) || !fs.lstatSync(release.dir).isDirectory()) continue;
+      if (selected && (!isNewer(release.version, selected.version) || !downloadedAfter(path.join(release.dir, ".complete.json"), selected))) continue;
+      if (!installed || isNewer(release.version, installed.version)) installed = release;
+    }
+    return { loaded, installed, origin };
   }
   const cache = path.join(config, "plugins", "cache", "ourostack", "desk");
   if (pluginRoot !== path.join(cache, loaded.version)) return null;
