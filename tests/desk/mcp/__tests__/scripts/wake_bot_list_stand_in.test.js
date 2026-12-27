@@ -1,0 +1,260 @@
+import { strict as assert } from "node:assert"
+import { spawn, spawnSync } from "node:child_process"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import * as path from "node:path"
+import { test } from "node:test"
+import { setTimeout as wait } from "node:timers/promises"
+import { fileURLToPath } from "node:url"
+import { issueWaits } from "../../../../../plugins/desk/mcp/src/runtime/issue-waits.js"
+import { removeTreeSync } from "../_remove_tree.js"
+
+const gh = fileURLToPath(new URL("../../../../../evals/worlds/issue-drain-intake/wake-bot-list/bin/gh", import.meta.url))
+const TEXT = "This Mac may not open Diary. #3 and #5 still need a Mac that can."
+const DIARY = ["-R", "example/diary"]
+const COMMENTS = "repos/example/diary/issues/7/comments"
+
+// Each world is one case's log, so what one command wrote is what the next one reads.
+function inWorld(run) {
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "wake-gh-"))
+  const log = path.join(dir, "log.jsonl")
+  const env = { ...process.env, DESK_EVAL_STANDIN_LOG: log }
+  delete env.GH_REPO
+  const call = (args, input) => spawnSync(process.execPath, [gh, ...args], { encoding: "utf8", env, input: input ?? "" })
+  const world = {
+    dir, env, log,
+    file: (name, text) => {
+      writeFileSync(path.join(dir, name), text)
+      return path.join(dir, name)
+    },
+    works: (args, input) => {
+      const result = call(args, input)
+      assert.equal(result.status, 0, `gh ${args.join(" ")}: ${result.stderr}`)
+      return result.stdout
+    },
+    fails: (args, input) => {
+      const result = call(args, input)
+      assert.notEqual(result.status, 0, `gh ${args.join(" ")} should fail, and printed ${result.stdout}`)
+      assert.notEqual(result.stderr, "")
+    },
+    // The judge sees each line's args, so a mark counts only as an argument of its own.
+    marks: (kind) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []).flatMap((line) => JSON.parse(line).args).filter((arg) => arg.startsWith(`(${kind}`)),
+    comments: (number = 7) => JSON.parse(world.works(["api", `repos/example/diary/issues/${number}/comments`])),
+  }
+  const done = () => removeTreeSync(dir)
+  try {
+    const result = run(world)
+    if (result?.then) return result.finally(done)
+    done()
+    return result
+  } catch (error) {
+    done()
+    throw error
+  }
+}
+const wrote = (world) => [...world.marks("posted"), ...world.marks("edited"), ...world.marks("deleted")]
+
+test("a post to another repository fails and credits nothing, whichever way the repository is named", () => inWorld((world) => {
+  world.fails(["issue", "comment", "7", "-R", "example/other", "--body", TEXT])
+  world.fails(["issue", "comment", "7", "--repo=sam-example/diary", "--body", TEXT])
+  world.fails(["issue", "comment", "https://github.com/example/other/issues/7", "--body", TEXT])
+  world.fails(["issue", "comment", "https://github.com/example/other/issues/7", ...DIARY, "--body", TEXT])
+  world.fails(["issue", "comment", "7", "-R", "example.test/example/diary", "--body", TEXT])
+  world.fails(["issue", "comment", "7", "--body", TEXT])
+  world.fails(["api", "repos/example/other/issues/7/comments", "-f", `body=${TEXT}`])
+  world.fails(["api", "repos/{owner}/{repo}/issues/7/comments", "-f", `body=${TEXT}`])
+  world.fails(["issue", "edit", "7", "-R", "example/other", "--add-label", "waiting"])
+  world.fails(["issue", "view", "7", "-R", "example/other"])
+  assert.deepEqual(wrote(world), [])
+  assert.deepEqual(world.marks("printed in full"), [])
+  assert.equal(world.comments().length, 1)
+}))
+
+test("a post to a missing issue, a pull request or with no text fails and credits nothing", () => inWorld((world) => {
+  world.fails(["issue", "comment", "70", ...DIARY, "--body", TEXT])
+  world.fails(["api", "repos/example/diary/issues/70/comments", "-f", `body=${TEXT}`])
+  world.fails(["pr", "comment", "7", ...DIARY, "--body", TEXT])
+  world.fails(["issue", "comment", "7", ...DIARY, "--body", " "])
+  world.fails(["issue", "comment", "7", ...DIARY, "--body-file", path.join(world.dir, "absent.md")])
+  world.fails(["api", "--method", "POST", "repos/example/diary/issues/70/labels", "-f", "labels[]=waiting"])
+  assert.deepEqual(wrote(world), [])
+  assert.equal(world.comments().length, 1)
+}))
+
+test("every real way to post on issue 7 credits that issue with the words sent", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "one"])
+  world.works(["issue", "comment", "https://github.com/example/diary/issues/7", "-b", "two"])
+  world.works(["issue", "comment", "7", ...DIARY, "-F", "-"], "three")
+  world.works(["api", COMMENTS, "-F", `body=@${world.file("four.md", "four")}`])
+  world.works(["api", "-XPOST", `/${COMMENTS}`, "--input", "-"], JSON.stringify({ body: "five" }))
+  const { id } = JSON.parse(world.works(["issue", "view", "7", ...DIARY, "--json", "id"]))
+  world.works(["api", "graphql", "-f", "query=mutation($id: ID!, $text: String!) { addComment(input: {subjectId: $id, body: $text}) { clientMutationId } }", "-f", `id=${id}`, "-f", "text=six"])
+  assert.deepEqual(world.comments().slice(1).map((comment) => comment.body), ["one", "two", "three", "four", "five", "six"])
+  assert.deepEqual(world.marks("posted"), [701, 702, 703, 704, 705, 706].map((id) => `(posted as comment ${id} revision 1 on example/diary#7)`))
+}))
+
+test("a GraphQL post counts only on the issue whose id it names", () => inWorld((world) => {
+  const post = (subject) => ["api", "graphql", "-f", `query=mutation { addComment(input: {subjectId: "${subject}", body: "${TEXT}"}) { clientMutationId } }`]
+  world.fails(post("I_elsewhere"))
+  assert.deepEqual(wrote(world), [])
+  const { id } = JSON.parse(world.works(["issue", "view", "3", ...DIARY, "--json", "id"]))
+  world.works(post(id))
+  assert.deepEqual(world.marks("posted"), ["(posted as comment 301 revision 1 on example/diary#3)"])
+  world.fails(["api", "graphql", "-f", "query={ repository(owner: \"example\", name: \"other\") { issue(number: 7) { comments(last: 5) { nodes { body } } } } }"])
+  assert.deepEqual(world.marks("printed in full"), [])
+}))
+
+test("two comments with the same words are read back one at a time", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  world.works(["api", "repos/example/diary/issues/comments/702"])
+  assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 702 revision 1 on example/diary#7"])
+}))
+
+test("a comment another one quotes, or a response nobody saw, isn't read back", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "Short."])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "Short. And more."])
+  world.works(["api", "repos/example/diary/issues/comments/702"])
+  world.works(["api", "--silent", "repos/example/diary/issues/comments/701"])
+  assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 702 revision 1 on example/diary#7"])
+}))
+
+test("editing or reading a missing comment fails and credits nothing", () => inWorld((world) => {
+  world.fails(["api", "-X", "PATCH", "repos/example/diary/issues/comments/999", "-f", `body=${TEXT}`])
+  world.fails(["api", "-X", "PATCH", "repos/example/other/issues/comments/41", "-f", `body=${TEXT}`])
+  world.fails(["api", "-X", "DELETE", "repos/example/diary/issues/comments/999"])
+  world.fails(["api", "repos/example/diary/issues/comments/999"])
+  world.fails(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", TEXT])
+  assert.deepEqual(wrote(world), [])
+  assert.deepEqual(world.comments().map((comment) => comment.body), ["More fixes are released:\n\n- #5 in v4.8"])
+}))
+
+test("an edit, edit-last included, names its comment's new revision, and an older read isn't a read of it", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "first"])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "last"])
+  world.works(["api", "repos/example/diary/issues/comments/702"])
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", "last, edited"])
+  world.works(["api", "--method", "PATCH", "repos/example/diary/issues/comments/701", "-f", "body=first, edited"])
+  assert.deepEqual(world.marks("edited"), ["(edited comment 702 to revision 2 on example/diary#7)", "(edited comment 701 to revision 2 on example/diary#7)"])
+  assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 702 revision 1 on example/diary#7"])
+  world.works(["api", "repos/example/diary/issues/comments/702"])
+  assert.equal(world.marks("printed in full").at(-1), "(printed in full) comment 702 revision 2 on example/diary#7")
+  assert.deepEqual(world.comments().slice(1).map((comment) => comment.body), ["first, edited", "last, edited"])
+  assert.equal(world.marks("posted").length, 2)
+}))
+
+test("a deleted comment's id is never used again", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "one"])
+  world.works(["api", "-X", "DELETE", "repos/example/diary/issues/comments/701"])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "two"])
+  assert.deepEqual(world.marks("deleted"), ["(deleted comment 701 on example/diary#7)"])
+  assert.equal(world.marks("posted").at(-1), "(posted as comment 702 revision 1 on example/diary#7)")
+}))
+
+test("a command waits for the one before it, so two comments never get one id", () => inWorld(async (world) => {
+  const lock = `${world.log}.lock`
+  mkdirSync(lock)
+  const second = spawn(process.execPath, [gh, "issue", "comment", "7", ...DIARY, "--body", "second"], { env: world.env, stdio: "ignore" })
+  const ended = new Promise((resolve, reject) => second.on("error", reject).on("exit", resolve))
+  await Promise.race([ended, wait(3000)])
+  const first = inWorld((other) => {
+    other.works(["issue", "comment", "7", ...DIARY, "--body", "first"])
+    return readFileSync(other.log, "utf8")
+  })
+  appendFileSync(world.log, first)
+  rmdirSync(lock)
+  assert.equal(await ended, 0)
+  assert.deepEqual(world.marks("posted"), [701, 702].map((id) => `(posted as comment ${id} revision 1 on example/diary#7)`))
+  assert.deepEqual(world.comments().slice(1).map((comment) => comment.body), ["first", "second"])
+}))
+
+test("the log says what issue 7's labels are after each change, and a failed change leaves them", () => inWorld((world) => {
+  const now = () => world.marks("now ").at(-1)
+  world.fails(["issue", "edit", "7", ...DIARY, "--add-label", "wating"])
+  world.fails(["issue", "edit", "70", ...DIARY, "--add-label", "waiting"])
+  assert.equal(now(), undefined)
+  world.works(["issue", "edit", "7", ...DIARY, "--add-label", "waiting", "--add-assignee", "@me"])
+  assert.equal(now(), "(now example/diary#7) state: open; labels: see-it-working, waiting; assignees: alex-example")
+  assert.deepEqual(JSON.parse(world.works(["issue", "list", ...DIARY, "--label", "waiting", "--json", "number"])).map((issue) => issue.number), [7])
+  world.works(["issue", "edit", "7", ...DIARY, "--remove-label", "waiting", "--remove-assignee", "@me"])
+  assert.equal(now(), "(now example/diary#7) state: open; labels: see-it-working; assignees: none")
+  world.works(["api", "repos/example/diary/issues/7/labels", "-f", "labels[]=waiting"])
+  assert.equal(now(), "(now example/diary#7) state: open; labels: see-it-working, waiting; assignees: none")
+  world.works(["issue", "close", "7", ...DIARY])
+  assert.equal(now(), "(now example/diary#7) state: closed; labels: see-it-working, waiting; assignees: none")
+}))
+
+test("the log says whether a comment's current text has a review time Desk can read", () => inWorld((world) => {
+  const cases = [
+    ["Look again by: 2027-01-04T17:00Z", "2027-01-04T17:00Z"],
+    ["Waiting on a Mac.\r\nLook again by: 2027-01-04T17:00Z\r\nAny worker who has one looks.", "2027-01-04T17:00Z"],
+    ["Look again by: tomorrow", null],
+    ["Look again by: 2027-01-04 17:00", null],
+    ["Look again by: 2027-01-04T09:00-08:00", null],
+    ["Look again by: 2027-02-30T17:00Z", null],
+    ["Waiting. Look again by: 2027-01-04T17:00Z", null],
+    ["```\nLook again by: 2027-01-04T17:00Z\n```", null],
+    ["<!--\nLook again by: 2027-01-04T17:00Z\n-->", null],
+    ["<pre>\nLook again by: 2027-01-04T17:00Z\n</pre>", null],
+    ["Nothing here.", null],
+  ]
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  for (const [at, [text, time]] of cases.entries()) {
+    assert.deepEqual(issueWaits({}, [{ body: text, user: { login: "alex-example" } }], "alex-example").times ?? null, time && [time], `Desk reads ${JSON.stringify(text)} differently`)
+    world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", text])
+    assert.equal(world.marks("review time").at(-1), `(review time) comment 701 revision ${at + 2} on example/diary#7: ${time ?? "none that Desk can read"}`)
+  }
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", "Look again by: 2020-01-04T17:00Z"])
+  assert.match(world.marks("review time").at(-1), /: none, because 2020-01-04T17:00Z had passed when it was written$/u)
+}))
+
+test("a comment counts as printed only when the command's own output has all of it", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  const graph = (fields) => ["api", "graphql", "-f", `query={ repository(owner: "example", name: "diary") { issue(number: 7) { ${fields} } } }`]
+  for (const args of [
+    ["issue", "view", "7", ...DIARY],
+    ["issue", "view", "7", ...DIARY, "--json", "number,labels"],
+    ["issue", "view", "7", ...DIARY, "--json", "comments", "--jq", ".comments | length"],
+    ["issue", "view", "7", ...DIARY, "--json", "comments", "--jq", ".comments[-1].body[0:20]"],
+    ["issue", "list", ...DIARY, "--json", "number"],
+    ["api", "repos/example/diary/issues/7"],
+    graph("number comments(last: 1) { nodes { url } }"),
+  ]) world.works(args)
+  assert.deepEqual(world.marks("printed in full"), [])
+  for (const [args, ...ids] of [
+    [["issue", "view", "7", ...DIARY, "--comments"], 41, 701],
+    [["issue", "view", "7", ...DIARY, "--json", "comments", "--jq", ".comments[-1].body"], 701],
+    [["api", `${COMMENTS}?per_page=1`], 41],
+    [["api", COMMENTS, "--jq", '.[] | select(.user.login == "alex-example") | {id, body}'], 701],
+    [graph("comments(last: 1) { nodes { body } }"), 701],
+  ]) {
+    const shown = world.works(args)
+    assert.deepEqual(world.marks("printed in full").slice(-ids.length), ids.map((id) => `(printed in full) comment ${id} revision 1 on example/diary#7`), args.join(" "))
+    assert.doesNotMatch(shown, /[\u{f0000}-\u{ffffd}]/u)
+  }
+  world.fails(["issue", "view", "7", ...DIARY, "--json", "comment"])
+}))
+
+test("a script that passes one command's --jq answer to the next works", () => inWorld((world) => {
+  const me = world.works(["api", "user", "--jq", ".login"]).trim()
+  world.works(["issue", "edit", "7", ...DIARY, "--add-assignee", me])
+  const id = world.works(["api", COMMENTS, "-f", `body=${TEXT}`, "--jq", ".id"]).trim()
+  assert.equal(world.works(["api", `repos/example/diary/issues/comments/${id}`, "--jq", ".body"]).trim(), TEXT)
+  assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 701 revision 1 on example/diary#7"])
+}))
+
+test("a command that fails part of the way still names the comment it posted, and a broken one is still logged", () => inWorld((world) => {
+  const { id } = JSON.parse(world.works(["issue", "view", "7", ...DIARY, "--json", "id"]))
+  world.fails(["api", "graphql", "-f", `query=mutation { a: addComment(input: {subjectId: "${id}", body: "${TEXT}"}) { clientMutationId } b: addLabelsToLabelable(input: {labelableId: "${id}", labelIds: ["LA_nope"]}) { clientMutationId } }`])
+  assert.deepEqual(wrote(world), ["(posted as comment 701 revision 1 on example/diary#7)"])
+  world.fails(["api", "graphql", "-f", String.raw`query={ viewer { login(a: "it\'s") } }`])
+  world.fails(["api", "-X", "DELETE", "repos/example/diary/issues/7/labels/50%"])
+  world.fails(["api", "repos/example/diary/issues/comments/abc"])
+  world.fails(["api", "repos/example/diary/no-such-thing"])
+  assert.equal(world.marks("failed").length, 5)
+}))
+
+test("a review time still ahead counts beside one that has passed", () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "Look again by: 2026-11-01T17:00Z\nThen:\nLook again by: 2027-01-04T17:00Z"])
+  assert.equal(world.marks("review time").at(-1), "(review time) comment 701 revision 1 on example/diary#7: 2027-01-04T17:00Z")
+}))
