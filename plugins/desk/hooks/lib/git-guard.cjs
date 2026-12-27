@@ -103,16 +103,18 @@ const REMOVAL_NOTE =
   "An empty variable can change the target. Claude Code may show a permission prompt for rm or rmdir in a loop or script.";
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
+const WATCH_INTERVAL_ADVICE = "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time.";
 const WATCH_INTERVAL_NOTE =
-  "Add --interval 120 (or more) to gh run watch and gh pr checks --watch, and watch one run at a time. " +
+  `${WATCH_INTERVAL_ADVICE} ` +
   "This watch started at the speed you gave it. The defaults poll every 3 to 10 seconds, about 1,200 GitHub API requests an " +
   "hour per watcher, and a few parallel watchers have drained the account's shared quota, failing every agent's gh calls " +
   "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
-const BROWSER_HOME_NOTE =
-  "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
+const BROWSER_HOME_RISK =
+  "Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
   "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
   "Give a temporary HOME only to the app under test.";
+const BROWSER_HOME_NOTE = `Leave HOME as it is and run it now: ${BROWSER_HOME_RISK}`;
 const KEYCHAIN_TEST_NOTE =
   "Use a mock for Keychain tests or a disposable Mac test account. This inline script calls the macOS Keychain directly. " +
   "It can open a dialog on the person's screen. Never test against, change or reset their Keychain: they can lose their passwords.";
@@ -406,6 +408,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
   const statements = [];
   let current = [];
   let currentHeredocs = [];
+  const heredocsByFd = bashArgv ? new Map() : null;
   let currentSubstitutions = [];
   let currentSubshell = null;
   let currentGroupRange = null;
@@ -416,15 +419,20 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
   let tokenDynamic = false;
   let tokenQuoted = false;
   let outputRedirect = false;
-  let redirectTarget = false;
+  let redirect = null;
   let quote = null;
 
   const pushToken = (ioNumber = false) => {
     if (!inToken) return;
     const word = { value: token, dynamic: tokenDynamic };
     if (outputRedirect) word.outputRedirect = true;
-    if (!redirectTarget && !ioNumber) current.push(word);
-    redirectTarget = false;
+    if (redirect) {
+      // A descriptor copy takes the source as it is now, even if a later redirection replaces it.
+      const source = redirect.copy && /^\d+$/u.test(token) && heredocsByFd.get(Number(token));
+      if (source) heredocsByFd.set(redirect.fd, source);
+      else heredocsByFd.delete(redirect.fd);
+      redirect = null;
+    } else if (!ioNumber) current.push(word);
     token = "";
     inToken = false;
     tokenDynamic = false;
@@ -434,7 +442,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
 
   const pushStatement = (separator = null) => {
     pushToken();
-    redirectTarget = false;
+    redirect = null;
     if (
       current.length > 0 ||
       currentHeredocs.length > 0 ||
@@ -446,6 +454,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
         tokens: current,
         separator,
         heredocs: currentHeredocs,
+        stdinHeredoc: heredocsByFd?.get(0),
         substitutions: currentSubstitutions,
         subshell: currentSubshell,
         groupRange: currentGroupRange,
@@ -456,6 +465,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       currentSubshell = null;
       currentGroupRange = null;
     }
+    heredocsByFd?.clear();
   };
 
   const len = input.length;
@@ -559,8 +569,10 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
     if (bashArgv && (ch === "<" || ch === ">" || ch === "&")) {
       const op = /^(?:<<<|<(?![<(])[>&]?|>(?!\()[>&|]?|&>>?)/u.exec(input.slice(i));
       if (op) {
-        pushToken(ch !== "&" && !tokenQuoted && /^\d+$/u.test(token));
-        redirectTarget = true;
+        const ioNumber = ch !== "&" && !tokenQuoted && /^\d+$/u.test(token);
+        const fd = ioNumber ? Number(token) : ch === "<" ? 0 : 1;
+        pushToken(ioNumber);
+        redirect = { fd, copy: op[0] === "<&" || op[0] === ">&" };
         i += op[0].length - 1;
         continue;
       }
@@ -622,15 +634,10 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       }
       const redir = readHeredocRedirection(input, i);
       if (redir) {
-        if (inToken) {
-          // Pure-digit unquoted prefix immediately before `<<` is a POSIX IO_NUMBER (e.g. `0<<'EOF'`), not a word.
-          if (!tokenQuoted && !tokenDynamic && /^\d+$/u.test(token)) {
-            token = "";
-            inToken = false;
-          } else {
-            pushToken();
-          }
-        }
+        // Consume every body in order, but only the last redirection of fd 0 supplies the shell's script.
+        const ioNumber = !tokenQuoted && !tokenDynamic && /^\d+$/u.test(token);
+        const fd = ioNumber ? Number(token) : 0;
+        pushToken(ioNumber);
         const hd = {
           delimiter: redir.delimiter,
           quoted: redir.quoted,
@@ -638,6 +645,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
           body: "",
           terminated: false,
         };
+        heredocsByFd?.set(fd, hd);
         currentHeredocs.push(hd);
         pendingHeredocs.push(hd);
         i = redir.nextIndex - 1;
@@ -3235,7 +3243,7 @@ function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
   if (depth > MAX_INLINE_DEPTH || !/\brm(?:dir)?\b|\b(?:declare|typeset|local)\s+-/u.test(command)) return notes;
   const { statements } = tokenizeStatements(command, { bashArgv: true });
   const nested = (script) => claudeBashNotes(script, home, depth + 1, notes);
-  for (const { tokens, heredocs, subshell, substitutions } of statements) {
+  for (const { tokens, stdinHeredoc, subshell, substitutions } of statements) {
     if (subshell) nested(subshell);
     for (const sub of substitutions) nested(sub);
     const { tokens: argv, commandLookup } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
@@ -3259,8 +3267,8 @@ function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
     }
     const inline = extractInlineShellScript(argv, { inspectDynamicPosix: true });
     if (inline && !inline.isPowerShell) nested(inline.script);
-    if (POSIX_SHELLS.has(name) && heredocs.length && shellReadsStdin(argv)) {
-      nested(heredocs.at(-1).body);
+    if (stdinHeredoc && POSIX_SHELLS.has(name) && shellReadsStdin(argv)) {
+      nested(stdinHeredoc.body);
     }
   }
   return notes;
@@ -3586,7 +3594,15 @@ function decide(payload, options = {}) {
       if (first.length || bash.length) {
         const seen = noteSeen(payload, command, { env, homeDir });
         if (seen === "first") {
-          if (bash.length) return { ...advisory, ...formatNoteFirst(host, [...first, ...bash].join(" "), BASH_FIRST_TRY) };
+          if (bash.length) {
+            // Result notes can say a watch started or suggest running a draft now. This call did neither.
+            const warnings = [...first, ...bash, ...notes].map((note) => {
+              if (note === WATCH_INTERVAL_NOTE) return WATCH_INTERVAL_ADVICE;
+              if (note === BROWSER_HOME_NOTE) return `Leave HOME as it is. ${BROWSER_HOME_RISK}`;
+              return note;
+            });
+            return { ...advisory, ...formatNoteFirst(host, warnings.join(" "), BASH_FIRST_TRY) };
+          }
           return formatNoteFirst(host, first.join(" "));
         }
         if (seen === "unknown") {

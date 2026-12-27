@@ -1142,6 +1142,44 @@ test("Claude Bash recognizes both risks in shell heredocs after interpreter opti
   }
 })
 
+test("Claude Bash inspects the effective script on stdin, not quoted data on another descriptor", () => {
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-descriptors") }
+  const inspect = (command) => decide({ ...claudeCall(command), agent_id: "fixture-child" }, { env })
+  for (const command of [
+    "bash 3<<'DATA'\nrm $R/TMP\nDATA",
+    "sh -e <<'SCRIPT' 4<<'DATA'\necho ok\nSCRIPT\ndeclare -A seen\nDATA",
+    "bash 0<<'UNUSED' <<'SCRIPT'\nrmdir $R/TMP\nUNUSED\necho ok\nSCRIPT",
+    "bash <<'UNUSED' </fixture/input\nrm $R/TMP\nUNUSED",
+    "bash 3<<'DATA' 3</fixture/input <&3\nrm $R/TMP\nDATA",
+  ]) assert.deepEqual(inspect(command), {}, command)
+
+  const script = "bash -eu 0<<'SCRIPT' 3<<'DATA'\nrmdir $R/TMP\nSCRIPT\ndeclare -A seen\nDATA"
+  const note = bashFirstNote(inspect(script), script)
+  assert.match(note, /cleanup/u)
+  assert.doesNotMatch(note, /associative array/u)
+  assert.deepEqual(inspect(script), {})
+  const copied = "bash 3<<'SCRIPT' <&3 3<&-\ndeclare -A seen\nSCRIPT"
+  assert.match(bashFirstNote(inspect(copied), copied), /associative array/u)
+})
+
+test("Claude Bash first-try advice includes pending watcher and browser warnings without claiming they ran", () => {
+  const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-queued") }
+  const command = `gh run watch 123
+cat > demo.mjs <<'JS'
+await chromium.launch({env: {HOME: scratch}})
+JS
+rmdir $R/TMP`
+  const inspect = () => decide({ ...claudeCall(command), agent_id: "fixture-child" }, { platform: "darwin", env })
+  const note = bashFirstNote(inspect(), command)
+  assert.match(note, /cleanup/u)
+  assert.match(note, /--interval 120/u)
+  assert.match(note, /Playwright.*Keychain/u)
+  assert.doesNotMatch(note, /watch started|run it now/iu)
+  const repeat = noteOf(inspect(), command)
+  assert.match(repeat, /--interval 120/u)
+  assert.match(repeat, /Playwright.*Keychain/u)
+})
+
 test("Claude Bash advice preserves the existing macOS sign-in warning", () => {
   const env = { XDG_STATE_HOME: path.join(process.env.XDG_STATE_HOME, "bash-mac") }
   const inspect = (command) => decide(claudeCall(command), { platform: "darwin", homeDir: "/fixture/home", env })
