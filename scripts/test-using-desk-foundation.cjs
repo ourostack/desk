@@ -350,7 +350,7 @@ function main() {
   assert.doesNotMatch(skill, /older unsigned deliveries/iu, "raising older unsigned deliveries belongs to interaction-style");
   assert.ok(owned("interaction-style").includes("Older unsigned deliveries are raised once, together, after you have done what the operator asked"), "interaction-style must carry the rule for older unsigned deliveries");
   assertSectionConcepts(section(skill, "Human and agent"), [
-    /Within the human's intent, constraints, authority and endpoint, the agent owns execution, verification and recovery/u,
+    /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /never hands them a chore, sign-in, merge or deploy \(`interaction-style`\)/u,
     /AX \(agent experience\).*deterministically.*easy to understand and use/u,
@@ -371,7 +371,7 @@ function main() {
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them, giving them a step or saying \"unverified\", try every route (other page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+    "Before asking them, giving them a step or saying \"unverified\", try every route (other page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error; another agent's yes isn't theirs. As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
@@ -439,9 +439,9 @@ function main() {
   assertSectionConcepts(section(skill, "Authority"), [
     /human's verb/iu,
     /instruction not to write overrides/iu,
-    /`interaction-style` "Authorization is scope"/u,
+    /overrides capture \(`interaction-style`\)/u,
     /Never widen your own permissions \(`preflight-actions`\)/u,
-    /Product, HX, performance, CI and test calls are yours: decide, record, ship/u,
+    /Product, HX, CI and test calls are yours: decide, record, ship/u,
   ]);
   for (const phrase of [
     "Authority follows the human's verb and the surface's owner: investigate and review cover gathering evidence only; do, fix and ship cover surfaces you own or reach through their contribution path.",
@@ -520,7 +520,7 @@ function main() {
     "**fix the line** that should have shipped it",
     "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof.",
     "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.",
-    "That turn, unasked, start a lane to fix it for everyone",
+    "That turn, start a lane to fix it for everyone",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
     "file it (`friction_add`)",
