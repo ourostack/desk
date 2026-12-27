@@ -1,0 +1,1 @@
+If an index lock interrupts `task_archive` and the next commit saves only the matching archived log, the recovery steps now check the original move and send it back to `task_archive` to verify and finish. Other staged and unstaged edits stay in place.
