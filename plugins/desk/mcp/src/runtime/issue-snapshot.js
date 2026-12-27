@@ -67,8 +67,9 @@ async function read(api, repo, listed, prior, affordable) {
   const versions = Object.fromEntries(comments.map(comment => [comment.id, commentKey(comment)]))
   const eventIds = events.map(event => event.id)
   const refs = references.map(referenceKey)
-  check(unique(eventIds, id) && events.every(event => within(event.created_at)) &&
-    unique(refs, hash) && references.every(event => within(event.created_at) && id(event.source?.issue?.id)))
+  check(unique(eventIds, id) && events.every(event => within(event.created_at)))
+  // GitHub adds mentions to the timeline without advancing the mentioned issue's updated_at.
+  check(unique(refs, hash) && references.every(event => time(event.created_at) && id(event.source?.issue?.id)))
   const reopens = events.filter(event => event.event === "reopened").length
   const snapshot = { issueId: current.id, edits, comments: versions, events: eventIds, references: refs, reopens,
     proof: fingerprint([issueKey(current), versions, events.map(event => fingerprint(event)).sort(), refs, page.edits.map(edit => fingerprint(edit)).sort()]) }

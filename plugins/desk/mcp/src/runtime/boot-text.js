@@ -48,15 +48,17 @@ const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`
  * nothing to sync, which is not a sync that worked. `sync` is `syncWorkspace`'s answer (null when it did not return
  * one); `timedOut` says boot stopped waiting, not that the operation stopped; `lastSyncAt` is ISO text or null.
  */
-export function syncSummary({ sync, timedOut = false, lastSyncAt = null }) {
+export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkoutWarning = sync?.checkout_warning }) {
   const asOf = `local desk is as of ${lastSyncAt ?? "unknown"}`
   const failed = (why) => `sync failed: ${why}; effects unverified; ${asOf}`
-  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git`
-  if (sync === null || sync === undefined) return failed("it did not run")
+  const stale = checkoutWarning ? ` ${checkoutWarning}` : ""
+  if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
+  if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
-    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}`
+    return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`
   }
   if (sync.nothingToSync === "headless") return "headless session; nothing synced"
   if (sync.nothingToSync === "worktree") return WORKTREE_SYNC
@@ -461,10 +463,9 @@ export function formatBootText(result) {
   // Each file's heading, blank lines and cut marker, which names its path again.
   const frame = (md, name) => name.length + 2 * md.path.length + 100
   const notes = []
-  // The shelved lessons are not printed, but every topic is named (up to a bound that says how many more), so none is dropped silently.
   const shelf = result.lessons_shelf
   const shelfLines = shelf
-    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} shelved here because AGENTS.md outgrew what session start prints. Call task_focus to load the ones for your task, or read this file before work on any of these topics: ${topicList(shelf.topics)}.`]
+    ? ["", `## Your shelved lessons (${shelf.path})`, "", `${shelf.count} ${shelf.count === 1 ? "lesson is" : "lessons are"} on this shelf. Call task_focus for lessons related to your task, or read this file for the full list. Newest topics: ${topicList(shelf.topics)}.`]
     : []
   // Room for the AGENTS.md files and the shelf before anything else, so the shortening falls on the task list.
   let room = BOOT_TEXT_MAX_CHARS - size(lines) - size(tail) - size(shelfLines) - BOOT_NOTE_CHARS

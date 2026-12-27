@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -286,7 +286,6 @@ jobs:
         # fit in 10 minutes. Twelve shards ran 4 to 6 minutes (run 44651529125, 2026-11-20), and one hit the watchdog; sixteen reached the 4-minute limit once the skill eval tests were weighed at their measured time (2026-12-22).
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
-      # Keep the merge base and the old reader in context_queue.test.js, but skip large historical binaries.
       # Checkout once took 567 seconds of the job's 600. Leave room for the watchdog even if checkout stalls.
       - name: Check out repository
         id: checkout
@@ -296,13 +295,14 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:limit=2m
+      # Retry with a smaller pack that still includes the 39,613-byte reader in context_queue.test.js (#3647, #3743).
       - name: Check out repository (retry)
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
         timeout-minutes: 1
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          filter: blob:limit=2m
+          filter: blob:limit=64k
 
       # Skip the remote npm cache: setup timed out after a stalled lookup (#3682).
       - name: Set up Node

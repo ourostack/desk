@@ -102,6 +102,18 @@ test("task_focus reads the card's next step, and null when the card has none", a
   assert.equal("before_handover" in (await taskFocus({ deskRoot: root, input: { track: "tr", slug: "stepped-work" }, statusContext })), false)
 })
 
+test("task_focus points at preflight-actions only for a card that mentions a wait, a hold or something left off", async () => {
+  const root = await mkTempDeskRoot()
+  await card(root, "tr", "stepped-work")
+  const input = { track: "tr", slug: "stepped-work" }
+  const note = async (next_step) => {
+    await task_update({ deskRoot: root, input: { ...input, next_step } })
+    return (await taskFocus({ deskRoot: root, input, statusContext: ctx().statusContext })).still_waiting
+  }
+  assert.equal(await note("Sort by date, then run the tests."), undefined)
+  for (const step of ["Wait for Alex.", "Start once the hold lifts.", "Build; the backup is switched off for now."]) assert.match(await note(step), /`preflight-actions`/u, step)
+})
+
 test("recent_progress is empty for a card with no progress section, and a status-less card reads null", async () => {
   const root = await mkTempDeskRoot()
   await card(root, "tr", "alpha-work")

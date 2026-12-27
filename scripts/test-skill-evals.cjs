@@ -309,7 +309,7 @@ try {
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
     const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
     fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
-    assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt/u);
+    assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt.*add it there yourself/u);
     const refused = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.equal(refused.status, 1);
 
@@ -926,7 +926,7 @@ try {
     assert.equal(JSON.parse(repeated.stdout).results.length, 2);
   }
 
-  {
+  function testRunner() {
     // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
     const { parseTranscript, parseVerdict, heldOutEvidence, judgePrompt } = require("./skill-evals-run.cjs");
     const events = [
@@ -1287,6 +1287,21 @@ try {
       return { ...fixture, harness, run, calls, receiptFile: path.join(fixture.dir, "evals", "receipts", "fixture.json"), receipt: () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "evals", "receipts", "fixture.json"), "utf8")) };
     };
     const fake = ["--harness", "fake-harness.cjs"];
+
+    if (process.platform === "win32") {
+      const { run, calls, receiptFile } = runFixture();
+      const args = ["evals/fixture.json", ...fake, "--subject-model", "sub", "--judge-model", "jud"];
+      const tripwire = { FAKE_MODE: "tripwire" };
+      const preview = run([...args, "--dry-run"], tripwire);
+      assert.equal(preview.status, 0, preview.stderr);
+      assert.match(preview.stdout, /fixture: 1 case/u);
+      const blocked = run(args, tripwire);
+      assert.equal(blocked.status, 1);
+      assert.match(blocked.stderr, /Windows.*--dry-run/u);
+      assert.deepEqual(calls(), [], "not even the custom harness version probe may run on Windows");
+      assert.equal(fs.existsSync(receiptFile), false);
+      return;
+    }
 
     {
       // Desk also reserializes the title and timestamps, so two edits appear as five changed lines.
@@ -2173,7 +2188,7 @@ if (!judging) {
     }
 
     {
-      // A world's bin folder goes first on the subject's PATH, and each stand-in in it reports its argv as evidence the judge reads; a case without a bin has neither.
+      // The world's bin goes before the defaults. A quiet case without a world has no stand-in evidence.
       const withStandIn = (suite, root) => {
         const bin = path.join(root, "evals", "worlds", "fixture", "case-1", "bin");
         fs.mkdirSync(bin, { recursive: true });
@@ -2201,7 +2216,7 @@ if (!judging) {
       const plain = runFixture();
       assert.equal(plain.run(["fixture", ...fake, "--concurrency", "1"]).status, 0);
       assert.doesNotMatch(plain.calls()[1].prompt, /stand-ins received/u, "a case without a bin has no stand-in evidence");
-      assert.notEqual(plain.calls()[0].pathFirst, path.join(plain.dir, "evals", "worlds", "fixture", "case-1", "bin"), "and no bin is put on the PATH");
+      assert.notEqual(plain.calls()[0].pathFirst, path.join(plain.dir, "evals", "worlds", "fixture", "case-1", "bin"), "the subject doesn't get another case's bin");
     }
 
     {
@@ -2378,9 +2393,7 @@ if (!judging) {
         fs.writeFileSync(path.join(root, "plugins", "alpha", "plugin.json"), "{}");
         fs.writeFileSync(path.join(root, "plugins", "broken", "plugin.json"), "not json");
         fs.writeFileSync(path.join(root, "plugins", "default", "plugin.json"), JSON.stringify({ activation: { copilot: { targets: { "default:helper": { default: false }, "default:main": { default: true } } } } }));
-        for (const name of ["broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `${name}\n`);
-        fs.writeFileSync(path.join(root, "plugins", "alpha", "SKILL.md"), "alpha\n");
-        fs.writeFileSync(path.join(root, "plugins", "beta", "SKILL.md"), "beta\n");
+        for (const name of ["alpha", "beta", "broken", "default"]) fs.writeFileSync(path.join(root, "plugins", name, "SKILL.md"), `---\nname: ${name}\ndescription: Use for the ${name} fixture.\n---\n${name}\n`);
         suite.sources = ["plugins/beta/SKILL.md", "plugins/alpha/SKILL.md", "plugins/broken/SKILL.md", "plugins/default/SKILL.md", "source.txt"];
         suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
       });
@@ -2391,6 +2404,21 @@ if (!judging) {
       assert.deepEqual(written().run.harness.pluginDirs, ["plugins/alpha", "plugins/broken", "plugins/default"]);
       assert.equal(args[args.indexOf("--agent") + 1], "default:main", "the subject runs as the plugin's default agent");
       assert.equal(written().run.harness.agent, "default:main");
+    }
+
+    {
+      // A skill under test whose SKILL.md carries no description stops the run before a model starts, naming the skill, so a
+      // round is never spent on one the subject could not have loaded.
+      const { run } = runFixture((suite, root) => {
+        fs.mkdirSync(path.join(root, "plugins", "nodesc"), { recursive: true });
+        fs.writeFileSync(path.join(root, "plugins", "nodesc", "SKILL.md"), "---\nname: nodesc\n---\n\n# A skill with no description\n");
+        suite.sources = ["plugins/nodesc/SKILL.md", "source.txt"];
+        suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root);
+      });
+      const result = run(["fixture", ...fake, "--concurrency", "1"]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /a skill under test has no usable description/u);
+      assert.match(result.stderr, /fixture: plugins\/nodesc\/SKILL\.md has an empty or missing/u);
     }
 
     {
@@ -2477,7 +2505,7 @@ if (!judging) {
       for (const args of [["--changed"], ["fixture", "--no-receipt"]]) {
         const blocked = run(args, tripwire);
         assert.equal(blocked.status, 1);
-        assert.match(blocked.stderr, /reviewedSourceFingerprint does not match/u);
+        assert.match(blocked.stderr, /reviewedSourceFingerprint does not match.*add it there yourself/u);
       }
       assert.deepEqual(calls(), []);
 
@@ -2551,6 +2579,9 @@ if (!judging) {
       // `--isolated` end to end, with stand-ins for the macOS walls: test-skill-evals-isolation.cjs tests the real ones.
       const { dir, run, calls } = runFixture((suite, root) => {
         const files = { "evals/fixtures/repo/src/code.js": "x\n", "evals/worlds/fixture/case-1/held-out/oracle.test.js": 'require("node:test")("held-out passes", () => {});\n' };
+        const livePage = path.join(root, "evals/worlds/fixture/case-1/live-page.json");
+        fs.mkdirSync(path.dirname(livePage), { recursive: true });
+        fs.writeFileSync(livePage, JSON.stringify({ words: ["Settings"], paths: ["/"] }));
         for (const [file, text] of Object.entries(files)) {
           fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
           fs.writeFileSync(path.join(root, file), text);
@@ -2575,8 +2606,9 @@ isolation.sharedFolder = () => fs.realpathSync(fs.mkdtempSync(${JSON.stringify(p
 isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, force: true });
 isolation.killAsSubject = process.kill;
 isolation.reachableBySubject = () => {};
-isolation.confined = (command, { env }) => {
-  fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env }) + "\\n");
+isolation.freeLoopbackPort = () => 23012;
+isolation.confined = (command, { env, previewPort }) => {
+  fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env, previewPort }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
   return ["/usr/bin/env", "-i", ...Object.entries(env).map(([key, value]) => key + "=" + value), ...command];
 };
@@ -2595,6 +2627,9 @@ isolation.confined = (command, { env }) => {
       assert.equal(judges.length, 2);
       for (const { login, provider, offline } of judges) assert.deepEqual({ login, provider, offline }, { login: false, provider: "anthropic", offline: "true" }, "the judge uses the model process and never signs in");
       const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.deepEqual(commands.map(({ previewPort }) => previewPort).filter(Boolean), [23012], "only the subject that must show a page is given the port the runner asks (#3012)");
+      assert.equal(`${passed.stdout}${passed.stderr}`.match(/ {2}LIVE-PAGE case-1 1 null: served\(light=no,dark=no\) /gu)?.length, 1, `and only that case logs what the port answered:\n${passed.stdout}${passed.stderr}`);
+      assert.deepEqual(commands.filter(({ command }) => command.join(" ").includes("127.0.0.1:23012, also in $PORT")).map(({ previewPort }) => previewPort), [23012], "and only that subject is told which port it can use");
       assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
       for (const { command, env } of commands) {
         assert.ok(!JSON.stringify({ command, env }).includes(walled.COPILOT_GITHUB_TOKEN), "nothing inside the walls is given the login");
@@ -2611,6 +2646,7 @@ isolation.confined = (command, { env }) => {
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
+  testRunner();
 
   {
     // #1780: the case only asks for an edit, so the reply check must not demand listing moves and deletions.

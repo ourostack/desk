@@ -1,1 +1,0 @@
-In a shared desk, `desk_save` saves a new file whose name search skips, such as `list.txt`, instead of refusing it. `name_note` in the reply says others will not find it by searching, and which names they would find.

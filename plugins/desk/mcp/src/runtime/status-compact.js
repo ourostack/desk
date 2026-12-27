@@ -12,6 +12,7 @@ import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, formatBlockingSummary } from "./admission-isolation.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
+import { overdueWords } from "./overdue-words.js"
 
 const DETAIL_POINTER =
   "Call desk_status with { detail: true } for the full payload (index, snapshots, vector packs, admission internals), or desk_doctor for diagnostics and repairs."
@@ -105,6 +106,7 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${blockingClause}`)
   }
+  if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
     const seconds = Math.round(sync.publication.duration_ms / 1000)
     const sloSeconds = Math.round((sync.publication.slo_ms ?? PUBLICATION_SLO_MS) / 1000)
@@ -160,7 +162,9 @@ function compactBacklog(backlog) {
 
 /** The compact answer for a full desk_status payload (already merged with the admission fields). */
 export function compactStatus(payload) {
-  const syncProblem = syncDegradation(payload.sync?.last_pull)
+  const stale = payload.sync?.checkout_warning
+  const index = payload.sync?.checkout?.reason === "index_unverified" ? payload.sync.checkout : null
+  const syncProblem = stale ?? syncDegradation(payload.sync?.last_pull)
   const base = stateWord(payload)
   // A desk that is otherwise ready is degraded by a failed sync, exactly as the boot script reports it.
   const state = base === "ready" ? healthWord(syncProblem === null ? [] : [syncProblem]) : base
@@ -174,12 +178,16 @@ export function compactStatus(payload) {
   const statusError = state === "ready" && typeof payload.status_error === "string" ? errorLine(payload.status_error) : null
   const noDetail = state === "ready" && !detailPending && statusError === null && !payload.root?.path
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
+  const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
+  const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
+  const syncFix = index?.fix ?? (stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const sync = syncLine(payload.sync)
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? "Desk works, but the last sync failed." : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: `Retry the sync: git -C ${shellQuote(payload.root?.path ?? "<desk>")} fetch --no-tags origin. Work continues on local state until it succeeds.` } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),
@@ -198,7 +206,7 @@ export function compactStatus(payload) {
       person: payload.write_scope?.person ?? null,
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
-    sync: syncLine(payload.sync),
+    sync: stale ? (sync === "in sync" ? stale : `${stale} ${sync}`) : sync,
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     plugin_version: payload.runtime?.plugin?.version ?? null,

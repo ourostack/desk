@@ -73,13 +73,19 @@ Eligible whole-session Copilot sources whose raw logs are gone can supply a boun
 - `task_create`, `task_update`, `task_archive`
 - `track_create`, `track_update` (on a Git desk, each stages the `track.md` it writes; `track_update` skips that when the file already held unstaged changes)
 - `friction_add`, `friction_rollup`, `lesson_add`
-- `desk_save` — commit files written directly with Write/Edit rather than through a structured Desk tool; each path must resolve inside this session's write prefix (`desks/<alias>/` in a shared workspace), or the call is refused
+- `desk_save` — commit existing files or write and commit the text you supply.
+
+**Saving in another desk.** Pass its registered name, repo or absolute folder as `desk` on each `desk_save` call. Give `paths` for existing files or `files` for text to write. Both `paths` and `files[].path` are relative to the selected desk. Select a nested desk separately. In another Crew, use the alias your GitHub account has on that roster (`desks/<alias>/`); `files` can also write `_shared/`. When you pass `desk`, the reply includes `desk_root`.
 
 **Pausing work.** Give a reason with `status: "paused"` in `task_create` or `task_update`, as a top-level `pause_reason`: `{"operator_words":"Please pause this."}` or `{"blocker":{"url":"https://example.org/build/42"}}`. “Eventually” alone leaves the task moving. A note on an already paused card needs neither field.
 
 Desk checks a `step` against the card’s unfinished steps. It checks the form of `operator_words`, `error`, `url` and `id`. Quote the actual request and verify external evidence yourself.
 
 **Background pushes.** A card write commits only its own files. The background worker also pushes earlier local commits. When both branches have advanced and Desk can push every local commit directly, it merges the original histories. That lets Git recognize an earlier edit even when unfinished work keeps the checkout behind. Desk replays changes instead when it must omit a commit, Git has replacement objects or the workspace requires a pull request. If the remote rejects the merge because it requires linear history, Desk fetches again and retries with a linear replay.
+
+When two sessions change the same field in a task or track header, sync keeps the newer value by `updated` time. If the times match or either is missing or invalid, sync compares the original commit times for that card. The log says “Other edit” because the order of the edits is unknown. If Git can’t supply the times needed to decide, the save stays pending.
+
+Look in the task’s tracked `log.md`, or in `## Progress log` on a track or a task without a tracked log. For example, the log quotes the other `scope` without changing which work belongs on the track. For custom fields, structured values and credential-like text, the log gives a `git show` command instead. Run it in the checkout that synced the card: Desk keeps the original card under a local `refs/desk/header-edits/` ref and doesn’t push that ref.
 
 On a personal desk, a direct replay sends the oldest saves first in small batches. If another writer moves the remote, Desk checks which saves still need to go and retries with a smaller batch. If you undo an edit and then make it again, publishing the first edit does not count as publishing the second. Desk leaves the checkout in place until the remaining saves are accounted for.
 
@@ -88,6 +94,12 @@ In a partial clone, comparing local changes with the fetched branch can still re
 During replay, Git lists the paths each commit changed and checks the private worktree without waiting on the shared checkout’s file monitor. If Git can’t give Desk a complete path list for a save, the whole batch stays pending. If a cherry-pick times out, Desk replays the same commits once more in a clean private worktree. A second timeout stops that push and leaves the commits pending. If Git replacement refs could change which versions get published, Desk stops at the first timeout.
 
 After a push, Desk checks the same branch and upstream for new commits. If the checkout is still detached or points to a different branch or upstream when Desk needs to continue, it leaves the remaining commits local. Once you return to the original branch and upstream, the next sync can send them.
+
+On a personal desk, a successful push can leave the checkout behind. If local changes block incoming updates for more than an hour, session start, `desk_status` and `task_update` name the files and when the block began. Check `git status` and preserve those drafts before retrying. When a working file already matches the incoming bytes, Desk can catch up without rewriting it. Before replacing a different staged version, Desk saves the index under `refs/desk/abandoned-index/`. List the backups with `git for-each-ref refs/desk/abandoned-index/` and inspect a file with `git show <ref>:<path>`.
+
+If a checkout update stops, sync can recognize files Desk wrote even if upstream changed them again. If a draft blocks the update, you can still save other files. Once the draft is resolved and your saves reach the remote, sync can catch up. If the branch or its history changes and Desk can no longer verify a file as its own write, it leaves the file alone.
+
+While Desk updates the index it holds `index.lock`, which names the Desk process and its prepared index. The next sync clears a dead process’s lock. Desk never clears a lock that a running process or another Git writer holds. If Desk reports that it could not check the index, preserve `index`, `index.lock` and the prepared index it names, and compare `git diff --cached` with `git diff` before retrying.
 
 After a squash merge, sync can bring a Crew checkout on the default branch up to the fetched tip. Unrelated untracked files stay in place. Staged changes, edits to tracked files and untracked files in the way of the update stop the checkout from moving, even if Git ignores those files or their contents match the incoming files.
 
@@ -140,6 +152,10 @@ After `task_archive` returns `archive_pending`, keep the archived folder and ind
 If the move already updated the link in `track.md` on disk, Desk includes that edit only when it matches the update derived from HEAD, allowing line endings that Git normalizes. Extra or changed entries, partial staging and outside edits to a required track update stay pending. A worktree publishes only the entries Desk checked, leaving later edits staged. Do not unstage anything to force recovery. See the [recovery checks](src/tools/archive-state.js).
 
 When another commit saves only the matching archived log, Desk can check the staged move and recommend `task_archive` directly in `route_around.steps`. Run the read-only comparison first. A retry leaves staged edits to other files alone. It reports possible unfinished Markdown links and JSON citations in `links.not_rewritten`. Check `git diff --cached` before publishing those edits.
+
+If another writer briefly holds Git's index lock, `task_archive` waits up to three seconds, checks the branch and index again and then stages the move once. It finishes even if that writer staged or committed the matching archived `log.md`. Edits made to the files during the wait stay on disk for the next save. If staging still fails, the [recovery check](src/util/finish-commit.js) can return `ready` (exit 3) with `--check-archive` when nothing changed in either task folder, or another writer staged or committed only the matching archived `log.md`. Other cards' logs can be in the same commit, and unrelated commits can land before or after it. Merges are fine too. The check compares what the folders hold now, so a change that was later undone does not count. Any other difference in either folder, a switched branch or rewritten history stops the retry.
+
+On exit 3, follow the supplied `task_archive` step in the same checkout. It verifies the moved files before staging them. Repeat the check to confirm that the entire move landed (exit 0). The check keeps the capture for repeat reads, including large archives that use `--capture-id`.
 
 When a recovery step runs `finish-commit.js --commit`, an unrelated commit can land between the check and the branch update. Desk checks the original change again up to three times and commits only on a parent that passes every check. If Git cannot confirm whether the commit landed, Desk stops and asks for a read-back.
 
@@ -261,7 +277,7 @@ Desk records each state change in its state directory, `$XDG_STATE_HOME/ouroboro
 
 `desk_search` and `desk_recall` search the current desk and the desks registered through `DESK_REGISTRY` or `~/.config/desk/registry-path`. Use `desks: "current"` or `desks: ["field"]` to narrow either tool. Cite each result by `desk` and `path`. `desks_searched` lists the desks searched and `skipped_desks` explains missing or inaccessible entries. The limit applies to the combined results. Startup names the desks recall covers. A desk's own routing notes cannot grant access to another folder. In a Crew they cover your own desk, `_meta/` and `_shared/`. `desk_search` with a `path` reads that whole file and returns the `hash` that `desk_save` takes as `expected_hash`.
 
-Across desks, a match on more of the query words comes first, with ties ranked by each desk's result order. `newest` still orders by update time. Other desks, Crew workspaces and read-only children search local files in batches and keep one matching section per document in memory. Crew searches and their Git history lookups stay within `desks/<your alias>/`, `_meta/` and `_shared/`. A sibling Crew requires a matching local GitHub identity on its roster. No read changes where a card is written: writes still use the current desk unless the card tool receives `desk`.
+Across desks, a match on more of the query words comes first, with ties ranked by each desk's result order. `newest` still orders by update time. Other desks, Crew workspaces and read-only children search local files in batches and keep one matching section per document in memory. Crew searches and their Git history lookups stay within `desks/<your alias>/`, `_meta/` and `_shared/`. A sibling Crew requires a matching local GitHub identity on its roster. Reads and task focus do not change where you write. Card tools and `desk_save` use the current desk unless you pass `desk` on that call.
 
 For each Crew searched, `desk_freshness` reports how many commits the checkout is `behind` the last fetch of `origin/main`. A `null` count means Desk could not verify the comparison. Neither tool fetches. If the reply warns that a Crew is behind or its freshness is unknown, check the published files before relying on the results.
 

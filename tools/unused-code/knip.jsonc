@@ -52,6 +52,7 @@
         "turn-end.cjs",
         "claude-turn-end-note.cjs",
         "claude-session-start.cjs",
+        "claude-skill-current.cjs",
         "orca-session-title.cjs",
         "copilot-session-start.cjs",
         "copilot-boot-prompt.cjs",

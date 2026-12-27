@@ -84,6 +84,7 @@ import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pend
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
+import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
@@ -1518,6 +1519,7 @@ export async function bootOnce({
   for (const entry of migrationEntries) {
     if (entry.state === "unchecked") pending.push(`migration ${entry.id}: not checked in time`)
     if (entry.state === "bash_unavailable") degraded.push(`migration ${entry.id}: not checked, bash could not run (${bashHint(platform)})`)
+    if (entry.state === "folder_unusable") degraded.push(`migration ${entry.id}: not checked, ${entry.reason}`)
     if (entry.state === "restart" || entry.state === "run") degraded.push(`migration ${entry.id}: ${entry.state === "restart" ? "needs a restart" : entry.reason}`)
   }
   const migrationSummary = migrationEntries.map((entry) => ({ id: entry.id, state: entry.state }))
@@ -1625,7 +1627,8 @@ export async function bootOnce({
     }
   }
 
-  const syncProblem = syncDegradation(sync)
+  const checkoutWarning = sync === null && !headless ? staleCheckoutWarning({ root: root.path, env }) : sync?.checkout_warning
+  const syncProblem = checkoutWarning ? `sync: ${checkoutWarning}` : syncDegradation(sync)
   if (syncProblem !== null) degraded.push(syncProblem)
   let lastSyncAt = null
   try {
@@ -1633,7 +1636,7 @@ export async function bootOnce({
   } catch {
     lastSyncAt = null
   }
-  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt })
+  const syncSummaryText = syncSummary({ sync, timedOut: syncTimedOut, lastSyncAt, checkoutWarning })
   // The desk's own rules, read after the sync so a pull that changed them is already in. Never throws.
   let agentsMd = null
   try {
@@ -1666,8 +1669,7 @@ export async function bootOnce({
   } catch {
     personAgentsMd = null
   }
-  // The lessons lesson_add moved to the shelf beside this person's AGENTS.md (the desk's own on a solo desk) once it
-  // outgrew that budget: session start lists their topics, and task_focus returns their text.
+  // The shelf sits beside this person's AGENTS.md (the desk's own on a solo desk).
   let lessonsShelf = null
   try {
     if (who?.status === "ok") lessonsShelf = shelfFn(path.join(root.path, who.personPrefix))

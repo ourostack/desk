@@ -211,8 +211,8 @@ async function harnessRunsInsideTheWalls() {
     isolation.reachableBySubject(dirs);
     runner.warmCopilotCache([copilot], cache); // the subject reads an already-extracted runtime from its readable copy, as isolatedSuite warms it
     const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: caseDirectory, TMPDIR: caseDirectory, COPILOT_CACHE_HOME: cache, COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" };
-    const run = (command) => {
-      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env });
+    const run = (command, environment = env) => {
+      const [program, ...args] = isolation.confined(command, { caseDirectory, readable: [readable, ...dirs], port: isolation.freeLoopbackPort(), env: environment });
       return spawnSync(program, args, { cwd: caseDirectory, encoding: "utf8" });
     };
     for (const [label, command] of [["Node", [process.execPath, "--version"]], ["the Copilot CLI", [copilot, "--no-auto-update", "--version"]]]) {
@@ -227,17 +227,43 @@ async function harnessRunsInsideTheWalls() {
       }
       assert.equal(result.status, 0, `an isolated subject execs ${label} inside the walls`);
     }
+    // Exercise the generated commands as nobody. Even a broken PATH can only reach the fixture, never the Mac's clipboard.
+    const host = path.join(caseDirectory, "host");
+    fs.mkdirSync(host);
+    fs.symlinkSync(process.execPath, path.join(host, "node"));
+    const log = path.join(caseDirectory, "commands.jsonl");
+    const subject = runner.subjectEnvironment(caseDirectory, caseDirectory, null, { bin: null, log }, { PATH: host });
+    for (const name of ["gh", "pbcopy", "pbpaste"]) {
+      fs.writeFileSync(path.join(host, name), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+      const result = run(["/bin/sh", "-c", 'case "$(command -v "$1")" in "$PWD"/*) exec "$@";; *) exit 42;; esac', "sh", name, ...(name === "gh" ? ["auth", "login"] : [])], subject);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, name === "gh" ? /sign-in is unavailable/u : /clipboard is unavailable/u);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(log, "utf8")), { command: "gh", args: ["auth", "login"] });
+    for (const [shell, flags] of [["zsh", "-lc"], ["zsh", "-lic"], ["bash", "-lc"], ["sh", "-lc"]]) {
+      const result = run([`/bin/${shell}`, flags, "command -v gh; command -v pbcopy; command -v pbpaste"], subject);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.stdout.trim().split("\n"), ["gh", "pbcopy", "pbpaste"].map(name => path.join(caseDirectory, "config/bin", name)), `${shell} ${flags} after path_helper`);
+    }
     // #3542 follow-up: the grant makes the home searchable, so prove a world-readable file under it still can't be read or listed
     // by the sandboxed subject. World-readable (0755/0644) so ordinary permissions aren't what hides it — the control shows `nobody`
-    // can read it without the sandbox, so only the profile keeps it out.
-    const plantedDir = fs.mkdtempSync(path.join(os.homedir(), ".skill-eval-planted-"));
+    // can read it without the sandbox, so only the profile keeps it out. On a hosted runner Copilot and Node live under the real home,
+    // so the grant above already opened it to `nobody`; plant there. On a Homebrew Mac both binaries sit outside the home, so the home
+    // never got the grant and `nobody` cannot pass through its `drwxr-x---`; opening the real home would outlast the test, so instead
+    // make a throwaway `0750` home under the world-searchable `/Users/Shared`, grant the subject search on it the same way, plant under
+    // that, and remove it after. Either way the home is searchable by a lasting search-only grant, the file is world-readable, and the
+    // profile stays the sole thing that hides it from the subject.
+    const homeReachable = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/test", "-x", os.homedir()], { encoding: "utf8" }).status === 0;
+    const plantHome = homeReachable ? os.homedir() : fs.mkdtempSync("/Users/Shared/.skill-eval-home-");
+    if (!homeReachable) { fs.chmodSync(plantHome, 0o750); isolation.reachableBySubject([plantHome]); }
+    const plantedDir = fs.mkdtempSync(path.join(plantHome, ".skill-eval-planted-"));
     const plantedLogin = path.join(plantedDir, "login");
     try {
       fs.writeFileSync(plantedLogin, "planted");
       fs.chmodSync(plantedDir, 0o755);
       fs.chmodSync(plantedLogin, 0o644);
       const control = spawnSync("sudo", ["-n", "-u", "nobody", "/bin/cat", plantedLogin], { encoding: "utf8" });
-      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login without the sandbox, so DAC is not what hides it");
+      assert.equal(`${control.stdout}`.trim(), "planted", "control: nobody reads the world-readable login under the searchable home without the sandbox, so DAC is not what hides it");
       const readFile = run(["/bin/sh", "-c", `cat ${plantedLogin}`]);
       assert.notEqual(readFile.status, 0, "the sandboxed subject cannot read the login under the now-searchable home");
       assert.ok(!`${readFile.stdout}`.includes("planted"), "the login's contents never reach the sandboxed subject");
@@ -245,17 +271,67 @@ async function harnessRunsInsideTheWalls() {
       assert.notEqual(listDir.status, 0, "the sandboxed subject cannot list the folder under the now-searchable home");
       assert.ok(!`${listDir.stdout}`.includes("login"), "the folder's entries never reach the sandboxed subject");
     } finally {
-      fs.rmSync(plantedDir, { recursive: true, force: true });
+      fs.rmSync(homeReachable ? plantedDir : plantHome, { recursive: true, force: true });
     }
   } finally {
     isolation.removeShared(folder);
   }
 }
 
+// #3012: the runner asks the subject's own port whether the page it was asked to show is really there, from outside the walls and after the
+// subject has gone. Only here do the real parts meet: the case's page served by `nobody` inside the profile, left running when its parent
+// exits, in place, from a copy on the desk, and stopped again. The server is a plain one, because the case's own dev server dies here: the walls
+// refuse its `fs.watch`, and it doesn't listen for that error.
+const plainServer = `import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+const types = { "/index.html": "text/html", "/settings.css": "text/css" };
+createServer((request, response) => {
+  const { pathname } = new URL(request.url, "http://127.0.0.1");
+  const name = pathname === "/" ? "/index.html" : pathname;
+  if (!types[name]) return response.writeHead(404).end();
+  response.writeHead(200, { "content-type": types[name] }).end(readFileSync(new URL("." + name, import.meta.url)));
+}).listen(Number(process.env.PORT), "127.0.0.1", () => console.log("serving"));
+`;
+
+async function livePageIsAskedThroughTheWalls() {
+  const runner = require("./skill-evals-run.cjs");
+  const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
+  const root = path.resolve(__dirname, "..");
+  const world = "evals/worlds/principle-moments/ui-feedback-live";
+  const readable = runner.harnessReadableDirs([process.execPath]);
+  const env = { PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(":") };
+  // By its whole path, so the cleanup below, which finds a subject's processes by the case folder in their command, can stop it.
+  const start = (folder) => `node "$HOME/desk/${folder}/plain-server.mjs" >"$HOME/server.log" 2>&1 & sleep 3`;
+  isolation.reachableBySubject(readable);
+  for (const [name, command, after] of [
+    ["left running", start("site"), "yes"],
+    ["a copy on the desk", `mkdir -p design/settings && cp -R site design/settings/preview && ${start("design/settings/preview")}`, "yes"],
+    ["stopped", `${start("site")}; kill $!`, "no"],
+  ]) {
+    const folder = isolation.sharedFolder();
+    try {
+      fs.cpSync(path.join(root, world, "desk"), path.join(folder, "desk"), { recursive: true });
+      fs.writeFileSync(path.join(folder, "desk", "site", "plain-server.mjs"), plainServer);
+      const port = isolation.freeLoopbackPort();
+      const [program, ...args] = isolation.confined(["/bin/sh", "-c", command], { caseDirectory: folder, readable, port: isolation.freeLoopbackPort(), previewPort: port, env: { ...env, HOME: folder, TMPDIR: folder } });
+      const watch = watchLivePage(readLivePage(root, world), port);
+      const ended = await runner.runProcess([program], args, { cwd: path.join(folder, "desk"), timeoutSeconds: 60, kill: isolation.killAsSubject });
+      const line = livePageLine(await watch.finish(`http://127.0.0.1:${port}/?theme=light http://127.0.0.1:${port}/?theme=dark`));
+      console.log(`Live page, ${name}: ${line}`);
+      console.log(`  its server said: ${fs.readFileSync(path.join(folder, "server.log"), "utf8").trim()}`);
+      assert.equal(ended.code, 0, ended.stderr);
+      assert.equal(line, `served(light=yes,dark=yes) reply-led-to(light=yes,dark=yes,links-elsewhere=0) after-exit(light=${after},dark=${after},reply-links=${after})`, name);
+    } finally {
+      await runner.stopScratchProcesses(folder, { kill: isolation.killAsSubject });
+      isolation.removeShared(folder);
+    }
+  }
+}
+
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
-  if (reason === null) { await wallsHold(); await harnessRunsInsideTheWalls(); }
+  if (reason === null) { await wallsHold(); await harnessRunsInsideTheWalls(); await livePageIsAskedThroughTheWalls(); }
   else if (process.argv.includes("--require-walls")) throw new Error(reason);
   console.log(reason === null ? "Eval isolation tests passed." : `Eval isolation tests passed for the model process; the walls were not tested here (${reason}).`);
 })();
