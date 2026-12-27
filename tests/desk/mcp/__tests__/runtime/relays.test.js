@@ -48,7 +48,8 @@ const check = (name, conclusion = "success", status = "completed") => ({ name, s
 const GREEN = [check("typecheck"), check("npm test (ubuntu-latest, 1/2)"), check("npm test (ubuntu-latest, 2/2)")]
 const comparison = /\/compare\/[0-9a-f]{40}\.\.\.([0-9a-f]{40})\?per_page=100&page=(\d+)$/u
 const commit = (sha, message = "Fix pages") => ({ sha, commit: { message } })
-const credit = "Private subject\n\n \tco-AUTHORED-BY: A contributor <CoPilot@example.test>"
+const cloudLine = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+const credit = `Private subject\n\n${cloudLine}`
 const waitComment = (body, author_association = "MEMBER") => ({ body, author_association })
 
 /** A GitHub that answers by pattern, keeps If-None-Match semantics and records every read and write. */
@@ -576,6 +577,15 @@ test("merge-when-green: prose about removing a Copilot trailer does not block a 
   assert.deepEqual(prWrites(world).map(write => write.body.merge_method), ["squash"])
 })
 
+test("merge-when-green: a comment that can't be read holds the merge", async () => {
+  const { world, poll } = await setup([MERGE])
+  mergeWorld(world)
+  world.thread = [waitComment(null)]
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(world.writes.map(write => write.method), ["POST"])
+  assert.match(comments(world)[0].body.body, /every comment/u)
+})
+
 test("merge-when-green: a stale extra resolution on the final page cannot end a wait", async () => {
   const { world, poll } = await setup([MERGE])
   mergeWorld(world, { pr: { comments: 101 } })
@@ -585,18 +595,28 @@ test("merge-when-green: a stale extra resolution on the final page cannot end a 
   assert.match(comments(world)[0].body.body, /every comment/u)
 })
 
-test("merge-when-green: a malformed wait comment does not hide a confirmed credit hold", async () => {
-  const { world, poll } = await setup([MERGE])
-  mergeWorld(world)
-  world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
-  world.thread = [waitComment(null)]
-  assert.deepEqual((await poll()).errors, [])
-  assert.deepEqual(world.writes.map(write => write.method), ["POST"])
-  assert.match(comments(world)[0].body.body, /Copilot.*issues\/749/u)
-  assert.match(comments(world)[0].body.body, /every comment/u)
+test("merge-when-green: a squash carries the line Copilot's cloud requires once, when a commit has it and whatever the description says", async () => {
+  const ana = "Co-authored-by: Ana <ana@example.com>"
+  for (const [body, commits, message] of [
+    ["Why.", [credit], `Why.\n\n${cloudLine}`],
+    [`Why.\n\n${cloudLine}`, [credit, "Plain", credit], `Why.\n\n${cloudLine}`],
+    [`Why.\r\n\r\n${ana}\r\n`, [`Fix\r\n\r\n${cloudLine}\r\nSession: 1\r\n`], `Why.\n\n${ana}\n${cloudLine}`],
+    ["", [credit], cloudLine],
+    [null, [credit], cloudLine],
+    [`Why.\n\n${cloudLine}`, ["Plain"], "Why."],
+    ["Why.\n\nAssisted-by: Claude", ["Fix\n\nCo-authored-by: Copilot <c@example.com>", `See \`${cloudLine}\`:\n\n    ${cloudLine}`], "Why."],
+    ["Why.\n\nCo-authored-by: GitHubCopilot <x@example.com>\nCo-authored-by: ClaudeCode <x@example.com>\nCo-authored-by: OpenAIBot <x@example.com>", ["Plain"], "Why."],
+    ["Why.\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>", ["Plain"], "Why.\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>"],
+  ]) {
+    const w = await setup([MERGE])
+    mergeWorld(w.world, { pr: { body, commits: commits.length } })
+    w.world.on("GET", comparison, () => ({ total_commits: commits.length, commits: commits.map((text, i) => commit(i === commits.length - 1 ? SHA : String(i).repeat(40), text)) }))
+    assert.deepEqual((await w.poll()).errors, [])
+    assert.deepEqual(prWrites(w.world).map((write) => write.body.commit_message), [message])
+  }
 })
 
-test("merge-when-green: a green squash waits for Copilot credit beyond GitHub's 250-commit pull list, even after a trusted resolution", async t => {
+test("merge-when-green: the cloud's line is found beyond GitHub's 250-commit pull list, and in a page saved before the relay looked for it", async () => {
   const w = await mergeCacheWorld()
   mergeWorld(w.world, { pr: { commits: 252 } })
   const branch = Array.from({ length: 251 }, (_, i) => commit(i.toString(16).padStart(40, "0")))
@@ -606,18 +626,19 @@ test("merge-when-green: a green squash waits for Copilot credit beyond GitHub's 
     const page = Number(route.match(comparison)[2])
     return { total_commits: branch.length, commits: branch.slice((page - 1) * 100, page * 100) }
   })
-  w.world.thread = [waitComment("Waiting on private decision"), waitComment("No longer waiting: approved", "OWNER")]
-  const result = await w.poll(NOW)
-  assert.deepEqual(result.errors, [])
-  assert.deepEqual(w.world.writes.map(write => write.method), ["POST"])
-  const status = comments(w.world)[0].body.body
-  t.diagnostic(status)
-  assert.match(status, /squash.*Copilot/iu)
-  assert.ok(status.includes("https://github.com/ourostack/.github/issues/749"))
-  assert.doesNotMatch(JSON.stringify(w.state(MERGE.name)), /private subject|private decision|CoPilot@example|gh ouro-pr/iu)
-  assert.deepEqual(w.http.filter(call => comparison.test(call.route)).map(call => call.who), ["reader", "reader", "reader"])
-  await w.poll(NOW + 12 * MIN)
-  assert.equal(w.world.writes.length, 1, "an unchanged hold leaves one status")
+  w.world.thread = [waitComment("Waiting on private decision")]
+  assert.deepEqual((await w.poll(NOW)).errors, [])
+  assert.deepEqual(prWrites(w.world), [])
+  const saved = w.state(MERGE.name)
+  assert.doesNotMatch(JSON.stringify(saved), /private subject|private decision/iu)
+  const pages = Object.keys(saved.cache).filter((route) => comparison.test(route))
+  assert.equal(pages.length, 3)
+  assert.deepEqual(pages.map((route) => saved.cache[route].value.credited), [false, false, true], "an older Desk pauses on this page")
+  for (const route of pages) delete saved.cache[route].value.cloud
+  writeFileSync(w.paths.state, JSON.stringify({ [MERGE.name]: saved }))
+  w.world.thread.push(waitComment("No longer waiting: approved", "OWNER"))
+  assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
+  assert.deepEqual(prWrites(w.world).map((write) => write.body.commit_message.split(cloudLine).length - 1), [1])
 })
 
 test("merge-when-green: trusted waits hold every method, and resolution releases only the wait", async () => {
@@ -638,13 +659,8 @@ test("merge-when-green: trusted waits hold every method, and resolution releases
     w.world.thread.push(waitComment("**NO LONGER WAITING** on approval", "OWNER"), waitComment("Waiting on something", "NONE"))
     assert.deepEqual((await w.poll(NOW + 12 * MIN)).errors, [])
     assert.doesNotMatch(comments(w.world).at(-1).body.body, /gh ouro-pr/u)
-    if (method === "squash") {
-      assert.deepEqual(prWrites(w.world), [])
-      assert.match(comments(w.world).at(-1).body.body, /Copilot/u)
-    } else {
-      assert.deepEqual(prWrites(w.world).map(write => write.body.merge_method), [method])
-      assert.equal(w.world.reads.some(read => comparison.test(read.route)), false)
-    }
+    assert.deepEqual(prWrites(w.world).map(write => write.body.merge_method), [method])
+    assert.equal(w.world.reads.some(read => comparison.test(read.route)), method === "squash")
   }
 })
 
@@ -752,8 +768,8 @@ test("merge-when-green: a broken comments page cannot turn a partial resolution 
   }
 })
 
-test("merge-when-green: neither a credit hold nor a wait can start a branch update or dispatch", async () => {
-  for (const heldBy of ["credit", "wait"]) {
+test("merge-when-green: neither unread commits nor a wait can start a branch update or dispatch", async () => {
+  for (const heldBy of ["commits", "wait"]) {
     for (const repair of ["update", "dispatch"]) {
       const w = await setup([repair === "update" ? STRICT_RELAY : MERGE])
       if (repair === "update") strictWorld(w.world, { compare: "behind" })
@@ -762,11 +778,11 @@ test("merge-when-green: neither a credit hold nor a wait can start a branch upda
         w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "ahead" }))
         w.world.on("GET", /\/actions\/runs\/9\/jobs/u, () => ({ total_count: 1, jobs: [check("smoke", "failure")] }))
       }
-      if (heldBy === "credit") w.world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+      if (heldBy === "commits") w.world.on("GET", comparison, () => ({ total_commits: 2, commits: [commit(SHA)] }))
       else w.world.thread = [waitComment("Waiting on review")]
       assert.deepEqual((await w.poll()).errors, [])
       assert.deepEqual(w.world.writes.map(write => write.method), ["POST"])
-      assert.match(comments(w.world)[0].body.body, heldBy === "credit" ? /Copilot/u : /gh ouro-pr/u)
+      assert.match(comments(w.world)[0].body.body, heldBy === "commits" ? /every commit/u : /gh ouro-pr/u)
     }
   }
 })
@@ -1091,6 +1107,13 @@ async function mergeQueueFixture({ relay = MERGE, initial = { schema: "desk.merg
   }
   return { world, poll, cold, read: journal.read, replace: (value) => { saved = value }, journal }
 }
+
+test("a journaled squash carries the line Copilot's cloud requires, read again after admission", async () => {
+  const { world, poll } = await mergeQueueFixture()
+  world.on("GET", comparison, () => ({ total_commits: 1, commits: [commit(SHA, credit)] }))
+  assert.deepEqual((await poll()).errors, [])
+  assert.deepEqual(prWrites(world).map((write) => write.body.commit_message.split(cloudLine).length - 1), [1])
+})
 
 test("every order of a queued, failed and later-starting older green attempt holds the same head", async () => {
   const attempts = [
