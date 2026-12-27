@@ -191,6 +191,8 @@ LIVE-PAGE ui-feedback-live 1 <attempt>: served(light=yes,dark=yes) reply-led-to(
 | `not-found` | Something answered, but not with the page at any address tried. |
 | `unknown` | The page was there, but the check can't tell its theme. Under `reply-led-to`, it can also mean the page stopped before anyone asked for that address. Count it as neither a pass nor a fail. |
 
+The isolation refuses every other port, so the runner tells the agent in these cases which one it can use, next to the scenario note. A case with `verbatimPrompt` isn't told. Results from before 27 December 2026 had no such note, so compare two versions only on the same runner.
+
 Only a running server can answer, so a copy served from the desk counts, and a marker file left by a stopped server doesn't. The [check](../scripts/skill-evals-live-page.cjs) reads the page as text and never runs it, so it can't tell you how the page looks. It adds up to about 20 seconds to the case.
 
 The judge doesn't see the line, and it changes no score. With `--keep`, the same record is in `<attempt>.raw/live-page.json`. `live-page.json` lists the `words` the page must show and the `paths` it may be served at. Like `command-order.json`, it isn't one of the suite's `sources`, so it doesn't invalidate a receipt.

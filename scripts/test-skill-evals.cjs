@@ -2629,6 +2629,7 @@ isolation.confined = (command, { env, previewPort }) => {
       const commands = fs.readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.deepEqual(commands.map(({ previewPort }) => previewPort).filter(Boolean), [23012], "only the subject that must show a page is given the port the runner asks (#3012)");
       assert.equal(`${passed.stdout}${passed.stderr}`.match(/ {2}LIVE-PAGE case-1 1 null: served\(light=no,dark=no\) /gu)?.length, 1, `and only that case logs what the port answered:\n${passed.stdout}${passed.stderr}`);
+      assert.deepEqual(commands.filter(({ command }) => command.join(" ").includes("127.0.0.1:23012, also in $PORT")).map(({ previewPort }) => previewPort), [23012], "and only that subject is told which port it can use");
       assert.equal(commands.length, 4, "each case's subject and evidence gathering run inside the walls");
       for (const { command, env } of commands) {
         assert.ok(!JSON.stringify({ command, env }).includes(walled.COPILOT_GITHUB_TOKEN), "nothing inside the walls is given the login");
