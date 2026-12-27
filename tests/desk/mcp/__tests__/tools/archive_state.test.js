@@ -291,6 +291,77 @@ test(`#3790: an archive recovers after an index lock outlasts the wait${saved ? 
   assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),original)
 })
 
+const trackHead = "---\nschema_version: 1\ntitle: T\n---\n\n"
+const trackLinks = {
+  "the Tasks table":"| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/task.md) |\n",
+  "a plain list":"- [Proof](mode-proof/task.md)\n",
+}
+// A real index.lock that outlasts task_archive's wait, on a desk whose track.md links the task.
+async function lockedTrackArchive(links = trackLinks["a plain list"]) {
+  const f = await taskWithLog()
+  const track = path.join(f.root,"t/track.md")
+  await fs.writeFile(track,trackHead + links)
+  git(f.root,"add","--","t/track.md")
+  git(f.root,"commit","-qm","track")
+  const original = git(f.root,"rev-parse",`HEAD:${source}`)
+  const lock = path.join(f.root,".git","index.lock")
+  await fs.writeFile(lock,"other writer",{flag:"wx"})
+  process.env.DESK_GIT_YIELD = "1"
+  const pending = await retry(f).finally(() => { delete process.env.DESK_GIT_YIELD })
+  assert.equal(pending.status,"archive_pending")
+  assert.match(pending.commit.reason,/index\.lock/u)
+  assert.equal(await fs.readFile(lock,"utf8"),"other writer")
+  await fs.unlink(lock)
+  assertRoute(pending.route_around)
+  const [check,recover] = pending.route_around.steps
+  const read = () => spawnSync(check.argv[0],check.argv.slice(1),{encoding:"utf8"})
+  return {...f,track,original,read,recover,after:trackHead + links.replace("(mode-proof/","(_archive/mode-proof/")}
+}
+
+for (const [place,links] of Object.entries(trackLinks))
+for (const saved of ["nothing","a staged log","a committed log"])
+test(`#3865: the returned steps finish an archive that rewrote a link in ${place} after ${saved}`,async () => {
+  const f = await lockedTrackArchive(links)
+  if (saved !== "nothing") git(f.root,"add","--",`${destination}/log.md`)
+  if (saved === "a committed log") git(f.root,"commit","-qm","archived log")
+  const check = f.read()
+  assert.equal(check.status,3,check.stdout || check.stderr)
+  assert.equal(f.recover.tool,"task_archive")
+  const recovered = await retry(f,{input:f.recover.arguments})
+  assert.equal(recovered.status,"archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),f.original)
+  assert.equal(git(f.root,"ls-tree","HEAD","--",source),"")
+  assert.equal(git(f.root,"show","HEAD:t/track.md"),f.after.trimEnd())
+  assert.equal(git(f.root,"status","--porcelain","-uall"),"")
+  assert.equal(f.read().status,0,"the same check confirms the whole archive landed")
+})
+
+for (const saved of ["on disk","staged","committed"])
+test(`#3865: the returned steps keep another writer's track edit ${saved} after the lock`,async () => {
+  const f = await lockedTrackArchive()
+  appendFileSync(f.track,"Another writer\n")
+  if (saved !== "on disk") git(f.root,"add","--","t/track.md")
+  if (saved === "committed") git(f.root,"commit","-qm","track edit","--","t/track.md")
+  const head = git(f.root,"rev-parse","HEAD"), index = git(f.root,"ls-files","-s")
+  // The check reads only Git, so task_archive itself has to refuse an edit that is only on disk.
+  assert.equal(f.read().status,saved === "on disk" ? 3 : 4)
+  if (saved === "on disk") assert.equal((await retry(f,{input:f.recover.arguments})).status,"archive_pending")
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"ls-files","-s"),index)
+  assert.equal(await fs.readFile(f.track,"utf8"),`${f.after}Another writer\n`)
+})
+
+test("#3865: a retry finishes the track's plain links when the archive stopped before writing them",async () => {
+  const f = await taskWithLog(), track = path.join(f.root,"t/track.md")
+  await fs.writeFile(track,trackHead + trackLinks["a plain list"])
+  git(f.root,"add","--","t/track.md")
+  git(f.root,"commit","-qm","track")
+  await fs.rename(f.source,f.destination)
+  assert.equal((await retry(f)).status,"archived")
+  assert.match(git(f.root,"show","HEAD:t/track.md"),/\(_archive\/mode-proof\/task\.md\)/u)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
 test("#3790: a track edit staged just before the archive stages its move is kept",async () => {
   const f = await taskWithLog()
   await fs.writeFile(path.join(f.root,"t/track.md"),"---\nschema_version: 1\ntitle: T\n---\n\n- [Proof](mode-proof/task.md)\n")
