@@ -554,6 +554,10 @@ test("a save left behind on another branch is recorded, and one that already wen
   assert.equal(status.blocked, true)
   assert.equal(status.reason, "push_not_started")
   assert.match(status.error, /left branch main/)
+  // Commits Desk already delivered another way, such as through a squash merge, are not left behind.
+  updateSyncStatus(root, env, () => ({ blocked: false, delivered: [git(root, ["rev-parse", "main"]).trim()] }))
+  await runPushWorker({ root, env, branch: "main", debounceMs: 0, clock: instantClock })
+  assert.equal(readSyncStatus({ root, env }).blocked, false)
 })
 
 test("a Git read that fails while the worker checks its branch does not drop the push", async () => {

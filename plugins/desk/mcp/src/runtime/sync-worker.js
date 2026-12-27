@@ -1206,8 +1206,9 @@ function leftBranch({ root, env = process.env, spawnGit = spawnSync, branch }) {
   const head = run(spawnGit, root, ["symbolic-ref", "-q", "HEAD"])
   const detached = head.status === 1 && !head.error
   if (!detached && (head.status !== 0 || head.error || head.stdout.trim() === `refs/heads/${branch}`)) return false
-  const left = run(spawnGit, root, ["rev-list", "--count", `${branch}@{upstream}..refs/heads/${branch}`])
-  if (left.status !== 0 || left.stdout.trim() !== "0")
+  const delivered = readSyncStatus({ root, env })?.delivered
+  const left = readUndeliveredCommits({ root, spawnGit, delivered: Array.isArray(delivered) ? delivered : [], head: `refs/heads/${branch}`, upstream: `${branch}@{upstream}`, patchIds: new Map() })
+  if (!left.ok || left.commits.length > 0)
     recordNotStarted({ root, env, error: `the checkout left branch ${branch} while its push waited for its turn; sync again on that branch` })
   return true
 }
@@ -1273,7 +1274,7 @@ async function pushRound({
 const workers = new Map()
 
 // Sleeps $1 seconds, waits while process $2 lives, at most $3 seconds more, then becomes the command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin" sleep "$1"; n=0; while [ "$n" -lt "$3" ] && kill -0 "$2" 2>/dev/null; do sleep 1 || break; n=$((n+1)); done; shift 3; exec "$@"'
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$n" -lt "$3" ] && kill -0 "$2" 2>/dev/null; do sleep 1 || break; n=$((n+1)); done; shift 3; exec "$@"'
 // A worker can wait for hours on a pull request's checks. The next one stops waiting for it after this long.
 const TURN_WAIT_S = 30
 
