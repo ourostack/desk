@@ -107,6 +107,16 @@ test("the call that brings a task back works straight after a log entry, but not
   assert.match(await fs.readFile(path.join(root, "t", "old", "log.md"), "utf8"), /reopen it now/u)
 })
 
+test("a move after a log entry that is already committed makes no commit of its own for the log", async () => {
+  const { root, update, call } = await archived({ onGit: true })
+  await update({ log: "Ruling: kept." })
+  git(root, "add", "-A")
+  git(root, "commit", "-qm", "the worker's commit")
+  const committed = git(root, "rev-parse", "HEAD")
+  assert.equal((await call({ unarchive: true })).to, "t/old")
+  assert.doesNotMatch(git(root, "log", "--format=%s", `${committed}..HEAD`), /task_update: log/u)
+})
+
 test("a task whose whole track is archived is changed there, and the answer names the command that brings the track or the task back", async () => {
   const { root, update } = await archived()
   await fs.mkdir(path.join(root, "_archive"))

@@ -112,6 +112,16 @@ test("stalled poll and desk_status nudge the focused session independently of ke
   assert.doesNotMatch(text, /keepers|host binding/u)
 })
 
+test("desk_status gives no nudge for a focused card that isn't stale", async () => {
+  const w = await world({ card: { status: "processing", updated: `'${new Date(NOW - MIN).toISOString()}'` } })
+  const focus = createFocusHolder()
+  focus.set({ track: "tooling", slug: "ship-it" })
+  const lead = createStaleCardLead({ env: w.env, focus, context: { root: { root: w.desk }, person: null }, now: () => NOW })
+  assert.equal(lead.lead(), null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(lead.lead(), null)
+})
+
 test("known holds survive oversized cards in the keeper and both nudge paths", async () => {
   for (const card of [{ status: "paused" }, { status: "drafting" }, { status: "processing", paused: true }, { status: "processing", nudge: false }]) {
     const w = await world({ card: { ...card, updated: "'2026-11-15T10:00:00Z'" }, body: `**Next step:** finish it.\n${"x".repeat(65_537)}` })
