@@ -480,28 +480,29 @@ test("one server has one push worker at work: a save made while it runs waits fo
     return child
   }
   const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "linux" })
-  // What the shell is told: how long to sleep, whom to wait for and for how long at most.
-  const wait = (child) => child.args.slice(3, 6)
+  // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), and where that is recorded.
+  const wait = (child) => child.args.slice(3, 8)
+  const limits = ["30", "3600", syncStatusPath({ root, env: process.env })]
   save()
   assert.equal(children[0].cmd, "/bin/sh")
-  assert.deepEqual(wait(children[0]), ["2", "0", "0"], "nothing runs yet, so only the debounce is waited out")
-  assert.deepEqual(children[0].args.slice(6), [process.execPath, children[0].args[7], "--root", root, "--branch", "main", "--debounce-ms", "0"])
+  assert.deepEqual(wait(children[0]), ["2", "0", ...limits], "nothing runs yet, so only the debounce is waited out")
+  assert.deepEqual(children[0].args.slice(8), [process.execPath, children[0].args[9], "--root", root, "--branch", "main", "--debounce-ms", "0"])
   time = 4000
   save()
-  assert.deepEqual(wait(children[1]), ["2", "1000", "30"], "the first worker is at work, so the next one waits for it")
+  assert.deepEqual(wait(children[1]), ["2", "1000", ...limits], "the first worker is at work, so the next one waits for it")
   time = 35_999
   save()
   assert.equal(children.length, 2, "a save shares a worker that is still waiting for its turn")
   time = 36_000
   save()
-  assert.equal(children.length, 3, "after the longest wait it may have started, so it cannot take another save")
+  assert.equal(children.length, 3, "after 30 seconds it may have started, so it cannot take another save")
   children[1].exitCode = 0
   time = 38_000
   save()
   assert.equal(children.length, 4, "the worker before it ended and its own debounce is over")
 })
 
-test("the waiting shell starts the worker only when the one before it has ended, or after its longest wait", { skip: process.platform === "win32" }, async () => {
+test("the waiting shell waits for a slow worker however long it takes, but not for one that waits for a pull request's checks", { skip: process.platform === "win32" }, async () => {
   const { cloneA: root } = await mkOriginWithClone()
   let shell
   const spawnImpl = (cmd, args) => { shell = { cmd, args }; return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, killed: false, unref() {} }) }
@@ -514,7 +515,7 @@ test("the waiting shell starts the worker only when the one before it has ended,
   }
   const before = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: "ignore" })
   const ended = new Promise((resolve) => before.once("exit", resolve))
-  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "30", process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
+  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "1", "60", path.join(root, "no-status"), process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
   let said = ""
   child.stdout.on("data", (chunk) => { said += chunk })
   const closed = new Promise((resolve) => child.once("close", resolve))
@@ -522,10 +523,14 @@ test("the waiting shell starts the worker only when the one before it has ended,
   assert.equal(said, "", "it waited while the worker before it ran")
   await closed
   assert.equal(said.trim(), "its turn")
-  const gaveUp = timed("0", String(process.pid), "1")
-  assert.equal(gaveUp.said, "its turn")
-  assert.ok(gaveUp.ms >= 900, `it waited ${gaveUp.ms} ms for a worker that never ended`)
-  assert.equal(timed("0", "0", "0").said, "its turn")
+  const statusFile = path.join(root, "status.json")
+  for (const [pending, longest, least] of [[true, "60", 900], [false, "3", 2900]]) {
+    writeFileSync(statusFile, JSON.stringify({ publication: { pending_checks: pending } }, null, 2))
+    const gaveUp = timed("0", String(process.pid), "1", longest, statusFile)
+    assert.equal(gaveUp.said, "its turn")
+    assert.ok(gaveUp.ms >= least && gaveUp.ms < 20_000, `it waited ${gaveUp.ms} ms for a worker that never ended`)
+  }
+  assert.equal(timed("0", "0", "30", "60", statusFile).said, "its turn")
 })
 
 test("a worker that waited for its turn pushes nothing once the checkout is on another branch", async () => {

@@ -1280,10 +1280,12 @@ async function pushRound({
 // The last worker each desk was given here.
 const workers = new Map()
 
-// Sleeps $1 seconds, waits while process $2 lives, at most $3 seconds more, then becomes the command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$n" -lt "$3" ] && kill -0 "$2" 2>/dev/null; do sleep 1 || break; n=$((n+1)); done; shift 3; exec "$@"'
-// A worker can wait for hours on a pull request's checks. The next one stops waiting for it after this long.
+// Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
+// It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
+// hours, and never longer than $4, in case the process number was reused. Then it becomes the command that follows.
+const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; shift 5; exec "$@"'
 const TURN_WAIT_S = 30
+const LONGEST_WAIT_S = 3600
 
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
@@ -1326,10 +1328,9 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   const before = last && running(last.child) && last.child.pid > 0 ? last.child : null
   // With its Node gone (an upgrade under a running server), the direct start below fails at once and says so. The shell would hide it.
   const waits = target !== null && platform !== "win32" && existsSync(process.execPath)
-  const turnS = waits && before ? TURN_WAIT_S : 0
   const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
   const [command, args] = waits
-    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(turnS), process.execPath, ...push]]
+    ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }), process.execPath, ...push]]
     : [process.execPath, push]
   const child = spawnImpl(command, args, {
     detached: true,
@@ -1342,7 +1343,7 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   child.unref()
   // Node exposes a missing PID before it emits the error with the cause.
   if (!Number.isInteger(child.pid) || child.pid <= 0) return "blocked"
-  workers.set(root, { target, env, spawnImpl, started, child, before, turnMs: turnS * 1000 })
+  workers.set(root, { target, env, spawnImpl, started, child, before, turnMs: waits && before ? TURN_WAIT_S * 1000 : 0 })
   const clear = () => { if (workers.get(root)?.child === child) workers.delete(root) }
   child.once("exit", (code) => {
     clear()
