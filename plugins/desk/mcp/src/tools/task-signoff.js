@@ -143,7 +143,7 @@ async function recordSignoff({
   let file = found.file
   // A refusal reopens the task, and a task cannot be worked in an archived track. No tool brings a track back yet, so say the one command.
   if (refused && found.trackArchived) {
-    throw Object.assign(new Error(`task_signoff: Move the track back out of the archive, commit that, then call task_signoff again: the task's track is archived, so the task cannot go back to processing there; nothing was recorded. ${trackBackCommand({ deskRoot, file: found.file, track, slug })}, commit that, then call task_signoff again.`), { code: "task_signoff_the_task_s_track_is" })
+    throw Object.assign(new Error(`task_signoff: Move the track back out of the archive, then call task_signoff again: the task's track is archived, so the task cannot go back to processing there; nothing was recorded. ${trackBackCommand({ deskRoot, file: found.file, track, slug })}, then call task_signoff again.`), { code: "task_signoff_the_task_s_track_is" })
   }
   if (refused && found.archived) {
     try {

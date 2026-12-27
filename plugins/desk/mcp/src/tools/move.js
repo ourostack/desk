@@ -16,7 +16,7 @@
 import { lstatSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
-import { TERMINAL_STATES } from "../desk/lifecycle.js"
+import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
   readMarkdown,
@@ -37,7 +37,7 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
-import { assertKnownStatus, assertStaysFinished } from "./task-card-file.js"
+import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
@@ -122,20 +122,29 @@ export async function moveTaskWith(update, args) {
     })
   }
   if (Object.keys(rest).length === 0) return moveTask(move)
+  const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
+  const status = rest.status ?? frontmatter?.status
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
+    if (planned.staysArchived && status !== undefined && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATES.includes(status)) {
+      throw Object.assign(new Error(`task_update: Leave out the status, or pass a finished one: the merge puts this archived card in ${intoTask}'s history, where no work carries on, so it can't be ${status}. Nothing was changed. If work is left, set the status of ${intoTask}.`), { code: "task_update_merge_archived_with_live_status" })
+    }
     // The card leaves the archive with the merge, so the note that it stays there would be wrong by the time it is read.
     const { archived_note: _stays, ...updated } = hide(await update({ ...args, input: { ...rest, track, slug } }))
     const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
     return { ...moved, update: updated }
   }
   // Each would stop the update once the move is saved, so they are said first.
-  const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
-  const status = rest.status ?? frontmatter?.status
+  assertOneStatus(rest.status, frontmatter)
   if (status !== undefined) assertKnownStatus(status)
   if (planned.staysArchived) {
     const { data } = await readMarkdown(planned.file)
     assertStaysFinished({ deskRoot, found: { file: planned.file, archived: true }, track, slug, status, current: data.status, code: "task_update_move_archived_with_update" })
+    // A live task comes first wherever a task is looked up by name, so the update would land on it.
+    const live = await resolveWriteTarget({ deskRoot, person, segments: [toTrack, toSlug, "task.md"] })
+    if (await pathExists(live)) {
+      throw Object.assign(new Error(`task_update: Choose another name: a live task is already at ${shownRelPath(deskRoot, path.dirname(live))}, and the update would change it instead of the archived one. Nothing was changed.`), { code: "task_update_move_live_task_has_that_name" })
+    }
   }
   const moved = await moveTask(move)
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
@@ -717,6 +726,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
   let archived
   if (unarchive) {
     if (!(await pathExists(archivedSrcFile))) {
+      await assertTrackNotArchived({ deskRoot, person, track, slug })
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: no archived task to unarchive at ${shownRelPath(deskRoot, path.dirname(archivedSrcFile))}`), { code: "task_update_move_no_archived_task_to_unarchive" })
     }
@@ -726,6 +736,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
   } else if (await pathExists(archivedSrcFile)) {
     archived = true
   } else {
+    await assertTrackNotArchived({ deskRoot, person, track, slug })
     throw Object.assign(new Error(
       `task_update: Check the track and slug, then try again: task does not exist at ${shownRelPath(deskRoot, path.dirname(liveSrcFile))}`), { code: "task_update_move_task_does_not_exist_at" })
   }

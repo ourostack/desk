@@ -157,7 +157,7 @@ If a card has a legacy Resources table, repeat the resource write with `migrate:
 
 Desk puts the six mapped columns in standard order and adds empty cells for absent fields, preserving other columns after them, all row cells and surrounding prose. The migration and row update use the same checked write; repeating the call on a canonical table does not migrate again. Duplicate headers or typed identities, multiple Resources sections or tables, missing mapped columns, and rows with the wrong cell count refuse without writing.
 
-`replace_section` and `correct` can also edit both tables; when that leaves one Desk can't read, `table_notes` in the answer says so. An archived card takes only dispositions; use the normal `task_update` unarchive flow before recovering a legacy archived table.
+`replace_section` and `correct` can also edit both tables; when that leaves one Desk can't read, `table_notes` in the answer says so. All of this works on an archived card too, which stays archived.
 
 ## Evidence on `done`
 

@@ -68,7 +68,7 @@ import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { prepareCardLog } from "./task-log.js"
-import { archivedAnswer, assertKnownStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
+import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
@@ -1237,9 +1237,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     throw Object.assign(new Error("task_update: Pass `frontmatter.live_readers` as a list of nonempty, single-line names, such as [\"nightly importer\"]. Use [] only after verifying no reader needs the old path."), { code: "task_update_invalid_live_readers" })
   }
   // Top-level `status` is an alias for `frontmatter.status`, the field an agent reaches for first.
-  if (values.status !== undefined && givenFrontmatter != null && Object.hasOwn(givenFrontmatter, "status") && givenFrontmatter.status !== values.status) {
-    throw Object.assign(new Error("task_update: Pass the status once, as `status`: `status` and `frontmatter.status` disagree; pass the status once, as `status`"), { code: "task_update_status_and_frontmatter_status_disagree" })
-  }
+  assertOneStatus(values.status, givenFrontmatter)
   const statusMerged = values.status === undefined ? givenFrontmatter : { ...(givenFrontmatter ?? {}), status: values.status }
   // Desk reads a card's next step and blocker from its body, so a frontmatter key of that name would be written and never read. The next step takes the same path as top-level `next_step`.
   const aliasKeys = statusMerged == null ? [] : Object.keys(statusMerged).filter((key) => NEXT_STEP_KEYS.has(looseKey(key)))

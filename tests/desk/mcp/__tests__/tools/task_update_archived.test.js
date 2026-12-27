@@ -84,6 +84,7 @@ test("a rename with a live status, or with frontmatter that can't be read, is re
   for (const [input, code] of [
     [{ status: "processing" }, "task_update_move_archived_with_update"],
     [{ frontmatter: '{"status":"processing"}' }, "task_update_move_archived_with_update"],
+    [{ status: "done", frontmatter: { status: "processing" } }, "task_update_status_and_frontmatter_status_disagree"],
     [{ status: "doing" }, "task_update_set_in_status_or_frontmatter"],
     [{ frontmatter: "{status" }, "object_input_pass_as_a_json_object"],
   ]) {
@@ -112,11 +113,11 @@ test("a task whose whole track is archived is changed there, and the answer name
   const answer = await update({ note: "Kept for the record.", log: "Ruling: kept.", status: "done" })
   assert.equal(answer.path, "_archive/t/_archive/old/task.md")
   assert.equal(answer.log.path, "_archive/t/_archive/old/log.md")
-  assert.match(answer.archived_note, /Its track is archived too\. From the desk root, bring the track back with `git mv _archive\/t t` and commit that\.$/u)
+  assert.match(answer.archived_note, /Its track is archived too\. From the desk root, bring the track back with `mv _archive\/t t`\.$/u)
   assert.match(await fs.readFile(path.join(root, "_archive", "t", "track.md"), "utf8"), /\| done \|/u)
-  await assert.rejects(update({ status: "processing" }), /make the same call with `unarchive: true`: .*bring the track back with `git mv _archive\/t t`\.$/u)
+  await assert.rejects(update({ status: "processing" }), /make the same call with `unarchive: true`: .*bring the track back with `mv _archive\/t t`\.$/u)
   await fs.mkdir(path.join(root, "t"))
-  await assert.rejects(update({ status: "processing" }), /Bring the task back, commit that, then make the same call.*move the task into it with `git mv _archive\/t\/_archive\/old t\/old`\.$/u)
+  await assert.rejects(update({ status: "processing" }), /Bring the task back, then make the same call.*move the task into it with `mv _archive\/t\/_archive\/old t\/old`\.$/u)
 })
 
 test("in a shared desk the edit stays in the member's own archive", async () => {
@@ -134,4 +135,42 @@ test("merging an archived task with a note doesn't say the task stays where it w
   const merged = await call({ into_task: "keep", note: "Same work." })
   assert.equal(merged.update.status, "updated")
   assert.equal("archived_note" in merged.update, false)
+})
+
+test("an archived task is never renamed with an update to a name a live task has, which the update would reach instead", async () => {
+  const { root, file, call } = await archived()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "new", title: "New" }, schedulePush: () => {} })
+  const live = path.join(root, "t", "new", "task.md")
+  const before = await fs.readFile(live, "utf8")
+  const refused = await call({ to_slug: "new", status: "done", note: "Not for the live one." })
+  assert.equal(refused.code, "task_update_move_live_task_has_that_name")
+  assert.equal(await fs.readFile(live, "utf8"), before)
+  await fs.access(file)
+})
+
+test("merging an archived task with a status for live work says to leave the status out, and that call works", async () => {
+  const { root, call } = await archived()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "keep", title: "Keep" }, schedulePush: () => {} })
+  assert.match((await call({ into_task: "keep", status: "processing" })).message, /Leave out the status.*Nothing was changed/u)
+  assert.equal((await call({ into_task: "keep", status: "done", note: "Same work." })).update.status, "updated")
+})
+
+test("a task in an archived track can't be renamed or brought back alone, and the answer gives the command, for a desk on Git too", async () => {
+  for (const [onGit, command] of [[false, /with `mv _archive\/t t`\.$/u], [true, /with `git mv _archive\/t t` and commit that\.$/u]]) {
+    const { root, call } = await archived({ onGit })
+    await fs.mkdir(path.join(root, "_archive"))
+    await fs.rename(path.join(root, "t"), path.join(root, "_archive", "t"))
+    for (const input of [{ to_slug: "new", note: "x" }, { unarchive: true }]) {
+      const refused = await call(input)
+      assert.equal(refused.code, "task_update_move_track_is_archived")
+      assert.match(refused.message, command)
+    }
+  }
+})
+
+test("an archived card that still has a status for live work keeps it when a call repeats it", async () => {
+  const { file, update } = await archived()
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^status: .*$/mu, "status: processing"))
+  assert.equal((await update({ status: "processing", note: "Kept." })).status, "updated")
+  await assert.rejects(update({ status: "validating" }), /unarchive: true/u)
 })
