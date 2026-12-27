@@ -643,3 +643,16 @@ test("an entry logged while the log's rename is staged waits for that commit", a
   assert.equal(commitWaitingLogs(root), "committed")
   assert.equal(git(root, ["show", "HEAD:track/renamed/log.md"]), `Earlier.\n${entry("Ours.")}`)
 })
+
+test("a second entry before a repository's first commit is committed with the first", async (t) => {
+  const { root } = await desk(t)
+  git(root, ["checkout", "-q", "--orphan", "fresh"])
+  git(root, ["rm", "-rqf", "--cached", "."])
+  await fs.rm(path.join(root, LOG))
+  await deskWrites(root, entry("First."))
+  git(root, ["add", "--", LOG])
+  await deskWrites(root, entry("Second."))
+  git(root, ["remote", "remove", "origin"])
+  assert.equal(commitWaitingLogs(root), "committed")
+  assert.equal(git(root, ["show", `HEAD:${LOG}`]), `${entry("First.")}${entry("Second.")}`)
+})
