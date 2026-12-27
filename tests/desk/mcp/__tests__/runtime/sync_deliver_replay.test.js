@@ -9,7 +9,7 @@ import { deliver, deliveryPaths, mergeDeskText, protectedArchivePaths, removeWor
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { applyStep, readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
 import { parseMarkdownText, serializeMarkdown } from "../../../../../plugins/desk/mcp/src/util/fm.js"
-import { bare, commit, git, instantClock, mkShared, dirtyOtherWork, intercept, mkDiverged, snapshot, write, card } from "./_sync_delivery.js"
+import { bare, commit, git, instantClock, mkShared, dirtyOtherWork, intercept, mkDiverged, requireLinear, snapshot, write, card } from "./_sync_delivery.js"
 
 const replayBatch = args => args.includes("diff-tree") && args.at(-1) === "--stdin"
 
@@ -392,6 +392,7 @@ async function divergentStepCards(t, localFiles = {}) {
   checked("init", "-q")
   const save = async (hour, evidence, parent) => {
     const card = stepsCard(hour, `| build | — | — | in progress | ${evidence} |`)
+    await write(root, "release/track.md", `---\nscope: ${evidence}\ncustom: [${hour}]\nupdated: 2026-12-21T${hour}:00:00Z\n---\n# Release\n`)
     await write(root, file, card)
     await write(root, "release/other/task.md", card.replace(/^updated: .*\n/mu, ""))
     await write(root, "release/solo/task.md", card)
@@ -422,7 +423,7 @@ function syntheticTips({ root, spawnGit, local, onto }, inspect) {
     if (args.includes("branch.main.merge")) return ok("refs/heads/main")
     if (args.includes("@{u}")) return ok("refs/remotes/origin/main")
     if (args.includes("fetch")) return ok("")
-    if (args.includes("update-ref")) return ok("")
+    if (args.includes("update-ref") && !args.some(arg => arg.startsWith("refs/desk/header-edits/"))) return ok("")
     if (args[1] === root && args.includes("rev-parse") && args.at(-1) === "HEAD") return ok(local)
     if (args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main") return ok(onto)
     const result = inspect(args, opts)
@@ -507,7 +508,8 @@ test("#3593: a withheld card merges its step and log together without overwritin
   const otherLog = "release/other/log.md"
   const extra = "release/extra/task.md"
   const same = "release/same/task.md"
-  const paths = [file, solo, other, otherLog, extra, same].map(path => ({
+  const track = "release/track.md"
+  const paths = [file, solo, other, otherLog, extra, same, track].map(path => ({
     path, onto_entry: { mode: "100644", type: "blob", sha: checked("rev-parse", `${base}:${path}`) },
   }))
   // Only the commit objects exist. Supply both tips and stop at the proposed tree, with no remote or checkout move.
@@ -527,7 +529,106 @@ test("#3593: a withheld card merges its step and log together without overwritin
   assert.deepEqual(readSteps(checked("show", `${tree}:${file}`)).rows.map(row => row.evidence), ["Current"])
   assert.match(checked("show", `${tree}:${log}`), /Keep me\.[\s\S]*Older proof/u)
   assert.match(checked("show", `${tree}:${solo}`), /## Progress log[\s\S]*Older proof/u)
+  const header = checked("show", `${tree}:${track}`)
+  assert.match(header, /^scope: Current$/mu)
+  assert.match(header, /## Progress log[\s\S]*scope.*Older proof/u)
+  assert.equal(checked("show", /git show (refs\/desk\/header-edits\/[a-f0-9]+)/u.exec(header)[1]), checked("show", `${local}:${track}`))
   for (const path of [other, otherLog, extra, "release/extra/log.md", same]) assert.equal(checked("show", `${tree}:${path}`), checked("show", `${onto}:${path}`))
+})
+
+test("#3777: sync cannot credit a refused track or discard a header it could not retain", async (t) => {
+  const fixture = await divergentStepCards(t)
+  const { root, checked, local, onto, run, paths, spawnGit } = fixture
+  const track = "release/track.md"
+  const ref = `refs/desk/header-edits/${checked("rev-parse", `${local}:${track}`)}`
+  const build = () => replay({ git: run, spawnGit, paths, onto, commits: [local], prefix: "", unread: [] })
+  checked("update-ref", ref, onto)
+  assert.deepEqual(build().skipped, [{ commit: local, paths: [track] }])
+  assert.equal(checked("rev-parse", ref), onto, "never replace another recovery record")
+  checked("update-ref", "-d", ref, onto)
+  let pushes = 0
+  const result = deliver({ root, spawnGit: syntheticTips(fixture, args => {
+    if (!args.includes("push")) return
+    pushes++
+    return { status: 1, stdout: "", stderr: `cit.context-guard.tree/1\n::error::${track}: refused track\n` }
+  }) })
+  assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
+  assert.equal(pushes, 1)
+  assert.equal(result.delivered.includes(local), false)
+  assert.deepEqual(build().replayed, [local], "an identical retained blob is safe to reuse")
+  assert.equal(checked("show", ref), checked("show", `${local}:${track}`))
+})
+
+test("#3777: a default-branch sync keeps both rulings, with only the newer one active", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const track = "release/track.md"
+  const task = "release/ship/task.md"
+  const log = "release/ship/log.md"
+  const save = async (root, hour, scope, title, evidence, metadata) => {
+    await write(root, track, `---\nscope: ${scope}\ncustom: ${metadata}\nupdated: 2026-12-21T${hour}:00:00Z\n---\n# Release\n`)
+    const step = stepsCard(hour, `| build | — | — | in progress | ${evidence} |`)
+    await write(root, task, step.replace("title: Ship", `title: ${title}`))
+    git(root, ["add", "release"])
+    git(root, ["commit", "-qm", title])
+  }
+  await write(desk, log, "# Log\n\nPrior entry.\n")
+  await save(desk, "08", "old", "Ship", "Initial", "base")
+  git(desk, ["push", "-q", "origin", "main"])
+  git(elsewhere, ["pull", "-q", "--ff-only"])
+  await save(elsewhere, "09", "their ruling", "Check staging", "First check", "earlier metadata")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await save(desk, "10", "mine", "Check production", "Second check", "current metadata")
+
+  requireLinear(origin)
+  const sync = () => runPushWorker({ root: desk, clock: instantClock, fileProblem: () => assert.fail("must not file") })
+  assert.deepEqual(await sync(), { result: "ok" })
+  const read = file => bare(origin, ["show", `main:${file}`])
+  const published = [track, task, log].map(read)
+  const [trackText, taskText, history] = published
+  assert.equal(parseMarkdownText(trackText, track).data.scope, "mine")
+  assert.match(trackText, /## Progress log[\s\S]*scope.*their ruling/u)
+  assert.doesNotMatch(trackText + history, /earlier metadata/u)
+  const ref = /git show (refs\/desk\/header-edits\/[a-f0-9]+)/u.exec(trackText)
+  assert.ok(ref)
+  assert.match(git(desk, ["show", ref[1]]), /^custom: earlier metadata$/mu)
+  assert.equal(bare(origin, ["for-each-ref", "refs/desk/header-edits"]), "")
+  assert.equal(parseMarkdownText(taskText, task).data.title, "Check production")
+  assert.deepEqual(readSteps(taskText).rows.map(row => row.evidence), ["Second check"])
+  assert.match(history, /Prior entry\.[\s\S]*title.*Check staging/u)
+  assert.match(history, /Earlier edit to the same step: .*First check/u)
+  assert.doesNotMatch(history + trackText, /Earlier .*updated|08:00:00|09:00:00/u)
+  assert.deepEqual(await sync(), { result: "ok" })
+  assert.deepEqual([track, task, log].map(read), published)
+  for (const file of [track, task, log]) assert.equal(await fs.readFile(path.join(desk, file), "utf8"), read(file))
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3777: a private value, including one inside a display field, never becomes a log excerpt", () => {
+  const card = value => `---\nscope: ${value}\n---\n# Card\n`
+  for (const value of ["ghp_example", "Avoid ghp_example", "[internal]"]) {
+    const result = mergeDeskText({
+      base: card("old"), ours: card("current"), theirs: card(value), oursIsNewer: true, union: (_, o) => o,
+      keepHeader: () => "refs/desk/header-edits/local",
+    })
+    assert.match(result, /git show refs\/desk\/header-edits\/local/u)
+    assert.ok(!result.includes(value))
+  }
+})
+
+test("#3777: only divergent card values go to history, not formatting, comments or clocks", () => {
+  const card = fields => `---\n${fields}---\n# Card\n`
+  const base = card("scope: old\ntitle: Same\ncategory: removed\n")
+  const early = card("scope: |-\n  first ruling\n  ## Steps\ntitle: 'Same' # private comment\nstatus: paused\n")
+  const late = card("title: New\ncategory: work\nstatus: paused\n")
+  for (const [ours, theirs] of [[early, late], [late, early]]) {
+    const merge = file => mergeDeskText({ file, base, ours, theirs, oursIsNewer: ours === late, union: (_, o) => o })
+    const result = merge("task.md")
+    assert.deepEqual(parseMarkdownText(result, "task.md").data, { title: "New", category: "work", status: "paused" })
+    assert.match(result, /scope.*first ruling\\n## Steps/u)
+    assert.match(result, /category.*removed/u)
+    assert.doesNotMatch(result, /Earlier .*title|Earlier .*status|private comment|^## Steps$/mu)
+    assert.equal(merge("other.md"), late)
+  }
 })
 
 test("mergeDeskText keeps both bodies' lines and merges frontmatter key by key, the newer side winning a key both changed", () => {
@@ -536,7 +637,7 @@ test("mergeDeskText keeps both bodies' lines and merges frontmatter key by key, 
   const ours = "---\n# kept preface\ntitle: T\nstatus: review\nowner: ari\ntags:\n  - one\n  - two\nupdated: 2026-10-29T09:00:00Z\n---\nbody\nours line\n"
   const theirs = "---\n# kept preface\ntitle: T\nstatus: done\ntags:\n  - one\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\ntheirs line\n"
   const merged = mergeDeskText({ base, ours, theirs, oursIsNewer: true, union })
-  assert.equal(merged, "---\n# kept preface\ntitle: T\nstatus: done\ntags:\n  - one\n  - two\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\nours line\ntheirs line\n")
+  assert.equal(merged, "---\n# kept preface\ntitle: T\nstatus: done\ntags:\n  - one\n  - two\nupdated: 2026-10-29T14:00:00Z\nsignoff: yes\n---\nbody\nours line\ntheirs line\n\n## Progress log\n\n- 2026-10-29: Earlier edit to `status`: `\"review\"`\n")
 
   // Without update times, the caller's commit-time answer decides; the older side's deletion of an untouched key stands.
   const plain = (fields) => `---\n${fields}---\nx\n`
@@ -629,6 +730,7 @@ test("mergeDeskText with a common header never returns a repeated key, whichever
     assert.equal(mergeDeskText({ base, ours: card("title: One\n"), theirs: card("\"title\": Two\n"), oursIsNewer, union }), null)
     assert.equal(mergeDeskText({ base, ours: card("\"title\": Two\n"), theirs: card("title: One\n"), oursIsNewer, union }), null)
   }
+  assert.equal(mergeDeskText({ base: card("title: &old Base\n"), ours: card("title: One\n"), theirs: card("title: &old Base\nscope: *old\n"), oursIsNewer: true, union }), null)
   assert.equal(unioned, 0, "no body is unioned for an unresolved header")
   // The ordinary common-base policy is unchanged: the newer side wins a key both changed, a key only one changed is taken.
   assert.equal(mergeDeskText({ base: card("a: 1\nb: 1\n"), ours: card("a: 2\nb: 1\n"), theirs: card("a: 3\nb: 4\n"), oursIsNewer: true, union: (b, o) => o }), card("a: 2\nb: 4\n"))
