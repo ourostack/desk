@@ -1,5 +1,21 @@
 # desk plugin — changelog
 
+## 3.2.1570 — 2026-12-27
+
+Desk now recognises its own marketplace listing by the full address, `https://github.com/ourostack/desk.git`, as well as the short `ourostack/desk`. Claude Code fetches the short form over SSH, so installing or updating Desk fails on a computer with no GitHub SSH key. The listing can move to the full address once this has shipped, and sessions will still notice new releases.
+
+One agent's "hold" could stop everyone's work for days with no person behind it. An agent handed one now looks for the person who asked. If nobody is named and no specific harm is described, it asks which exact records to keep, copies any its own work would overwrite, and carries on. A stop that a named person asked for is followed, and the owner hears straight away. The rule is in [`preflight-actions`](skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to), and `work-orchestration` no longer describes merge holds between agents.
+
+When an issue's look-again time passes, the wake now says to end a wait that names no issue, event or person, instead of renewing it until someone with authority lifts it.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1569 — 2026-12-27
+
+Show the turn-end note in Claude Code sessions that write to their transcript as the turn ends. The check gave up when the file grew while it was being read, so a session could leave an open card with no note.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1568 — 2026-12-27
 
 [Issue drains](docs/issue-drains.md#seeing-a-gap) for named sessions now resume large hourly listings and look-again checks across polls. A timeout saves completed checks while claims still need fresh verification. `status` shows progress and flags a drain that has gone an hour without a successful poll.
