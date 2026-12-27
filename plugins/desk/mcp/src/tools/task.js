@@ -33,6 +33,7 @@ import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPa
 import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { defaultBranchForPublication } from "../util/main-publish.js"
 import { validateName } from "../desk/naming.js"
 import { takeName } from "./taken-names.js"
 import { factoryStateRoot, requestEvaluation, requestFinalize } from "../factory/outbox.js"

@@ -719,12 +719,13 @@ export function protectedArchivePaths(git, revision, files, prefix, loadParser =
     const held = treeEntryOf(git, revision, card)
     if (held.ok && held.entry === null) continue
     const blob = git(["show", `${revision}:${card}`])
-    const parser = loadParser()
-    if (parser === null) {
+    const read = blob.status === 0 && !blob.error && !blob.signal
+    const parser = read ? loadParser() : null
+    if (read && parser === null) {
       blocked.push({ card, readers: archiveReaders(null), ...PARSER_UNAVAILABLE })
       continue
     }
-    const data = blob.status !== 0 || blob.error || blob.signal ? null : readMapping(blob.stdout, parser)
+    const data = read ? readMapping(blob.stdout, parser) : null
     const readers = archiveReaders(data)
     if (readers.length) blocked.push({ card, readers, ...(data === null ? UNREADABLE_CARD : {}) })
   }

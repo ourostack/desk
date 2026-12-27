@@ -387,8 +387,10 @@ test("deferred desk lessons keep the handoff and unopened-card recovery in the i
   const deskRoot = await mkTempDeskRoot()
   const env = { DESK_PUBLICATION: "deferred" }
   const input = { scope: "desk", topic: "Rule", body: "Do it.", owner: "brief" }
-  await assert.rejects(lesson_add({ deskRoot, env, input: { ...input, owner: "skill:missing:x" }, scan: () => ({ dirs: [] }) }),
-    error => error.code === "lesson_add_no_plugin_named_is_installed" && !/pull requests or issues/u.test(error.message))
+  const unplaced = await lesson_add({ deskRoot, env, input: { ...input, owner: "skill:missing:x" }, scan: () => ({ dirs: [] }), addFriction: frictionSpy(opened).addFriction })
+  assert.match(unplaced.message, /publication is deferred/iu)
+  assert.match(unplaced.owner_note, /no plugin named missing is installed/u)
+  assert.equal(unplaced.route, undefined)
   for (const added of [opened, { path: opened.path, improvement: "factory_state_unavailable" }]) {
     const result = await lesson_add({ deskRoot, env, input, addFriction: frictionSpy(added).addFriction })
     assert.equal(result.in_effect, false)
