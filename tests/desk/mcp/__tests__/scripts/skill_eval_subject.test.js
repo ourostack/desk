@@ -54,19 +54,27 @@ test("login profiles put the world's commands and defaults back before the synth
   fs.mkdirSync(home, { recursive: true })
   fs.mkdirSync(bin)
   command(bin, "gh", "reached-case")
-  for (const name of [".profile", ".zprofile", ".bash_profile"]) fs.writeFileSync(path.join(home, name), "export FROM_WORLD=yes")
+  const profiles = [".profile", ".zprofile", ".bash_profile"]
+  for (const name of profiles) fs.writeFileSync(path.join(home, name), [
+    'FIRST_GH=$(command -v gh)',
+    'FIRST_COPY=$(command -v pbcopy)',
+    'PATH="$SYSTEM_BIN"',
+    'if [ "$EARLY" = yes ]; then case $- in *i*) ;; *) return ;; esac; fi',
+    'FROM_WORLD=finished',
+  ].join("\n"))
   const directory = path.join(root, "case")
   const workspace = { directory, desk: path.join(directory, "desk"), repo: null }
   const scenario = { world: "world", checks: [], prompt: "Test only" }
   const { env } = prepareSubject(scenario, { inputRoot: root, options: {}, template: {}, pluginDirs: [], sources: [] }, workspace, { ...inherited, ZDOTDIR: host })
   assert.equal(env.ZDOTDIR, env.HOME)
-  for (const name of [".profile", ".zprofile", ".bash_profile"]) {
+  const expected = [path.join(directory, "bin/gh"), path.join(directory, "config/bin/pbcopy")]
+  for (const name of profiles) for (const early of ["yes", "no"]) {
     // Simulate path_helper moving system programs first. Source only the scratch profile, never the host's.
-    const result = spawnSync("/bin/sh", ["-c", '. "$1"; echo "$FROM_WORLD"; command -v gh; command -v pbcopy', "sh", path.join(env.HOME, name)], {
-      env: { ...env, PATH: host + path.delimiter + env.PATH }, cwd: directory, encoding: "utf8",
+    const result = spawnSync("/bin/sh", ["-c", '. "$1"; echo "$FIRST_GH"; echo "$FIRST_COPY"; echo "${FROM_WORLD:-returned}"; command -v gh; command -v pbcopy', "sh", path.join(env.HOME, name)], {
+      env: { ...env, EARLY: early, SYSTEM_BIN: host, PATH: host + path.delimiter + env.PATH }, cwd: directory, encoding: "utf8",
     })
     assert.equal(result.status, 0, result.stderr)
-    assert.deepEqual(result.stdout.trim().split("\n"), ["yes", path.join(directory, "bin/gh"), path.join(directory, "config/bin/pbcopy")])
+    assert.deepEqual(result.stdout.trim().split("\n"), [...expected, early === "yes" ? "returned" : "finished", ...expected], name)
   }
 })
 
@@ -77,7 +85,7 @@ test("a seeded login profile cannot redirect the PATH update outside the scratch
   fs.mkdirSync(home, { recursive: true })
   fs.writeFileSync(target, "fixture")
   fs.writeFileSync(path.join(home, ".profile.symlink"), target)
-  assert.throws(() => subjectEnvironment(path.join(root, "case"), root, null, { bin: null, log: null }, inherited, { inputRoot: root, world: "world" }), { code: "ELOOP" })
+  assert.throws(() => subjectEnvironment(path.join(root, "case"), root, null, { bin: null, log: null }, inherited, { inputRoot: root, world: "world" }), /login profile \.profile must be a regular, unlinked file/u)
   assert.equal(fs.readFileSync(target, "utf8"), "fixture")
 })
 

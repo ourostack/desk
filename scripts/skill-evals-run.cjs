@@ -980,15 +980,26 @@ process.exitCode = 1;
   return bin;
 }
 
-// macOS path_helper puts system programs back ahead of the inherited PATH in a login shell. Restore the prefix
-// after the world's own profile. Bash uses only the first of these three files; don't hide one by creating another.
+// macOS path_helper puts system programs back ahead of the inherited PATH in a login shell. Bash uses only
+// the first of these three files; don't hide one by creating another.
 function loginProfiles(home, prefix) {
   const bash = [".bash_profile", ".bash_login", ".profile"].find((name) => fs.lstatSync(path.join(home, name), { throwIfNoEntry: false })) ?? ".bash_profile";
-  const restore = `\nexport PATH='${prefix.replaceAll("'", "'\\''")}':"$PATH"\n`;
-  // A world can seed links. Never follow one out of the scratch home while preparing the subject.
-  const flag = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+  const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  const restore = `export PATH=${quote(prefix)}:"$PATH"\n`;
+  let seeded;
   for (const name of new Set([bash, ".profile", ".zprofile"])) {
-    fs.appendFileSync(path.join(home, name), restore, { flag });
+    const file = path.join(home, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    let profile = restore;
+    if (stat) {
+      if (!stat.isFile() || stat.nlink !== 1) throw harnessError(`The scratch login profile ${name} must be a regular, unlinked file.`);
+      // Source the world's copy separately so even a non-interactive `return` comes back to the final PATH reset.
+      seeded ??= fs.mkdtempSync(path.join(home, "..", "profiles-"));
+      const original = path.join(seeded, name);
+      fs.renameSync(file, original);
+      profile += `. ${quote(original)}\n${restore}`;
+    }
+    fs.writeFileSync(file, profile, { flag: "wx" });
   }
 }
 

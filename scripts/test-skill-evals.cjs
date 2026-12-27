@@ -926,7 +926,7 @@ try {
     assert.equal(JSON.parse(repeated.stdout).results.length, 2);
   }
 
-  {
+  function testRunner() {
     // The runner drives a Copilot-compatible harness; this fake answers like one and logs every invocation.
     const { parseTranscript, parseVerdict, heldOutEvidence, judgePrompt } = require("./skill-evals-run.cjs");
     const events = [
@@ -1287,6 +1287,21 @@ try {
       return { ...fixture, harness, run, calls, receiptFile: path.join(fixture.dir, "evals", "receipts", "fixture.json"), receipt: () => JSON.parse(fs.readFileSync(path.join(fixture.dir, "evals", "receipts", "fixture.json"), "utf8")) };
     };
     const fake = ["--harness", "fake-harness.cjs"];
+
+    if (process.platform === "win32") {
+      const { run, calls, receiptFile } = runFixture();
+      const args = ["evals/fixture.json", ...fake, "--subject-model", "sub", "--judge-model", "jud"];
+      const tripwire = { FAKE_MODE: "tripwire" };
+      const preview = run([...args, "--dry-run"], tripwire);
+      assert.equal(preview.status, 0, preview.stderr);
+      assert.match(preview.stdout, /fixture: 1 case/u);
+      const blocked = run(args, tripwire);
+      assert.equal(blocked.status, 1);
+      assert.match(blocked.stderr, /Windows.*--dry-run/u);
+      assert.deepEqual(calls(), [], "not even the custom harness version probe may run on Windows");
+      assert.equal(fs.existsSync(receiptFile), false);
+      return;
+    }
 
     {
       // Desk also reserializes the title and timestamps, so two edits appear as five changed lines.
@@ -2624,6 +2639,7 @@ isolation.confined = (command, { env }) => {
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
+  testRunner();
 
   {
     // #1780: the case only asks for an edit, so the reply check must not demand listing moves and deletions.
