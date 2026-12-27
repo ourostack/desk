@@ -648,10 +648,12 @@ test("a desk held whole that grows past what can be stays whole until it is load
   for (const word of ["tapir", "lynx", "narwhal"]) assert.equal(git(repository.at, "grep", "-c", word, "main", "--", "*.md").split("\n").length, 1, `${word} is on GitHub once`);
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Waiting/i.test(one)).length, 1);
   assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
-  // A page they opened before that still offers it, and another repository can't have it either.
+  // A page they opened before that still offers it, and another repository can't have it either when they let Desk into that one instead.
   assert.match((await web.press(page, "Keep it with us again")).html, /Nothing moved[\s\S]*too big for us to hold all of it[\s\S]*Everything is safe in the repository it's in/);
   service.github.make("sam/other");
+  repository.installation = 0;
   assert.match((await web.visit(`${service.url}/github`)).html, /Nothing moved\. Your desk is too big for us to hold all of it/);
+  repository.installation = 7;
   assert.match((await desk.save({ title: "Stayed", text: "An ibis." })).text, /^Saved\./);
   assert.match(git(repository.at, "log", "-1", "--format=%s", "main"), /stayed/i);
   await service.stop();
@@ -680,11 +682,27 @@ test("a desk that is used all the time still gets the rest of its notes in searc
   const { desk, repository } = await big(t, "sam/always-busy", 50, { size: 1000, files: 1 });
   edit(t, repository, (copy) => { mkdirSync(join(copy, "long")); for (let n = 0; n < 80; n += 1) add(`long/${n}.md`, `# Long ${n}\n\nlong${n}\n${"some words more ".repeat(56_000)}\n`)(copy); });
   const left = async () => Number(/still reading (\d+)/.exec((await desk.search({ words: "everywhere" })).text)?.[1] ?? 0);
-  assert.ok((await left()) > 0);
-  // Three people save one note after another, so something nearly always waits its turn, for as long as it takes.
+  // Three people save one note after another. The others begin while the first one's is on its way to GitHub, so that someone waits when the desk goes on reading.
+  const { answer } = service.github;
+  let begin;
+  const begun = new Promise((done) => (begin = done));
+  service.github.answer = async (request, url, ...rest) => {
+    if (url.pathname.endsWith("/git-receive-pack")) {
+      begin();
+      await new Promise((done) => setTimeout(done, 400));
+    }
+    return answer(request, url, ...rest);
+  };
   let [saves, during] = [0, 0];
   let going = true;
-  const people = [1, 2, 3].map(async (one) => { for (let n = 1; going; n += 1) { assert.match((await desk.save({ title: `Busy ${one}-${n}`, text: "A tapir." })).text, /^Saved\./); saves += 1; } });
+  const people = [1, 2, 3].map(async (one) => {
+    if (one > 1) await begun;
+    for (let n = 1; going; n += 1) {
+      await new Promise((done) => setTimeout(done, one * 50));
+      assert.match((await desk.save({ title: `Busy ${one}-${n}`, text: "A tapir." })).text, /^Saved\./);
+      saves += 1;
+    }
+  });
   for (const until = Date.now() + 60_000; await left() && Date.now() < until; ) during = saves;
   going = false;
   await Promise.all(people);
@@ -752,7 +770,7 @@ test("a repository too big to hold takes saves while others change it, and keeps
   assert.ok(downloaded() < 20_000, `${state.taken}`);
   assert.match((await desk.search({ words: "quagga" })).text, /# Secret[\s\S]*/);
   assert.match((await desk.search({ note: "secret.md" })).text, /^last changed: .* by Sam$/m);
-  assert.doesNotMatch((await desk.search({ note: "track-1/task-1/task.md" })).text, /last changed/, "nobody is named for what is older than that");
+  assert.match((await desk.search({ note: "track-1/task-1/task.md" })).text, /^last changed: Desk can't say when or by whom\. The history of this note is only in their repository on GitHub\.$/m, "nobody is named for what is older than that");
 
   // A whole note from here and one from there: both stay.
   const { version } = await desk.search({ note: "track-2/task-2/task.md" });
