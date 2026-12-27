@@ -145,21 +145,23 @@ test("verify_receipts stays green for a comparison run that writes no receipt", 
   }
 })
 
-for (const [name, env, planted, status] of [
+for (const [name, env, planted, status, says = ""] of [
   ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, true, 0],
   ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, true, 0],
   ["a same-commit run with failed cases ends red", {}, true, 1],
   ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, false, 1],
+  ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, true, 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
 ]) {
   test(name, skipOffShell, () => {
     const main = mkdtempSync(path.join(realpathSync(tmpdir()), "trial-end-"))
     try {
       // A failed case leaves something in the keep folder; a suite that stopped in setup leaves it empty.
-      const stub = `node() { k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; ${planted ? '[ -n "$k" ] && : > "$k/artifact"; ' : ""}return 1; }`
+      const stub = `node() { k=""; prev=""; for a in "$@"; do [ "$prev" = --keep ] && k="$a"; prev="$a"; done; ${planted ? '[ -n "$k" ] && : > "$k/artifact"; ' : ""}echo "${says}" >&2; return 1; }`
       const result = stepResult(main, { stub, env: { VERIFY_RECEIPTS: "false", ROUNDS: "2", ...env } })
       assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`)
       if (status === 0) assert.match(result.stdout, /::warning title=Trial: cases failed::2 suite round/u)
       else assert.doesNotMatch(result.stdout, /::warning title=Trial/u)
+      if (says) assert.match(result.stdout, /round 2 — .*: a case was not judged/u)
     } finally {
       removeTreeSync(main)
     }
