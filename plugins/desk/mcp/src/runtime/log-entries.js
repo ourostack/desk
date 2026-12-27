@@ -8,6 +8,8 @@
 import { randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { defaultBranchForPublication } from "../util/main-publish.js"
+import { madeFrom } from "../util/newer-text.js"
 
 const FOLDER = "desk-log-entries"
 const GIT_TIMEOUT_MS = 10_000
@@ -63,6 +65,15 @@ function stillInPlace({ top }, file) {
     at = path.join(at, name)
     return lstatSync(at, { throwIfNoEntry: false })?.isDirectory() === true && !existsSync(path.join(at, ".git"))
   })
+}
+
+/**
+ * The commit each log's text here was made from, as a function of its path. That is `head`, except on a branch that publishes to the default
+ * branch and stays behind it: a log there already holds the entries Desk published or took in, and HEAD does not.
+ */
+function baseCommit(top, head, spawnGit) {
+  const publishes = defaultBranchForPublication(top, spawnGit) !== null
+  return (file) => (publishes ? madeFrom({ top, file, head, spawnGit }) : head)
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
@@ -235,7 +246,7 @@ function otherTextIn(checkout, place, spawnGit) {
   const file = spell(place)
   const disk = logOnDisk(checkout.top, file)
   if (disk === null) return false
-  const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `HEAD:${file}`])
+  const head = logGit(checkout.top, spawnGit)(["cat-file", "--filters", `${baseCommit(checkout.top, "HEAD", spawnGit)(file)}:${file}`])
   if (head === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   const texts = records.filter((record) => spell(record.path) === file).flatMap((record) => record.texts)
   return compareLog(head ?? "", disk, texts).rest !== lf(head ?? "")
@@ -243,7 +254,7 @@ function otherTextIn(checkout, place, spawnGit) {
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, base, records, missing, whole }]`. `entry` is HEAD's `{ mode, sha }` for the log or null, `base` its text as a
+ * `[{ path, disk, entry, inHead, base, records, missing, whole }]`. `entry` is the `{ mode, sha }` of the version the log was made from (`baseCommit`) or null, `inHead` HEAD's, `base` the text of `entry` as a
  * checkout would write it. Null when Git could not read HEAD. Drops the records that are finished with: HEAD holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
  * another repository, has nothing missing: Desk never publishes it. `landed` names records this process has just committed, which need no settling time.
@@ -257,8 +268,13 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
   if (ignored === null) return null
   const logs = []
+  const commitOf = baseCommit(checkout.top, head, spawnGit)
   for (const file of paths) {
-    const entry = entries.get(file) ?? null
+    const from = commitOf(file)
+    const inHead = entries.get(file) ?? null
+    const made = from === head ? entries : headEntries(git, from, [file])
+    if (made === null) return null
+    const entry = made.get(file) ?? null
     const base = entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
     if (base === null) return null
     const own = records.filter((record) => record.path === file)
@@ -270,7 +286,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (done || gone) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, base, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, disk, entry, inHead, base, records: own, missing: compared.missing, whole: compared.whole })
   }
   return logs
 }
@@ -316,10 +332,11 @@ export function adoptOlderEntries(root, spawnGit) {
   const files = utf8Paths(changed).map((entry) => entry.slice(3))
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return false
+  const commitOf = baseCommit(checkout.top, "HEAD", spawnGit)
   for (const file of files) {
     const disk = logOnDisk(checkout.top, file)
     if (disk === null || logOnDisk(checkout.top, path.posix.join(path.posix.dirname(file), "task.md")) === null) continue
-    const base = lf(git(["cat-file", "--filters", `HEAD:${file}`]) ?? "")
+    const base = lf(git(["cat-file", "--filters", `${commitOf(file)}:${file}`]) ?? "")
     const { rest } = compareLog(base, disk, records.filter((record) => record.path === file).flatMap((record) => record.texts))
     if (!rest.startsWith(base)) continue
     const added = rest.slice(base.length)

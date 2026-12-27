@@ -395,6 +395,19 @@ test("the first pull of a session commits what an older server and this release 
   assert.match(git(root, ["show", `HEAD:${LOG}`]), /Left by this release\.\n\n## .+\n\nLeft by an older one\.\n$/u)
 })
 
+test("entries a pull could not commit are looked at again by the next pull", async (t) => {
+  const { root } = await desk(t)
+  const sync = () => syncWorkspace({ root, env: process.env, scheduleDelivery() {} })
+  await log(root, "Ours.")
+  const lock = path.join(root, ".git/index.lock")
+  await fs.writeFile(lock, "")
+  await sync()
+  assert.deepEqual([logsMayBePending({ root, env: process.env }), git(root, ["show", `HEAD:${LOG}`])], [true, "Earlier.\n"])
+  await fs.rm(lock)
+  await sync()
+  assert.deepEqual([logsMayBePending({ root, env: process.env }), count(git(root, ["show", `HEAD:${LOG}`]), "\nOurs.\n")], [false, 1])
+})
+
 test("the worker waits for the entries to go quiet, from the desk's own folder", async (t) => {
   const { root } = await desk(t)
   await deskWrites(root, entry("Ours."))

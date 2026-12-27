@@ -1308,19 +1308,24 @@ test("two zero-exit timeouts keep the pending count unknown and report the retry
   assert.equal(originCommitCount(origin), 1)
 })
 
-test("after both post-fetch reads time out, the worker backs off and rechecks both tips before replay (#2989)", async () => {
+for (const command of ["rev-list", "rev-parse"]) test(`after both post-fetch ${command} reads time out, the worker backs off and rechecks both tips before replay (#2989, #3786)`, async () => {
   const { origin, cloneA } = await mkOriginWithClone()
   const elsewhere = await mkClone(origin, "b", { trackMain: true })
   await writeAndCommit(cloneA, "first.md", "first\n", "first")
   const first = git(cloneA, ["rev-parse", "HEAD"]).trim()
   await writeAndCommit(cloneA, "second.md", "second\n", "second")
   const files = []
+  const limits = []
+  let fetches = 0
   let recovered = false
   const spawnGit = (cmd, args, opts) => {
-    if (!recovered && args.includes("--cherry-pick") && !args.at(-1).includes("@{u}")) {
+    if (args.includes("fetch")) fetches++
+    const reading = command === "rev-list" ? args.includes("--cherry-pick") : args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main"
+    if (fetches && !recovered && reading) {
+      limits.push(opts.timeout)
       return { status: null, signal: "SIGTERM", stdout: `${first}\n`, stderr: "", error: { code: "ETIMEDOUT" } }
     }
-    if (args.includes("push") || args.includes("cherry-pick")) assert.ok(recovered, "no delivery from partial output")
+    if (args.includes("push") || args.includes("cherry-pick")) assert.ok(recovered && fetches > 1, "no delivery from partial output")
     return spawnSync(cmd, args, opts)
   }
   const clock = { sleep: async (ms) => {
@@ -1329,6 +1334,7 @@ test("after both post-fetch reads time out, the worker backs off and rechecks bo
     assert.equal(status.blocked, true)
     assert.equal(status.reason, "pending_unreadable")
     assert.equal(status.unpushed, null)
+    assert.equal(status.error, `git ${command} failed (ETIMEDOUT, signal SIGTERM, retried once)`)
     assert.equal(originCommitCount(origin), 1)
     recovered = true
     await writeAndCommit(elsewhere, "first.md", "first\n", "first already delivered elsewhere")
@@ -1340,9 +1346,37 @@ test("after both post-fetch reads time out, the worker backs off and rechecks bo
     fileProblem: (args) => files.push(args),
   })
   assert.deepEqual(result, { result: "ok" })
+  assert.deepEqual(limits, [10_000, 30_000])
   assert.deepEqual(files, [])
   assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed\nfirst already delivered elsewhere\nsecond\nthird\n")
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, 0)
+})
+
+test("an exhausted fetched-tip timeout cannot pass off a local commit as published even on exit zero (#3786)", async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await writeAndCommit(cloneA, "local.md", "local\n", "local")
+  const local = git(cloneA, ["rev-parse", "HEAD"])
+  const reports = []
+  let fetches = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("fetch")) fetches++
+    assert.ok(fetches <= 2, "a timed-out tip must not restart delivery outside the retry budget")
+    if (fetches && args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main") {
+      return { status: 0, stdout: local, error: { code: "ETIMEDOUT" } }
+    }
+    if (args.includes("push") || args.includes("cherry-pick")) assert.fail("cannot deliver without the fetched tip")
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({
+    root: cloneA, clock: instantClock, spawnGit, retryDelaysMs: [5], findNewerScript: () => null,
+    fileProblem: ({ reason }) => reports.push(reason),
+  })
+  assert.deepEqual(result, { result: "blocked", reason: "pending_unreadable", unpushed: null })
+  assert.equal(fetches, 2)
+  assert.deepEqual(reports, ["pending_unreadable: git rev-parse exited 0 (ETIMEDOUT, retried once) (no stderr)"])
+  assert.equal(readSyncStatus({ root: cloneA, env: process.env }).unpushed, null)
+  assert.equal(git(cloneA, ["rev-parse", "HEAD"]), local)
+  assert.equal(originCommitCount(origin), 1)
 })
 
 test("a post-fetch timeout cannot hide a failed pre-fetch read after a worker handoff (#2989)", async () => {
@@ -1575,6 +1609,51 @@ for (const privateCommit of [false, true]) test(`a retry after a second fetch fa
   assert.equal(readSyncStatus({ root: cloneA, env: process.env }).reason, "fetch_failed")
   assert.equal(result.result, "skipped")
   assert.equal(git(cloneA, ["log", "-1", "--format=%s", "main"]), "queued\n")
+})
+
+for (const change of ["switch during backoff", "switch at launch", "remap upstream", "new save"]) test(`a fetched-tip timeout keeps its target across a release handoff: ${change} (#3786)`, async () => {
+  const { origin, cloneA } = await mkOriginWithClone()
+  await addOtherBranch(cloneA, true)
+  await writeAndCommit(cloneA, "waiting.md", "waiting\n", "waiting")
+  let fetched = false
+  let handoff
+  const result = await runPushWorker({
+    root: cloneA, debounceMs: 0, retryDelaysMs: [5],
+    clock: { sleep: async ms => {
+      if (ms === 5 && change === "switch during backoff") git(cloneA, ["checkout", "-q", "other"])
+    } },
+    spawnGit: (cmd, args, opts) => {
+      if (args.includes("fetch")) fetched = true
+      if (fetched && args[2] === "rev-parse" && args[3] === "refs/remotes/origin/main") {
+        return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+    findNewerScript: () => ({ version: "3.2.2000", pluginRoot: cloneA, script: "synthetic-worker.js" }),
+    spawnHandoff: (cmd, args, opts) => {
+      handoff = { argv: args.slice(1), env: opts.env }
+      return { on() {}, unref() {} }
+    },
+    fileProblem: () => assert.fail("retry still pending"),
+  })
+  const blocked = readSyncStatus({ root: cloneA, env: process.env })
+  assert.equal(blocked.reason, "pending_unreadable")
+  assert.equal(blocked.unpushed, null)
+  if (change === "switch during backoff") {
+    assert.ok(!handoff, "a changed checkout needs its own worker")
+    assert.deepEqual(result, { result: "skipped", reason: "upstream_gone" })
+  } else {
+    assert.equal(result.result, "handed_off")
+    if (change === "switch at launch") git(cloneA, ["checkout", "-q", "other"])
+    if (change === "remap upstream") git(cloneA, ["branch", "--set-upstream-to=origin/other", "main"])
+    if (change === "new save") await writeAndCommit(cloneA, "later.md", "later\n", "later")
+    const { io, out } = cliIo()
+    assert.equal(await runSyncPushCli({ ...handoff, io }), 0, out.stderr)
+    if (change !== "new save") assert.match(out.stdout, /original branch and upstream/u)
+  }
+  assert.equal(git(origin, ["log", "--format=%s", "other"]), "seed\n")
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), change === "new save" ? "seed\nwaiting\nlater\n" : "seed\n")
+  if (change !== "new save") assert.deepEqual(readSyncStatus({ root: cloneA, env: process.env }), blocked)
 })
 
 test("a switch after the worker accepts the branch cannot supply another branch's tip to the push (#3419)", async () => {
@@ -1960,13 +2039,13 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
 
   const newerRoot = "/fake/release-copies/3.2.1188"
   const newerScript = path.join(newerRoot, "mcp", "scripts", "sync-push.js")
-  const result = await runPushWorker({
+  const options = {
     root: cloneA,
     env,
     debounceMs: 0,
     clock: { sleep: (ms) => { waits.push(ms); return Promise.resolve() } },
     publicationClock: fastPublicationClock(),
-    spawnGit: pendingPublicationSpawnGit(origin),
+    spawnGit: pendingPublicationSpawnGit(origin, { pendingUntilRound: 5 }),
     findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
     spawnHandoff: (cmd, args, opts) => {
       spawned = { cmd, args, opts }
@@ -1975,9 +2054,9 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
         unref: () => { unrefed = true },
       }
     },
-  })
+  }
 
-  assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
+  assert.deepEqual(await runPushWorker(options), { result: "handed_off", to: "3.2.1188" })
   assert.deepEqual(waits, [0, 2000], "waits the retry delay before handing off so retries never tight-loop")
   assert.equal(spawned.cmd, process.execPath)
   assert.deepEqual(spawned.args, [newerScript, "--root", cloneA, "--debounce-ms", "0"])
@@ -1987,6 +2066,13 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
   assert.equal(spawned.opts.env.DESK_PLUGIN_ROOT, newerRoot)
   assert.equal(unrefed, true)
   assert.equal(errorListenerRan, true)
+
+  // A fresh worker can hand off while settling the existing PR, before starting any delivery of its own.
+  spawned = null
+  assert.equal((await runPushWorker(options)).result, "handed_off")
+  assert.deepEqual(await runPushWorker({ ...options, env: spawned.opts.env, findNewerScript: () => null }), { result: "ok" })
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed policy\nlocal save\n")
+  assert.equal(readSyncStatus({ root: cloneA, env }).blocked, false)
 })
 
 test("runPushWorker spawns a real detached newer sync-push.js end-to-end on handoff (#2683)", async () => {

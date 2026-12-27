@@ -4,8 +4,14 @@ import { withoutFences } from "../desk/card-text.js"
 export const CARRY = "carry on"
 export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
+const ACCEPTED_REPEAT_MS = 24 * 3_600_000
+// Every wake carries the other claims. An accepted one rests for a day once delivered, unless it is edited.
+export const acceptedAtRest = ({ claim, dailyOffer: last }, now) => Boolean(claim?.accepted && last) &&
+  last.id === claim.id && last.at === claim.at && now - Date.parse(last.offeredAt) < ACCEPTED_REPEAT_MS
+
 const held = /^drain:\s*needs /iu
-const stopped = /^(?:blocked(?: by)?|blocker|waiting (?:on|for)|(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|review accepted|claim released)(?:[:. ]|$)/imu
+const stopped = /^(?:blocked(?: by)?|blocker|waiting (?:on|for)|(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|claim released)(?:[:. ]|$)/imu
+const accepted = /^review accepted\b/imu
 const footer = /^<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
 
@@ -40,6 +46,7 @@ export function readClaim(drain, issue, comments, waits) {
 
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
+  if (accepted.test(body)) claim.accepted = true
   const ready = latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").at(-3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
@@ -50,11 +57,12 @@ export function readClaim(drain, issue, comments, waits) {
 }
 
 export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff } } = event
+  const { number, carryOn: { id, at, commit, handoff, accepted } } = event
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
-  return `#${number} (${handoff ? "review the handoff" : "check the handoff"}; quiet ${age}${news}) ${source}`
+  const step = accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
 // An unscoped error leaves the whole query uncertain. A field error invalidates just its alias.
@@ -105,7 +113,7 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
 }
 
 // Only a new, explicit checkpoint is news on its own. Every real wake also carries the outstanding
-// claims, including ones from before checkpoint reporting. Keep them in the same delivery and ack.
+// claims, including ones from before checkpoint reporting, except accepted ones at rest. Keep them in the same delivery and ack.
 export async function includeClaims(api, drain, state, previous, deferred, now, desk, affordable) {
   const left = new Set(deferred.map(item => item.number))
   const pending = new Map(state.pending.map(event => [event.number, event]))
@@ -113,7 +121,9 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   for (const [key, marker] of Object.entries(state.seen)) {
     if (!marker.claim || marker.goneAt !== undefined) continue
     const { claim, updatedAt } = marker
-    claims.push({ number: Number(key), updatedAt, claim, due: handoffDue(marker) })
+    const number = Number(key)
+    if (!pending.has(number) && acceptedAtRest(marker, now)) continue
+    claims.push({ number, updatedAt, claim, due: handoffDue(marker) })
   }
   if (!state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
   const checks = claims.filter(item => !left.has(item.number))
@@ -146,7 +156,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
-    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff
+    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.accepted === claim.accepted
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
     const offer = current ? { ...current }

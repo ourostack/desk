@@ -79,7 +79,7 @@ function planLog(git, log, indexed, publishes) {
   // HEAD's log is not in the index when somebody staged its removal, which stays theirs.
   if (indexed === undefined) return log.entry === null || publishes ? { wanted, staged: wanted } : { wanted }
   if (indexed.stage !== "0" || !plainFile(indexed.mode)) return null
-  if (indexed.sha === log.entry?.sha || indexed.sha === sha) return { wanted, staged: { ...wanted, mode: indexed.mode } }
+  if ([log.entry?.sha, log.inHead?.sha, sha].includes(indexed.sha)) return { wanted, staged: { ...wanted, mode: indexed.mode } }
   // A log somebody is renaming waits for their commit, or the new place would first hold Desk's entry alone.
   if (log.entry === null && git(["diff-index", "--cached", "-z", "--find-renames", "--diff-filter=R", "--name-only", "HEAD"])?.split("\0").includes(Buffer.from(log.path, "utf8").toString("latin1"))) return null
   // Somebody staged another version. It keeps their text and gains Desk's entries, or committing it would take the entries out again.
@@ -97,7 +97,7 @@ function commitPlans(top, plans, message, head, target, spawnGit) {
   const wanted = plans.map((plan) => plan.wanted)
   const rels = wanted.map((entry) => entry.path)
   if (target === null) return commitIndexPaths(top, rels, wanted, message, spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  return publishCardCommit({ root: top, relPaths: rels, message, defaultBranch: target, spawnGit, expectedEntries: wanted.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort() })
+  return publishCardCommit({ root: top, relPaths: rels, message, defaultBranch: target, spawnGit, keepDrafts: true, expectedEntries: wanted.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort() })
 }
 
 /** Commits the waiting entries of every log in `root`'s checkout in one commit. Returns "committed", "empty", "stage_failed" or "commit_failed". Never throws. */
@@ -106,11 +106,13 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
     const checkout = checkoutOf(root)
     if (checkout === null || readLogRecords(checkout).length === 0) return "empty"
     const { top } = checkout
+    // A log that cannot be joined with a newer one on the default branch waits for its session, and the others still go.
+    const held = new Set()
     for (let again = 0; ; again += 1) {
       const head = headOf(top, spawnGit)
-      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0)
+      const waiting = head === null ? null : readWaitingLogs(checkout, head, spawnGit)?.filter((log) => log.missing.length > 0 && !held.has(log.path))
       if (!waiting) return "commit_failed"
-      if (waiting.length === 0) return "empty"
+      if (waiting.length === 0) return held.size === 0 ? "empty" : "commit_failed"
       const index = indexEntries(top, waiting.map((log) => log.path), spawnGit)
       if (index === null) return "stage_failed"
       const git = logGit(top, spawnGit)
@@ -121,14 +123,20 @@ export function commitWaitingLogs(root, spawnGit = spawnSync) {
       const rels = logs.map((log) => log.path)
       if (plans.length === 0 || !setIndexEntries(top, plans.flatMap((plan) => plan.staged ?? []), spawnGit)) return "stage_failed"
       const committed = commitPlans(top, plans, commitMessage(rels), head, target, spawnGit)
+      if (committed.clashed !== undefined) {
+        held.add(committed.clashed)
+        again -= 1
+        continue
+      }
+      const done = held.size === 0 ? "committed" : "commit_failed"
       const landed = new Set(logs.flatMap((log) => log.records.filter((record) => record.texts.every(log.whole)).map((record) => record.file)))
       const after = headOf(top, spawnGit)
       const left = after === null ? null : readWaitingLogs(checkout, after, spawnGit, landed)
-      if (committed.ok) return "committed"
+      if (committed.ok) return done
       // A commit reported as failed or unknown may have landed (a timeout on a slow machine): when HEAD holds every entry, it did.
       if (left !== null && !left.some((log) => rels.includes(log.path) && log.missing.length > 0)) {
         recordToolCommit(top)
-        return "committed"
+        return done
       }
       // Another writer's commit came first, or a call was cut off and HEAD has just been read without the entries: built again on HEAD as it is now.
       if (!(committed.overtaken || (committed.readback === "unknown" && left !== null)) || again >= COMMIT_AGAIN) return "commit_failed"

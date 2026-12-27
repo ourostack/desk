@@ -102,12 +102,14 @@ function collect(root, paths) {
   return files
 }
 
-function contentOf(file, rel) {
+function contentOf(file, rel, name) {
   try {
     const buffer = readFileSync(file)
     if (!rel.endsWith("plugin.json")) return buffer
     const manifestJson = JSON.parse(buffer.toString("utf8"))
     delete manifestJson.version
+    // Housesitter uses the advisory to prioritize a pending restart, not to require one.
+    if (name === "desk" && rel === "plugin.json") delete manifestJson.security_fix
     return Buffer.from(JSON.stringify(manifestJson))
   } catch {
     return null
@@ -136,7 +138,7 @@ const differs = (a, b) => a === undefined || b === undefined || a === null || b 
 
 /**
  * Does the newer release differ, in a file a process fixes at its start, from the copy a session loaded? (A manifest is compared
- * without its version.) `live` says what the loaded Desk already follows on its own: `skills` (the hook that hands the agent a skill's
+ * without its version or Desk's advisory ID.) `live` says what the loaded Desk already follows on its own: `skills` (the hook that hands the agent a skill's
  * current text, so only the list of skills and their descriptions are fixed) and `hooks` (scripts run from the newest release, so only the
  * hook registration is fixed).
  */
@@ -148,7 +150,7 @@ export function changesPerProcess(loadedDir, newDir, name, live = {}) {
   const before = collect(loadedDir, paths)
   const after = collect(newDir, paths)
   for (const rel of new Set([...before.keys(), ...after.keys()])) {
-    if (differs(before.has(rel) ? contentOf(before.get(rel), rel) : null, after.has(rel) ? contentOf(after.get(rel), rel) : null)) return true
+    if (differs(before.has(rel) ? contentOf(before.get(rel), rel, name) : null, after.has(rel) ? contentOf(after.get(rel), rel, name) : null)) return true
   }
   if (!live.skills) return false
   const oldHeads = skillHeads(loadedDir)
