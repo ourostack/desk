@@ -23,11 +23,24 @@ cd <repo-local-path>
 git fetch origin                          # ALWAYS first — see the stale-status trap below
 git rev-list --count HEAD..origin/main    # how far behind is the base you'd branch from?
 # If on a feature branch from prior work:
-git rebase origin/main   # or `git merge origin/main`, per repo convention
+git rebase origin/main   # or `git merge origin/main`, per repo convention; with an open PR, see "Taking in the base branch" below
 # If on main:
 git pull origin main
 git status               # check for uncommitted changes; warn, don't silently overwrite
 ```
+
+### Taking in the base branch on an open pull request
+
+Look up how the merge queue merges before you resolve a conflict:
+
+```bash
+gh api graphql -f query='{repository(owner:"OWNER",name:"REPO"){mergeQueue(branch:"main"){configuration{mergeMethod}}}}'
+```
+
+- **`REBASE`:** the queue replays your commits one by one and drops merge commits, with the conflict fixes in them. Start a fresh branch from `origin/main`, run `git merge --squash <your branch>`, commit, and open a pull request that replaces the old one.
+- **`SQUASH`, `MERGE` or no queue (`null`):** merge the base branch and push normally.
+
+Desk shows this beside `git merge` and `git pull` when the queue rebases.
 
 ### The stale-status trap — `git status` lies without a fetch
 
@@ -258,7 +271,7 @@ After every commit and before pushing or claiming it shipped, run `git show --st
 
 ## Force-push — requires explicit operator permission
 
-Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
+Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase"), unless the merge queue rebases ("Taking in the base branch on an open pull request").
 
 Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
 

@@ -12,6 +12,8 @@
 //   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
 //   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
+//   6. `git merge` or `git pull` of the base branch into a branch whose open PR lands through a merge queue that rebases. The
+//      queue drops that merge commit and the conflict fixes in it (four hours lost on ourostack/ouroboros#3762).
 // Two notes come before the command, because their harm can't be undone: printing a credential file and risking a Mac
 // Keychain prompt (an inline native call or a browser HOME override in an inline or just-written script). The first try
 // returns the note and the same command sent again runs. That is tracked per agent, and when it can't be tracked the command runs.
@@ -91,6 +93,17 @@ const REBASE_QUEUE_PR_QUERY =
   "authors(first: 10) { totalCount pageInfo { hasNextPage } nodes { user { login } } } " +
   "committer { user { login } email } } } " +
   "} } } }";
+const BASE_MERGE_QUERY =
+  "query($owner: String!, $repo: String!, $branch: String!) { " +
+  "repository(owner: $owner, name: $repo) { ...found parent { ...found } } } " +
+  "fragment found on Repository { nameWithOwner pullRequests(headRefName: $branch, states: OPEN, first: 20) { nodes { " +
+  "number baseRefName headRepository { nameWithOwner } mergeQueue { configuration { mergeMethod } } } } }";
+const MERGE_VALUE_OPTS = new Set([
+  "-m", "--message", "-F", "--file", "-s", "--strategy", "-X", "--strategy-option", "--into-name", "--cleanup",
+  "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-o", "--server-option", "--upload-pack", "-j", "--jobs", "--refmap",
+]);
+// These don't make a merge commit on this branch: they finish or undo a merge, or squash, fast-forward or rebase.
+const NO_MERGE_COMMIT_OPTS = new Set(["--abort", "--continue", "--quit", "--squash", "--ff-only", "--dry-run"]);
 const FORCE_PUSH_FIRST_SENTENCE = "Make sure this force push dropped nobody's commits.";
 const SHOWN_LATE = "This note arrived with the result. If a secret printed or a dialog opened, tell the person so they can replace the secret or close the dialog, and don't repeat the secret.";
 const MAX_FORCE_PUSH_BRANCHES = 3;
@@ -2745,6 +2758,12 @@ function lookupPrRebaseEligibility(pr, branch, ghEnv, { spawnGh }) {
     return { eligible: false, reasonKind: "non_rebase_queue", detail: queueDetail };
   }
 
+  const rebaseQueue = inspectRebaseQueuePr(pr, prNode, viewerLogin);
+  return rebaseQueue.eligible ? { ...rebaseQueue, baseRefName } : { ...rebaseQueue, rebases: true };
+}
+
+/** Whether this open PR on a rebase merge queue belongs to the viewer alone, so force-pushing it is a normal update. */
+function inspectRebaseQueuePr(pr, prNode, viewerLogin) {
   const headRefOid = typeof prNode.headRefOid === "string" ? prNode.headRefOid.trim() : "";
   if (!FULL_OID_RE.test(headRefOid)) {
     return { eligible: false, reasonKind: "verification_failed", detail: `PR #${pr.number} head commit OID is missing or invalid` };
@@ -2793,7 +2812,7 @@ function lookupPrRebaseEligibility(pr, branch, ghEnv, { spawnGh }) {
     };
   }
 
-  return { eligible: true, headRefOid, baseRefName, viewerLogin };
+  return { eligible: true, headRefOid, viewerLogin };
 }
 
 function inspectRebaseQueueEligibility(destRepo, branch, prs, ctx) {
@@ -2844,7 +2863,9 @@ function undoForcePush({ repo, branch, oid, deletes }) {
 }
 
 const NEXT_NORMAL_PUSH =
-  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If history must stay linear, a replacement PR from a fresh branch leaves this one intact.";
+  "Next time, a normal push keeps the history: merge the base branch, or add a commit (for a stray file, git rm --cached <path>). If the PR's merge queue rebases, it drops merge commits, so open a replacement PR from a fresh branch with git merge --squash instead.";
+const NEXT_REBASE_QUEUE_PUSH =
+  "Next time, a normal push keeps the history: add a commit (for a stray file, git rm --cached <path>). To take in the base branch, open a replacement PR from a fresh branch with git merge --squash: this PR's merge queue rebases, so it drops a merge commit and the conflict fixes in it.";
 
 /** One note for the whole push: what each branch is, what may be lost, how to put it back, and what to do next time. */
 function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
@@ -2853,11 +2874,11 @@ function buildForcePushNote(entries, { repo, remoteName, mirror, unchecked }) {
   if (mirror) lines.push("--mirror also deletes every branch on the remote that this clone doesn't have.");
   if (unchecked.length > 0) lines.push(`Desk didn't look up the other ${unchecked.length}: ${unchecked.slice(0, 5).join(", ")}${unchecked.length > 5 ? " and more" : ""}.`);
   const undo = entries.filter((entry) => repo && entry.branch).map((entry) => undoForcePush({ repo, ...entry }));
-  const next = new Set(entries.map(({ branch, leasedOid, staleLease }) => (leasedOid
+  const next = new Set(entries.map(({ branch, leasedOid, staleLease, rebases }) => (leasedOid
     ? `${staleLease ? `${branch} is at ${leasedOid} on GitHub, which isn't the commit in your lease, so it may hold commits you haven't seen. ` : ""}` +
       `Its merge queue rebases and every commit is yours, so a force push is a normal way to update ${branch}. Next time, run git fetch, read what's new there, and name the commit you read, so nothing unseen is overwritten: ` +
       `git push --force-with-lease=${shellWord(branch)}:SHA_YOU_READ ${shellWord(remoteName || "origin")} ${shellWord(branch)}`
-    : NEXT_NORMAL_PUSH)));
+    : rebases ? NEXT_REBASE_QUEUE_PUSH : NEXT_NORMAL_PUSH)));
   return [
     `${FORCE_PUSH_FIRST_SENTENCE} ${lines.join(" ")}`,
     "If it went through, commits the new history leaves out are gone from the branch, other people's included, and review comments on them come loose. If it was rejected, nothing changed and there is nothing to undo.",
@@ -2920,7 +2941,7 @@ function forcePushNote(inv, ctx) {
     const uses = `open PR ${formatPrList(repo, prs)} uses it`;
     const eligibility = inspectRebaseQueueEligibility(repo, branch, prs, ctx);
     if (!eligibility.eligible) {
-      note({ prs, why: eligibility.detail ? `${uses} (${eligibility.detail})` : uses });
+      note({ prs, rebases: eligibility.rebases, why: eligibility.detail ? `${uses} (${eligibility.detail})` : uses });
       continue;
     }
     const leased = leaseShape.ok && shaMatchesOid(leaseShape.leaseByBranch.get(branch), eligibility.headRefOid);
@@ -2928,6 +2949,96 @@ function forcePushNote(inv, ctx) {
   }
   if (entries.length === 0 && unchecked.length === 0) return null;
   return buildForcePushNote(entries, { repo, remoteName, mirror: parsed.mirrorFlag, unchecked });
+}
+
+/** The words of a git command that aren't options, option values or redirections, and the options before them. */
+function splitArgs(subArgs) {
+  const opts = [];
+  const words = [];
+  for (let i = 0; i < subArgs.length; i += 1) {
+    const { value } = subArgs[i];
+    if (LEADING_REDIR_STANDALONE_RE.test(value) || MERGE_VALUE_OPTS.has(value)) i += 1;
+    else if (LEADING_REDIR_ATTACHED_RE.test(value)) continue;
+    else if (value.startsWith("-") && value.length > 1) opts.push(value);
+    else words.push(subArgs[i]);
+  }
+  return { opts, words };
+}
+
+/** The remote and branch a `git merge` or `git pull` merges in, or null when it isn't one remote branch that can be read. */
+function mergedRemoteBranch(inv, ctx) {
+  const { opts, words } = splitArgs(inv.subArgs);
+  if (inv.cwdUnknown || opts.some((opt) => NO_MERGE_COMMIT_OPTS.has(opt)) || words.some((word) => word.dynamic)) return null;
+  if (inv.subcommand === "pull") {
+    const rebase = opts.findLast((opt) => /^(?:-r|--rebase(?:=.*)?|--no-rebase)$/u.test(opt));
+    const rebases = rebase
+      ? !/^--(?:no-rebase|rebase=false)$/u.test(rebase)
+      : !/^(?:false)?$/u.test(gitText(inv, ["config", "--get", "pull.rebase"], ctx) ?? "");
+    return words.length === 2 && !rebases ? { remote: words[0].value, branch: normalizeBranchRef(words[1].value) } : null;
+  }
+  if (words.length !== 1) return null;
+  const name = words[0].value.replace(/^refs\/(?:remotes|heads)\//u, "");
+  const slash = name.indexOf("/");
+  if (slash > 0 && gitText(inv, ["config", "--get", `remote.${name.slice(0, slash)}.url`], ctx)) {
+    return { remote: name.slice(0, slash), branch: name.slice(slash + 1) };
+  }
+  // A local copy of the base, such as `git merge main`.
+  return { remote: gitText(inv, ["config", "--get", `branch.${name}.remote`], ctx) ?? "origin", branch: name };
+}
+
+/** The branch a `git switch` or `git checkout` moves to, or null when it doesn't name one. */
+function switchedBranch({ subcommand, subArgs }) {
+  if (subcommand !== "switch" && subcommand !== "checkout") return null;
+  const { words } = splitArgs(subArgs);
+  return words.length > 0 && !words[0].dynamic && !subArgs.some(({ value }) => value === "--") ? words[0].value : null;
+}
+
+/**
+ * The note for merging a PR's base branch into it when the PR's merge queue rebases, or null. Asks GitHub once, and says
+ * nothing when it can't tell, because merging the base is right everywhere else.
+ */
+function baseMergeNote(inv, onBranch, ctx) {
+  if (inv.subcommand !== "merge" && inv.subcommand !== "pull") return null;
+  const merged = mergedRemoteBranch(inv, ctx);
+  const branch = merged && (onBranch ?? gitText(inv, ["symbolic-ref", "-q", "--short", "HEAD"], ctx));
+  if (!branch || branch === merged.branch) return null;
+  const repo = parseGitHubRemote(gitText(inv, ["remote", "get-url", merged.remote], ctx));
+  if (!repo) return null;
+  const head = resolveHeadPushBranch(inv, branch, ctx);
+  const result = ctx.spawnGh(
+    [
+      "api", "graphql",
+      "--hostname", repo.host,
+      "-f", `query=${BASE_MERGE_QUERY}`,
+      "-f", `owner=${repo.owner}`,
+      "-f", `repo=${repo.repo}`,
+      "-f", `branch=${head}`,
+    ],
+    { encoding: "utf8", timeout: GH_TIMEOUT_MS, windowsHide: true, env: buildGhEnv(repo, ctx) },
+  );
+  let found;
+  try {
+    found = JSON.parse(String(result.stdout)).data.repository;
+  } catch {
+    return null;
+  }
+  const { priority, other } = discoverLocalSameHostRemotes(inv, repo, ctx);
+  const ours = new Set([repo, ...priority, ...other].map(({ nwo }) => nwo.toLowerCase()));
+  for (const { nameWithOwner, pullRequests } of [found, found?.parent].filter(Boolean)) {
+    const pr = pullRequests.nodes.find((node) => node.baseRefName === merged.branch &&
+      node.mergeQueue?.configuration?.mergeMethod === "REBASE" && ours.has(node.headRepository?.nameWithOwner.toLowerCase()));
+    if (!pr) continue;
+    const base = shellWord(`${merged.remote}/${merged.branch}`);
+    return [
+      `Bring ${merged.branch} in on a fresh branch instead of merging it here. The merge queue for ${nameWithOwner}#${pr.number} rebases: it drops merge commits and the conflict fixes in them, so it can call the PR unmergeable while GitHub says it's fine.`,
+      `git merge --abort   # only if the merge stopped on a conflict\n` +
+        `git fetch ${shellWord(merged.remote)}\n` +
+        `git switch -c ${shellWord(`${branch}-2`)} ${base}\n` +
+        `git merge --squash ${shellWord(branch)}`,
+      `Fix any conflicts, commit, push, open a new PR that says it replaces #${pr.number}, and close #${pr.number}.`,
+    ].join("\n");
+  }
+  return null;
 }
 
 /** Parses `git add` arguments to detect `-A` / `--all` / `--no-ignore-removal` (including bundled short flags) and scoped pathspecs. */
@@ -3532,7 +3643,11 @@ function decide(payload, options = {}) {
 
     const invocations = extractGitInvocations(command, { isPowerShell, initialCwd, homeDir });
     if (phase === "pre") {
+      const switched = new Map();
       for (const inv of invocations) {
+        switched.set(inv.cwd, switchedBranch(inv) ?? switched.get(inv.cwd));
+        const mergeNote = baseMergeNote(inv, switched.get(inv.cwd), ctx);
+        if (mergeNote) notes.push(mergeNote);
         const pushNote = inv.subcommand === "push" ? forcePushNote(inv, ctx) : null;
         if (pushNote) notes.push(pushNote);
         if (inv.subcommand === "add" && !inv.precededByOtherCommand) {
