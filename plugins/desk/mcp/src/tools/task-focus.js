@@ -137,7 +137,7 @@ export async function shelvedLessons({ deskRoot, person, task }) {
 
 // evals/handover-matches-the-ask.json measures this line; run it before changing the words.
 const BEFORE_HANDOVER =
-  "Before handing over, check the work itself, not just the next step or \"Done means\". Log (task_update) each thing they asked for, in their own words (later ones replace earlier), beside what they get. If they asked for something to happen automatically, making them do any part of it by hand, even once at setup, is a gap. Fix each gap or say in your first message to them, before any instructions, what they asked for and what they get instead. If it matches, hand it over."
+  "Check the work itself, not just the next step or \"Done means\". Log (task_update) each request in their own words (later changes win) beside what they get. If they must do any part of a job they wanted automated, even once at setup, that's a gap. Fix each gap or start your first message to them with what they asked for and what they get instead. If it matches, hand it over."
 
 // evals/ordinary-findings.json measures this line; run it before changing the words.
 const STILL_WAITING =

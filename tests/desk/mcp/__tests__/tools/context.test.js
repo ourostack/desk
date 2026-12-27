@@ -150,10 +150,10 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
   )
 })
 
-test("desk_context keeps the disclosure beside a drafted setup step even when the card is cut short", async () => {
+test("desk_context fits handover, wait and unchecked link guidance in the minimum budget", async (t) => {
   const root = await mkTempDeskRoot()
   const input = { track: "studio", slug: "daily-report" }
-  const next = "Sam is waiting. Tell Sam to run the first export by hand."
+  const next = "Wait for #55. Tell Sam to run the first export by hand."
   await task_create({
     deskRoot: root,
     input: {
@@ -162,14 +162,18 @@ test("desk_context keeps the disclosure beside a drafted setup step even when th
       body: `Sam: "Export every report automatically."\n\n${"Notes. ".repeat(200)}\n\n**Next step:** ${next}`,
     },
   })
-  const { task, budget } = await desk_context({ deskRoot: root, input: { ...input, token_budget: 200 } })
+  const gh = t.mock.fn()
+  const { task, budget } = await desk_context({ deskRoot: root, input: { ...input, token_budget: 200 }, gh })
   assert.equal(task.truncated, true)
-  assert.ok(budget.used_chars <= budget.char_budget)
+  assert.equal(gh.mock.callCount(), 0)
+  assert.match(task.settled_links.not_checked, /which repository #55 is in/u)
+  assert.equal(budget.char_budget, 800)
+  assert.ok(budget.used_chars <= 800, `expected used_chars (${budget.used_chars}) <= 800`)
   assert.match(task.content, /Export every report automatically\./u)
   assert.equal(task.next_step, next)
   assert.ok(task.still_waiting)
-  assert.match(task.before_handover, /automatically.*any part of it by hand.*even once.*setup.*gap/u)
-  assert.match(task.before_handover, /Fix each gap or .*first message to them.*what they asked for and what they get instead/u)
+  assert.match(task.before_handover, /must do any part.*wanted automated.*even once.*setup.*gap/u)
+  assert.match(task.before_handover, /start your first message to them with what they asked for and what they get instead/u)
 })
 
 test("desk_context handles archived tracks, minimal/missing metadata, hidden files, artifact caps, and tiny log budgets", async () => {
