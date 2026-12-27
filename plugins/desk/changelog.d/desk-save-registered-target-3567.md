@@ -1,0 +1,1 @@
+`desk_save` now lets you save a report in another registered desk without switching sessions. Pass the desk’s name, repo or absolute folder as `desk` and use paths relative to that desk. The reply confirms the destination in `desk_root`. Omit `desk` to save in the session’s own desk.
