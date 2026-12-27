@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { objectsIn } from "../src/pack.js";
+import { objectsIn, TOO_MUCH } from "../src/pack.js";
 
 const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1"));
 const oidOf = (type, object) => sha1(`${type} ${object.length}\0`, object).digest("hex");
@@ -73,6 +73,23 @@ test("a change by name can come before what it is a change to", () => {
   assert.deepEqual(opened(packed([last, middle, [3, a]])).sort(), right);
   assert.deepEqual(opened(packed([middle, [6, change(b, 8, Buffer.from("three\n")), 0], [3, a]])).sort(), right);
   assert.throws(() => opened(packed([last, middle])), /a change to something that it doesn't have/);
+});
+
+test("an object that would take too much is refused before it is unpacked, by itself or as a change", () => {
+  const old = Buffer.from("one\n");
+  const taking = (once, ...entries) => () => [...objectsIn(packed(entries), 1000, once)];
+  // Neither says anything about what is in it but its size, and what it does have there wouldn't unpack.
+  const says = Buffer.from(packed([[3, Buffer.alloc(1000)]]).subarray(0, -20));
+  says.fill(255, 14);
+  assert.throws(() => [...objectsIn(sealed(says), 1000, 999)], TOO_MUCH);
+  assert.throws(() => [...objectsIn(sealed(says), 1000, 1000)], /doesn't unpack/);
+  // One that says it makes 100 MB, and has nothing to make it of.
+  const huge = Buffer.concat([number(4), number(100_000_000)]);
+  assert.throws(taking(50_000_000, [3, old], [6, huge, 0]), TOO_MUCH);
+  const more = change(old, 4, old);
+  const all = old.length + more.length + 8;
+  assert.equal(taking(all, [3, old], [6, more, 0])().length, 2);
+  assert.throws(taking(all - 1, [3, old], [6, more, 0]), TOO_MUCH);
 });
 
 test("a pack that is cut off, or has one byte that isn't what was sent, gives nothing", () => {

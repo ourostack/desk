@@ -3,7 +3,7 @@ import { deflateSync, inflateSync } from "node:zlib";
 import git from "isomorphic-git";
 import web from "isomorphic-git/http/web";
 import { sqlFiles } from "./files.js";
-import { EACH, objectsIn, sha1 } from "./pack.js";
+import { EACH, objectsIn, sha1, TOO_MUCH } from "./pack.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
@@ -11,7 +11,8 @@ const gitdir = "/git";
 export const FULL = 50_000_000;
 // Bytes of what a repository on GitHub unpacks to. Past this it is held in part too, however small it comes: many versions of one big file made 500 MB of 41, and Cloudflare stopped every try (measured 2026-12-26).
 export const UNPACKED = 100_000_000;
-const TOO_MUCH = new Error("That is too much to hold whole");
+// And bytes that one of its files may take while it is unpacked, with the version it comes as a change to. A log of 95 MB can come as 4.
+const ONCE = 50_000_000;
 const BRANCH = "main";
 export const MAIN = `refs/heads/${BRANCH}`;
 // Bytes. When more than this is new in a repository held in part, its newest folders come quicker than every commit since, which must be in well before an app gives up. About 1,150 commits, where both take as long (measured 2026-12-25): Desk doesn't say who made the ones it left out.
@@ -272,12 +273,12 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // The Markdown files that aren't the same in two commits, as a map of path to its blob in each. Null is a commit with nothing in it.
   const differ = async (was, is) => markdown(...(await Promise.all([was, is].map(async (one) => one && (await commitAt(one)).tree))));
 
-  // Calls `each(oid, type, object, packed)` for every object in `pack`.
-  async function unpack(pack, each) {
+  // Calls `each(oid, type, object, packed)` for every object in `pack`, none of which may take more than `once` bytes.
+  async function unpack(pack, each, once) {
     room = Math.min(room, BOTH - pack.byteLength);
     let size = 0;
     let before;
-    for (const one of objectsIn(pack, KEPT / 2)) {
+    for (const one of objectsIn(pack, KEPT / 2, once)) {
       await each(...one);
       if ((size += one[2].byteLength + EACH) < LOT) continue;
       size = 0;
@@ -538,11 +539,16 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
         await unpack(await packOf(remote, [there], { part, from }), async (...one) => {
           if ((size += one[2].byteLength) > most) throw TOO_MUCH;
           objects.add(await keep(...one));
-        });
+        }, most < Infinity ? ONCE : Infinity);
       };
       // A repository that can't send only a part is asked for all of it.
-      if (there && from) await download(from).catch((error) => { if (error.name === "TimeoutError") throw error; });
-      const whole = !(there && from && (await reaches(there, from)));
+      let much = false;
+      const inPart = () => {
+        remote.over();
+        much = part = true;
+      };
+      if (there && from) await download(from, part ? Infinity : remote.most).catch((error) => { if (error === TOO_MUCH) inPart(); else if (error.name === "TimeoutError") throw error; });
+      const whole = much || !(there && from && (await reaches(there, from)));
       const all = async (most) => {
         objects.clear();
         this.rest();
@@ -550,8 +556,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       };
       if (there && whole) await all(part ? Infinity : remote.most).catch(async (error) => {
         if (error !== TOO_MUCH) throw error;
-        remote.over();
-        part = true;
+        inPart();
         await all();
       });
       // The folders that an undo brings back, before anything changes: without them the desk couldn't open.

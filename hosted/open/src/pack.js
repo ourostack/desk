@@ -7,15 +7,18 @@ const TYPES = [, "commit", "tree", "blob", "tag"];
 export const EACH = 900;
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 export const sha1 = (...parts) => parts.reduce((hash, part) => hash.update(part), createHash("sha1")).digest("hex");
+export const TOO_MUCH = new Error("That is too much to hold whole");
 const damaged = (why, cause) => new Error(`The repository sent something that Desk can't read: ${why}`, { cause });
 
 // What `changes` makes of `old`: pieces of `old`, and new bytes.
-function changed(old, changes) {
+function changed(old, changes, once) {
   let at = 0;
   const number = () => { let sum = 0; for (let unit = 1, byte = 128; byte & 128; unit *= 128) sum += ((byte = changes[at++]) & 127) * unit; return sum; };
   const bytes = (which, count) => { let sum = 0; for (let i = 0; i < count; i += 1) if (which & (1 << i)) sum += changes[at++] * 256 ** i; return sum; };
   if (number() !== old.byteLength) throw damaged("a change to something else");
-  const now = new Uint8Array(number());
+  const long = number();
+  if (old.byteLength + changes.byteLength + long > once) throw TOO_MUCH;
+  const now = new Uint8Array(long);
   let end = 0;
   while (at < changes.byteLength) {
     const what = changes[at++];
@@ -31,8 +34,8 @@ function changed(old, changes) {
   return now;
 }
 
-/** Every object in `pack`, as `[oid, type, object, packed]`, and `packed` is it compressed when it came that way by itself. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. */
-export function* objectsIn(pack, most) {
+/** Every object in `pack`, as `[oid, type, object, packed]`, and `packed` is it compressed when it came that way by itself. Many are sent as changes to another one. Those others stay in memory up to `most` bytes, and are made again when they are needed after that. One that would take more than `once` bytes, with what it is a change to, isn't made: this throws TOO_MUCH instead. */
+export function* objectsIn(pack, most, once = Infinity) {
   const end = pack.byteLength - 20;
   const head = new DataView(pack.buffer, pack.byteOffset, pack.byteLength);
   if (end < 12 || sha1(pack.subarray(0, end)) !== hex(pack.subarray(end))) throw damaged("it was cut off or changed on the way");
@@ -69,6 +72,7 @@ export function* objectsIn(pack, most) {
     return { type: TYPES[kind], on, at, size };
   };
   const inflated = ({ at, size }) => {
+    if (size > once) throw TOO_MUCH;
     try {
       const { buffer, engine } = inflateSync(pack.subarray(at, end), { info: true, chunkSize: Math.max(size + 1, 64), maxOutputLength: size + 1 });
       if (buffer.byteLength === size) return { object: buffer, packed: pack.subarray(at, at + engine.bytesWritten), next: at + engine.bytesWritten };
@@ -95,7 +99,7 @@ export function* objectsIn(pack, most) {
     keep(at, one);
     for (const [from, where] of changes.reverse()) {
       const { object, next } = inflated(where);
-      one = { type: one.type, object: changed(one.object, object), next };
+      one = { type: one.type, object: changed(one.object, object, once), next };
       keep(from, one);
     }
     return one;

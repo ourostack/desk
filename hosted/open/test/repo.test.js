@@ -316,6 +316,26 @@ test("a repository that unpacks to too much is taken in part instead, and what w
   assert.deepEqual([...(await desk.repo.files(last)).keys()], ["x.md"]);
 });
 
+test("a repository with one file too big to unpack is taken in part, however small it comes, except from our own store", async (t) => {
+  const desk = begin(t, false);
+  const last = desk.commit("Ann", [], { "x.md": "# X\n", "log.txt": "some words more ".repeat(3_200_000) }, null);
+  desk.push(last);
+  let over = 0;
+  const from = (most) => desk.repo.restore({ ...desk.remote, most, over: () => { over += 1; } });
+  assert.equal((await from(100_000_000)).part, true);
+  assert.equal(over, 1);
+  assert.ok(!(await from(Infinity)).part);
+  assert.equal(over, 1);
+  // And when it comes to a desk that is held whole already.
+  const small = begin(t, false);
+  const first = small.commit("Ann", [], { "x.md": "# X\n" }, null);
+  small.push(first);
+  await small.look();
+  small.push(small.commit("Ann", [first], { "log.txt": "some words more ".repeat(3_200_000) }));
+  const { whole, part } = await small.repo.restore({ ...small.remote, most: 100_000_000, over: () => { over += 1; } }, first);
+  assert.deepEqual([over, whole, part], [2, true, true]);
+});
+
 test("a desk held whole that has lost something fails before it sends the rest", async (t) => {
   const desk = begin(t, false);
   const first = desk.commit("Old", [], { "x.md": "# X\n" }, null);
