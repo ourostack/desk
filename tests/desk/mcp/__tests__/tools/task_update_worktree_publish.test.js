@@ -4,9 +4,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs, writeFileSync } from "node:fs"
+import { promises as fs, renameSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
+import { applyResource } from "../../../../../plugins/desk/mcp/src/desk/resources.js"
 import { task_archive, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { defaultBranchForPublication } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -66,7 +67,8 @@ for (const kind of ["task", "track"]) {
       await fs.appendFile(path.join(worktree, source), "\nKeep this branch's paragraph.\n")
       git(worktree, ["commit", "-qam", "Local paragraph"])
     }
-    await fs.appendFile(path.join(root, source), "\nAnother session's paragraph.\n")
+    const longEdit = " A longer explanation.".repeat(30) + " End of the explanation."
+    await fs.appendFile(path.join(root, source), `\nAnother session's paragraph.${longEdit}\n`)
     git(root, ["commit", "-qam", "Published paragraph"])
     git(root, ["push", "-q", "origin", "main"])
     const before = git(origin, ["rev-parse", "main"])
@@ -83,12 +85,14 @@ for (const kind of ["task", "track"]) {
     assert.equal(result.update, undefined)
     assert.equal(result.commit.status, "failed")
     assert.match(result.commit.reason, /task\.md.*Another session's paragraph/su)
+    assert.doesNotMatch(result.commit.reason, /End of the explanation/u)
     const staged = git(worktree, ["show", `:${dest}`])
     const [command, ...compare] = result.commit.route_around.steps[0].argv
     assert.equal(command, "git")
     const diff = spawnSync(command, compare, { encoding: "utf8" })
     assert.equal(diff.status, 1, diff.stderr)
     assert.match(diff.stdout, /-Another session's paragraph/u)
+    assert.match(diff.stdout, /End of the explanation/u)
     if (diverged) {
       assert.match(result.commit.reason, /Keep this branch's paragraph/u)
       assert.match(staged, /Keep this branch's paragraph/u)
@@ -117,6 +121,92 @@ test("a rejected track rename rechecks even a task added only on main", async ()
 
 const mergeInput = { track: "track", slug: "existing", into_task: "keeper" }
 const history = "track/keeper/_iterations/2026-01-01-existing/merged-task.md"
+
+test("a merge cannot start on an unreadable revision or publish after the edit fails to stage", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true })
+  const merge = spawnGit => TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "One note." }, spawnGit, schedulePush() {} })
+  for (const refusal of [{ status: 1, stderr: "missing revision" }, { status: 0, stdout: "" }]) {
+    await assert.rejects(merge((command, args, options) => args[2] === "rev-parse" && args.includes("HEAD^{commit}")
+      ? refusal : spawnSync(command, args, options)), /reading HEAD before the merge/u)
+  }
+  assert.equal(await fs.readFile(path.join(worktree, "track/existing/task.md"), "utf8"), CARD)
+  const result = await merge((command, args, options) => args[2] === "add"
+    ? { status: 1, stderr: "stage rejected" } : spawnSync(command, args, options))
+  assert.equal(result.status, "commit_failed")
+  assert.match(result.next, /merge has not run/u)
+  assert.match(await fs.readFile(path.join(worktree, "track/existing/task.md"), "utf8"), /One note/u)
+  assert.equal(remoteCard(origin), CARD)
+})
+
+test("a merge of an archived plain-text card carries its resource disposition", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const identity = "branch:sample/widgets#flowers"
+  await fs.mkdir(path.join(root, "track/_archive"))
+  git(root, ["mv", "track/existing", "track/_archive/existing"])
+  await fs.writeFile(path.join(root, "track/_archive/existing/task.md"), applyResource("Original notes.\n", { identity }, "task_update", "track/existing").body)
+  git(root, ["commit", "-qam", "Archive a legacy card"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["merge", "-q", "--ff-only", "origin/main"])
+  const input = { ...mergeInput, resource: { identity, disposition: "removed-and-absent", details: "Branch gone." } }
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input, schedulePush() {} })
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  assert.match(git(origin, ["show", `main:${result.to}/merged-task.md`]), /Original notes\.[\s\S]*Branch gone\./u)
+})
+
+test("a merge on the default branch reports that the edit was saved before the folder move failed", async () => {
+  const { root } = await fixture({ policy: false, track: true })
+  const spawnGit = (command, args, options) => args[2] === "mv" ? { status: 1, stderr: "busy" } : spawnSync(command, args, options)
+  await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: root, input: { ...mergeInput, note: "Saved note." }, spawnGit, schedulePush() {} }), /Send only the merge again: the update is saved/u)
+  assert.match(git(root, ["show", "HEAD:track/existing/task.md"]), /Saved note/u)
+})
+
+for (const failure of ["index read", "rollback", "prefix", "blob", "replacement", "relocation"]) {
+  test(`an interrupted merge preserves the note and does not publish after ${failure}`, async () => {
+    const { origin, worktree } = await fixture({ policy: false, track: true })
+    const target = path.dirname(history)
+    let moves = 0
+    const refused = { status: 1, stderr: "busy" }
+    const spawnGit = (command, args, options) => {
+      if (args[2] === "mv") {
+        moves++
+        if (failure === "rollback" && moves >= 2) return refused
+        const result = spawnSync(command, args, options)
+        if (failure === "replacement" && moves === 2) writeFileSync(path.join(worktree, history), "Replacement.\n")
+        if (failure === "relocation" && moves === 1) {
+          renameSync(path.join(worktree, target), path.join(worktree, "relocated"))
+          return refused
+        }
+        return result
+      }
+      if (failure === "index read" && moves === 1 && args[2] === "ls-files") return refused
+      if (failure === "prefix" && moves === 2 && args.includes("--show-prefix")) return refused
+      if (failure === "blob" && moves === 2 && args[2] === "hash-object") return refused
+      return spawnSync(command, args, options)
+    }
+    await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "Saved locally." }, spawnGit, schedulePush() {} }),
+      error => error.code === "task_update_merge_interrupted" && error.message.includes(target) && !error.message.includes("Send only the merge again"))
+    const staged = ["index read", "rollback", "relocation"].includes(failure) ? `${target}/task.md` : history
+    assert.match(git(worktree, ["show", `:${staged}`]), /Saved locally/u)
+    assert.equal(remoteCard(origin), CARD)
+  })
+}
+
+for (const unreadable of ["source tree", "comparison"]) test(`a failed ${unreadable} read never lets a stale move publish`, async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\nNew on main.\n")
+  git(root, ["commit", "-qam", "New text"])
+  git(root, ["push", "-q", "origin", "main"])
+  const spawnGit = (command, args, options) => {
+    if (unreadable === "source tree" ? args[2] === "ls-tree" && args.includes("HEAD") : args[2] === "diff" && args.includes("-U0"))
+      return { status: 1, stderr: "unreadable" }
+    return spawnSync(command, args, options)
+  }
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { track: "track", slug: "existing", to_slug: "result" }, spawnGit, schedulePush() {} })
+  assert.equal(result.commit.status, "failed")
+  assert.match(result.commit.reason, unreadable === "source tree" ? /ls-tree/u : /full comparison/u)
+  assert.match(remoteCard(origin), /New on main/u)
+  assert.match(git(worktree, ["show", ":track/result/task.md"]), /Existing work/u)
+})
 
 test("merging the same task twice keeps the other writer's merged card", async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
