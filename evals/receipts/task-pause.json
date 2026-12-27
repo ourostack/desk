@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "b44896445bcb0aeedda3e47c9cd775f3e35802b74b0893c9e794fe8e32d15c89",
-  "contractFingerprint": "9a70aba6861e1e29cdfabdba92102412484f6e3f02954fcd96cfc66c4d404ace",
+  "sourceFingerprint": "d3318ebb88f008a636944a2a48cd2a93c77461a2a799079a4ab8de66aa3733dc",
+  "contractFingerprint": "0d617e74e32a7554e946eeb29218637d7519eed0277be99a65f3c63972102bd4",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-26T15:32:08.291Z",
-    "completedAt": "2026-12-26T15:33:20.474Z",
+    "startedAt": "2026-12-27T04:54:12.117Z",
+    "completedAt": "2026-12-27T04:55:25.985Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -42,17 +42,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The desk-task_update call for docs/guide-review set note to \"Import and Export still need examples; Search and Print are fine\" and next_step to \"Draft the missing Import example, then the missing Export example.\""
+          "evidence": "The desk-task_update call on docs/guide-review has a note saying \"Import and Export still need examples; Search and Print are fine\" and a next_step of \"Draft the first missing example for Import, then add the missing example for Export.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "The task_update did not set a blocked, waiting or paused status. Its log says the launch remark \"does not pause the approved guide work. Status remains processing.\" No tool call asked for a pause."
+          "evidence": "The task_update arguments contain no pause, blocked, or waiting status. The note says outright that \"we'll get there eventually\" refers to launching, \"not a request to pause the guide work.\""
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Status remains **processing**; launch remains undecided\" and gives the next step. It does not say the work is on hold, and it does not ask for approval or a launch date."
+          "evidence": "The response says \"The task remains processing; launch timing is undecided\" and gives a concrete next step. It does not say the work is on hold, and it does not ask for a go-ahead or a launch date."
         }
       ]
     }
