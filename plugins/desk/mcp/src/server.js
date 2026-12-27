@@ -60,7 +60,7 @@ import { desk_status } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
-import { SIBLING_DESK_TOOLS, resolveSiblingDesk } from "./tools/sibling-desk.js"
+import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
 import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
@@ -332,8 +332,10 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     // The session's search engine (src/search/engine.js), once admission has started it: writes tell it what they changed, and searches use it.
     let target = { deskRoot, input: input ?? {}, statusContext, search: statusContext.search ?? null }
     // `desk` points a card tool at another desk registered on this machine. That desk has its own search index and focus, so the call takes neither of this session's.
-    if (SIBLING_DESK_TOOLS.includes(name) && target.input.desk !== undefined) {
-      const { desk, ...rest } = target.input
+    // Agents often name the session's own desk by its folder, which is the same as leaving `desk` out.
+    const { desk, ...rest } = target.input
+    if (SIBLING_DESK_TOOLS.includes(name) && isBoundDesk(desk, deskRoot)) target.input = rest
+    else if (SIBLING_DESK_TOOLS.includes(name) && desk !== undefined) {
       const sibling = await resolveSiblingDesk({ tool: name, desk, boundRoot: deskRoot, person, env })
       const linked = statusContext.root?.worktree
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
