@@ -2338,6 +2338,8 @@ for (const [name, comments, id] of [
   ["a takeover is its own", [claimPost(1, "peer", hoursOn(0)), ouroPrPost(2, `Taken over by ${owner.claimAs} from peer: it stopped.`, `claim: ${owner.claimAs}`, hoursOn(0.1))], 2],
   ["a peer that claimed at the same time but second doesn't hide it", [claimPost(1, owner.claimAs, hoursOn(0)), claimPost(2, "peer", hoursOn(0))], 1],
   ["an issue it claimed again by editing its old comment is its own", [{ ...claim(1, "Working.", hoursOn(1)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5))], 1],
+  ["a release by a peer that doesn't have the issue changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), releasePost(2, "peer", hoursOn(0.1))], 1],
+  ["claims whose order can't be told give it to nobody", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), created_at: undefined }, claimPost(2, "peer", hoursOn(0.1))]],
   ["a gh ouro-pr claim edited after its release stays released", [{ ...claimPost(1, owner.claimAs, hoursOn(0)), updated_at: hoursOn(1) }, releasePost(2, owner.claimAs, hoursOn(0.5))]],
   ["a losing peer's report doesn't stand in for its own", [claimPost(1, owner.claimAs, hoursOn(0)), { ...claim(2, "Pull request: #19", hoursOn(0.1), "peer"), created_at: hoursOn(0.1) }], 1],
   ["a peer that claimed after its release has the issue, though it edited its old comment", [{ ...savedClaim(1, hoursOn(0.6)), created_at: hoursOn(0) }, releasePost(2, owner.claimAs, hoursOn(0.5)), claimPost(3, "peer", hoursOn(0.7))]],
