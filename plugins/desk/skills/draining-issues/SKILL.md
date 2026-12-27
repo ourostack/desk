@@ -28,7 +28,7 @@ On intake, after reading existing comments, claims and fixes, post or update one
 | --- | --- |
 | Received/triaged | Read and queued; implementation has not started. |
 | Assigned/actively claimed | Name the worker; distinguish assignment from implementation actually starting. |
-| Blocked | Name the missing dependency, decision or right and who can unblock it. [Keep restricted details off the public issue](#who-is-doing-the-work-you-need). |
+| Blocked | Name the missing dependency, decision or right, who set the stop, what ends it and who can clear it. Distinguish your own check from someone else's instruction. [Keep restricted details off the public issue](#who-is-doing-the-work-you-need). |
 
 For example: “Triaged by Intake worker. Implementation has not started; next I will request the missing native sample on this issue.”
 
@@ -37,6 +37,16 @@ Immediately before claiming, reread comments, assignees and linked fixes. Preser
 Reuse the drain's existing acknowledgement when the authorized account can edit it; do not edit another owner's comment. Read back the write and durably retain repository/issue/comment identity. After a timeout or restart, reconcile fresh comments before retrying; an uncertain write stays pending, not successfully acknowledged. Update only for material ownership, blocker or delivery changes, not replay or idle checks. Keep private task/session IDs and local paths out of public comments.
 
 If a helper fails, use an available permitted API/CLI path for the same authorized update. If communication is denied, report the unsent acknowledgement, boundary and required actor explicitly; keep it pending and continue safe eligible work. Do not silently substitute a local receipt, switch identity to evade refusal or grant new rights.
+
+## When you withdraw a reason for stopping
+
+When you stop work, reuse searchable wording for the same reason where it's safe to do so. Keep restricted details, the source and links to the affected notes together in your existing private task records.
+
+**Correct every issue you stopped for that reason in the same turn.** Don't wait for a poll or a review time.
+
+1. Check all open issues across the queues you drain, including blocked and waiting issues outside this wake. Match your notes to your records, including older vague notes. The same wording or GitHub login alone doesn't establish the same reason or owner.
+2. Reread each match for current claims, instructions and independent blockers. Edit your own note in place, replacing the mistaken stop with what changed and what's next. Remove only reminders and labels that served that reason alone. Keep every other wait and genuine hold in force. Never offer held work for pickup.
+3. **A correction grants no permission.** Continue authorized work with the current writer. If nobody is continuing, save the work for a successor and explicitly release only your own claim. Read back each change. Report gaps, uncertain matches and failed updates as pending and finish the other corrections.
 
 ## Who is doing the work you need?
 
