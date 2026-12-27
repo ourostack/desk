@@ -70,8 +70,13 @@ function github(pr) {
   const comments = []
   const gh = (...args) => {
     if (args[1] === "repos/test/project/rules/branches/main") return JSON.stringify(required)
-    if (args[1] === "list") return JSON.stringify([pr])
-    if (args[1] === "view" && args[2] === String(pr.number)) return JSON.stringify(pr)
+    if (args[1] === "list" || args[1] === "view") {
+      const fields = args[args.indexOf("--json") + 1].split(",")
+      const row = Object.fromEntries(fields.map((key) => [key, pr[key]]))
+      if (args[1] === "list") return JSON.stringify([row])
+      assert.equal(args[2], String(pr.number))
+      return JSON.stringify(row)
+    }
     if (args[1] === `repos/test/project/issues/${pr.number}/comments`) {
       const pages = [[{ body: "Earlier discussion" }], comments]
       if (!args.includes("--paginate")) return JSON.stringify(pages[0])
@@ -84,7 +89,7 @@ function github(pr) {
 }
 
 test("the sweep waits until a red draft is ready to name the failing check and advise merging main", () => {
-  const pr = { number: 16, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "abc1234567",
+  const pr = { number: 16, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "abc1234567",
     mergeable: "MERGEABLE", mergeStateStatus: "BEHIND", statusCheckRollup: [{ name: "Windows suite", conclusion: "FAILURE" }] }
   const { gh, comments } = github(pr)
   const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project" } })
@@ -98,7 +103,7 @@ test("the sweep waits until a red draft is ready to name the failing check and a
 
 test("the main sweep names both files once per conflicting draft head, even while GitHub is undecided", (t) => {
   const { cwd, first, next, base } = history(t)
-  const pr = { number: 17, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
+  const pr = { number: 17, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
   const { gh, comments } = github(pr)
   const run = () => main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project" } })
   run()
@@ -120,7 +125,7 @@ test("a missing head cannot suppress other notices or claim a false conflict", (
   const cwd = mkdtempSync(path.join(tmpdir(), "pr-keep-moving-"))
   t.after(() => removeTreeSync(cwd))
   execFileSync("git", ["init", "--bare", "-q"], { cwd })
-  const missing = { number: 19, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
+  const missing = { number: 19, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
   const red = { ...missing, number: 20, isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
   const { gh, comments } = github(red)
   const sweep = (...args) => args[1] === "list" ? JSON.stringify([missing, red]) : gh(...args)
@@ -147,4 +152,32 @@ test("a branch push checks only its open PR, without waiting for checks, and ign
   run()
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`a\.js`, `b file\.js`/u)
+})
+
+test("a correction or change of eligibility while reading comments cancels the pending notice", (t) => {
+  const { cwd, first, base } = history(t)
+  for (const change of [{ headRefOid: base }, { state: "CLOSED" }, { baseRefName: "other" }, { isCrossRepository: true }, { mergeable: "MERGEABLE" }]) {
+    const pr = { number: 21, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
+    const { gh, comments } = github(pr)
+    const race = (...args) => {
+      const response = gh(...args)
+      if (args[1].endsWith("/comments")) Object.assign(pr, change)
+      return response
+    }
+    main([], { gh: race, cwd, env: { GITHUB_REPOSITORY: "test/project", PR_NUMBER: "21" } })
+    assert.equal(comments.length, 0, JSON.stringify(change))
+  }
+})
+
+test("a clean Git merge while GitHub says UNKNOWN still reports required failures on a non-draft sweep", (t) => {
+  const { cwd, base } = history(t)
+  const pr = { number: 22, state: "OPEN", baseRefName: "main", isDraft: false, isCrossRepository: false, headRefOid: base,
+    mergeable: "UNKNOWN", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(pr)
+  const env = { GITHUB_REPOSITORY: "test/project" }
+  main([], { gh, cwd, env: { ...env, PR_NUMBER: "22" } })
+  assert.equal(comments.length, 0, "the branch event only checks for conflicts")
+  main([], { gh, cwd, env })
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`CI gate`/u)
 })

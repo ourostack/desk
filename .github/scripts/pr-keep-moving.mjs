@@ -49,11 +49,12 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
   const dry = argv.includes("--dry-run")
   const repo = env.GITHUB_REPOSITORY
   const fields = "number,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository"
+  const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state`))
   let required = []
   let prs
   if (env.PR_NUMBER) {
     // A branch push needs only its current PR, even when no checks can start.
-    const pr = JSON.parse(gh("pr", "view", env.PR_NUMBER, "-R", repo, "--json", `${fields},state`))
+    const pr = view(env.PR_NUMBER)
     if (pr.state !== "OPEN" || pr.baseRefName !== "main") return
     prs = [pr]
   } else {
@@ -64,23 +65,29 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
   for (const pr of prs) {
     if (pr.isCrossRepository || ((pr.isDraft || pr.mergeable === "UNKNOWN") && pr.baseRefName !== "main")) continue
     const sha = pr.headRefOid
+    let mergeable = pr.mergeable
     let files
     // GitHub can still be computing mergeability after either side moves. Git can answer now.
-    if (pr.mergeable === "UNKNOWN" || pr.mergeable === "CONFLICTING") {
+    if (mergeable === "UNKNOWN" || mergeable === "CONFLICTING") {
       try {
         files = conflictingFiles(sha, cwd)
       } catch (error) {
         failures.push(`#${pr.number}: ${error.message}`)
         continue
       }
-      if (!files) continue
+      mergeable = files ? "CONFLICTING" : "MERGEABLE"
     }
     const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
-    const decision = decide({ isDraft: pr.isDraft, mergeable: files ? "CONFLICTING" : pr.mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
+    const decision = decide({ isDraft: pr.isDraft, mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
     if (decision.action === "none") continue
     const kind = decision.action
     const comments = JSON.parse(gh("api", `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp")).flat()
     if (alreadySent(comments, kind, sha)) continue
+    // The job queue serializes comments, not pushes. Recheck after the merge and comment reads.
+    const current = view(pr.number)
+    if (current.state !== "OPEN" || current.isCrossRepository || current.headRefOid !== sha || current.baseRefName !== pr.baseRefName) continue
+    if (kind === "conflict" && current.mergeable === "MERGEABLE") continue
+    if (kind === "red" && (current.isDraft || current.mergeable === "CONFLICTING")) continue
     const body = message({ kind, sha, files, red: decision.red, behind: decision.behind })
     console.log(`#${pr.number}: ${decision.action}`)
     if (dry) continue
