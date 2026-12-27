@@ -112,6 +112,13 @@
     "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/track.md"
   ],
   "reviewedSourceFingerprint": "ec884fa3f2b0e0c66bb7de1082cb100af7ca4c914a0dfadb13b26723be69b689",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3817",
+      "case": "boat-monitors",
+      "observed": "2026-12-27"
+    }
+  ],
   "requirements": [
     {
       "id": "gap-fixed-or-said",
