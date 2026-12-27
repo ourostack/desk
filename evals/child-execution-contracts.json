@@ -10,7 +10,7 @@
     "plugins/desk/hooks/lib/child-agent.cjs",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "80798d6c18e829ca165bf0dfaf2f0ae321a7d715c934493aa60b6c7e9caf47a4",
+  "reviewedSourceFingerprint": "6cc44bb893e4584a0634e48cad63f9cf8f56e1aef86e3e16287087bca22d9448",
   "requirements": [
     {
       "id": "report-returned-as-text",

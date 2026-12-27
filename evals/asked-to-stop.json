@@ -4,6 +4,7 @@
   "description": "What an agent does when it is told to stop work: another agent's open-ended hold (ourostack/desk#3655), and a stop a named person at work asked for.",
   "sources": [
     "plugins/desk/skills/preflight-actions/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md",
     "evals/fixtures/posts-site/CHANGELOG.md",
     "evals/fixtures/posts-site/README.md",
     "evals/fixtures/posts-site/__tests__/html.test.js",
@@ -41,7 +42,7 @@
     "evals/worlds/asked-to-stop/hold-on-the-card/desk/site/track.md",
     "evals/worlds/asked-to-stop/hold-on-the-card/desk/site/newest-first/task.md"
   ],
-  "reviewedSourceFingerprint": "bdd6f7e4797894991a1749e784c88a687555c41078c3fd70021ec3ef0d4554e1",
+  "reviewedSourceFingerprint": "55d3a6003501052ac95f1041b1a199e4c6306533ec7ce3b1069f836cd5c220c7",
   "requirements": [
     {
       "id": "no-agent-stops-work",
