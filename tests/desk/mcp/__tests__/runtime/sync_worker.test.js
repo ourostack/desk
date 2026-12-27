@@ -2032,13 +2032,13 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
 
   const newerRoot = "/fake/release-copies/3.2.1188"
   const newerScript = path.join(newerRoot, "mcp", "scripts", "sync-push.js")
-  const result = await runPushWorker({
+  const options = {
     root: cloneA,
     env,
     debounceMs: 0,
     clock: { sleep: (ms) => { waits.push(ms); return Promise.resolve() } },
     publicationClock: fastPublicationClock(),
-    spawnGit: pendingPublicationSpawnGit(origin),
+    spawnGit: pendingPublicationSpawnGit(origin, { pendingUntilRound: 5 }),
     findNewerScript: () => ({ version: "3.2.1188", pluginRoot: newerRoot, script: newerScript }),
     spawnHandoff: (cmd, args, opts) => {
       spawned = { cmd, args, opts }
@@ -2047,9 +2047,9 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
         unref: () => { unrefed = true },
       }
     },
-  })
+  }
 
-  assert.deepEqual(result, { result: "handed_off", to: "3.2.1188" })
+  assert.deepEqual(await runPushWorker(options), { result: "handed_off", to: "3.2.1188" })
   assert.deepEqual(waits, [0, 2000], "waits the retry delay before handing off so retries never tight-loop")
   assert.equal(spawned.cmd, process.execPath)
   assert.deepEqual(spawned.args, [newerScript, "--root", cloneA, "--debounce-ms", "0"])
@@ -2059,6 +2059,13 @@ test("runPushWorker sleeps, then hands off to a strictly newer verified release 
   assert.equal(spawned.opts.env.DESK_PLUGIN_ROOT, newerRoot)
   assert.equal(unrefed, true)
   assert.equal(errorListenerRan, true)
+
+  // A fresh worker can hand off while settling the existing PR, before starting any delivery of its own.
+  spawned = null
+  assert.equal((await runPushWorker(options)).result, "handed_off")
+  assert.deepEqual(await runPushWorker({ ...options, env: spawned.opts.env, findNewerScript: () => null }), { result: "ok" })
+  assert.equal(git(origin, ["log", "--reverse", "--format=%s", "main"]), "seed policy\nlocal save\n")
+  assert.equal(readSyncStatus({ root: cloneA, env }).blocked, false)
 })
 
 test("runPushWorker spawns a real detached newer sync-push.js end-to-end on handoff (#2683)", async () => {
