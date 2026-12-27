@@ -248,6 +248,18 @@ After the first inventory, a named drain can finish an hourly listing or a look-
 
 `done` carries the wake's session and the absolute paths of both files, even when `poll` used defaults. If the drain is missing or points to a different session, `ack` leaves the events pending. Restore the config and retry `done`, or repeat the original poll to wake the new session. To report a session refusal with an older `done` command that names only `--state`, add `--config <file>` with the config that poll used.
 
+### When a batch stays unconfirmed
+
+**Keep the original reservation. Do not replay the wake, run its `done` command yourself or change an issue to force a new batch.** Check `shepherd wakes status --json` and the destination session. Only the runner can match a late receipt to the original message and report delivery.
+
+After Shepherd reports “already claimed” on two polls for the same batch and session, the next poll offering it also prints one separate wake for the owner. Some old reservations produce no callback. If the same batch comes back without a reply after one drain turn (90 minutes), Desk reports the missing confirmation without assuming what happened. Neither case starts a successor.
+
+The alert names the repository, every affected issue and the time since the first offer. It goes to `session` in `keepers.json` beside the drain config. To choose another owner, set `"alertSession": "<owner session id>"` on the named drain. If Desk cannot find a distinct recipient, `status` asks for one. Desk reserves the alert before printing it. If its delivery is unconfirmed, check the owner session. Desk does not repeat the alert after a restart or count its receipt as delivery of the original wake.
+
+If a legacy reservation cannot identify a message, check the issues and current claims with the existing drain owner. For each [review still due](#review-a-wait), the owner can record the finding and update or remove the wait on GitHub. The next read drops only the reviews that no longer apply. This settles the work without claiming the wake arrived. Ordinary changes still need the runner's delivery report.
+
+### When a session cannot resume
+
 If a drain's `session` is archived or gone, Desk passes the old session's verified model, reasoning effort and context tier to `shepherd create`. The first kickoff line is `Succeeds: <old id>`. Desk keeps the new ID in the drain's state and holds wakes until its first reply matches. Missing evidence or a fallback appears in `status`. Restore access to the usage records or point `session` in the config at a verified replacement. A start that failed or was cut off is carried on at the next poll under the same `--idempotency-key`, so Shepherd (0.22.24 or later) finishes the session it began and sends the kickoff once. An older Shepherd refuses the key: `status` says to update it, and wakes wait until then. After 30 minutes without success Desk uses a new key, since the app may have lost the first request; a session that still turns up from the old one is spare. Desk does not start another session while checking a reply.
 
 A session the app will not resume, so each send is lost (`history_preserved`), counts as gone once its wakes fail that way 3 times in a row over at least 15 minutes with no delivery between; one such failure can pass, and `status` shows the count until then. Its waiting events go to the successor, whose first wake says the old session may already have seen them, since the app could not confirm delivery.

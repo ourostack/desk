@@ -12,7 +12,7 @@ import { legacyCallback, reserveSchedulePoll, withheldSchedulePoll } from "../..
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
-import { readKeeperConfig } from "./keepers.js"
+import { alertDestination, sameSession } from "./keepers.js"
 import { foldPath, samePath } from "./native-path.js"
 import { readStates, updateStates } from "./poll-state.js"
 
@@ -36,13 +36,6 @@ function problem(code, thing, probably, look, fix) {
 }
 
 const isText = (value) => typeof value === "string" && value.trim() !== ""
-
-// Shepherd accepts a full id or an unambiguous prefix of at least eight characters.
-function sameSession(a, b) {
-  const left = a.toLowerCase()
-  const right = b.toLowerCase()
-  return left === right || (Math.min(left.length, right.length) >= 8 && (left.startsWith(right) || right.startsWith(left)))
-}
 
 /** The schedules in a config file's text, validated. A bad entry is an error, never a silent drop: a dropped schedule would stop a safety net. */
 export function parseScheduleConfig(raw, file) {
@@ -607,16 +600,6 @@ function alertMessage(name, state, now) {
   return `Schedule ${JSON.stringify(name)} has been blocked for ${span(now - Date.parse(state.owedAt))}. Session ${session}: ${reason}.${uncertainty} ${fix}`
 }
 
-function alertDestination(paths, schedule) {
-  try {
-    const dir = path.dirname(paths.config)
-    const home = isOwnerFile(paths.config) ? path.dirname(dir) : dir
-    return schedule.alertSession ?? readKeeperConfig(path.join(home, "keepers.json")).session
-  } catch {
-    return null
-  }
-}
-
 function alertStatus({ alertedAt, recipient, needsOwner }, offered, source = DEFAULT_SOURCE) {
   if (alertedAt) return "Owner notified."
   if (offered) return `Owner alert unconfirmed. Check session ${recipient} before retrying.`
@@ -625,7 +608,8 @@ function alertStatus({ alertedAt, recipient, needsOwner }, offered, source = DEF
 }
 
 function reserveOwner(paths, schedule, notice, failedSession) {
-  const recipient = alertDestination(paths, schedule)
+  const dir = path.dirname(paths.config)
+  const recipient = alertDestination(isOwnerFile(paths.config) ? path.dirname(dir) : dir, schedule.alertSession)
   if (!recipient || [schedule.session, failedSession, notice.deadRecipient].some(id => isText(id) && sameSession(recipient, id))) {
     notice.needsOwner = true
     return null
