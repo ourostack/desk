@@ -2824,8 +2824,11 @@ function checkoutObstacles(git, head, target) {
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()
-  // Git will not delete a file the index no longer lists, so it is in the way where the target has none.
-  const untrackedWhereDeleted = file => incoming.get(file)?.mode === "0" && onDisk(path.join(top, file))?.isFile()
+  // Git will not delete an untracked file, so one is in the way where the target has none. An ignored one is not.
+  const deleted = [...drafts].filter(file => incoming.get(file)?.mode === "0")
+  const untracked = deleted.length ? paths(["ls-files", "--others", "--exclude-standard", "-z"]) : new Set()
+  if (!untracked) return null
+  const untrackedWhereDeleted = file => incoming.get(file)?.mode === "0" && untracked.has(file)
   // A file can also be in the way of a folder, in either direction.
   for (const file of drafts) if (parentFile(file, incomingPaths) || untrackedWhereDeleted(file)) blocked.add(file)
   for (const file of incomingPaths) {

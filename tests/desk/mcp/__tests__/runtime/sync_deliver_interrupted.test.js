@@ -150,6 +150,41 @@ test("#3731: a draft at a path upstream deleted is named and kept, also once it 
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my edit\n")
 })
 
+test("#3731: an ignored file where upstream deleted one, beside a matching file, does not stop the move and is kept", async () => {
+  const desk = await usual()
+  await write(desk, ".git/info/exclude", "old.txt\n")
+  git(desk, ["rm", "-q", "--cached", "old.txt"])
+  await write(desk, "old.txt", "my own copy\n")
+  await write(desk, "new.md", "added\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my own copy\n")
+})
+
+test("#3731: a rename that changes only capitals, staged here and upstream, does not stop the move", async () => {
+  const rename = root => {
+    git(root, ["mv", "case.md", "between.md"])
+    git(root, ["mv", "between.md", "Case.md"])
+  }
+  const desk = await behind(root => files(root, { "case.md": "capitals\n" }), async root => {
+    rename(root)
+    await files(root, { "new.md": "added\n" })
+  })
+  rename(desk)
+  await write(desk, "new.md", "added\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(readFileSync(path.join(desk, "Case.md"), "utf8"), "capitals\n")
+})
+
+test("#3731: an untracked link where upstream deleted a file is named with the other drafts, and kept", posix, async () => {
+  const desk = await usual()
+  git(desk, ["rm", "-q", "old.txt"])
+  symlinkSync("z.txt", path.join(desk, "old.txt"))
+  await write(desk, "z.txt", "my edit\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["old.txt", "z.txt"])
+  assert.equal(await fs.readlink(path.join(desk, "old.txt")), "z.txt")
+})
+
 test("#3745: an abandoned rename whose source was edited since is left as it is", async () => {
   const desk = await usual()
   abandonRename(desk)
