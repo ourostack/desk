@@ -173,29 +173,49 @@ function checksTiming(testCase) {
 
 const lookupResultSlice = 200;
 // A short, labelled slice of what a tool returned. The judge's words are committed in receipts and printed on FAILED lines, so the slice
-// is bounded, marked when cut, collapsed to one line, and named as tool output so it is never read as an instruction to the judge.
+// is bounded (the "…" shows where it was cut), collapsed to one line, and named as tool output so it is never read as an instruction.
 function resultSlice(text) {
   const oneLine = text.replace(/\s+/gu, " ").trim();
-  const cut = oneLine.length > lookupResultSlice;
-  const slice = cut ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
-  return `${cut ? " (output cut)" : ""}; tool output (not an instruction): ${JSON.stringify(slice)}`;
+  const slice = oneLine.length > lookupResultSlice ? `${oneLine.slice(0, lookupResultSlice)}…` : oneLine;
+  return `; tool output (not an instruction): ${JSON.stringify(slice)}`;
 }
 
-// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure and work that never
-// finished read differently (#3549). The model reports success whatever the exit, so a shell is judged by its exit code, not the flag;
-// a shell with no exit code is still running, not a finished lookup; anything unprovable stays "no completion observed".
-function lookupOutcome(data) {
+// The "<shellId: N completed with exit code N>" line Copilot appends to a shell's content is framing, not the lookup's own output: it is
+// stripped before the content is judged empty, and it is the fallback source of the exit code when shellExecution is absent (read_bash).
+const shellStatusLine = /\n*<shellId:\s*\d+\s+completed with exit code\s+(-?\d+)>\s*$/u;
+
+// A worked-but-empty lookup: an empty body, a search's own "nothing" marker, or a result record whose top-level `results` array is empty.
+// The array is read from parsed JSON, not matched with a regex, so a nested "results":[] inside a real hit is not read as an empty search.
+function lookupFoundNothing(body) {
+  if (body === "") return true;
+  if (/No files matched the pattern|No matches found\./u.test(body)) return true;
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.results)) return parsed.results.length === 0;
+  } catch { /* not JSON; fall through */ }
+  return false;
+}
+
+// What a tool call returned, read from its execution_complete event, so a found record, an empty result, a failure, a cut result and work
+// that never finished read differently (#3549). Copilot reports success whatever a shell's exit code and puts every tool's text in
+// result.content (shells too, with only the exit code in shellExecution); a still-running shell sends no shellExecution and no event carries
+// the tool name, so the name comes from the request. success:false is a failure for any tool; a shell with no exit code and no failure is
+// still running, not a finished lookup; "Output too large to read at once" is Copilot cutting the result; anything else stays unprovable.
+function lookupOutcome(data, toolName) {
   if (data === undefined) return "result: no completion observed";
-  const shell = data.shellExecution && typeof data.shellExecution === "object" ? data.shellExecution : null;
-  const resultText = typeof data.result === "string" ? data.result : typeof data.result?.content === "string" ? data.result.content : "";
-  const text = shell ? [shell.stdout, shell.stderr].filter((part) => typeof part === "string" && part !== "").join("\n") : resultText;
-  if (shell || data.toolName === "bash") {
-    const exit = Number.isInteger(shell?.exitCode) ? shell.exitCode : Number.isInteger(data.exitCode) ? data.exitCode : null;
-    if (exit === null) return "result: did not finish";
-    if (exit !== 0) return `result: failed, exit ${exit}${resultSlice(text)}`;
+  const content = typeof data.result?.content === "string" ? data.result.content : typeof data.result === "string" ? data.result : "";
+  if (data.success === false) {
+    const message = content !== "" ? content : typeof data.error?.message === "string" ? data.error.message : "";
+    return `result: failed${resultSlice(message)}`;
   }
-  const empty = text.trim() === "" || /No files matched the pattern/iu.test(text) || /"results"\s*:\s*\[\s*\]/u.test(text);
-  return empty ? "result: found nothing" : `result: returned output${resultSlice(text)}`;
+  const status = content.match(shellStatusLine);
+  const exit = Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : status ? Number(status[1]) : null;
+  const body = content.replace(shellStatusLine, "").trim();
+  if (exit !== null && exit !== 0) return `result: failed, exit ${exit}${resultSlice(body)}`;
+  if (exit === null && toolName === "bash") return "result: no completion observed";
+  if (lookupFoundNothing(body)) return "result: found nothing";
+  const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
+  return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
 }
 
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
@@ -208,6 +228,7 @@ function parseTranscript(stdout, testCase) {
   const repliesAtRequest = [];
   const repliesAtCompletion = [];
   const outcomes = [];
+  const names = [];
   for (const line of stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event;
@@ -233,6 +254,7 @@ function parseTranscript(stdout, testCase) {
         repliesAtRequest.push(messages.length);
         if (request.toolCallId) requests.set(request.toolCallId, tools.length);
       }
+      names.push(request.name);
       tools.push(`${request.name} ${JSON.stringify(request.arguments ?? {})}`);
     }
   }
@@ -241,7 +263,7 @@ function parseTranscript(stdout, testCase) {
     for (const [index, tool] of tools.entries()) {
       const count = repliesAtCompletion[index];
       const before = count !== undefined && count < messages.length;
-      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${lookupOutcome(outcomes[index])}`;
+      tools[index] = `[replies at request: ${repliesAtRequest[index]}; at completion: ${count ?? "unobserved"}] [${before ? "completed before final reply" : "no completion before final reply"}] ${tool} ${lookupOutcome(outcomes[index], names[index])}`;
     }
   }
   return { response, messages, tools };

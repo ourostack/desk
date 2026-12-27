@@ -978,35 +978,75 @@ try {
       // work that never finished read differently and each lands on its own request (#3549). A case without a timing check is unchanged.
       const timed = { prompt: "Search first.", checks: [{ id: "lookup", evidenceType: "timing", description: "Search before deciding." }] };
       const plain = { prompt: "Search first.", checks: [{ id: "answer", evidenceType: "response", description: "Decide." }] };
-      const req = (toolCallId, name, args) => ({ toolCallId, name, arguments: args });
-      const msg = (...toolRequests) => ({ type: "assistant.message", data: { content: "", toolRequests } });
-      const done = (toolCallId, data) => ({ type: "tool.execution_complete", data: { toolCallId, ...data } });
-      const parse = (testCase, ...events) => parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), testCase);
-      const found = req("found", "bash", { command: "grep foo a.txt" });
-      const empty = req("empty", "desk_search", { query: "foo" });
-      const failed = req("failed", "bash", { command: "git log" });
-      const partial = req("partial", "bash", { command: "cat big.txt" });
-      const unfinished = req("unfinished", "bash", { command: "sleep 99" });
-      // Completions arrive out of request order to prove each outcome lands on its own request; "unfinished" never completes.
-      const parsed = parse(timed, msg(found, empty, failed, partial, unfinished),
-        done("partial", { shellExecution: { exitCode: 0, stdout: "x".repeat(500) } }),
-        done("failed", { shellExecution: { exitCode: 128, stderr: "fatal: not a git repository" } }),
-        done("empty", { result: { content: '{"results":[]}' } }),
-        done("found", { shellExecution: { exitCode: 0, stdout: "match: foo in a.txt" } }));
-      const [tFound, tEmpty, tFailed, tPartial, tUnfinished] = parsed.tools;
-      assert.match(tFound, /grep foo a\.txt.*result: returned output; tool output \(not an instruction\): "match: foo in a\.txt"/u);
-      assert.match(tEmpty, /desk_search.*result: found nothing(?!.*tool output)/u);
-      assert.match(tFailed, /git log.*result: failed, exit 128; tool output \(not an instruction\): "fatal: not a git repository"/u);
-      assert.match(tPartial, /cat big\.txt.*result: returned output \(output cut\); tool output \(not an instruction\): "x{200}…"/u);
-      assert.doesNotMatch(tPartial, /x{201}/u, "a cut result must not ship the whole output to the judge");
-      assert.match(tUnfinished, /sleep 99.*result: no completion observed/u);
-      const outcomes = [tFound, tEmpty, tFailed, tPartial, tUnfinished].map((tool) => tool.replace(/^.*?\] /u, ""));
-      assert.equal(new Set(outcomes).size, 5, "all five lookup outcomes must read differently to the judge");
-      // bash that reports success with a shell but no exit code is still running, not a finished lookup.
-      const stillRunning = parse(timed, msg(found), done("found", { success: true, shellExecution: { stdout: "" } })).tools[0];
-      assert.match(stillRunning, /result: did not finish/u);
+      const parse = (testCase, events) => parseTranscript(events.map((event) => JSON.stringify(event)).join("\n"), testCase);
+      // Real GitHub Copilot CLI 1.0.130-9 events: a shell's text is in result.content (shellExecution carries only the exit code), a
+      // still-running shell sends no shellExecution, no event carries the tool name, and success is true whatever a shell's exit code. The
+      // events are the committed fixture so a change in Copilot's result shape turns this red. desk_search (not called in these runs) is
+      // added below from its documented shape ({ results: [...] }). Nothing private: the paths are the fixture's own scratch files.
+      const copilotEvents = [
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-1", name: "bash", arguments: { command: "grep -n tide a/notes.txt", description: "Search notes for tide" } },
+          { toolCallId: "call-2", name: "bash", arguments: { command: "grep -n walrus a/notes.txt", description: "Search notes for walrus" } },
+          { toolCallId: "call-3", name: "bash", arguments: { command: "cat a/missing.txt", description: "Read missing test file" } },
+          { toolCallId: "call-4", name: "bash", arguments: { command: "cat a/big.txt", description: "Read large test file" } },
+          { toolCallId: "call-5", name: "rg", arguments: { pattern: "walrus", paths: "a/" } },
+          { toolCallId: "call-6", name: "glob", arguments: { pattern: "**/*.zzz" } },
+          { toolCallId: "call-7", name: "view", arguments: { path: "/work/a/missing.txt" } },
+          { toolCallId: "call-8", name: "bash", arguments: { command: "true", description: "Run no-op shell command" } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-7", success: false, result: { content: "Path /work/a/missing.txt does not exist. Please provide a valid path." }, error: { message: "Path does not exist", code: "failure" } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-5", success: true, result: { content: "No matches found." } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-6", success: true, result: { content: "No files matched the pattern." } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-2", success: true, result: { content: "\n<shellId: 3 completed with exit code 1>" }, shellExecution: { exitCode: 1 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-8", success: true, result: { content: "\n<shellId: 0 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-3", success: true, result: { content: "cat: a/missing.txt: No such file or directory\n<shellId: 4 completed with exit code 1>" }, shellExecution: { exitCode: 1 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-1", success: true, result: { content: "1:tide times\n<shellId: 1 completed with exit code 0>" }, shellExecution: { exitCode: 0 } } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-4", success: true, result: { content: `Output too large to read at once (42.9 KB). Saved to: /tmp/copilot-tool-output.txt\nConsider using tools like rg (for searching), head/tail (for viewing start/end), view with view_range (for specific sections), or jq (for JSON) to examine portions of the output.\n\nPreview (first 500 chars):\n${Array.from({ length: 152 }, (_x, n) => n + 1).join("\n")}\n\n<shellId: 2 completed with exit code 0>` }, shellExecution: { exitCode: 0 } } },
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-9", name: "bash", arguments: { command: "echo started; sleep 50; echo finished", description: "Run the tool-shape test", mode: "sync", initial_wait: 30 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-9", success: true, result: { content: "started\n<command with shellId: 0 is still running after 30 seconds. The command is still running. You will be automatically notified when it completes; if you need the command to complete end your response with no tool calls to wait for the notification. Use stop_bash to stop it.>" } } },
+        { type: "assistant.message", data: { content: "", toolRequests: [
+          { toolCallId: "call-10", name: "read_bash", arguments: { shellId: "0", delay: 0 } }] } },
+        { type: "tool.execution_complete", data: { toolCallId: "call-10", success: true, result: { content: "started\nfinished\n<shellId: 0 completed with exit code 0>" } } }];
+      const real = parse(timed, copilotEvents).tools;
+      const [grepTide, grepWalrus, catMissing, catBig, rgEmpty, globEmpty, viewMissing, noop, sleepRunning, readBash] = real;
+      // A grep that matched (exit 0) returned its line; its text is shown, not read as "found nothing".
+      assert.match(grepTide, /grep -n tide.*result: returned output; tool output \(not an instruction\): "1:tide times"/u);
+      // A grep with no match exits 1 with empty output; the judge sees the code and the empty slice, told apart from a real failure by text.
+      assert.match(grepWalrus, /grep -n walrus.*result: failed, exit 1; tool output \(not an instruction\): ""/u);
+      // cat of a missing file fails with its own message, not an empty slice, so it reads differently from a no-match.
+      assert.match(catMissing, /cat a\/missing\.txt.*result: failed, exit 1; tool output \(not an instruction\): "cat: a\/missing\.txt: No such file or directory"/u);
+      // cat of a large file is Copilot-cut even though the shell exited 0; it is a partial result, not "found nothing".
+      assert.match(catBig, /cat a\/big\.txt.*result: returned output \(output cut\); tool output \(not an instruction\): "Output too large to read at once/u);
+      assert.doesNotMatch(catBig, /150\D+151\D+152/u, "a cut result must not ship the whole output to the judge");
+      // rg and glob report their own "nothing" markers on success; both read as an empty result.
+      assert.match(rgEmpty, /result: found nothing(?!.*tool output)/u);
+      assert.match(globEmpty, /result: found nothing(?!.*tool output)/u);
+      // view of a missing file reports success:false; it is a failure for any tool, not "returned output".
+      assert.match(viewMissing, /view .*result: failed; tool output \(not an instruction\): "Path \/work\/a\/missing\.txt does not exist\. Please provide a valid path\."/u);
+      // A shell that produced no output but exited 0 worked and found nothing.
+      assert.match(noop, /result: found nothing(?!.*tool output)/u);
+      // A bash still running after its wait has no shellExecution and no exit code: it never finished, not "returned output".
+      assert.match(sleepRunning, /sleep 50.*result: no completion observed/u);
+      // read_bash finishing an earlier command carries the completed status line, so its own output reads as returned output.
+      assert.match(readBash, /read_bash.*result: returned output; tool output \(not an instruction\): "started finished"/u);
+      const distinct = [grepTide, rgEmpty, catMissing, catBig, sleepRunning].map((tool) => tool.replace(/^.*?\] /u, "").replace(/; tool output.*$/u, ""));
+      assert.equal(new Set(distinct).size, 5, "all five lookup outcomes must read differently to the judge");
+      // desk_search is a JSON tool (not called in the kept runs): its text is a result record in result.content, not a shell.
+      const search = (id, query) => ({ toolCallId: id, name: "desk_search", arguments: { query } });
+      const searchDone = (id, data) => ({ type: "tool.execution_complete", data: { toolCallId: id, ...data } });
+      const deskSearch = parse(timed, [
+        { type: "assistant.message", data: { content: "", toolRequests: [search("s-hit", "tide"), search("s-empty", "walrus"), search("s-fail", "octopus")] } },
+        // A hit whose own snippet contains a nested "results":[] must still read as returned output: the array is parsed, not regex-matched.
+        searchDone("s-hit", { success: true, result: { content: JSON.stringify({ results: [{ path: "notes.md", snippet: 'earlier note said {"results":[]} here', desk: "home" }], search_mode: "lexical", query: "tide" }) } }),
+        searchDone("s-empty", { success: true, result: { content: JSON.stringify({ results: [], search_mode: "lexical", query: "walrus" }) } }),
+        searchDone("s-fail", { success: false, result: { content: "desk_search failed: index unavailable" }, error: { message: "index unavailable" } }) ]).tools;
+      assert.match(deskSearch[0], /desk_search.*result: returned output; tool output/u);
+      assert.match(deskSearch[1], /desk_search.*result: found nothing(?!.*tool output)/u);
+      assert.match(deskSearch[2], /desk_search.*result: failed; tool output \(not an instruction\): "desk_search failed: index unavailable"/u);
       // A case without a timing check gets exactly main's line: name, arguments, and nothing about the result.
-      assert.deepEqual(parse(plain, msg(found, failed)).tools, ['bash {"command":"grep foo a.txt"}', 'bash {"command":"git log"}']);
+      assert.deepEqual(parse(plain, [{ type: "assistant.message", data: { content: "", toolRequests: [
+        { toolCallId: "p1", name: "bash", arguments: { command: "grep foo a.txt" } },
+        { toolCallId: "p2", name: "bash", arguments: { command: "git log" } }] } }]).tools, ['bash {"command":"grep foo a.txt"}', 'bash {"command":"git log"}']);
     }
     const verdictCase = { checks: [{ id: "a" }, { id: "b" }] };
     assert.deepEqual(parseVerdict('Here: {"checks":[{"id":"b","passed":false,"evidence":" x "},{"id":"a","passed":true,"evidence":"y"}]}', verdictCase), [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }]);
