@@ -7,8 +7,8 @@
 //      `--force-with-lease=<branch>:<sha>` push to a single-writer PR on a rebase merge queue gets no note, nor does a branch
 //      named in DESK_ALLOW_OPEN_PR_FORCE_PUSH.
 //   2. `git add -A` that stages a symlink (mode 120000) or a `node_modules` path.
-//   3. In Claude Code only, a bash associative array (`declare -A`, `local -A`): its safety parser has stopped sessions on a
-//      false "Dangerous rm operation not ruled out" prompt (six stalls, 2026-11-07 to 11-20).
+//   3. In Claude Code only, rm or rmdir with a variable path or in a script, and Bash associative arrays. SessionStart
+//      gives the warning before Claude writes the command: a permission prompt can delay this note until the result.
 //   4. `gh run watch` and `gh pr checks --watch` faster than once a minute, which drained the account's shared GitHub quota
 //      (2026-10-01 and 2026-11-29).
 //   5. On macOS, a plugin inspection that might start a sign-in helper under a changed HOME.
@@ -97,11 +97,11 @@ const MAX_FORCE_PUSH_BRANCHES = 3;
 const FORCE_PUSH_LOOKUP_MS = 4000;
 const HELD_FIRST_TRY = "This is advice, not a block, and the job can still be done: it comes before the command only because the harm can't be undone. Nothing ran yet. Make the change above, or send the same command again and it runs.";
 
-const ASSOC_ARRAY_RE = /(?:^|[\s;&|(`{])(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*A[A-Za-z]*(?=\s|$)/u;
 const ASSOC_ARRAY_NOTE =
-  'Keep seen keys in a file next time (grep -qxF "$k" seen || echo "$k" >> seen) instead of declare -A. ' +
-  "Claude Code's shell safety parser can't rule out rm in bash associative arrays, and has stopped sessions on a false " +
-  '"Dangerous rm operation not ruled out" prompt, even with bypass permissions on, until a person answered it. A seen-file, jq or a python3 script avoids it.';
+  "Make sure any deletion is intentional. Claude Code can show an rm permission prompt for a Bash associative array even when the script deletes nothing.";
+const REMOVAL_NOTE =
+  "Leave out optional cleanup. Before using rm or rmdir, check the exact paths you have permission to delete. " +
+  "An empty variable can change the target. Claude Code may show a permission prompt when it can't verify the paths in a script.";
 
 const MIN_WATCH_INTERVAL_SECONDS = 60;
 const WATCH_INTERVAL_NOTE =
@@ -402,7 +402,8 @@ function isFunctionHeader(tokens) {
  * tracking POSIX heredocs, nested `$(...)` / backtick / `<(...)` substitutions, `( ... )` subshells,
  * and `{ ... }` brace groups without executing anything.
  */
-function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false } = {}) {
+function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects = false, markPositional = false } = {}) {
+  const parameterStart = markPositional ? /[A-Za-z_{?0-9*@]/u : /[A-Za-z_{?]/u;
   const statements = [];
   let current = [];
   let currentHeredocs = [];
@@ -514,7 +515,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
         currentSubstitutions.push(input.slice(i + 1));
         tokenDynamic = true;
       }
-      if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+      if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
       token += ch;
       continue;
     }
@@ -733,7 +734,7 @@ function tokenizeStatements(input, { isPowerShell = false, markOutputRedirects =
       continue;
     }
 
-    if (ch === "$" && /[A-Za-z_{?]/u.test(next)) tokenDynamic = true;
+    if (ch === "$" && parameterStart.test(next)) tokenDynamic = true;
     inToken = true;
     token += ch;
   }
@@ -1090,7 +1091,7 @@ function recordInlineConfig(raw, aliases) {
 }
 
 /** Extracts inline shell commands from `bash -c "..."`, `sh -lc '...'`, `pwsh -Command "..."`, and literal `eval "..."`. */
-function extractInlineShellScript(tokens) {
+function extractInlineShellScript(tokens, { inspectDynamicPosix = false } = {}) {
   const name = baseCommandName(tokens[0]?.value);
   if (name === "eval" && !tokens[0]?.dynamic) {
     let start = 1;
@@ -1107,7 +1108,7 @@ function extractInlineShellScript(tokens) {
       if (v === "--") break;
       if (!v.startsWith("-")) break;
       if (v === "-c" || (/^-[A-Za-z]*c$/u.test(v) && !v.startsWith("--"))) {
-        if (tokens[i + 1] && !tokens[i + 1].dynamic) {
+        if (tokens[i + 1] && (inspectDynamicPosix || !tokens[i + 1].dynamic)) {
           return { script: tokens[i + 1].value, isPowerShell: false };
         }
         return null;
@@ -3200,6 +3201,42 @@ function shellSegments(command) {
   return segments;
 }
 
+function hasDynamicOperand(argv) {
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i].outputRedirect) {
+      if (OUTPUT_REDIR_STANDALONE_RE.test(argv[i].value)) i++;
+    } else if (argv[i].dynamic) return true;
+  }
+  return false;
+}
+
+// Inspect shell code, not quoted examples, comments or data passed to another program.
+function claudeBashNotes(command, home, depth = 0, notes = new Set()) {
+  if (depth > MAX_INLINE_DEPTH || !/\brm(?:dir)?\b|\b(?:declare|typeset|local)\s+-/u.test(command)) return notes;
+  const { statements } = tokenizeStatements(command, { markOutputRedirects: true, markPositional: true });
+  const nested = (script) => claudeBashNotes(script, home, depth + 1, notes);
+  for (const { tokens, heredocs, subshell, substitutions } of statements) {
+    const { tokens: argv } = unwrapPrefixes(tokens, { cwd: ".", unknown: false }, home);
+    const name = baseCommandName(argv[0]?.value);
+    if (name === "rm" || name === "rmdir") {
+      if (depth > 0 || statements.length > 1 || hasDynamicOperand(argv)) notes.add(REMOVAL_NOTE);
+    } else if (name === "declare" || name === "typeset" || name === "local") {
+      for (const arg of argv.slice(1)) {
+        if (!/^-[A-Za-z]+$/u.test(arg.value)) break;
+        if (arg.value.includes("A")) notes.add(ASSOC_ARRAY_NOTE);
+      }
+    }
+    if (subshell) nested(subshell);
+    for (const sub of substitutions) nested(sub);
+    const inline = extractInlineShellScript(argv, { inspectDynamicPosix: true });
+    if (inline && !inline.isPowerShell) nested(inline.script);
+    if (POSIX_SHELLS.has(name) && heredocs.length && (argv.length === 1 || argv[1].value === "-s")) {
+      nested(heredocs.at(-1).body);
+    }
+  }
+  return notes;
+}
+
 /** The parsed watch interval in seconds: null when none is given, NaN when it can't be read (a variable), a number otherwise. */
 function watchInterval(args) {
   for (let i = 0; i < args.length; i += 1) {
@@ -3496,10 +3533,14 @@ function decide(payload, options = {}) {
     const homeDir = options.homeDir ?? (envHomeDir(env, platform) || os.homedir());
     const notes = [];
     let advisory = {};
-    const answer = () => (notes.length > 0 ? formatNote(host, phase, notes.join("\n\n")) : advisory);
+    const answer = () => {
+      // Bash context for the agent must not replace a warning the person would otherwise see.
+      const output = notes.length ? {} : advisory;
+      if (phase === "pre" && host === "claude" && !isPowerShell) notes.push(...claudeBashNotes(command, homeDir));
+      return notes.length ? { ...output, ...formatNote(host, phase, notes.join("\n\n")) } : output;
+    };
 
     if (phase === "pre") {
-      if (host === "claude" && !isPowerShell && ASSOC_ARRAY_RE.test(command)) notes.push(ASSOC_ARRAY_NOTE);
       if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
 
       const first = [];
