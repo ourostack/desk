@@ -309,7 +309,7 @@ try {
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
     const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
     fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(moved, null, 2)}\n`);
-    assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt/u);
+    assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt.*add it there yourself/u);
     const refused = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.equal(refused.status, 1);
 
@@ -2505,7 +2505,7 @@ if (!judging) {
       for (const args of [["--changed"], ["fixture", "--no-receipt"]]) {
         const blocked = run(args, tripwire);
         assert.equal(blocked.status, 1);
-        assert.match(blocked.stderr, /reviewedSourceFingerprint does not match/u);
+        assert.match(blocked.stderr, /reviewedSourceFingerprint does not match.*add it there yourself/u);
       }
       assert.deepEqual(calls(), []);
 
