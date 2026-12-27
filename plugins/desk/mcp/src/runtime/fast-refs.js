@@ -22,7 +22,7 @@ function readText(file) {
 
 // The directory holding this checkout's HEAD, and the one holding refs and config (the same unless this is a linked worktree).
 // Walks up from subfolders (such as `<deskRoot>/<track>/<slug>`) so card commits from nested directories avoid spawning Git too.
-function gitDirs(root) {
+export function gitDirs(root) {
   let dir = path.resolve(root)
   for (;;) {
     const entry = lstatSync(dir, { throwIfNoEntry: false })
