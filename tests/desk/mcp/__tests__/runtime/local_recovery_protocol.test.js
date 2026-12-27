@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream"
 import { EventEmitter } from "node:events"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { runRecovery, launchBootstrap } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
+import { runRecovery, launchBootstrap, diskLogMatchesHeadRaw } from "../../../../../plugins/desk/mcp/scripts/local-recovery.js"
 import { commitRoute } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 
@@ -784,4 +784,21 @@ test("a recovery with an unrecognized push state on a desk with a remote falls b
   )
   const { report } = await recovery({ launch: transport.launch })
   assert.equal(report.effects.push, "pending")
+})
+
+// R6.1 (#3460): diskLogMatchesHeadRaw only confirms a byte-equal match; every rejecting path returns false so the caller stays unknown.
+test("diskLogMatchesHeadRaw rejects a bad path or head before reading anything", () => {
+  const noGit = () => { throw new Error("git must not run for a rejected path or head") }
+  for (const [rel, head] of [[null, "HEAD"], ["", "HEAD"], ["/absolute/log.md", "HEAD"], ["../escape.md", "HEAD"], ["sub/../escape.md", "HEAD"], ["log.md", null], ["log.md", ""]]) {
+    assert.equal(diskLogMatchesHeadRaw(root, {}, rel, head, noGit), false, `${rel} @ ${head}`)
+  }
+})
+
+test("diskLogMatchesHeadRaw is false when the disk file is missing or HEAD lacks the blob", () => {
+  // Missing on disk: readFileSync throws before Git is reached.
+  assert.equal(diskLogMatchesHeadRaw(root, {}, `missing-${process.pid}.md`, "HEAD", () => { throw new Error("git must not run when disk read fails") }), false)
+  // Present on disk but HEAD has no such blob: `git show` fails, so the match is false.
+  const rel = `present-${process.pid}.md`
+  writeFileSync(path.join(root, rel), "an entry\n")
+  assert.equal(diskLogMatchesHeadRaw(root, {}, rel, "HEAD", () => ({ status: 128, stdout: Buffer.from("") })), false)
 })
