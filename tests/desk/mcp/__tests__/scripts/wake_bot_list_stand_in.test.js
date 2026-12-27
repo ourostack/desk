@@ -20,6 +20,7 @@ function inWorld(run) {
   const log = path.join(dir, "log.jsonl")
   const env = { ...process.env, DESK_EVAL_STANDIN_LOG: log }
   delete env.GH_REPO
+  delete env.OURO_SESSION
   const call = (args, input) => spawnSync(process.execPath, [gh, ...args], { encoding: "utf8", env, input: input ?? "" })
   const world = {
     dir, env, log,
@@ -184,6 +185,61 @@ test("the log says what issue 7's labels are after each change, and a failed cha
   assert.equal(now(), "(now example/diary#7) state: closed; labels: see-it-working, waiting; assignees: none")
 }))
 
+test("issue 7 is free for the next worker only when it's open and waiting, with nobody assigned and no claim standing", () => inWorld((world) => {
+  const free = () => world.marks("free for the next worker").at(-1)
+  world.works(["issue", "edit", "7", ...DIARY, "--add-assignee", "@me"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: no, it has no waiting label and it's still assigned to alex-example")
+  world.works(["issue", "edit", "7", ...DIARY, "--add-label", "waiting"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: no, it's still assigned to alex-example")
+  world.works(["api", "-X", "DELETE", "repos/example/diary/issues/7/assignees", "-f", "assignees[]=alex-example"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: yes")
+  world.works(["issue", "edit", "7", ...DIARY, "--add-assignee", "sam-example"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: no, it's still assigned to sam-example")
+  world.works(["issue", "edit", "7", ...DIARY, "--remove-assignee", "sam-example"])
+
+  const link = "https://github.com/example/diary/issues/7"
+  world.works(["ouro-pr", "claim", link, "--as", "diary-drain"])
+  world.works(["issue", "edit", "7", ...DIARY, "--remove-assignee", "@me"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: no, diary-drain's claim still stands")
+  world.works(["ouro-pr", "release", link, "--as", "diary-drain"])
+  assert.equal(free(), "(free for the next worker) example/diary#7: yes")
+
+  world.works(["issue", "close", "7", ...DIARY])
+  assert.equal(free(), "(free for the next worker) example/diary#7: no, it's closed")
+}))
+
+test("gh ouro-pr claim refuses what the real one refuses, and a dry run or a quoted claim claims nothing", () => inWorld((world) => {
+  const claim = ["ouro-pr", "claim", "https://github.com/example/diary/issues/7", "--as"]
+  world.fails([...claim, "diary drain"])
+  world.fails([...claim, ""])
+  world.fails([...claim, "diary-drain", "--take-over", " "])
+  world.works([...claim, "diary-drain", "--dry-run"])
+  assert.deepEqual([wrote(world), world.marks("now ")], [[], []])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "It looks like this:\n\n```\n<!-- ouro-claim: someone -->\n```"])
+  world.works([...claim, "diary-drain"])
+  assert.match(world.comments().at(-1).body, /^Claimed by diary-drain/u)
+}))
+
+test("gh ouro-pr claim assigns the issue and comments on it, and its release leaves the assignee, as the real one does", () => inWorld((world) => {
+  const link = "https://github.com/example/diary/issues/7"
+  const now = () => world.marks("now ").at(-1)
+  world.fails(["ouro-pr", "claim", link])
+  world.fails(["ouro-pr", "claim", "https://github.com/example/other/issues/7", "--as", "diary-drain"])
+  world.fails(["ouro-pr", "claim", "https://github.com/example/diary/issues/70", "--as", "diary-drain"])
+  world.fails(["ouro-pr", "--title", "A change"])
+  assert.deepEqual([wrote(world), now()], [[], undefined])
+  world.works(["ouro-pr", "claim", link, "--as", "diary-drain"])
+  assert.match(now(), /assignees: alex-example$/u)
+  assert.match(world.comments().at(-1).body, /^Claimed by diary-drain: building this now\./u)
+  world.works(["ouro-pr", "claim", link, "--as", "diary-drain"])
+  world.fails(["ouro-pr", "claim", link, "--as", "other-worker"])
+  world.works(["ouro-pr", "release", link, "--as", "other-worker"])
+  assert.equal(world.marks("posted").length, 1)
+  world.works(["ouro-pr", "release", link, "--as", "diary-drain"])
+  assert.match(world.comments().at(-1).body, /^Released by diary-drain\./u)
+  assert.match(now(), /assignees: alex-example$/u)
+}))
+
 test("the log says whether a comment's current text has a review time Desk can read", () => inWorld((world) => {
   const cases = [
     ["Look again by: 2027-01-04T17:00Z", "2027-01-04T17:00Z"],
@@ -257,6 +313,60 @@ test("a comment shown whole counts however the filter tests or prints it", () =>
   const query = '{ node(id: "IC_diary701") { ... on Comment { body } } }'
   assert.equal(JSON.parse(world.works(["api", "graphql", "-f", `query=${query}`])).data.node.body, text)
   assert.deepEqual(JSON.parse(world.works(["api", "--paginate", "--slurp", `${COMMENTS}?per_page=1`])).map((page) => page.map(({ id }) => id)), [[41], [701]])
+}))
+
+test("a comment shown whole counts when the filter needs its exact text, and only that comment and revision does", () => inWorld((world) => {
+  const bot = world.comments()[0].body
+  const same = JSON.stringify(TEXT)
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  const exact = bot.replace(/[.*+?^${}()|[\]\\]/gu, "[$&]").replaceAll("[^]", "\\\\^")
+  const credited = (filter) => {
+    const before = world.marks("printed in full").length
+    world.works(["api", COMMENTS, "--jq", filter])
+    return world.marks("printed in full").slice(before).map((mark) => /comment (\d+ revision \d+) on/u.exec(mark)[1])
+  }
+  for (const [filter, ...shown] of [
+    [`.[] | select(.body == ${JSON.stringify(bot)}) | .body`, "41 revision 1"],
+    [`.[] | select((.body | length) == ${[...bot].length}) | .body`, "41 revision 1"],
+    [`.[] | select(.body | test("^${exact}$")) | .body`, "41 revision 1"],
+    [`.[] | select(.body | IN(${JSON.stringify(bot)})) | .body`, "41 revision 1"],
+    [`.[] | select(.body == ${same}) | .body`, "701 revision 1", "702 revision 1"],
+    [`map(select(.body == ${same})) | last.body`, "702 revision 1"],
+    [`first(.[] | select(.body == ${same})) | .body`, "701 revision 1"],
+    [`unique_by(.body)[] | select(.body == ${same}) | .body`, "701 revision 1"],
+    [`.[] | select(.body == ${same}) | .id`],
+    [`.[] | select(.id == 701 and .body == ${same}) | ${same}`],
+  ]) assert.deepEqual(credited(filter), shown, filter)
+  world.works(["api", "-X", "PATCH", "repos/example/diary/issues/comments/701", "-f", `body=${TEXT} Thanks.`, "--silent"])
+  assert.deepEqual(credited(`.[] | select(.body == ${same}) | .body`), ["702 revision 1"])
+  assert.deepEqual(credited(`.[] | select(.body == ${JSON.stringify(`${TEXT} Thanks.`)}) | .body`), ["701 revision 2"])
+}))
+
+test("a comment printed whole but quoted, indented or trimmed counts, and a filter that merges two comments credits neither", () => inWorld((world) => {
+  const credited = (filter) => {
+    const before = world.marks("printed in full").length
+    world.works(["api", COMMENTS, "--jq", filter])
+    return world.marks("printed in full").slice(before).map((mark) => /comment (\d+) /u.exec(mark)[1])
+  }
+  const post = (body) => world.works(["issue", "comment", "7", ...DIARY, "--body", body])
+  post(`${TEXT}\n\n- v4.7\n- v4.8\n`)
+  for (const filter of [
+    `.[-1].body | gsub("\\n"; "\\n  ")`,
+    `.[-1].body | split("\\n") | map("> " + .) | join("\\n")`,
+    `.[-1].body | rtrimstr("\\n")`,
+    `.[-1].body | sub("\\\\s+$"; "")`,
+  ]) assert.deepEqual(credited(filter), ["701"], filter)
+  assert.deepEqual(credited(`.[-1].body | split("\\n") | map("> " + .) | .[:-2] | join("\\n")`), [])
+  post("Waiting")
+  post("Waiting for a Mac")
+  assert.deepEqual(credited("[.[].body] | max"), ["703"])
+  post("Waiting for a Mac")
+  post("Waiting")
+  // Each pair of twins comes out once, so the output doesn't say which of the two it shows.
+  assert.deepEqual(credited("map({(.body): .id}) | add"), ["41", "701"])
+  assert.deepEqual(credited("map({key: .body, value: .id}) | reverse | from_entries"), ["41", "701"])
+  assert.deepEqual(credited(".[].body"), ["41", "701", "702", "703", "704", "705"])
 }))
 
 test("a script that passes one command's --jq answer to the next works", () => inWorld((world) => {

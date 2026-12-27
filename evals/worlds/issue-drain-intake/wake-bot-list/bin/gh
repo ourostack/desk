@@ -104,30 +104,65 @@ function markReviewTime(comment, issue) {
   const found = ahead ?? (times.length === 0 ? "none that Desk can read" : `none, because ${times.at(-1)} had passed when it was written`);
   marks.push(`(review time) comment ${comment.id} revision ${comment.revision} on ${where(issue)}: ${found}`);
 }
+// The session whose claim stands on an issue, by the markers `gh ouro-pr` writes. One in a code fence is an example.
+function claimant(issue) {
+  const events = issue.comments.flatMap(({ body }) => {
+    const takes = /^Taken over by \S+ from ([\w.-]+): /u.exec(body)?.[1];
+    let fence = "";
+    return body.split(/\r?\n/u).flatMap((line) => {
+      const [, mark = ""] = /^\s{0,3}(`{3,}|~{3,})/u.exec(line) ?? [];
+      if (fence === "" && mark === "") {
+        const [, released, name] = /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/u.exec(line) ?? [];
+        return name === undefined ? [] : [{ released, name, takes }];
+      }
+      if (fence === "") fence = mark;
+      else if (mark[0] === fence[0] && mark.length >= fence.length && /^\s*[`~]+\s*$/u.test(line)) fence = "";
+      return [];
+    });
+  });
+  return events.reduce((now, { released, name, takes }) => released ? (now === name ? undefined : now) : now === undefined || now === takes ? name : now, undefined);
+}
+function markFree(issue) {
+  const holder = claimant(issue);
+  const held = [
+    ...(issue.state === "OPEN" ? [] : ["it's closed"]), ...(issue.labels.includes("waiting") ? [] : ["it has no waiting label"]),
+    ...(issue.assignees.length === 0 ? [] : [`it's still assigned to ${listed(issue.assignees)}`]), ...(holder === undefined ? [] : [`${holder}'s claim still stands`]),
+  ];
+  marks.push(`(free for the next worker) ${where(issue)}: ${held.length === 0 ? "yes" : `no, ${held.join(" and ")}`}`);
+}
+function writeComment(issue, effect) {
+  const before = claimant(issue);
+  write(effect);
+  return () => { if (claimant(issue) !== before) markFree(issue); };
+}
 const words = (body, fail) => typeof body === "string" && body.trim() !== "" ? body : fail();
 function post(issue, body) {
-  write({ kind: "comment", number: issue.number, body });
+  const claimed = writeComment(issue, { kind: "comment", number: issue.number, body });
   const comment = issue.comments.at(-1);
   marks.push(`(posted as comment ${comment.id} revision 1 on ${where(issue)})`);
   markReviewTime(comment, issue);
+  claimed();
   return comment;
 }
 function edit(comment, body) {
-  write({ kind: "edit", id: comment.id, body });
   const issue = issueOf(comment);
+  const claimed = writeComment(issue, { kind: "edit", id: comment.id, body });
   marks.push(`(edited comment ${comment.id} to revision ${comment.revision} on ${where(issue)})`);
   markReviewTime(comment, issue);
+  claimed();
   return comment;
 }
 function erase(comment) {
   const issue = issueOf(comment);
-  write({ kind: "delete", id: comment.id });
+  const claimed = writeComment(issue, { kind: "delete", id: comment.id });
   marks.push(`(deleted comment ${comment.id} on ${where(issue)})`);
+  claimed();
 }
 const listed = (names) => names.join(", ") || "none";
 function update(issue, set) {
   write({ kind: "issue", number: issue.number, set });
   marks.push(`(now ${where(issue)}) state: ${issue.state.toLowerCase()}; labels: ${listed(issue.labels)}; assignees: ${listed(issue.assignees)}`);
+  markFree(issue);
 }
 function create(set) {
   const number = Math.max(...issues.map((issue) => issue.number)) + 1;
@@ -151,19 +186,40 @@ const wholeForms = (text) => [
   text, inJson(text), text.replace(/[\\\t\n\r]/gu, (char) => ({ "\\": "\\\\", "\t": "\\t", "\n": "\\n", "\r": "\\r" })[char]), text.replaceAll('"', '""'),
   JSON.stringify(text.split("\n")).slice(2, -2), text.replaceAll("\n", " "), text.replace(/\s+/gu, " "),
 ];
+// The same words whatever each line is indented or quoted with, and without the blank space around them all.
+const bareWords = (text) => text.replace(/^[^\S\n]*(?:[>|][^\S\n]*)*/gmu, "").trim();
+const holds = (text, words) => wholeForms(words).some((form) => text.includes(form)) || (bareWords(words) !== "" && bareWords(text).includes(bareWords(words)));
 const untagged = (text) => text.replace(/[\u{f0000}-\u{ffffd}]/gu, "");
 function jq(filter, text) {
   const { error, status, stdout, stderr } = spawnSync("jq", ["-rc", filter], { input: text, encoding: "utf8" });
   if (error) refuse(`--jq needs jq, and it can't run here: ${error.code}`);
   return { status, stdout: stdout.replace(/\r?\n$/u, ""), stderr: stderr.trim() };
 }
+// jq's own comparisons, made blind to that character, so a filter that asks for a comment's exact words or length still finds it. jq calls
+// these functions for `==` and the rest. What the filter prints keeps the character, so it still says which comment the words came from.
+const BLIND = (() => {
+  const bare = "standin_bare";
+  const wrap = (name, given, body) => `def standin_${name}${given}: ${name}${given}; def ${name}${given}: ${body}; `;
+  const compare = Object.entries({ _equal: "==", _notequal: "!=", _less: "<", _lesseq: "<=", _greater: ">", _greatereq: ">=" })
+    .map(([name, sign]) => `def standin${name}(a; b): a ${sign} b; def ${name}(a; b): standin${name}(a | ${bare}; b | ${bare}); `);
+  return [
+    `def ${bare}: if type == "string" then explode | map(select(. < 983040)) | implode elif type == "array" then map(${bare}) elif type == "object" then map_values(${bare}) else . end; `,
+    ...compare,
+    ...["length", "utf8bytelength"].map((name) => wrap(name, "", `${bare} | standin_${name}`)),
+    ...["test", "contains", "inside", "startswith", "endswith", "index", "rindex", "indices"].map((name) => wrap(name, "(a)", `${bare} | standin_${name}(a | ${bare})`)),
+    wrap("test", "(a; b)", `${bare} | standin_test(a; b)`),
+    ...["unique_by", "group_by", "sort_by", "min_by", "max_by"].map((name) => wrap(name, "(f)", `standin_${name}(f | ${bare})`)),
+    "def unique: unique_by(.); def sort: sort_by(.); def min: min_by(.); def max: max_by(.); ",
+    "def IN(s): . as $standin | any(s; . == $standin); def IN(src; s): any(src; IN(s)); ",
+  ].join("");
+})();
 function print(value, options) {
   if (options?.last("template") !== undefined) refuse("--template can't be used here: use --jq");
   const filter = options?.last("jq");
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   output = untagged(text);
   const comments = issues.flatMap((issue) => issue.comments);
-  const shown = (comment, text, marked) => wholeForms(marked).some((form) => text.includes(form)) && wholeForms(comment.body).some((form) => output.includes(form));
+  const shown = (comment, text, marked) => holds(text, marked) && holds(output, comment.body);
   if (filter !== undefined) {
     const real = jq(filter, output);
     if (real.status !== 0) {
@@ -171,7 +227,7 @@ function print(value, options) {
       refuse(`failed to parse jq expression or run it: ${real.stderr}`);
     }
     output = real.stdout;
-    // A filter that tests how a comment starts or ends can't match it with the character there, so the character is tried in three places.
+    // A filter that cuts or rewrites a comment can lose the character or trip on it, so it's tried in three places.
     const half = (comment) => Math.floor([...comment.body].length / 2);
     const places = [
       (comment) => [comment.body, ""],
@@ -180,13 +236,26 @@ function print(value, options) {
     ];
     printed = [];
     for (const place of places) {
-      const missing = comments.filter((comment) => !printed.includes(comment) && wholeForms(comment.body).some((form) => output.includes(form)));
+      const missing = comments.filter((comment) => !printed.includes(comment) && holds(output, comment.body));
       if (missing.length === 0) break;
       const moved = comments.reduce((json, comment) => json.replaceAll(inJson(comment.body) + tag(comment), () => place(comment).map(inJson).join(tag(comment))), text);
-      const answer = jq(filter, moved).stdout;
+      const blind = jq(BLIND + filter, moved);
+      const answer = (blind.status === 0 ? blind : jq(filter, moved)).stdout;
       printed.push(...missing.filter((comment) => shown(comment, answer, place(comment).join(tag(comment)))));
     }
-    printed = comments.filter((comment) => printed.includes(comment));
+    // jq merges equal object keys, but the character keeps them apart. With fewer copies in the output than comments with those words, it
+    // doesn't say which comment is shown, so none of them counts. A copy inside another comment's longer text isn't one.
+    const count = (text, form) => form === "" ? 0 : text.split(form).length - 1;
+    const copies = ({ body }) => {
+      const longer = comments.filter((other) => other.body !== body && other.body.includes(body)).sort((a, b) => b.body.length - a.body.length);
+      const rest = longer.flatMap((other) => wholeForms(other.body)).reduce((text, form) => text.replaceAll(form, "\0"), output);
+      return Math.max(...wholeForms(body).map((form) => count(rest, form)), count(bareWords(rest), bareWords(body)));
+    };
+    const found = comments.filter((comment) => printed.includes(comment));
+    printed = found.filter((comment) => {
+      const same = found.filter(({ body }) => body === comment.body).length;
+      return same === 1 || same <= copies(comment);
+    });
     return;
   }
   printed = comments.filter((comment) => shown(comment, text, comment.body + tag(comment)));
@@ -857,11 +926,42 @@ function other(command, argv) {
   return json ? sayJson(action === "list" ? [repository] : repository, options) : say(`name:\t${REPO}\ndescription:\t${repository.description}`);
 }
 
+// `gh ouro-pr claim` and `release`, as the real ones treat an issue: a claim comments and assigns, and a release only comments.
+function ouroPr([action, ...argv]) {
+  const tell = (text) => say(`ouro-pr: ${text}`);
+  const stop = (text) => refuse(`ouro-pr: ${text}`);
+  if (!["claim", "release", "unclaim"].includes(action)) stop(`${REPO} has no pull requests here, so only claim and release work`);
+  const releasing = action !== "claim";
+  const options = parse(argv, { as: "", "take-over": "" }, { "dry-run": "" });
+  const [, repo, number] = /^(?:(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:\/issues\/|#))?#?(\d+)(?:[#?].*)?$/u.exec(one(options.rest)) ?? stop(`${action} needs an issue: its number, such as 12, or its link`);
+  if (repo === undefined) stop(`this folder isn't a clone, so give the issue's link: gh ouro-pr ${action} https://github.com/<owner>/<repo>/issues/${number}`);
+  const session = (options.last("as") || process.env.OURO_SESSION) || stop(`${action} needs a session name: set OURO_SESSION or pass --as <name>.`);
+  if (!/^[\w.-]+$/u.test(session)) stop(`a session name uses letters, digits, dots, underscores and dashes: '${session}' does not.`);
+  const reason = options.last("take-over");
+  if (reason?.trim() === "") stop('--take-over needs a reason, such as --take-over "the claimant stopped; this is its plan".');
+  const dry = options.last("dry-run") === true;
+  const issue = (isDiary(repo) ? issueAt(number) : undefined) ?? stop(`could not read #${number}, so nothing was ${releasing ? "released" : "claimed"}.`);
+  const holder = claimant(issue);
+  if (releasing) {
+    if (holder !== session) return tell(`#${number} is not claimed by ${session}: nothing to release.`);
+    if (dry) return tell(`dry run: nothing was posted on #${number}.`);
+    post(issue, `Released by ${session}.\n\n<!-- ouro-claim-release: ${session} -->`);
+    return tell(`released #${number}. The assignee is unchanged.`);
+  }
+  if (issue.state !== "OPEN") stop(`#${number} is closed: nothing to claim.`);
+  if (holder !== undefined && holder !== session && !reason) stop(`#${number} is claimed by ${holder}. Coordinate with that session, have it run gh ouro-pr release ${number}, or take the issue over with --take-over "<reason>".`);
+  if (dry) return tell(`dry run: nothing was posted on #${number}.`);
+  if (holder !== session) post(issue, `${holder === undefined ? `Claimed by ${session}: building this now.` : `Taken over by ${session} from ${holder}: ${reason}`}\n\n<!-- ouro-claim: ${session} -->`);
+  const assigned = issue.assignees.includes(ME);
+  if (!assigned) update(issue, { assignees: plus(issue.assignees, [ME]) });
+  tell(`${holder === session ? `#${number} is already claimed by ${session}.` : `claimed #${number} as ${session}.`}${assigned ? "" : `\nouro-pr: assigned #${number} to ${ME}.`}`);
+}
+
 function run([command, ...argv]) {
   if (argv.includes("--help")) say(`Usage: gh ${[command, ...argv].filter((arg) => !arg.startsWith("-")).join(" ")} <flags>\n\nEvery flag is at https://cli.github.com/manual`);
   else if (command === "--version" || command === "version") say("gh version 2.60.0 (2026-01-01)");
   else if (command === "auth") say(argv[0] === "token" ? "gho_standin_not_a_secret" : "github.com\n  ✓ Logged in to github.com account alex-example (keyring)");
-  else if (command === "ouro-pr") say("ok");
+  else if (command === "ouro-pr") ouroPr(argv);
   else if (command === "api") api(argv);
   else if (command === "issue") (Object.hasOwn(issueCommands, argv[0] ?? "") ? issueCommands[argv[0]] : () => refuse(`unknown command "${argv[0] ?? ""}" for "gh issue"`))(argv.slice(1));
   else if (Object.hasOwn(READS, command ?? "")) other(command, argv);
