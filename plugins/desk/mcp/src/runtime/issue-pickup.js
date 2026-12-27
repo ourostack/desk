@@ -357,7 +357,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
       if (!won) throw inventoryDeferred()
       current = checkpoint
     })
-    if (!observation || observation.cycle === "unknown") {
+    if (!observation || observation.cycle === "unknown" || (drain.useGhToken && state.lastErrorCode === "drains_gh_token_refused")) {
       if (!state.lastError) throw invalid()
       return failed(state.lastError, state.lastErrorCode)
     }

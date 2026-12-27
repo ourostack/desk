@@ -132,6 +132,31 @@ const repeated = { ok: true, changed: false, reason: "already_saved" }
 const stale = { ok: false, changed: false, reason: "stale_or_wrong_observer" }
 const held = { ok: false, changed: false, reason: "unverified" }
 
+for (const order of ["incomplete first", "refusal first", "incomplete only"]) test(`shared GH_TOKEN pickup: ${order}`, async () => {
+  const w = await localQueue()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", useGhToken: true, pickupJournal: w.binding }] }))
+  await w.poll(0, receipts)
+  const baseline = structuredClone(w.current)
+  const numbers = order === "refusal first" ? [2, 1, 3] : [1, 2, 3]
+  w.issues = numbers.map(number => ({ number, title: `Issue ${number}`, state: "open", created_at: at(1), updated_at: at(1), comments: number === 3 ? 0 : 1 }))
+  const comments = w.api.comments
+  w.api.comments = async (repo, number, ...args) => {
+    if (number === 2 && order !== "incomplete only") throw Object.assign(new Error("GitHub refused the token"), { code: "drains_gh_token_refused" })
+    return comments(repo, number, ...args)
+  }
+  const out = await w.poll(1, receipts)
+  if (order === "incomplete only") assert.deepEqual(out.pickups.map(offer => offer.number), [3])
+  else {
+    assert.deepEqual(out.pickups, [])
+    assert.equal(out.errors[0].code, "drains_gh_token_refused")
+    assert.deepEqual(w.current, baseline)
+    w.api.comments = comments
+    w.issues = w.issues.map(issue => ({ ...issue, comments: 0 }))
+    const retry = await w.poll(2, receipts)
+    assert.deepEqual(retry.pickups.map(offer => offer.number).sort(), [1, 2, 3])
+  }
+})
+
 test("a timed-out pickup verification leaves the first offer available to the next poll", async t => {
   const w = await localQueue()
   await w.poll(0)
