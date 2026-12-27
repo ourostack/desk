@@ -1511,7 +1511,7 @@ export function crewSyncAdvice(detail, token) {
   }
 }
 
-function recoverCrew({ root, env, spawnGit, input }) {
+async function recoverCrew({ root, env, spawnGit, input }) {
   const held = (problem, backup, fix) => new Error(deskFailure({
     code: "sync_push_crew_recovery_held", thing: "sync-push.js: Crew recovery stopped",
     probably: problem, look: "run git status --short --ignored in the Crew checkout",
@@ -1523,7 +1523,7 @@ function recoverCrew({ root, env, spawnGit, input }) {
   const before = readSyncStatus({ root, env })
   const current = () => isDeepStrictEqual(before, readSyncStatus({ root, env }))
   const recovery = { token: input["recover-crew"], current }
-  const checkout = catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
+  const checkout = await catchUpBehind({ root, env, spawnGit, recovery, delivered: Array.isArray(before?.delivered) ? before.delivered : [] })
   const { backup, commits, files, unpublished, drafts } = checkout
   const review = drafts ? ` Saved tracked edits to ${JSON.stringify(drafts.files)} at ${drafts.ref}. Review staged edits with \`git diff ${drafts.ref}~2 ${drafts.ref}~1\` and working edits with \`git diff ${drafts.ref}~1 ${drafts.ref}\`.` : ""
   if (!backup || checkout.state !== "caught_up") {
@@ -1535,8 +1535,8 @@ function recoverCrew({ root, env, spawnGit, input }) {
   updateSyncStatus(root, env, status => isDeepStrictEqual(before, status)
     ? { ...caughtUpStatus(status, { state: "caught_up", backup, followed: checkout.followed, unpublished }, before), last_pull: null } : {})
   return {
-    result: "caught_up", backup, commits, files, ...(drafts ? { drafts: { ref: drafts.ref, files: drafts.files } } : {}),
-    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed.${review} Review ${unpublished ? "unpublished" : "unverified"} commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
+    result: "caught_up", backup, commits, files,
+    text: `sync-push.js: saved the old tip at ${backup} and switched to the fetched Crew files. Nothing was pushed. Review ${unpublished ? "unpublished" : "unverified"} commits ${commits.join(", ")} and files ${JSON.stringify(files)} in the saved history.`,
   }
 }
 
@@ -1560,7 +1560,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
       output: "the sync result; Crew recovery includes the backup ref, unpublished or unverified commits and files",
       flags: {
         root: { type: "string", required: true, description: "The desk to sync." },
-        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip and released tracked drafts under local refs, follow the fetched Crew files without pushing and list the files to review. Active or unknown writers stop recovery." },
+        "recover-crew": { type: "string", description: "Copy the exact value from sync, including :unverified when shown. Save the old tip and follow the fetched Crew files without pushing. With tracked edits, copy the staged and working versions under a local ref and stop without switching." },
         "recover-publication": { type: "string", description: "Verify the recorded PR and reconcile its checkout without pushing. A linked worktree can recover while its PR is open." },
         "publish-saved": { type: "string", description: "Publish the exact linked worktree commit that stopped before push. Use the commit ID from the failed write." },
         "debounce-ms": { type: "number", min: 0, description: `How long to wait for further commits first; ${DEFAULT_DEBOUNCE_MS} when left out.` },

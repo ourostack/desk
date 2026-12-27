@@ -21,7 +21,7 @@
 // Never `--force`, never a stash, never a rebase in the shared checkout. Every Git call runs with
 // `GIT_TERMINAL_PROMPT=0` and a timeout. `spawnGit` (over `spawnSync`) is a test seam.
 
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { uptime } from "node:os"
@@ -44,7 +44,7 @@ import { archiveReaders, readersTold, UNREADABLE_CARD } from "../tools/task-arch
 
 import { processIsAlive } from "../readiness/leftovers.js"
 import { ensureBootDependencies } from "./boot-dependencies.js"
-import { crewDrafts, saveCrewDrafts } from "./crew-drafts.js"
+import { preserveCrewDrafts, sameCrewBytes } from "./crew-drafts.js"
 import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { fastGitAnswer, readUpstreamRefs } from "./fast-refs.js"
 import { scrubGitFailureDetail } from "./argv-safe-reason.js"
@@ -1106,6 +1106,7 @@ export function crewHistoryHeld(root, git) {
  * `git checkout` would: a file another session changed, or an untracked file in the way, stops the move instead of
  * being overwritten. Returns `{ state: "current" | "caught_up" | "behind" | "diverged" | "other_branch" | "no_upstream", ... }`.
  * Uses the last fetched tip. A patch comparison can still need promised blobs unless this is an inspection.
+ * Only the explicit recovery caller must await the prepared Git transaction.
  */
 export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, known = null, delivered = [], recovery = null, inspectOnly = false, acceptsUpstream }) {
   const git = runner(spawnGit, root)
@@ -1156,8 +1157,39 @@ export function holdsUpstream({ root, spawnGit }) {
     currentCheckout(git).state === "current"
 }
 
-// Unlike a fast-forward, following a squash replaces local history. Only explicit
-// recovery can set aside a tracked draft, and only after its writers release it.
+// Updating HEAD locks both the symbolic ref and its referent. Git rejects
+// symref-verify HEAD alongside an update of its branch as two writes to HEAD.
+// Check the exact branch *after* prepare and keep both locks through checkout.
+function recoverUnderHeadLock({ root, local, backup, tracking, head, target, install }) {
+  return new Promise(resolve => {
+    const child = spawn("git", ["-C", root, "update-ref", "--stdin", "-m", "desk: recover Crew checkout"], {
+      windowsHide: true, env: { ...gitEnv(), ...local }, stdio: ["pipe", "pipe", "ignore"], timeout: CHECKOUT_TIMEOUT_MS,
+    })
+    let reply = ""
+    let committing = false
+    let failed = false
+    child.on("error", () => { failed = true })
+    child.stdin.on("error", () => { failed = true })
+    child.stdout.on("error", () => { failed = true; child.stdin.destroy() })
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", chunk => {
+      reply = (reply + chunk).replaceAll("\r\n", "\n")
+      if (reply !== "start: ok\nprepare: ok\n") return
+      try {
+        committing = !failed && install()
+      } catch {
+        failed = true
+      } finally {
+        child.stdin.end(committing ? "commit\n" : "abort\n")
+      }
+    })
+    child.on("close", code => resolve(!failed && committing && code === 0 && reply === "start: ok\nprepare: ok\ncommit: ok\n"))
+    child.stdin.write(`start\noption no-deref\nverify ${backup} ${head}\noption no-deref\nverify ${tracking} ${target}\nupdate HEAD ${target} ${head}\nprepare\n`)
+  })
+}
+
+// Unlike a fast-forward, following a squash replaces local history. A local
+// copy of a draft is never permission to pull it out from under its writer.
 function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly, proof = {} }) {
   const { branch, tracking } = upstream
   const ref = `refs/heads/${branch}`
@@ -1192,54 +1224,67 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
   const operation = operationAnswer(spawnGit, root)
   if (operation) return { ...dirty, detail: operation.reason.split(";")[0],
     fix: operation.state === "held" ? "finish the Git operation before retrying recovery" : "run git status and check that Git can read this checkout before retrying" }
-  const status = git([...(backup ? ["--no-optional-locks", "-c", "core.fsmonitor=false"] : []), "status", "--porcelain",
-    ...(backup ? ["-z", "--no-renames"] : []), "--untracked-files=no", "--ignore-submodules=none"], undefined, local)
+  const statusArgs = [...(backup ? ["--no-optional-locks", "-c", "core.fsmonitor=false"] : []), "status", "--porcelain",
+    ...(backup ? ["-z", "--no-renames"] : []), "--untracked-files=no", "--ignore-submodules=none"]
+  const status = git(statusArgs, undefined, local)
   if (status.status !== 0 || status.error || status.signal || (backup && status.stderr)) return { ...dirty, detail: "git status ended without a usable report for tracked files",
     fix: "run git status --porcelain --untracked-files=no and resolve any Git errors before retrying recovery" }
   if (!backup && status.stdout) return { ...dirty, detail: "Tracked files have staged or unstaged edits", fix: "preserve the edits and retry recovery with a clean index and tracked files" }
-  const drafts = backup && status.stdout ? crewDrafts({ top: checkout.top, token: recovery.token, status: status.stdout }) : null
-  if (drafts?.detail) return { ...dirty, ...drafts }
-  const direct = (name, id) => matches(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", name], `${name} ${id}`)
   if (backup) {
     const flags = git(["ls-files", "-v", "-z"], undefined, local)
     if (flags.status !== 0 || flags.error || flags.signal || flags.stderr || flags.stdout.split("\0").some(line => line && !line.startsWith("H ")))
       return { ...dirty, detail: "Git could not verify every tracked file", fix: "check git ls-files -v for hidden edits and preserve them before retrying recovery" }
+    const current = () => stillAt(head) && matches(["rev-parse", "--verify", tracking], target) &&
+      !crewHistoryHeld(root, git) && !operationAnswer(spawnGit, root) && recovery.current()
+    if (!current()) return moved
+    if (status.stdout) return { ...dirty, ...preserveCrewDrafts({ top: checkout.top, git, local, head, status: status.stdout,
+      current: () => current() && matches(statusArgs, status.stdout) }) }
     // A retry may use the exact direct ref left by an interrupted checkout.
     // Never replace someone else's ref or follow a symbolic one.
-    const saved = () => direct(backup, head)
+    const saved = () => matches(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", backup], `${backup} ${head}`)
     if (!saved() && (!matches(["update-ref", "--no-deref", backup, head, "0".repeat(head.length)]) || !saved()))
       return { state: "diverged", detail: `Git did not confirm that the backup at ${backup} points directly to the old Crew tip`,
         fix: "inspect the local refs with git for-each-ref refs/desk/crew-recovery and preserve existing backups before retrying" }
     moved.backup = backup
     dirty.backup = backup
-    if (!recovery.current() || crewHistoryHeld(root, git) || operationAnswer(spawnGit, root)) return moved
-    if (!drafts && !clean(head)) return dirty
-    if (drafts) drafts.ready = () => saved() && (!drafts.saved || direct(drafts.saved.ref, drafts.saved.tip)) &&
-      recovery.current() && stillAt(head) && matches(["rev-parse", "--verify", tracking], target) && !crewHistoryHeld(root, git) &&
-      !operationAnswer(spawnGit, root) && drafts.current()
+    return recover()
+
+    async function recover() {
+      let installed
+      try {
+        const committed = await recoverUnderHeadLock({ root, local, backup, tracking, head, target, install() {
+          const branch = git(["symbolic-ref", "--quiet", ref], undefined, local)
+          if (branch.status !== 1 || branch.error || branch.signal || branch.stderr || !matches(["symbolic-ref", "--no-recurse", "HEAD"], ref) ||
+              !current() || !saved() || !clean(head)) return false
+          installed = checkout.move(head, target)
+          return Boolean(installed) && current() && clean(target) && recovery.current()
+        } })
+        if (!installed) return installed === false ? dirty : moved
+        if (committed && stillAt(target) && clean(target) && matches(["rev-parse", "--verify", tracking], target)) {
+          if (proof.retire) retireCrewReplays(git, proof.retire)
+          return { state: "caught_up", followed: head, backup, ...published.recovery }
+        }
+        if (stillAt(head)) checkout.move(target, head, installed)
+        return moved
+      } finally {
+        if (installed) {
+          installed.release()
+          removeWithRetry(installed.scratch, { recursive: true, force: true })
+        }
+      }
+    }
   }
   if (!stillAt(head) || !matches(["rev-parse", "--verify", tracking], target)) return moved
-  const installed = checkout.move(head, target, null, drafts)
-  const savedDrafts = drafts?.saved
-  if (savedDrafts) {
-    moved.drafts = savedDrafts
-    dirty.drafts = savedDrafts
-  }
-  if (!installed) return drafts ? { ...dirty, detail: "Desk could not save and verify the tracked edits or the checkout changed during recovery",
-    fix: "preserve local edits, check git status --short and git for-each-ref refs/desk/crew-recovery, then run session-sync.js again" } : dirty
+  const installed = checkout.move(head, target)
+  if (!installed) return dirty
   try {
     // Finish at the exact commit Git installed, even if another fetch has
     // since advanced the tracking ref. A later pull can fast-forward from there.
-    if (stillAt(head)) {
-      if (!backup) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
-      else if (recovery.current() && clean(target) && (!drafts || drafts.released())) git(["update-ref", "--no-deref", "--stdin", "-m", "desk: recover Crew checkout"], undefined, local,
-        `verify ${backup} ${head}\n${savedDrafts ? `verify ${savedDrafts.ref} ${savedDrafts.tip}\n` : ""}verify ${tracking} ${target}\nupdate ${ref} ${target} ${head}\n`)
-    }
+    if (stillAt(head)) git(["update-ref", "--no-deref", "-m", "desk: follow published Crew cards", ref, target, head], undefined, local)
     if (stillAt(target)) {
       if (!clean(target) || !matches(["rev-parse", "--verify", tracking], target)) return moved
       if (proof.retire) retireCrewReplays(git, proof.retire)
-      return { state: "caught_up", ...(published === "settled" ? { settled: head } : { followed: head }), ...(backup ? { backup, ...published.recovery } : {}),
-        ...(savedDrafts ? { drafts: savedDrafts } : {}) }
+      return { state: "caught_up", ...(published === "settled" ? { settled: head } : { followed: head }) }
     }
     // A competing commit won the branch. The same two-tree check leaves edits
     // in place and refuses to overwrite a changed index or a working file.
@@ -1341,20 +1386,19 @@ function crewCheckout(git, local, ref, recovering) {
     const stat = lstatSync(path.join(top, file), { bigint: true })
     return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`
   }
-  function move(from, to, rollback = null, drafts = null) {
+  function move(from, to, rollback = null) {
     let scratch
     let proposal
-    const run = (args, input, view = proposal, raw = false) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: view }, input, raw)
+    const run = (args, input, view = proposal) => git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: view }, input)
     const prepare = (tree, files, names) => !names.length || (
       ok(run([`--attr-source=${tree}`, "checkout-index", `--prefix=${files}/`, "-z", "--stdin"], `${names.join("\0")}\0`)) &&
       ok(run([`--work-tree=${files}`, `--attr-source=${tree}`, "update-index", "--ignore-missing", "--refresh"])))
     let owned = false
     let restore = ""
     let installed
-    let workingIndex
     try {
-      if (!rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
-      copyFileSync(index, lock, constants.COPYFILE_EXCL)
+      if (!recovering && !rollback && existsSync(path.join(dir, `${ref}.lock`))) return false
+      if (!rollback?.release) copyFileSync(index, lock, constants.COPYFILE_EXCL)
       owned = true
       copyIndex(index, lock)
       scratch = mkdtempSync(path.join(dir, "desk-crew-"))
@@ -1364,22 +1408,6 @@ function crewCheckout(git, local, ref, recovering) {
       // stayed put and no writer replaced or edited a file we created.
       const undo = rollback?.from === to
       if (undo && rollback.files.some(([name, before]) => stamp(name) !== before)) return false
-      const original = from
-      let saved
-      if (drafts) {
-        if (!drafts.ready()) return false
-        saved = saveCrewDrafts({ drafts, head: from, run: (args, raw) => run(args, undefined, proposal, raw) })
-        if (!saved || !ok(run([...diff, "--quiet", saved.staged, "--"], undefined, lock))) return false
-        drafts.saved = saved
-        // Git's two-tree move now compares against the verified working files,
-        // not the different staged versions. Keep both indexes for reversal.
-        from = saved.working
-        workingIndex = path.join(scratch, "working-index")
-        copyIndex(lock, path.join(scratch, "staged-index"))
-        copyIndex(proposal, workingIndex)
-        copyIndex(proposal, lock)
-      }
-      if (undo && rollback.drafts) to = rollback.drafts.working
       // Recovery's read-only status leaves stale stat entries alone. Refresh
       // only our locked copy, as on reversal after linking private copies.
       if ((rollback || recovering) && !ok(run(["update-index", "--refresh"], undefined, lock))) return false
@@ -1410,8 +1438,7 @@ function crewCheckout(git, local, ref, recovering) {
         if (names.length && !ok(run(["update-index", "-z", "--index-info"], entries.join("")))) return false
         if (!ok(run([...diff, "--quiet", to, "--"]))) return false
         if (!undo && !prepare(to, files, names)) return false
-        if (drafts && (!ok(run(["--no-optional-locks", "diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"], undefined, lock)) ||
-            !drafts.ready())) return false
+        if (recovering && !undo && [...deleted].some(file => !sameCrewBytes(top, originals, file))) return false
         // Only Git may remove tracked files, after comparing them with the
         // original index under its lock. Install unused paths before replacements.
         restore = [...deleted].map(file => `${file}\0`).join("")
@@ -1422,12 +1449,14 @@ function crewCheckout(git, local, ref, recovering) {
           stamps.set(file, stamp(file))
         }
         for (const [file, before] of stamps) if (stamp(file) !== before) return false
-        if (drafts && !drafts.indexCurrent()) return false
-        if (!rollback) installed = { from: original, files: [...stamps], originals, scratch, drafts: saved }
+        if (!rollback) installed = { from, files: [...stamps], originals, scratch }
       }
-      renameSync(undo && rollback.drafts ? path.join(rollback.scratch, "staged-index") : proposal, index)
+      renameSync(proposal, index)
       restore = ""
       if (installed) scratch = null
+      // Explicit recovery keeps index.lock until Git has committed or aborted
+      // the prepared ref transaction, including any guarded reversal.
+      if (recovering && installed) installed.release = () => unlinkSync(lock)
       return installed ?? true
     } catch {
       return false
@@ -1436,9 +1465,11 @@ function crewCheckout(git, local, ref, recovering) {
         // Restore displaced tracked files only where the path is still free.
         // Never delete a partial write: someone may already have edited it.
         try {
-          if (restore) run([`--attr-source=${from}`, "checkout-index", "-z", "--stdin"], restore, workingIndex ?? index)
           if (scratch) removeWithRetry(scratch, { recursive: true, force: true })
-        } finally { unlinkSync(lock) }
+          if (restore) git(["-C", top, `--attr-source=${from}`, "checkout-index", "-z", "--stdin"], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0" }, restore)
+        } finally {
+          if (!installed?.release && !rollback?.release) unlinkSync(lock)
+        }
       }
     }
   }

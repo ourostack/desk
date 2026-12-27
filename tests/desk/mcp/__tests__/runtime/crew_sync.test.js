@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
-import { hostname } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { mine, shared, other, statusOf, pushCli, git, write, save, crew, publishedCrew } from "./_crew_sync_fixtures.js"
@@ -830,51 +829,30 @@ async function mixedSquash(seed = []) {
   return { ...fixture, head, target, publication, recover: `${head}:${target}`, ref: `refs/desk/crew-recovery/${head}` }
 }
 
-async function releasedDrafts({ root, env, recover }, edits) {
-  const writer = spawnSync(process.execPath, ["--input-type=module", "-e", `
-    import { execFileSync } from "node:child_process"
-    import { writeFileSync } from "node:fs"
-    import { readProcessStartSync } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/readiness/process-start.js", import.meta.url).href)}
-    for (const [name, staged, working] of ${JSON.stringify(edits)}) {
-      if (staged !== null) {
-        writeFileSync(name, staged)
-        execFileSync("git", ["add", "--", name])
-      }
-      if (working !== undefined) writeFileSync(name, working)
-    }
-    console.log(JSON.stringify({ pid: process.pid, start: readProcessStartSync(process.pid) }))
-  `], { cwd: root, encoding: "utf8" })
-  assert.equal(writer.status, 0, writer.stderr)
-  const held = await pushCli(root, env, { recover })
-  assert.equal(held.code, 1)
-  assert.match(held.output, /writer.*since \d{4}-\d\d-\d\dT/iu)
-  for (const [name] of edits) assert.ok(held.output.includes(name), held.output)
-  const snapshot = held.output.match(/snapshot ([0-9a-f]{64})/u)?.[1]
-  assert.ok(snapshot, held.output)
-  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
-  const record = { version: 1, owner: "session/attempt", snapshot, release: {
-    machine: hostname(), host: "fixture", complete: true, consumers: [], evidence: "fixture exit", processes: [JSON.parse(writer.stdout)],
-  } }
-  write(root, ".git/desk-crew-drafts.json", JSON.stringify(record))
-  return record
+function draftRef(result) {
+  assert.equal(result.code, 1, result.output)
+  assert.match(result.output, /writer.*reserve.*since \d{4}-\d\d-\d\dT/iu)
+  const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
+  assert.ok(ref, result.output)
+  return ref
 }
 
-test("explicit Crew recovery saves each released draft, including two versions of one file, before switching (#3826)", async () => {
+test("explicit Crew recovery copies both draft layers but cannot displace an unknown writer (#3826)", async () => {
   const notes = "_shared/notes.md"
-  const fixture = await mixedSquash([notes])
-  const { root, env, head, target, recover, ref } = fixture
+  const { root, env, head, recover } = await mixedSquash([notes])
   write(root, "scratch", "Never tracked")
-  await releasedDrafts(fixture, [[shared, "Staged only"], [mine, "Staged card", "Later card"], [notes, null, "Working only"]])
+  write(root, shared, "Staged only")
+  write(root, mine, "Staged card")
+  git(root, "add", "--", shared, mine)
+  write(root, mine, "Later card")
+  write(root, notes, "Working only")
   assert.notEqual(catchUpBehind({ root, env }).state, "caught_up")
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
   const result = await pushCli(root, env, { recover })
-  assert.equal(result.code, 0, result.output)
-  const drafts = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
-  assert.ok(drafts, result.output)
+  const drafts = draftRef(result)
   for (const file of [mine, shared, notes]) assert.ok(result.output.includes(file), result.output)
   assert.ok(result.output.includes(`git diff ${drafts}~2 ${drafts}~1`))
   assert.ok(result.output.includes(`git diff ${drafts}~1 ${drafts}`))
-  assert.equal(git(root, "rev-parse", ref), head)
   assert.equal(git(root, "rev-parse", `${drafts}~2`), head)
   assert.equal(git(root, "show", `${drafts}~1:${mine}`), "Staged card")
   assert.equal(git(root, "show", `${drafts}:${mine}`), "Later card")
@@ -882,65 +860,66 @@ test("explicit Crew recovery saves each released draft, including two versions o
   assert.equal(git(root, "show", `${drafts}:${notes}`), "Working only")
   assert.equal(git(root, "diff", "--name-only", `${drafts}~2`, `${drafts}~1`), `${shared}\n${mine}`)
   assert.equal(git(root, "diff", "--name-only", `${drafts}~1`, drafts), `${notes}\n${mine}`)
-  assert.equal(git(root, "rev-parse", "HEAD"), target)
-  assert.equal(git(root, "status", "--porcelain"), "?? scratch")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "show", `:${mine}`), "Staged card")
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Later card")
   assert.equal(readFileSync(join(root, "scratch"), "utf8"), "Never tracked")
 })
 
-for (const staged of [true, false]) test(`a released ${staged ? "staged" : "working"} draft survives on its own (#3826)`, async () => {
-  const fixture = await mixedSquash()
-  const { root, env, recover, target } = fixture
-  await releasedDrafts(fixture, [staged ? [mine, "Left staged"] : [mine, null, "Left unstaged"]])
-  const result = await pushCli(root, env, { recover })
-  assert.equal(result.code, 0, result.output)
-  const ref = git(root, "for-each-ref", "--format=%(refname)", "refs/desk/crew-recovery/drafts-*")
+for (const staged of [true, false]) test(`a ${staged ? "staged" : "working"} draft survives on its own (#3826)`, async () => {
+  const { root, env, recover, head } = await mixedSquash()
+  write(root, mine, staged ? "Left staged" : "Left unstaged")
+  if (staged) git(root, "add", "--", mine)
+  const ref = draftRef(await pushCli(root, env, { recover }))
   assert.equal(git(root, "diff", "--name-only", `${ref}~2`, `${ref}~1`), staged ? mine : "")
   assert.equal(git(root, "diff", "--name-only", `${ref}~1`, ref), staged ? "" : mine)
   assert.equal(git(root, "show", `${ref}:${mine}`), staged ? "Left staged" : "Left unstaged")
-  assert.equal(git(root, "rev-parse", "HEAD"), target)
-})
-
-test("an old draft, a live writer, an incomplete release and a changed snapshot never authorize Crew recovery (#3826)", async () => {
-  const fixture = await mixedSquash()
-  const { root, env, recover, head } = fixture
-  const record = await releasedDrafts(fixture, [[mine, "Staged"]])
-  const [writer] = record.release.processes
-  for (const release of [{ complete: false }, { machine: "other" }, { consumers: ["writer"] }, { processes: [] },
-    { processes: [writer, { ...writer, pid: process.pid }] }]) {
-    write(root, ".git/desk-crew-drafts.json", JSON.stringify({ ...record, release: { ...record.release, ...release } }))
-    assert.equal((await pushCli(root, env, { recover })).code, 1)
-  }
-  write(root, ".git/desk-crew-drafts.json", JSON.stringify(record))
-  write(root, mine, "New draft")
-  fs.utimesSync(join(root, mine), 1, 1)
-  const stale = await pushCli(root, env, { recover })
-  assert.equal(stale.code, 1)
-  assert.ok(stale.output.includes(mine))
   assert.equal(git(root, "rev-parse", "HEAD"), head)
-  assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")
-  assert.equal(git(root, "show", `:${mine}`), "Staged")
-  assert.equal(readFileSync(join(root, mine), "utf8"), "New draft")
 })
 
-for (const step of ["save", "read", "race", "revocation", "move"]) {
+test("a staged-only status cannot hide working bytes normalized by a clean filter (#3826)", async () => {
+  const { root, env, recover, head } = await mixedSquash()
+  write(root, ".git/info/attributes", `${mine} text eol=lf\n`)
+  write(root, mine, "One\r\nTwo\r\n")
+  git(root, "add", "--", mine)
+  assert.equal(git(root, "status", "--porcelain"), `M  ${mine}`)
+  const ref = draftRef(await pushCli(root, env, { recover }))
+  const bytes = rev => execFileSync("git", ["-C", root, "cat-file", "blob", `${rev}:${mine}`])
+  assert.deepEqual(bytes(`${ref}~1`), Buffer.from("One\nTwo\n"))
+  assert.deepEqual(bytes(ref), Buffer.from("One\r\nTwo\r\n"))
+  assert.deepEqual(bytes(ref), readFileSync(join(root, mine)))
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("clean recovery refuses to displace working bytes that Git status hides completely (#3826)", async () => {
+  const { root, env, local } = await publishedCrew()
+  updateSyncStatus(root, env, { publication: null })
+  write(root, ".git/info/attributes", `${mine} text eol=lf\n`)
+  const head = local(mine, "Local\n")
+  const recover = catchUpBehind({ root, env, inspectOnly: true }).recovery.token
+  write(root, mine, "Local\r\n")
+  git(root, "add", "--", mine)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal((await pushCli(root, env, { recover })).code, 1)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, mine), "utf8"), "Local\r\n")
+})
+
+for (const step of ["save", "read", "race"]) {
   test(`Crew recovery keeps both versions when interrupted at ${step} (#3826)`, async () => {
-    const fixture = await mixedSquash()
-    const { root, env, head, recover } = fixture
-    await releasedDrafts(fixture, [[mine, "Staged", "Working"]])
+    const { root, env, head, recover } = await mixedSquash()
+    write(root, mine, "Staged")
+    git(root, "add", "--", mine)
+    write(root, mine, "Working")
     let reached = false
     const spawnGit = (cmd, args, opts) => {
       assert.equal(cmd, "git")
       assert.ok(!args.some(arg => ["stash", "reset", "push", "fetch"].includes(arg)))
-      if (args.includes("update-ref") && ((step === "save" && args.some(arg => arg.startsWith("refs/desk/crew-recovery/drafts-"))) ||
-          (step === "move" && args.includes("--stdin")))) {
+      if (step === "save" && args.includes("update-ref") && args.some(arg => arg.startsWith("refs/desk/crew-recovery/drafts-"))) {
         reached = true
         return { status: 1 }
       }
       const result = spawnSync(cmd, args, opts)
-      if (step === "revocation" && args.includes("checkout-index") && !reached) {
-        reached = true
-        fs.renameSync(join(root, ".git/desk-crew-drafts.json"), join(env.HOME, "revoked"))
-      }
       if (args.includes("cat-file") && args.includes("blob") && !args.at(-1).includes("~1")) {
         if (step === "read") {
           reached = true
@@ -955,11 +934,14 @@ for (const step of ["save", "read", "race", "revocation", "move"]) {
     }
     const result = await pushCli(root, env, { recover, spawnGit })
     assert.equal(result.code, 1, result.output)
+    assert.match(result.output, /could not verify the tracked edits/u)
     assert.ok(reached, `${step}: ${result.output}`)
     assert.equal(git(root, "rev-parse", "HEAD"), head)
     assert.equal(git(root, "show", `:${mine}`), "Staged")
     assert.equal(readFileSync(join(root, mine), "utf8"), step === "race" ? "Another writer" : "Working")
     assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
+    draftRef(await pushCli(root, env, { recover }))
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
   })
 }
 
@@ -1056,14 +1038,56 @@ test("a failed backup or interrupted update leaves the old Crew checkout usable 
   assert.match(blocked.output, /backup at refs\/desk.*old Crew tip.*Fix:.*git for-each-ref/u)
   assert.equal(git(root, "for-each-ref", ref), "")
   check()
-  const interrupted = await pushCli(root, env, { recover, spawnGit: refuse("--stdin") })
+  write(root, ".git/HEAD.lock", "Busy")
+  const interrupted = await pushCli(root, env, { recover })
   assert.equal(interrupted.code, 1)
   assert.ok(interrupted.output.includes(ref))
+  fs.renameSync(join(root, ".git/HEAD.lock"), join(env.HOME, "released"))
   check()
   assert.equal(git(root, "rev-parse", ref), head)
   assert.equal((await pushCli(root, env, { recover })).code, 0)
   assert.equal(git(root, "rev-parse", "HEAD"), target)
   assert.equal(git(root, "rev-parse", ref), head)
+})
+
+test("a different branch at the same commit cannot receive a prepared recovery (#3826)", async () => {
+  const { root, env, head, recover, ref } = await mixedSquash()
+  git(root, "branch", "other", head)
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("update-ref") && args.includes(ref)) git(root, "symbolic-ref", "HEAD", "refs/heads/other")
+    return result
+  }
+  assert.equal((await pushCli(root, env, { recover, spawnGit })).code, 1)
+  assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/other")
+  for (const branch of ["main", "other"]) assert.equal(git(root, "rev-parse", branch), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("HEAD and the index stay reserved between installing the incoming card and committing the Crew move (#3826)", async () => {
+  const { root, env, head, target, recover } = await mixedSquash()
+  const incoming = git(root, "rev-parse", `${target}:${shared}`)
+  git(root, "branch", "other", head)
+  const refusals = []
+  const spawnGit = (cmd, args, opts) => {
+    if (!refusals.length && args.includes("symbolic-ref") && git(root, "rev-parse", `:${shared}`) === incoming) {
+      assert.equal(git(root, "rev-parse", "HEAD"), head)
+      for (const command of [["symbolic-ref", "HEAD", "refs/heads/other"], ["add", "--", shared]]) {
+        const answer = spawnSync("git", ["-C", root, ...command], { encoding: "utf8" })
+        assert.notEqual(answer.status, 0)
+        refusals.push(answer.stderr)
+      }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await pushCli(root, env, { recover, spawnGit })
+  assert.equal(result.code, 0, result.output)
+  assert.match(refusals[0], /HEAD\.lock/u)
+  assert.match(refusals[1], /index\.lock/u)
+  assert.equal(git(root, "symbolic-ref", "HEAD"), "refs/heads/main")
+  assert.equal(git(root, "rev-parse", "main"), target)
+  assert.equal(git(root, "rev-parse", "other"), head)
+  assert.equal(fs.existsSync(join(root, ".git/index.lock")), false)
 })
 
 for (const change of ["publication record", "tracked file"]) test(`recovery stops when a ${change} changes after index installation (#3274)`, async () => {
@@ -1134,7 +1158,7 @@ test("a newer block after recovery survives, and this flag cannot fast-forward a
   const { root, env, peer, target, recover } = await mixedSquash()
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
-    if (args.includes("update-ref") && args.includes("--stdin")) updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 3 })
+    if (args.includes("symbolic-ref") && git(root, "rev-parse", "HEAD") === target) updateSyncStatus(root, env, { blocked: true, reason: "auth_failed", unpushed: 3 })
     return result
   }
   assert.equal((await pushCli(root, env, { recover, spawnGit })).code, 0)
