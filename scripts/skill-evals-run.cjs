@@ -844,8 +844,10 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited) {
   return env;
 }
 
-function cloneTemplate(template, testCaseId) {
-  const directory = fs.mkdtempSync(path.join(template.directory, `case-${testCaseId.slice(0, 24)}-`));
+function cloneTemplate(template) {
+  // Keep the "case-" prefix the workspace guard looks for, but never the case id: the subject and judge both see this path, and the id names
+  // what is under test (#3549).
+  const directory = fs.mkdtempSync(path.join(template.directory, "case-"));
   fs.cpSync(path.join(template.directory, "desk"), path.join(directory, "desk"), { recursive: true, verbatimSymlinks: true });
   fs.cpSync(path.join(template.directory, "origin.git"), path.join(directory, "origin.git"), { recursive: true });
   scratchGit(path.join(directory, "desk"), ["remote", "set-url", "origin", path.join(directory, "origin.git")]);
@@ -1686,7 +1688,7 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   let workspace;
   try {
     budget(context, testCase, 1);
-    workspace = cloneTemplate(context.template, testCase.id);
+    workspace = cloneTemplate(context.template);
     return await runCaseIn(testCase, context, workspace, attempt);
   } finally {
     // The last attempt to finish work sets the suite's completion time, before any teardown.
@@ -2199,7 +2201,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(messages.join("\n"));
 }
 
-module.exports = { runCommand, parseOptions, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
+module.exports = { runCommand, parseOptions, cloneTemplate, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, statusReference, taskEvidence, killProcessTree, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
