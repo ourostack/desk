@@ -2013,6 +2013,30 @@ test("commitFileContent still commits a deferred log when the path filter leaves
   assert.ok(after.subarray(0, storedBlob.length).equals(storedBlob), "the earlier bytes are committed byte-for-byte")
 })
 
+// R6.2 (#3460): the filter-safety check is positive — commit only on a successful, equal verify. A second hash-object that errors or times out
+// must never let a possibly-transformed commit through: it declines, the branch does not move, and the earlier bytes are untouched.
+test("commitFileContent declines when it cannot verify the path filter leaves the bytes unchanged", async () => {
+  for (const verifyResult of [
+    { status: 128, stdout: "", stderr: "hash-object failed" }, // the verify errored
+    { status: null, signal: "SIGTERM", stdout: "", stderr: "" }, // the verify timed out
+  ]) {
+    const root = await mkTempRepo()
+    writeFileSync(path.join(root, "log.md"), "# Log\n\n## a\n\nhi\n")
+    git(root, ["add", "log.md"]); git(root, ["commit", "-qm", "c0"])
+    const head = git(root, ["rev-parse", "HEAD"]).trim()
+    const storedBlob = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+    const content = Buffer.concat([storedBlob, Buffer.from("\n## b\n\nbye\n")])
+    // Fail only the verify hash (hash-object without --path); the first `-w --path` hash and every other call run for real.
+    const stub = (cmd, args, opts) => (args.includes("hash-object") && !args.includes("--path") ? verifyResult : spawnSync(cmd, args, opts))
+    const answer = commitFileContent(root, "log.md", content, "task_update: log", stub, undefined, { head })
+    assert.equal(answer.ok, false, JSON.stringify(answer))
+    assert.equal(answer.readback, "absent")
+    assert.equal(git(root, ["rev-parse", "HEAD"]).trim(), head, "the branch did not move")
+    const after = spawnSync("git", ["-C", root, "show", "HEAD:log.md"], { encoding: "buffer" }).stdout
+    assert.ok(after.equals(storedBlob), "the earlier bytes are unchanged")
+  }
+})
+
 // R4.2 (#3460): commitFileContent refreshes the index for a TRACKED log (the parent already held it) only when the index still matches the
 // parent — exercising parentEntryOf's branch that parses a `<mode> <sha>` the parent does have, and the refresh-runs path for a tracked log.
 test("commitFileContent refreshes a tracked log whose index still matches the parent", async () => {

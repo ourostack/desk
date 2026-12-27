@@ -1566,6 +1566,59 @@ test("a lost log entry the tool returned no path for reads unknown without an 'a
   assert.equal(result.exitCode, 2)
 })
 
+// R6.1 (#3460): logCommitState hashes disk THROUGH the path's clean filter, so a filter that keeps the heading but drops the entry text reads
+// "committed" and logBlobChangedInHead reads "changed" though the requested text never reached HEAD. The raw-bytes check (diskLogMatchesHeadRaw)
+// catches it: disk still holds the text, HEAD's blob does not, so the log reads unknown, not observed. (Red on 0c6a5b02a, which trusted the two
+// filtered checks alone.)
+test("a verified worktree card+log update reads unknown when a clean filter drops the entry text from HEAD", async () => {
+  const root = fixture()
+  // A clean filter that keeps blank lines and `#`-prefixed lines (header, headings) and drops the entry text. node keeps it portable across runners.
+  const stripClean = `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`
+  git(root, "config", "filter.striptext.clean", stripClean)
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=striptext\n")
+  git(root, "add", ".gitattributes"); git(root, "commit", "-m", "attrs")
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "secret entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2026-12-26 12:00\n\nsecret entry\n") // the text is on disk
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log") // the filter strips the text; HEAD's blob keeps only the heading
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 2)
+})
+
+// R6.1 (#3460) control: an ordinary eol=crlf log that truly landed still reads observed — diskLogMatchesHeadRaw normalises CRLF on both sides,
+// so disk's CRLF and HEAD's LF blob match. The raw-bytes check must not false-negative a real landing.
+test("a verified worktree card+log update under eol=crlf reads observed when the entry truly landed", async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md text eol=crlf\n")
+  git(root, "add", ".gitattributes"); git(root, "commit", "-m", "attrs")
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\r\n\r\n## 2026-12-26 12:00\r\n\r\nfirst entry\r\n") // CRLF on disk
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 0)
+})
+
 // A verified card-only publish (no log, no correction) asks for no log, so it stays completed with no log evidence — the publishedUpdateLog
 // path must not confuse a missing log with a lost one.
 test("a verified worktree card-only update stays completed, with no log evidence", async () => {

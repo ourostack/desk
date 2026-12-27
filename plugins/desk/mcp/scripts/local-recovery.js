@@ -317,6 +317,22 @@ export function logEntryUnchangedInHead(root, env, rel, headBefore, headAfter, s
 // succeed and they differ (a new entry landed, or the log appeared); "unchanged" when both hold the same blob or both lack the path (an older
 // log still matching, e.g. only the card committed); "unknown" when either read fails. Only "changed" proves the requested log landed — an
 // unchanged or unreadable log must never read as observed just because disk matches HEAD's old blob. Reads the tracked blob id only.
+// R6.1 (#3460): logCommitState hashes the disk file through the path's clean filter, so a filter that maps a different working file (one that
+// keeps the heading but drops the entry text, say) to HEAD's blob reads "committed" though the requested text never reached HEAD. Compare the
+// RAW bytes on disk with HEAD's blob, each with CRLF normalised to LF, so the actual content must match — while an ordinary eol=crlf log that
+// truly landed (disk CRLF, blob LF) still matches. Bytes are compared through a latin1 round-trip, never decoded as UTF-8, so invalid bytes
+// pass through unchanged. Returns true only on a confirmed byte-equal match; any read failure is false, so the caller stays unknown.
+export function diskLogMatchesHeadRaw(root, env, rel, head, spawnGit = spawnSync) {
+  if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/u).includes("..") || typeof head !== "string" || head === "") return false
+  let disk
+  try { disk = readFileSync(path.join(root, rel)) } catch { return false }
+  const relFwd = rel.split(path.sep).join("/")
+  const blob = spawnGit("git", ["--literal-pathspecs", "show", `${head}:${relFwd}`], { cwd: root, env, maxBuffer: 64 * 1024 * 1024, timeout: 5000, windowsHide: true })
+  if (blob.status !== 0) return false
+  const norm = (b) => Buffer.from(b).toString("latin1").replace(/\r\n/gu, "\n")
+  return norm(disk) === norm(blob.stdout)
+}
+
 export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
   const at = (head) => {
     if (typeof head !== "string" || head === "") return null
@@ -529,18 +545,21 @@ export async function runRecovery({
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
     // R6.1 (#3460): a confirmed publish reads the log observed only with positive proof it landed this session: HEAD's own log blob changed
-    // (logBlobChangedInHead "changed") AND the working file equals HEAD's blob (logCommitState "committed"). Disk matching HEAD alone is not
-    // enough — when only the card committed and an older log was already tracked, disk still equals HEAD's unchanged log, which must not read
-    // as the requested entry landing. An unchanged or unreadable log falls through to the askedForLog check below: unknown, partial, exit 2.
+    // (logBlobChangedInHead "changed"), the working file equals HEAD's blob (logCommitState "committed"), AND the raw disk bytes equal HEAD's
+    // blob once CRLF is normalised (diskLogMatchesHeadRaw). Disk matching HEAD through the filter alone is not enough — an older tracked log
+    // still matches when only the card committed, and a filter that keeps the heading but drops the text matches HEAD's changed blob without
+    // the requested text ever reaching HEAD. Any of the three failing falls through to the askedForLog check below: unknown, partial, exit 2.
     const publishedLog = published && result.status === "logged" &&
       logCommitState(root, env, result.path, report.git.headAfter) === "committed" &&
-      logBlobChangedInHead(root, env, result.path, report.git.headBefore, report.git.headAfter) === "changed"
+      logBlobChangedInHead(root, env, result.path, report.git.headBefore, report.git.headAfter) === "changed" &&
+      diskLogMatchesHeadRaw(root, env, result.path, report.git.headAfter)
     // R5.1 (#3460): a linked worktree also publishes a card+log update synchronously, returning status "updated" with only the log's path
     // (no commit marker, so queuedLog stays null above). When the publish is verified, confirm that log the same way as a log-only
     // publication, so a good synchronous update reads observed instead of turning partial.
     const publishedUpdateLog = published && result.status !== "logged" && typeof result.log?.path === "string" &&
       logCommitState(root, env, result.log.path, report.git.headAfter) === "committed" &&
-      logBlobChangedInHead(root, env, result.log.path, report.git.headBefore, report.git.headAfter) === "changed"
+      logBlobChangedInHead(root, env, result.log.path, report.git.headBefore, report.git.headAfter) === "changed" &&
+      diskLogMatchesHeadRaw(root, env, result.log.path, report.git.headAfter)
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {

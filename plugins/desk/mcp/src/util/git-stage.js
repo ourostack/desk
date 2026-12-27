@@ -485,13 +485,14 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   if (sha === "") return { ok: false, stderr: `git hash-object could not write the log blob: ${blob?.stderr ?? "no output"}`, readback: "absent" }
   // R6.2 (#3460): `--path` applies this path's clean filter (working-tree-encoding, eol) to `content`. But `content` already holds HEAD's
   // stored blob bytes for the earlier entries, so a working-tree-encoding — or a stored CRLF under eol=crlf — would be converted a second
-  // time, rewriting those earlier bytes in the new commit (café's `c3 a9` → `c3 83 c2 a9`). Hash the same bytes without `--path`: if the ids
-  // differ, the filter is transforming our exact bytes, so decline before advancing the branch and leave the entry queued for a later
-  // session, rather than commit corrupted history. A plain log (no filter, or only CRLF the content does not contain) hashes the same both
-  // ways and still commits.
+  // time, rewriting those earlier bytes in the new commit (café's `c3 a9` → `c3 83 c2 a9`). Hash the same bytes without `--path` and commit
+  // only on positive proof the filter is a no-op: a successful hash that equals the `--path` id. Anything else — the ids differ (the filter
+  // transforms our bytes), the second hash fails, or it times out — declines before advancing the branch and leaves the entry queued for a
+  // later session, rather than risk committing corrupted history on an unproven check. A plain log (no filter, or only CRLF the content does
+  // not contain) hashes the same both ways and still commits.
   const verbatim = spawnGit("git", ["-C", root, "hash-object", "--stdin"], { input: content, encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
-  if (verbatim?.status === 0 && String(verbatim.stdout).trim() !== sha) {
-    return { ok: false, stderr: "the path's clean filter would rewrite the earlier log bytes; left queued for a later session", readback: "absent" }
+  if (!(verbatim?.status === 0 && String(verbatim.stdout).trim() === sha)) {
+    return { ok: false, stderr: "could not prove the path's clean filter leaves the earlier log bytes unchanged; left queued for a later session", readback: "absent" }
   }
   const entries = [{ mode, sha, stage: "0", path: rel }]
   // The path's real-index entry just before the compare-and-swap moves the branch. commitIndexPaths uses a private index and never
