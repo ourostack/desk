@@ -3445,6 +3445,31 @@ test("an untouched issue wakes for review on a 304 once per look-again time, wit
   t.diagnostic(`304 calls: early ${early.calls}, due ${due.calls}, after ack ${later.calls}; quiet delta ${later.calls - early.calls}.`)
 })
 
+test("on a quiet queue only a posted correction review wakes the drain, not a pending report", async () => {
+  const w = await deltaWorld([12, 19].map(number => ({ ...issue(number, T(0)), comments: 1 })))
+  const review = "Look again by: 2026-11-13T06:02Z\nFinch will verify the correction."
+  const scheduled = { ...statusComment(12, T(0)), body: `${review}\n${DRAIN_STATUS_MARKER}` }
+  const reported = { ...statusComment(19, T(0)), body: `Correction pending. Finch will recheck the note at 06:02 UTC.\n${DRAIN_STATUS_MARKER}` }
+  w.comments = async (_, number) => [number === 12 ? scheduled : reported]
+  assert.deepEqual((await w.poll()).wakes, [])
+  assert.deepEqual((await w.poll(NOW + MINUTE)).wakes, [])
+  const due = await w.poll(NOW + 2 * MINUTE)
+  assert.deepEqual(due.errors, [])
+  assert.deepEqual(due.wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])), [[12, "look-again time passed"]])
+  assert.equal(w.deltaCalls.length, 2)
+  scheduled.body = `Correction verified.\n${DRAIN_STATUS_MARKER}`
+  w.issues[0].updated_at = scheduled.updated_at = T(3)
+  w.delta = async () => ({ issues: [w.issues[0]] })
+  const edited = await w.poll(NOW + 3 * MINUTE)
+  assert.deepEqual(edited.errors, [])
+  assert.deepEqual(edited.wakes, [])
+  assert.equal(w.state().seen[12].lookAgain.times, undefined)
+  w.delta = async () => ({ notModified: true })
+  const later = await w.poll(NOW + 92 * MINUTE)
+  assert.deepEqual(later.errors, [])
+  assert.deepEqual(later.wakes, [])
+})
+
 test("an unanswered look-again wake retries one turn after delivery, with a new receipt and no extra reads on a 304", async () => {
   const time = "2026-11-13T04:00Z"
   const w = await deltaWorld([issue(12, T(0), "Wait", `Look again by: ${time}`)])
