@@ -972,6 +972,50 @@ test("a card update that asked for a log but returned none is unknown, with no p
   assert.match(result.report.readback, /Do not resend/u)
 })
 
+// R5.1 (#3460): a `correct` call writes a log entry too (the replaced text goes to log.md), with no `log` field in the call. A lost
+// correction entry must be caught the same way: the call asked for a log, so a result with only a path reads unknown, never a clean success.
+const correction = [{ wrong: "the API listens on 4410", right: "the API listens on 4700", checked: "config/api.json at 48e83cd" }]
+test("a correction whose log returns only a path is unknown, never a silent success", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ track: "work", slug: "one", correct: correction }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card") // the card lands; the correction's log entry is lost
+      },
+      updateDelayMs: 0,
+      result: { status: "updated", path: "work/one/task.md", log: { path: "work/one/log.md" } },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.queued, undefined, "a lost correction names no future committer")
+  assert.equal(result.report.log.path, "work/one/log.md")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+test("a correction that asked for a log but returned none is unknown, with no path", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ track: "work", slug: "one", correct: correction }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+      },
+      updateDelayMs: 0,
+      result: { status: "updated", path: "work/one/task.md" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.log.path, null, "no log path was returned")
+  assert.equal(result.exitCode, 2)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
 // R4.3 (#3460): only exit 1 from `diff --cached --quiet` means "differs"; any other failure (a timeout, an unreadable index) means Git
 // could not read the index, so archivability is unverified — the run reports partial and no-resend but predicts no archive refusal and
 // advises no reset. A corrupt index forces that error. On 0608ebccf a non-zero exit was taken for "differs", so it was reported
@@ -1423,6 +1467,76 @@ test("a verified branch PR and the new committed log agree on successful worktre
   assert.equal(report.effects.log, "observed")
   assert.equal(report.effects.push, "pull_request")
   assert.equal(exitCode, 0)
+})
+
+// R5.1 (#3460): a linked worktree publishes a card+log update synchronously too — status "updated", log: { path } with no commit marker,
+// so queuedLog stays null. A verified publish with the log committed at the new HEAD must read observed, not turn the log partial.
+test("a verified worktree card+log update with the log committed at HEAD is observed", async () => {
+  const root = fixture()
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## 2026-12-26 12:00\n\nfirst entry\n")
+        git(root, "add", "work/one/log.md"); git(root, "commit", "-m", "log")
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.report.effects.push, "pull_request")
+  assert.equal(result.exitCode, 0)
+})
+
+// The same verified publish, but the log never reached the new HEAD (only the card landed): the log is unknown, partial, no resend.
+test("a verified worktree card+log update whose log never reached HEAD is unknown", async () => {
+  const root = fixture()
+  const answer = { status: "updated", log: { path: "work/one/log.md" }, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card") // card published; the log never committed
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.effects.push, "pull_request")
+  assert.equal(result.report.queued, undefined, "a lost entry names no future committer")
+  assert.equal(result.exitCode, 2)
+})
+
+// A verified card-only publish (no log, no correction) asks for no log, so it stays completed with no log evidence — the publishedUpdateLog
+// path must not confuse a missing log with a lost one.
+test("a verified worktree card-only update stays completed, with no log evidence", async () => {
+  const root = fixture()
+  const answer = { status: "updated", path: "work/one/task.md", desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input(update), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+        answer.desk_root = root
+        answer.desk_pr = { url: "https://github.example/example/desk/pull/1", head: git(root, "rev-parse", "HEAD") }
+      },
+      updateDelayMs: 0, result: answer,
+    }),
+  })
+  assert.equal(result.report.effects.log, undefined, JSON.stringify(result.report))
+  assert.equal(result.report.effects.commit, "observed")
+  assert.equal(result.report.effects.push, "pull_request")
+  assert.equal(result.exitCode, 0)
 })
 
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {

@@ -518,6 +518,11 @@ export async function runRecovery({
     const published = headChanged && result.desk_root === root && result.desk_pushed === true &&
       result.desk_pr?.head === report.git.headAfter && /^https:\/\/.+\/pull\/\d+$/u.test(result.desk_pr.url)
     const publishedLog = published && result.status === "logged" && logCommitState(root, env, result.path, report.git.headAfter) === "committed"
+    // R5.1 (#3460): a linked worktree also publishes a card+log update synchronously, returning status "updated" with only the log's path
+    // (no commit marker, so queuedLog stays null above). When the publish is verified, confirm that log the same way as a log-only
+    // publication, so a good synchronous update reads observed instead of turning partial.
+    const publishedUpdateLog = published && result.status !== "logged" && typeof result.log?.path === "string" &&
+      logCommitState(root, env, result.log.path, report.git.headAfter) === "committed"
     const logState = queuedPath === null ? null : logCommitState(root, env, queuedPath, report.git.headAfter)
     if (response.isError || result.status === "error") throw failure("tool_error")
     if (!["logged", "updated", "created", "archived", "already_archived", "committed", "nothing_to_commit", "commit_failed", "commit_unknown"].includes(result.status) || (result.status === "logged" && queuedPath === null && !publishedLog)) {
@@ -528,7 +533,7 @@ export async function runRecovery({
     const logOnly = result.status === "logged"
     let logIndexUnreconciled = false
     let logIndexUnreadable = false
-    if (publishedLog) report.effects.log = "observed"
+    if (publishedLog || publishedUpdateLog) report.effects.log = "observed"
     if (queuedPath !== null) {
       // A commit the tool could not confirm ("unknown") stays inconclusive: a working file that merely differs from HEAD does
       // not prove the entry is still pending — it may already be committed with a later line appended — so only HEAD proof
@@ -578,7 +583,9 @@ export async function runRecovery({
     // and no queue (e.g. the log's own `rev-parse --is-inside-work-tree` failed, so it was neither committed nor queued). A lost entry must
     // never read as a clean success: report it unknown (partial, exit 2, no resend). A confirmed worktree publish already set observed above,
     // so a good synchronous publish is untouched.
-    const askedForLog = typeof payload?.log === "string" && payload.log.trim() !== ""
+    // `correct` writes a log entry too (task.js appends correctBody's old text to the log), so a lost correction entry must be caught as
+    // well as a lost `log`; correctionList rejects an empty or malformed `correct`, so any present `correct` on a non-error result wrote one.
+    const askedForLog = (typeof payload?.log === "string" && payload.log.trim() !== "") || payload?.correct != null
     if (askedForLog && report.effects.log === undefined) {
       // A log-only result with no commit marker and a null path already threw unexpected_tool_result above, so here the log rode with a card
       // update (status not "logged"); its path, if the tool kept one, is on result.log.

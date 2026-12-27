@@ -495,8 +495,9 @@ export function commitFileContent(root, rel, content, message, spawnGit, stateBr
   // not safe to run, so it is skipped and that staged state stands for archive to refuse. A log staged with exactly what we committed
   // matches the parent only when the parent already held it (a tracked log); a new log staged with our content differs from the (absent)
   // parent, so the refresh is skipped, but the index already holds our blob, so the folder is clean without it. The second read
-  // (`nowEntry === priorEntry`) is kept, so a concurrent change between the reads still skips the refresh. A stage then unstage entirely
-  // between the reads is still missed (an unavoidable TOCTOU; noted on #3460).
+  // (`nowEntry === priorEntry`) is kept, so a concurrent change between the reads still skips the refresh. Known limit (#3460 R5.4): if
+  // another writer stages a new log and then removes it from the index before this refresh runs, Desk cannot tell that from a log that was
+  // never staged — the refresh adds the log and archive can then succeed. A single staged deletion is kept.
   if (answer.ok && priorEntry !== null) {
     const nowEntry = indexEntryOf(root, rel, spawnGit) // null (an unreadable index) is never === priorEntry, so the refresh is skipped then too
     const parentEntry = parentEntryOf(root, rel, answer.commit, spawnGit)
