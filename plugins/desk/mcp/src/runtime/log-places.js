@@ -2,8 +2,9 @@
 // evidence that Desk wrote it: keep the exact path and bytes pinned in Git's
 // private checkout directory, never a glob for the worker to stage.
 import { createHash } from "node:crypto"
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import Database from "../db/sqlite.js"
 import { gitDirs } from "./fast-refs.js"
 import { recordAddress } from "../desk/record-place.js"
 import { indexEntries, stagePaths } from "../util/git-stage.js"
@@ -18,11 +19,33 @@ const blob = (bytes, algorithm) => createHash(algorithm).update(`blob ${bytes.le
 const pinned = bytes => `${blob(bytes, "sha1")} ${blob(bytes, "sha256")}`
 const refused = { ok: false, stderr: "Check git status and compare the staged log and origin files with the working copy. Git did not confirm the recorded entry and its original metadata together, so nothing was committed.", readback: "absent" }
 
-export function queuePlace(file, bytes, length, occurrence) {
-  const dir = queue(path.dirname(file))
+function checkedQueue(folder) {
+  const dir = queue(folder)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (!lstatSync(dir).isDirectory()) throw Object.assign(new Error("Check the pending places folder in the Git directory and replace the link with a real folder. Desk cannot record a place outside its checkout."), { code: "desk_place_queue_unsafe" })
-  writeFileSync(path.join(dir, path.basename(file)), JSON.stringify({ expected: pinned(bytes), length, occurrence }), { flag: "wx", mode: 0o600 })
+  return dir
+}
+
+// BEGIN IMMEDIATE takes an OS lock that dies with the process. The database
+// contains no rows. The worker takes the same turn before listing the queue,
+// so it cannot see the append without its place while the writer is alive.
+export function withLogTurn(folder, run) {
+  const lock = path.join(checkedQueue(folder), "turn.sqlite")
+  const stat = lstatSync(lock, { throwIfNoEntry: false })
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Object.assign(new Error("Check the log queue in the Git directory. Its turn file must be an ordinary file with one link."), { code: "desk_log_turn_unsafe" })
+  const db = new Database(lock)
+  try {
+    db.pragma("busy_timeout = 10000")
+    return db.transaction(run)()
+  } finally {
+    db.close()
+  }
+}
+
+export function queuePlace(file, bytes, length, occurrence) {
+  const target = path.join(checkedQueue(path.dirname(file)), path.basename(file))
+  writeFileSync(`${target}.tmp`, JSON.stringify({ expected: pinned(bytes), length, occurrence }), { flag: "wx", mode: 0o600 })
+  renameSync(`${target}.tmp`, target)
 }
 
 // The improvement writer retries its own previous files. Matching a naming
@@ -61,7 +84,8 @@ export function withLogPlaces(root, paths, message, spawnGit, captured, commit) 
     const blob = spawnGit("git", ["-C", root, "cat-file", "blob", sha], { encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 })
     if (blob.status !== 0) return refused
     const text = blob.stdout.replaceAll("\r\n", "\n")
-    for (const name of readdirSync(dir)) {
+    const queued = withLogTurn(path.join(root, folder), () => readdirSync(dir))
+    for (const name of queued) {
       const match = /^\.desk-place-log-([0-9a-f]{64})-[0-9a-f-]{36}\.json$/u.exec(name)
       if (!match) continue
       const receipt = path.join(dir, name)

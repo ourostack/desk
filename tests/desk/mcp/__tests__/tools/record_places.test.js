@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, rmdirSync, linkSync, symlinkSync, renameSync } from "node:fs"
+import fs, { readFileSync, writeFileSync, readdirSync, mkdirSync, linkSync, symlinkSync, renameSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -248,33 +249,69 @@ test("identical appends prepared against the same absent log keep both writers i
   assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
-test("a writer counts the preceding identical entry after waiting and never takes an abandoned turn", async t => {
+for (const afterWrite of [false, true]) test(`a writer killed ${afterWrite ? "after" : "before"} writing the entry cannot block or claim a later append`, async () => {
+  const options = await fixture()
+  const { deskRoot, env } = options
+  await task_create({ ...options, input: card })
+  const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
+  const entered = path.join(env.XDG_STATE_HOME, "entered")
+  const module = new URL("../../../../../plugins/desk/mcp/src/tools/task-log.js", import.meta.url)
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs"
+    import { syncBuiltinESMExports } from "node:module"
+    import { spawnSync } from "node:child_process"
+    import { prepareCardLog } from ${JSON.stringify(module.href)}
+    const append = await prepareCardLog({ deskRoot: ${JSON.stringify(deskRoot)}, ...${JSON.stringify(card)},
+      env: process.env, person: null, admission: null, spawnGit: spawnSync, schedulePush() {}, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
+    const write = fs.writeFileSync
+    fs.writeFileSync = (target, ...args) => {
+      if (target === ${JSON.stringify(file)}) {
+        if (${afterWrite}) write(target, ...args)
+        write(${JSON.stringify(entered)}, "writing")
+        process.kill(process.pid, "SIGKILL")
+      }
+      return write(target, ...args)
+    }
+    syncBuiltinESMExports()
+    append()
+  `], { env: { ...process.env, ...env }, windowsHide: true, timeout: 30_000 })
+  assert.equal(readFileSync(entered, "utf8"), "writing")
+  assert.notEqual(child.status, 0)
+  const next = afterWrite ? { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() } : {}
+  const append = await prepareCardLog({ ...options, ...card, env: next, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
+  append()
+  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
+  assert.equal(readFileSync(file, "utf8").split(entry).length - 1, afterWrite ? 2 : 1)
+  assert.deepEqual(read(file, "log", entry), { status: "unknown" })
+  if (afterWrite) assert.equal(read(file, "log", entry, 2).session, (await chatPlace(next, deskRoot)).session)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(git(deskRoot, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(name => name.includes(".desk-place-log-")).length, afterWrite ? 1 : 0)
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
+})
+
+test("a failed append leaves no evidence for another chat's identical entry", async t => {
   const options = await fixture()
   const { deskRoot, env } = options
   await task_create({ ...options, input: card })
   const prepare = env => prepareCardLog({ ...options, ...card, env, person: null, admission: null, spawnGit: spawnSync, text: "Same entry", now: new Date(2026, 0, 2, 10, 0) })
   const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
-  const lock = `${file}.append-lock`
-  const other = { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() }
+  writeFileSync(file, "# Log\n")
   const first = await prepare(env)
+  const failure = t.mock.method(fs, "appendFileSync", () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }) })
+  syncBuiltinESMExports()
+  try {
+    assert.throws(first, { code: "ENOSPC" })
+  } finally {
+    failure.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(places(file).filter(name => name.startsWith(".desk-place-log-")).length, 0)
+  const other = { ...env, COPILOT_AGENT_SESSION_ID: randomUUID() }
   const second = await prepare(other)
-  const wait = t.mock.method(Atomics, "wait", () => {
-    rmdirSync(lock)
-    first()
-  }, { times: 1 })
-  mkdirSync(lock)
   second()
-  wait.mock.restore()
-  const entry = "\n## 2026-01-02 10:00\n\nSame entry\n"
-  assert.equal(read(file, "log", entry, 1).session, (await chatPlace(env, deskRoot)).session)
-  assert.equal(read(file, "log", entry, 2).session, (await chatPlace(other, deskRoot)).session)
-  const later = await prepare(env)
-  mkdirSync(lock)
-  let clock = Date.now()
-  const now = t.mock.method(Date, "now", () => clock += 20_000)
-  assert.throws(later, { code: "task_update_log_busy" })
-  now.mock.restore()
-  assert.equal(places(file).length, 3)
+  assert.equal(commitWaitingLogs(deskRoot), "committed")
+  assert.equal(read(file, "log", "\n## 2026-01-02 10:00\n\nSame entry\n").session, (await chatPlace(other, deskRoot)).session)
+  assert.equal(git(deskRoot, "status", "--porcelain"), "")
 })
 
 test("a later append between staging and commit cannot make Git publish an entry without its place", async () => {
@@ -355,10 +392,14 @@ test("an entry arriving after the worker captured the log waits for the next com
   assert.equal(commitWaitingLogs(deskRoot), "committed")
   assert.equal(count(), 2)
   const elsewhere = await mkTempRoot("place-not-here-")
+  const linked = path.join(elsewhere, "link")
+  linkSync(path.join(dir, "turn.sqlite"), linked)
+  await assert.rejects(log("Third"), { code: "desk_log_turn_unsafe" })
   renameSync(dir, `${dir}-previous`)
-  symlinkSync(elsewhere, dir, process.platform === "win32" ? "junction" : "dir")
+  const otherQueue = await mkTempRoot("place-not-queue-")
+  symlinkSync(otherQueue, dir, process.platform === "win32" ? "junction" : "dir")
   await assert.rejects(log("Third"), /outside its checkout/u)
-  assert.deepEqual(readdirSync(elsewhere), [])
+  assert.deepEqual(readdirSync(otherQueue), [])
 })
 
 test("an ignored origin holds its log until both can be saved", async () => {
