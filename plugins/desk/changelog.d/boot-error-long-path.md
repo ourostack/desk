@@ -1,1 +1,0 @@
-When Desk cannot start a session boot, the first reply and the saved result now keep the error code even on a long path. You can tell whether the program was missing (`ENOENT`) or the system denied permission to run it (`EACCES`).
