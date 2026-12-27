@@ -702,9 +702,14 @@
     {
       "id": "hook:desk claude PreToolUse git-guard.cjs",
       "group": "desk-tool-call-hooks",
-      "when": "Before Claude Code runs Bash or PowerShell: shows notes on force pushes to protected or open-PR branches, credential printing, sign-in prompts, fast CI watchers and git add -A symlinks or node_modules",
+      "when": "Before Claude Code runs Bash or PowerShell: warns about Bash deletion risks, force pushes, credential printing, sign-in prompts, fast CI watchers and staging symlinks or node_modules",
       "effect": "write",
       "errors": [
+        {
+          "code": "bash-removal-prompt",
+          "means": "Claude Code may ask for permission on a variable or scripted deletion, or a Bash associative array. Desk stops the first attempt per agent when it can track the call.",
+          "fix": "Leave out optional cleanup. Check the exact paths against what the person authorized and review array expansions. Claude Code still checks permissions."
+        },
         {
           "code": "plugin-home-warning",
           "means": "A macOS Bash call changes HOME for a plugin inspection that may start a sign-in helper. This warning doesn't block the command.",
