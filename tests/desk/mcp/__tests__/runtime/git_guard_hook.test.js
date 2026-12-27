@@ -1071,7 +1071,7 @@ test("macOS shell guard shows its note before an inline Playwright launch with a
     `python3 -c 'p.chromium.launch(env={"HOME": scratch})'`,
   ]) {
     const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
-    assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*normal HOME.*temporary profile)(?=.*temporary HOME.*only.*app)/isu, command)
+    assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*Leave HOME as it is.*chromium\.launch\(\).*empty temporary profile)(?=.*temporary HOME.*only.*app).*not a block/isu, command)
     assert.deepEqual(decide(payload, { platform: "linux" }), {})
     assert.deepEqual(decide(payload, { platform: "darwin", phase: "post" }), {})
   }
