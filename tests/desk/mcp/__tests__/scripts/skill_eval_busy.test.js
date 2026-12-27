@@ -90,6 +90,23 @@ test("a busy computer never stops, queues or caps a run", { skip }, async t => {
   assert.match(output, /2\/2 check\(s\) passed across 2 case\(s\)/u)
 })
 
+test("a judge that times out on a busy computer leaves the case unjudged and keeps the advice", { skip }, async t => {
+  computer(t, loaded)
+  // Long enough for the subject to answer on a slow computer; the judge gets the same limit, twice.
+  const { error } = await run(t, "judge", { args: ["--timeout-seconds", "5"] })
+  assert.ok(error.includes(`this case was not judged): case one: the judge process timed out while this computer was busy (${numbers})`), error)
+  assert.match(error, elsewhere)
+  assert.doesNotMatch(error, /didn't run|Fix the behavior/u)
+})
+
+test("a hosted timeout suggests a different runner, not another Mac", { skip }, async t => {
+  computer(t, loaded)
+  const { error, output } = await run(t, "subject", { actions: true })
+  assert.match(error, /so the case didn't run/u)
+  assert.match(error, /Dispatch it again for a different runner/u)
+  assert.doesNotMatch(error + output, elsewhere)
+})
+
 test("a hosted run has no other Mac to suggest at the start", { skip }, async t => {
   computer(t, loaded)
   const { output } = await run(t, "nothing", { actions: true, args: [] })
@@ -98,8 +115,8 @@ test("a hosted run has no other Mac to suggest at the start", { skip }, async t 
 
 test("a case the suite had no time left to start shows the numbers too", { skip }, async t => {
   computer(t, loaded)
-  const { error, output } = await run(t, "subject", { args: ["--concurrency", "1", "--suite-timeout-seconds", "2"] })
-  assert.ok(error.includes(`case two: fixture ran out of its 2 s while this computer was busy (${numbers}), so the case didn't run`), error)
+  const { error, output } = await run(t, "subject", { args: ["--concurrency", "1", "--suite-timeout-seconds", "8"] })
+  assert.ok(error.includes(`case two: fixture ran out of its 8 s while this computer was busy (${numbers}), so the case didn't run`), error)
   assert.match(output, /raise --suite-timeout-seconds, or narrow/u)
 })
 

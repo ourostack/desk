@@ -28,6 +28,14 @@ function busyNumbers() {
   return `load ${Math.round(one)} over 1 minute and ${Math.round(five)} over 5, on ${processors} processors; memory pressure ${memory}`;
 }
 
+const hosted = () => process.env.GITHUB_ACTIONS === "true";
 const elsewhere = "another Mac, or GitHub's Macs (evals/README.md, \"Running hosted on GitHub's macOS runners\")";
+// What to do after a timeout on a busy computer. A hosted run gets a different runner each time.
+const advice = () => hosted() ? "Dispatch it again for a different runner." : `Run it on ${elsewhere}, or here once this computer is quieter.`;
+// A local run that starts on a busy computer says so. A hosted one has nowhere else to go.
+function startNote() {
+  const busy = hosted() ? null : busyNumbers();
+  return busy && `This computer is already busy (${busy}), so cases may time out. You could also run this on ${elsewhere}.`;
+}
 
-module.exports = { busyNumbers, elsewhere };
+module.exports = { advice, busyNumbers, startNote };

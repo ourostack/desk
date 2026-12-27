@@ -15,6 +15,7 @@ const { sourceFingerprint } = require(path.join(root, "scripts/skill-evals.cjs")
 const { parseOptions } = require(path.join(root, "scripts/skill-evals-run.cjs"))
 const workflow = load(readFileSync(path.join(root, ".github/workflows/isolated-skill-evals.yml"), "utf8"))
 const job = workflow.jobs.run
+const previewJob = workflow.jobs.preview
 const step = job.steps.find(({ name }) => name === "Run the suites under --isolated")
 const file = "evals/comparison.json"
 const skill = "plugins/p/skills/read/SKILL.md"
@@ -30,8 +31,10 @@ test("hosted comparisons are marked Partial: and run from main, and the title na
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
   assert.equal(runner.with.ref, undefined)
-  // The wording is checked out at the resolved ref (a short SHA expanded), not the raw input.
-  assert.equal(wording.with.ref, "${{ steps.resolveref.outputs.ref }}")
+  // The wording is the commit the preview checked, so a push to the branch in between can't change what runs.
+  assert.equal(wording.with.ref, "${{ needs.preview.outputs.commit }}")
+  assert.equal(previewJob.outputs.commit, "${{ steps.wording.outputs.commit }}")
+  assert.equal(previewJob.steps.find(({ id }) => id === "wording").with.ref, "${{ steps.resolveref.outputs.ref }}")
   assert.equal(wording.with.path, "wording-under-test")
   assert.equal(step.env.SUITES_FROM, "${{ inputs.suites_from }}")
   assert.equal(step.env.PLUGINS_FROM, "${{ inputs.plugins_from }}")
@@ -50,13 +53,13 @@ test("print_replies is an opt-in that wires --print-replies into the run", () =>
 test("a short commit SHA is expanded to its full SHA before the wording checkout", () => {
   // actions/checkout can't resolve a short SHA, so the wording checkout uses the resolved ref, and the resolve step takes the
   // raw input through an env var (never interpolated into the script) and expands it with scripts/eval-ref.cjs.
-  const resolve = job.steps.find(({ id }) => id === "resolveref")
+  const resolve = previewJob.steps.find(({ id }) => id === "resolveref")
   assert.ok(resolve, "a resolve-ref step exists")
   assert.equal(resolve.env.REF, "${{ inputs.ref }}")
   assert.match(resolve.run, /node scripts\/eval-ref\.cjs "\$REF"/u)
   assert.match(resolve.run, /GITHUB_OUTPUT/u)
   // Node is set up before the resolve step, since the step runs it.
-  const names = job.steps.map(({ name }) => name)
+  const names = previewJob.steps.map(({ name }) => name)
   assert.ok(names.indexOf("Set up Node") < names.indexOf("Resolve the ref (a short commit SHA becomes its full SHA)"), "Node is set up before the resolve step")
 })
 
@@ -321,7 +324,6 @@ for (const suites of choices) for (const plugins of choices) {
   })
 }
 
-const previewJob = workflow.jobs.preview
 const previewStep = previewJob.steps.find(({ name }) => name === "Preview every suite")
 
 test("a Linux preview without the login has to pass before the run asks for a Mac", () => {
@@ -330,9 +332,7 @@ test("a Linux preview without the login has to pass before the run asks for a Ma
   assert.equal(previewJob.if, job.if)
   assert.equal(previewJob.environment, undefined)
   assert.doesNotMatch(JSON.stringify(previewJob), /secrets\./u)
-  // Both jobs check out the same two trees, and both read every shared input from the same place.
-  const setup = (steps) => steps.slice(0, steps.findIndex(({ name }) => name === "Check out the wording under test") + 1)
-  assert.deepEqual(setup(previewJob.steps), setup(job.steps))
+  // Both steps read every shared input from the same place.
   for (const [name, value] of Object.entries(previewStep.env)) assert.equal(value, step.env[name], name)
 })
 
