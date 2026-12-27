@@ -2486,6 +2486,15 @@ test("a Pull request: line on an accepted claim stops its offers; naming a relat
   assert.deepEqual(await w.carried(NOW + 25 * HOUR), [])
 })
 
+test("a Pull request: line on an older claim's separate progress report stops its offers", async () => {
+  const bare = { ...claim(71, ""), body: `${ACCEPTED}\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  assert.deepEqual(await w.carried(NOW), [7])
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Pull request: https://github.com/acme/widgets/pull/43\n${DRAIN_STATUS_MARKER}` }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  assert.deepEqual(await w.carried(NOW + 25 * HOUR), [])
+})
+
 test("an accepted claim without the status marker is offered and rests the same way", async () => {
   const bare = { ...claim(71, ""), body: `${ACCEPTED}\n<!-- ouro-claim: ${owner.claimAs} -->` }
   const w = await acceptedWorld({ 7: bare, 8: { ...claim(81, ""), body: `Working on it.\n<!-- ouro-claim: ${owner.claimAs} -->` } })
