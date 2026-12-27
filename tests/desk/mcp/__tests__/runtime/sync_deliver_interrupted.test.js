@@ -261,6 +261,7 @@ test("#3745: a checkout with no files or index yet is put back when the branch r
   unlinkSync(path.join(desk, ".git", "index"))
   const result = catchUpBehind({ root: desk, spawnGit: intercept(branchUpdate, () => ({ status: 1, stderr: "branch busy" })) })
   assert.equal(result.reason, "moved")
+  assert.ok(!existsSync(path.join(desk, ".git/index.desk-unfinished")))
   assert.equal(existsSync(path.join(desk, "new.md")), false)
   assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
@@ -417,6 +418,69 @@ test("#3745: an unreadable note of an unfinished move is dropped", async () => {
   writeFileSync(note, "not a commit\n")
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
   assert.equal(existsSync(note), false)
+})
+
+for (const failure of ["branch check", "ref readback", "rollback"]) test(`#3802: failed ${failure} keeps the installed index recoverable through a revert`, async () => {
+  const desk = await usual()
+  const marker = path.join(desk, ".git/index.desk-unfinished")
+  const target = git(desk, ["rev-parse", "origin/main"]).trim()
+  const refused = { status: 128, stderr: "cannot complete update" }
+  let installed = false
+  const spawnGit = (cmd, args, opts) => {
+    if (installed && (
+      (failure === "branch check" && args.includes("symbolic-ref")) ||
+      branchUpdate(args) ||
+      (failure === "ref readback" && has("rev-parse", "--verify", "refs/heads/main")(args)) ||
+      (failure === "rollback" && args.includes("read-tree"))
+    )) return refused
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("read-tree") && result.status === 0) installed = true
+    return result
+  }
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "one\n")
+  assert.equal(git(desk, ["show", ":z.txt"]), "two\n")
+  assert.equal(readFileSync(marker, "utf8").split("\n")[0], target)
+  const revert = git(desk, ["commit-tree", "HEAD^{tree}", "-p", target, "-m", "undo the update"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", revert])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), revert)
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.ok(!existsSync(marker))
+})
+
+test("#3802: a timed-out checkout keeps its recovery target even before publishing the index", async () => {
+  const desk = await usual()
+  const spawnGit = during(has("read-tree"), () => timeout, "after")
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "index_unverified")
+  assert.equal(git(desk, ["show", ":z.txt"]), "one\n")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.ok(existsSync(path.join(desk, ".git/index.desk-unfinished")))
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+for (const method of ["writeFileSync", "renameSync"]) test(`#3802: a marker ${method} failure stops the checkout before any files change`, async t => {
+  const desk = await usual()
+  const original = fsModule[method]
+  t.mock.method(fsModule, method, (file, ...args) => {
+    if (String(file).includes("index.desk-unfinished-")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" })
+    return original(file, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(catchUpBehind({ root: desk }).reason, "index_unverified")
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(git(desk, ["show", ":z.txt"]), "one\n")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual((await fs.readdir(path.join(desk, ".git"))).filter(name => name.startsWith("index")), ["index"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
 test("#3745: a disk without links, a Git folder nobody can write and a host that hides its uptime are all handled", async t => {

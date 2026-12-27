@@ -2919,8 +2919,13 @@ function recordUnfinished(index, { target, branch }) {
   const file = unfinishedFile(index)
   const written = `${file}-${process.pid}`
   const text = branch ? `${target}\n${branch}\n` : `${target}\n`
-  writeFileSync(written, text)
-  renameWithRetry(written, file)
+  try {
+    writeFileSync(written, text)
+    renameWithRetry(written, file)
+  } catch (error) {
+    removeWithRetry(written, { force: true })
+    throw error
+  }
   return { file, text, target }
 }
 
@@ -3062,13 +3067,9 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
   let published = false
-  let installing
   let keep = false
   const publish = () => {
     renameWithRetry(prepared, index)
-    // An ordinary checkout releases the index before moving the branch. Leave
-    // its target recoverable across that gap without replacing an older move.
-    if (!obstacles && !existsSync(unfinishedFile(index))) installing = recordUnfinished(index, { target, branch })
     published = true
     removeWithRetry(lock, { force: true })
   }
@@ -3097,7 +3098,6 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     // After an uncertain ref write a repair preserves the prepared index, even if the ref cannot be read.
     keep = obstacles !== null
     const result = install(run, rollbackTree, publish, obstacles === null, base)
-    if (installing) forgetMove(installing)
     if (obstacles && result.state === "caught_up") publish()
     keep = keep && result.reason === "index_unverified"
     return result
@@ -3226,9 +3226,25 @@ function catchUp({ git, index, upstream, head, target, earlier }) {
   const uncertain = why => unverifiedIndex(`${why}, so the checkout's index may not match its branch`)
   const switched = () => uncertain("The checkout changed branch during the update")
   const attempt = obstacles => installCheckout({ git, index, head, target, branch: upstream.branch, obstacles, stillAtHead }, (run, rollbackTree, publish, ordinary, base) => {
+    // The ordinary move unlocks the installed index before moving the branch.
+    // Record its target before changing even the working files. Only a known
+    // refusal, confirmed installation or successful rollback retires it.
+    let installing
+    if (ordinary && !existsSync(unfinishedFile(index))) {
+      try {
+        installing = recordUnfinished(index, { target, branch: upstream.branch })
+      } catch (error) {
+        return unverifiedIndex(`Desk could not record the checkout target (${error.code})`)
+      }
+    }
+    const settled = result => {
+      if (installing) forgetMove(installing)
+      return result
+    }
     // Git checks every file before it writes any, so a refusal leaves them all alone.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
-    if (move.status !== 0 || move.error || move.signal) return ordinary ? { refusal: move } : refused(run, move)
+    if (ordinary && (move.error || move.signal)) return uncertain("Git did not confirm the checkout update")
+    if (move.status !== 0 || move.error || move.signal) return ordinary ? settled({ refusal: move }) : refused(run, move)
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
     if (ordinary) publish()
@@ -3237,25 +3253,26 @@ function catchUp({ git, index, upstream, head, target, earlier }) {
     if (!onBranch()) return ordinary ? changed : switched()
     const advanced = git(["update-ref", "--no-deref", "-m", "desk: catch up with delivered commits", upstream.merge, target, head])
     if (!onBranch()) return ordinary ? changed : switched()
-    if (advanced.status === 0 && !advanced.error && !advanced.signal) return { state: "caught_up" }
+    if (advanced.status === 0 && !advanced.error && !advanced.signal) return settled({ state: "caught_up" })
     // An exit status is not proof that the ref stayed put: update-ref can
     // time out after it has committed. Do not undo a possibly installed tree.
     const read = git(["rev-parse", "--verify", "-q", upstream.merge])
     const tip = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(tip)) return uncertain("Git did not report where the branch is after the update")
-    if (tip === target && (!ordinary || advanced.error || advanced.signal)) return onBranch() ? { state: "caught_up" } : switched()
-    if (alreadyInstalled(git, upstream, target)) return { state: "current" }
+    if (tip === target && (!ordinary || advanced.error || advanced.signal)) return onBranch() ? settled({ state: "caught_up" }) : switched()
+    if (alreadyInstalled(git, upstream, target)) return settled({ state: "current" })
     // A save can land on top of an update that Git did not confirm.
     const landed = !ordinary && tip !== head && git(["merge-base", "--is-ancestor", target, tip], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 1
     const rollback = rollbackTree(tip)
     const back = rollback && (ordinary ? git : run)(["read-tree", "-m", "-u", target, rollback], CHECKOUT_TIMEOUT_MS, smudge)
-    if (landed) {
-      if (!back || back.status !== 0 || back.error || back.signal) return uncertain("Git did not finish updating the files after another save reached the branch")
-      publish()
+    if (!back || back.status !== 0 || back.error || back.signal) {
+      if (ordinary || landed) return uncertain("Git did not finish restoring the checkout after the branch update")
+      return changed
     }
+    if (landed) publish()
     // The branch did not take the update, so the index from before it is the right one,
     // and any file still holding the incoming version matches at the next sync.
-    return changed
+    return settled(changed)
   })
   // A plain read-tree would silently skip a path upstream changed and reverted.
   if (earlier) {
