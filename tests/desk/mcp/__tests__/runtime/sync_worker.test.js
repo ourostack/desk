@@ -467,6 +467,79 @@ test("a late save already has its own detached worker when the server is killed 
   assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]).trim(), "last")
 })
 
+test("one server has one push worker at work: a save made while it runs waits for it in a small shell, and later saves share that wait", { skip: process.platform === "win32" }, async () => {
+  const { cloneA: repo } = await mkOriginWithClone()
+  // An Ouro agent's desk is a folder inside its repository.
+  const root = path.join(repo, "desk")
+  await fs.mkdir(root)
+  const children = []
+  let time = 0
+  const spawnImpl = (cmd, args) => {
+    const child = Object.assign(new EventEmitter(), { pid: 1000 + children.length, exitCode: null, signalCode: null, killed: false, unref() {}, cmd, args })
+    children.push(child)
+    return child
+  }
+  const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "linux" })
+  // What the shell is told: how long to sleep, whom to wait for and for how long at most.
+  const wait = (child) => child.args.slice(3, 6)
+  save()
+  assert.equal(children[0].cmd, "/bin/sh")
+  assert.deepEqual(wait(children[0]), ["2", "0", "0"], "nothing runs yet, so only the debounce is waited out")
+  assert.deepEqual(children[0].args.slice(6), [process.execPath, children[0].args[7], "--root", root, "--branch", "main", "--debounce-ms", "0"])
+  time = 4000
+  save()
+  assert.deepEqual(wait(children[1]), ["2", "1000", "30"], "the first worker is at work, so the next one waits for it")
+  time = 35_999
+  save()
+  assert.equal(children.length, 2, "a save shares a worker that is still waiting for its turn")
+  time = 36_000
+  save()
+  assert.equal(children.length, 3, "after the longest wait it may have started, so it cannot take another save")
+  children[1].exitCode = 0
+  time = 38_000
+  save()
+  assert.equal(children.length, 4, "the worker before it ended and its own debounce is over")
+})
+
+test("the waiting shell starts the worker only when the one before it has ended, or after its longest wait", { skip: process.platform === "win32" }, async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  let shell
+  const spawnImpl = (cmd, args) => { shell = { cmd, args }; return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, killed: false, unref() {} }) }
+  defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null })
+  const script = shell.args[1]
+  const timed = (...args) => {
+    const from = performance.now()
+    const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+    return { said: run.stdout.trim(), ms: performance.now() - from }
+  }
+  const before = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { stdio: "ignore" })
+  const ended = new Promise((resolve) => before.once("exit", resolve))
+  const child = spawn(shell.cmd, ["-c", script, "desk-push", "0", String(before.pid), "30", process.execPath, "-p", "'its turn'"], { stdio: ["ignore", "pipe", "inherit"] })
+  let said = ""
+  child.stdout.on("data", (chunk) => { said += chunk })
+  const closed = new Promise((resolve) => child.once("close", resolve))
+  await ended
+  assert.equal(said, "", "it waited while the worker before it ran")
+  await closed
+  assert.equal(said.trim(), "its turn")
+  const gaveUp = timed("0", String(process.pid), "1")
+  assert.equal(gaveUp.said, "its turn")
+  assert.ok(gaveUp.ms >= 900, `it waited ${gaveUp.ms} ms for a worker that never ended`)
+  assert.equal(timed("0", "0", "0").said, "its turn")
+})
+
+test("a worker that waited for its turn pushes nothing once the checkout is on another branch", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  const at = git(origin, ["rev-parse", "main"])
+  git(root, ["checkout", "-q", "-b", "private", "--track", "origin/main"])
+  await writeAndCommit(root, "private.md", "local only", "private")
+  assert.deepEqual(await runPushWorker({ root, branch: "main", debounceMs: 0, clock: instantClock }), { result: "skipped", reason: "upstream_gone" })
+  assert.equal(git(origin, ["rev-parse", "main"]), at)
+  let passed
+  await runSyncPushCli({ argv: ["--root", root, "--branch", "main"], runWorker: async (options) => { passed = options; return { result: "skipped" } }, io: { stdout: { write() {} }, stderr: { write() {} } } })
+  assert.equal(passed.branch, "main")
+})
+
 test("the real freshness command stays inside its deadline while a burst reaches the remote", async t => {
   const { origin, cloneA } = await mkOriginWithClone()
   await writeAndCommit(cloneA, "one.md", "one\n", "one")
