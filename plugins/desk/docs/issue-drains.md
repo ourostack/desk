@@ -7,6 +7,7 @@ node <desk>/plugins/desk/mcp/scripts/drains.js poll      # record changes, print
 node <desk>/plugins/desk/mcp/scripts/drains.js ack ...   # report a wake's delivery (each wake carries the exact command)
 node <desk>/plugins/desk/mcp/scripts/drains.js status    # one health line per drain, no poll
 node <desk>/plugins/desk/mcp/scripts/drains.js why owner/name#123   # why each wake for that issue was made
+node <desk>/plugins/desk/mcp/scripts/drains.js why --hold h7        # open issue waits for every part of h7
 ```
 
 ## Start an agent on whatever nobody is on
@@ -180,6 +181,19 @@ An independent backlog check must reconcile its own full list of claims and dura
 ### Review a wait
 
 Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
+
+**To hear when a hold ends sooner**, put its public alias and the part you need directly below the time. Give each independently restricted action or machine its own pair, even if the times match:
+
+```text
+Look again by: 2026-12-27T17:00Z
+Hold: h7:build
+Look again by: 2026-12-27T17:00Z
+Hold: h7:delete-a
+```
+
+Choose a fresh alias for each hold. Both names start with a lowercase letter and take up to 40 lowercase letters, digits or hyphens each. Keep the source and the meaning of sensitive names private. `drains why --hold h7` lists each matching issue, key, UTC time and whether Desk has offered the early review, across the last poll's inventory. An offer is not a receipt. The command reads `state.json` or `--state` without polling. It cannot infer holds from prose.
+
+When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alongside `"drains"` in the runner's private `config.json`. Keep prior entries and add each part as it ends. Use the same keys on shared observers. A missing entry, a change in wording or a public comment cannot end a hold. The next successful poll offers each matching issue once for that part, even on an unchanged listing. One event groups parts that ended together in `endedHolds`. A failed send keeps its receipt for retry. The review asks the owner to check current instructions, remove only the pair that ended and keep every other wait. It does not authorize work or change the issue. Until removed, each UTC time still has its usual review below.
 
 **The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it, remove the line and carry on. Otherwise write what you found and edit that line in place to set a new time. A later comment leaves every older line active. Quotes and code blocks do not count.
 

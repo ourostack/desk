@@ -23,6 +23,7 @@ import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
 import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
+import { validHoldName, waitsForHold } from "./issue-waits.js"
 import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
@@ -68,7 +69,7 @@ const identityError = (error) => {
 const text = (result) => JSON.stringify(result, null, 1)
 
 const WHY_TARGET = /^([^#\s/]+\/[^#\s/]+)#(\d+)$/u
-const WHY_NEEDS = "why needs an issue such as owner/name#123 or --relay <relay name>"
+const WHY_NEEDS = "why needs one issue such as owner/name#123, --hold <name> or --relay <relay name>"
 const usageError = (code, problem, fix) => new AxError({ code, exit: 2, thing: "why", problem, fix })
 /** The paths for a command's files, with `--config` and `--state` taking the place of the defaults. */
 const pathsOf = (defaults, flags) => ({
@@ -178,14 +179,24 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         report.status.push(...relayLines(env, now()), ...allStuckSaves({ env, now }).map((save) => `unmerged save: ${stuckLine(save)}`), ...ownerWarningLines({ env }))
         return withDesk(report, { script, env })
       }),
-      command("why", { ...READ, summary: "Print the recorded reason for each wake made for one issue, newest first, and what a merge relay decided about it; with --relay, that relay's recent fires, merges and what it waits on instead.", args: [{ name: "target", description: "The issue, as owner/name#123.", unless: "relay", missing: "needs an issue such as owner/name#123 or --relay <relay name>" }], flags: { state: STATE, relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." } }, examples: ["why owner/name#123", "why --relay <relay name>"] }, (input) => {
+      command("why", { ...READ, summary: "Show an issue's wakes and merge decisions, every open issue waiting on a hold, or a relay's latest actions and waits.",
+        args: [{ name: "target", description: "The issue, as owner/name#123.", unless: ["relay", "hold"], missing: WHY_NEEDS }],
+        flags: { state: STATE, relay: { type: "string", placeholder: "<relay name>", description: "A relay's name, instead of an issue." },
+          hold: { type: "string", placeholder: "<name>", description: "List all parts of this hold across the last issue inventory. Use the public alias alone, e.g. h7." } },
+        examples: ["why owner/name#123", "why --hold h7", "why --relay <relay name>"] }, (input) => {
+        const paths = pathsOf(drainPaths({ env }), input)
+        if (input.hold !== undefined) {
+          if (input.target || input.relay || !validHoldName(input.hold)) throw usageError("why-target", WHY_NEEDS, "run drains why --hold h7 with just the public alias")
+          const states = readDrainStates(paths.state, null)
+          if (!states) throw new AxError({ code: "desk-drains-state-invalid", exit: 1, thing: "why", problem: "The wait inventory is unreadable", fix: "Restore the original --state file and retry drains why --hold h7." })
+          return waitsForHold(states, input.hold)
+        }
         const files = relayPaths({ env })
         const relays = readRelayConfig(files.config)
         const relayStates = readRelayStates(files.state)
         if (input.relay) return whyRelay(relays, relayStates, input.relay)
         const target = WHY_TARGET.exec(input.target)
         if (!target) throw usageError("why-target", `${WHY_NEEDS}, not ${JSON.stringify(input.target)}`, "run drains why owner/name#123 or drains why --relay <relay name>")
-        const paths = pathsOf(drainPaths({ env }), input)
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
       command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {

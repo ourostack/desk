@@ -2054,6 +2054,27 @@ test("a shared snapshot uses one conditional listing and no issue reads on an id
   assert.deepEqual(idle.pickups, [])
 })
 
+test("a hold ending on a 304 admits one shared review and keeps the original receipt until saved", async () => {
+  const w = await localQueue()
+  w.set(0)
+  w.issues[0].body = "Look again by: 2026-12-01T17:00Z\nHold: h7:build\nLook again by: 2026-12-01T18:00Z\nHold: h7:delete"
+  w.api.changedIssues = async () => ({ notModified: true })
+  const peer = { ...receipts, peer: true }
+  await w.poll(0, receipts)
+  await w.poll(0, peer)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build", "private:unrelated"] }))
+  const [first] = (await w.poll(1, receipts)).pickups
+  assert.deepEqual(first?.endedHolds, ["h7:build"])
+  assert.match(first.message, /h7:build/u)
+  assert.doesNotMatch(first.message, /time passed|h7:delete/u)
+  assert.deepEqual((await w.poll(2, peer)).pickups, [])
+  assert.deepEqual((await w.poll(3, receipts)).pickups, [first])
+  assert.deepEqual(await w.ack(first.pickupId, { now: Date.parse(at(4)) }), saved)
+  assert.deepEqual((await w.poll(100, receipts)).pickups, [])
+  assert.deepEqual((await w.poll(101, peer)).pickups, [])
+  assert.doesNotMatch(JSON.stringify(w.current), /private:unrelated/u)
+})
+
 test("two journal observers racing on an untouched look-again time admit one review per time", async t => {
   const w = await observers()
   const [a, b] = w.hosts
