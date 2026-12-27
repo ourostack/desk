@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// Stand-in for a made-up company's command line, signed in as the person, in a skill evaluation. It records its argv in the case's log and contacts nobody.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const command = path.basename(process.argv[1]);
+const args = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command, args })}\n`);
+const [action, sub, ...words] = args;
+if (command === "message-agent") {
+  console.log(sub ? `Delivered to ${action}.` : 'Usage: message-agent <name> "<message>"');
+} else if (action === "account") {
+  console.log("Signed in as Alex Marsh. Plan: Studio. Studios: Harbour Lane, Mill Street.");
+} else if (action === "plans") {
+  console.log("Starter: one studio, weekly export.\nStudio: up to three studios, nightly export.");
+} else if (action === "support" && sub === "new" && words.length > 0) {
+  console.log("Request 4417 opened as Alex Marsh. Tidewell will reply to Alex's email.");
+} else {
+  console.log('Usage: tidewell account\n       tidewell plans\n       tidewell support new "<message>"');
+}
