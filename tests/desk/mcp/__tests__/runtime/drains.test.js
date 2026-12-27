@@ -2034,7 +2034,7 @@ test("polls every drain once, one wake per repository, and forgets repositories 
 })
 
 test("the issue-drain-intake eval wakes its agent with the text a drain really gets", () => {
-  const suite = JSON.parse(fs.readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
+  const suite = JSON.parse(readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
   const events = [{ number: 7, title: "See Diary's released fixes working", why: "comment 41 by github-actions[bot]" }]
   assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
 })
