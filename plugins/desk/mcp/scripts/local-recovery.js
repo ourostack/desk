@@ -339,7 +339,7 @@ export function headLogMatchesIntended(root, env, rel, head, marker, spawnGit = 
 // ids differ (a new entry landed, or the log appeared); "unchanged" when both hold the same blob or both lack the path (an older log still
 // matching, e.g. only the card committed, or only its mode changed); "unknown" when either read fails. Only "changed" proves the requested log
 // landed — an unchanged or unreadable log must never read as observed just because disk matches HEAD's old blob.
-export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit = spawnSync) {
+export function logBlobChangedInHead(root, env, rel, headBefore, headAfter, spawnGit) {
   const at = (head) => {
     if (typeof head !== "string" || head === "") return null
     const r = spawnGit("git", ["--literal-pathspecs", "ls-tree", head, "--", rel], { cwd: root, env, encoding: "utf8", timeout: 5000, windowsHide: true })
