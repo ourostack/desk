@@ -62,7 +62,7 @@ function readStoreFromGit(exec, timeoutMs) {
   try {
     const env = {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_EXEC_PATH: process.env.GIT_EXEC_PATH,
-      HOME: cwd, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: cwd,
+      HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: cwd,
       GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https",
     };
     const deadline = performance.now() + timeoutMs;
