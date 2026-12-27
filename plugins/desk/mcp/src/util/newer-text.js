@@ -15,7 +15,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSyn
 import * as path from "node:path"
 
 import { gitEnv } from "../runtime/deliver.js"
-import { treeLines } from "./cas-commit.js"
+import { splitEntry, treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
 
 export const NEWER_TEXT_FILE = /(?:^|\/)(?:track|log)\.md$/u
@@ -30,10 +30,11 @@ function gitIn(spawnGit, top) {
 }
 
 /** The files at `paths` in `commit`, as a map of path to `{ mode, sha }`; null when Git can't say. */
-function filesAt(spawnGit, top, commit, paths) {
+export function filesAt(spawnGit, top, commit, paths) {
   const lines = treeLines(spawnGit, top, commit, paths)
   return lines && new Map(lines.map((line) => {
-    const [meta, file] = line.split("\t")
+    // Split at the first tab only: a `track.md`/`log.md` under a path that itself holds a tab keeps its whole name, so its newer text is found (#3460).
+    const [meta, file] = splitEntry(line)
     const [mode, sha] = meta.split(" ")
     return [file, { mode, sha }]
   }))

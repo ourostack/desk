@@ -656,8 +656,11 @@ export async function runRecovery({
       report.log = { path: loggedPath, state: loggedPath === null ? null : logCommitState(root, env, loggedPath, report.git.headAfter) }
     }
     // A HEAD move alone does not prove THIS card committed: a deferred log entry or a concurrent writer also moves HEAD (#3460). Credit
-    // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the
-    // call. task_archive returns no desk_commit, so it keeps the plain HEAD-move reading; a Git check that cannot decide stays unknown.
+    // the card only when the tool's own commit (result.desk_commit) is reachable from the new HEAD and was not reachable before the call.
+    // A full archive returns no id (a folder rename keeps the plain commit route), so it cannot use that proof. Tie its credit to its own
+    // effect instead: an archive renames the card's path, so observe it only when that path actually changed between the heads. An
+    // unrelated writer's commit leaves the archived path untouched, so it reads unknown, never a HEAD-derived observe; an unmoved HEAD is
+    // not_observed.
     const headsKnown = report.git.headBefore !== null && report.git.headAfter !== null
     // A commit the tool made but whose id it could not learn (a folder or deletion keeps the plain commit route, which returns no id)
     // reads unknown, never a HEAD-derived success: the tool no longer reads HEAD for it, so there is no id to credit and no false observe (#3460).
@@ -671,7 +674,9 @@ export async function runRecovery({
       : result.commit?.status === "failed" ? "failed"
       : result.commit?.status === "unknown" ? "unknown"
       : !headsKnown ? "unknown"
-      : report.operation === "task_archive" && report.git.headBefore !== report.git.headAfter ? "observed"
+      : report.operation === "task_archive" && cardCommit === null
+        ? (report.git.headBefore === report.git.headAfter ? "not_observed"
+          : savedAt(root, env, report.git.headAfter, report.git.headBefore, ownPaths) ? "observed" : "unknown")
       : committedNoId ? "unknown"
       : cardCommit === null ? "not_observed"
       : inAfter === null || inBefore === null ? "unknown"

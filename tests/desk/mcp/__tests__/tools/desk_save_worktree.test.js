@@ -307,3 +307,62 @@ for (const change of ["edited", "archived"]) test(`a card saved from a stale wor
   assert.equal(again.status, "committed", JSON.stringify(again))
   assert.match(git(root, ["--git-dir", path.join(path.dirname(root), "origin.git"), "show", `main:${file}`]), /Another session's progress[\s\S]*Mine/u)
 })
+
+// A path someone types into desk_save stays a Git pattern through staging and the commit, but the worktree publication read the staged
+// entries with a literal pathspec, so `notes/*.md` matched no file and its matches never reached the remote. Publication must capture the
+// files the pattern staged, under their real names (#3460).
+test("a typed desk_save pattern publishes every file it matches, not the literal pattern", async () => {
+  const { root, worktree } = await fixture({ diverged: true })
+  await fs.writeFile(path.join(worktree, "notes/a.md"), "alpha\n")
+  await fs.writeFile(path.join(worktree, "notes/b.md"), "beta\n")
+  const result = await desk_save({ deskRoot: worktree, input: { paths: ["notes/*.md"], message: "Save notes" }, schedulePush() {} })
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["show", "origin/main:notes/a.md"]), "alpha")
+  assert.equal(git(root, ["show", "origin/main:notes/b.md"]), "beta")
+})
+
+// A fresh bare remote and a worktree on its default branch, seeded with the given files. Simpler than fixture() for deletion cases.
+async function remoteFixture(files) {
+  const base = await mkTempDeskRoot()
+  const root = path.join(base, "desk")
+  const origin = path.join(base, "origin.git")
+  const worktree = path.join(base, "worktree")
+  await fs.mkdir(root)
+  git(base, ["init", "-q", "--bare", "-b", "main", origin])
+  git(root, ["init", "-q", "-b", "main"])
+  git(root, ["config", "user.email", "test@example.com"])
+  git(root, ["config", "user.name", "Test"])
+  for (const [rel, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, rel)), { recursive: true })
+    await fs.writeFile(path.join(root, rel), content)
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Seed"])
+  git(root, ["remote", "add", "origin", origin])
+  git(root, ["push", "-q", "-u", "origin", "main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  git(root, ["worktree", "add", "-q", "-b", "lane", worktree, "origin/main"])
+  return { root, worktree }
+}
+
+const onRemote = (root, rel) => spawnSync("git", ["-C", root, "show", `origin/main:${rel}`], { encoding: "utf8" })
+
+// `ls-files` leaves a staged deletion out, so a removed glob match would stay on the remote while the save read as fine. The staged diff
+// names it, so an edited match is republished and a deleted one is removed (#3460).
+test("a typed desk_save pattern carries a staged deletion to the remote, not only edits", async () => {
+  const { root, worktree } = await remoteFixture({ "notes/edit.md": "before\n", "notes/gone.md": "doomed\n" })
+  await fs.writeFile(path.join(worktree, "notes/edit.md"), "after\n")
+  await fs.rm(path.join(worktree, "notes/gone.md"))
+  const result = await desk_save({ deskRoot: worktree, input: { paths: ["notes/*.md"], message: "Save notes" }, schedulePush() {} })
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.equal(git(root, ["show", "origin/main:notes/edit.md"]), "after")
+  assert.notEqual(onRemote(root, "notes/gone.md").status, 0, "the staged deletion must reach the remote")
+})
+
+test("a typed desk_save pattern whose every match is deleted removes them on the remote", async () => {
+  const { root, worktree } = await remoteFixture({ "notes/only.md": "doomed\n" })
+  await fs.rm(path.join(worktree, "notes/only.md"))
+  const result = await desk_save({ deskRoot: worktree, input: { paths: ["notes/*.md"], message: "Remove notes" }, schedulePush() {} })
+  assert.equal(result.status, "committed", JSON.stringify(result))
+  assert.notEqual(onRemote(root, "notes/only.md").status, 0, "an all-deletion glob must remove the match on the remote")
+})

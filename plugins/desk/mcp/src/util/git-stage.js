@@ -87,6 +87,19 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spaw
 const PATHSPEC_MAGIC = /[*?[\]\\]/u
 const literal = (relPaths) => relPaths.map((p) => (PATHSPEC_MAGIC.test(p) || p.startsWith(":") ? `:(literal)${p}` : p))
 
+// Replace only the typed glob paths (`notes/*.md`) with the real files they staged, root-relative, honored as patterns (never `:(literal)`),
+// so publication captures each match by name instead of a literal pattern that matches nothing on the remote. Plain file and folder paths
+// stay verbatim: a folder keeps publication's directory pathspec, which captures its deleted children too. The matches come from the staged
+// diff, not `ls-files`, so a match whose deletion is staged is named too and its removal reaches the remote. Falls back to the input when a
+// glob matched nothing or the read failed, so publication fails as it did before rather than publishing a different, emptier change (#3460).
+function stagedMatches(root, relPaths, spawnGit) {
+  const globs = relPaths.filter((p) => PATHSPEC_MAGIC.test(p))
+  if (globs.length === 0) return relPaths
+  const listed = run(spawnGit, root, ["diff", "--cached", "--name-only", "--no-renames", "--relative", "-z", "--", ...globs])
+  const matched = listed.status === 0 ? listed.stdout.split("\0").filter(Boolean) : []
+  return matched.length > 0 ? [...relPaths.filter((p) => !PATHSPEC_MAGIC.test(p)), ...matched] : relPaths
+}
+
 function run(spawnGit, root, args, extra = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
@@ -675,7 +688,9 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
   if (typeof stateBranch !== "string") {
     const target = defaultBranchForPublication(root, spawnGit)
-    if (target !== null) return publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+    // A path someone typed into desk_save (`notes/*.md`) is still a glob here; publication reads staged entries with a literal pathspec, so
+    // expand it to the real files it staged first, or those files never reach the remote (#3460). A card route's own path is already literal.
+    if (target !== null) return publishCardCommit({ root, relPaths: pattern ? stagedMatches(root, relPaths, spawnGit) : relPaths, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }

@@ -26,8 +26,11 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
   const topRes = runReadGit(dir, ["rev-parse", "--show-toplevel"], spawnGit)
   const prefixRes = runReadGit(dir, ["rev-parse", "--show-prefix"], spawnGit)
   if (topRes.status !== 0 || prefixRes.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
-  const top = String(topRes.stdout).trim()
-  const repoRel = `${String(prefixRes.stdout).trim()}${path.basename(filePath)}`
+  // Strip only Git's trailing newline, never `.trim()`, which would eat a leading or trailing space and point the read at the
+  // wrong top or prefix for a card whose folder name has one (#3460).
+  const noEol = (out) => String(out).replace(/\r?\n$/u, "")
+  const top = noEol(topRes.stdout)
+  const repoRel = `${noEol(prefixRes.stdout)}${path.basename(filePath)}`
   const listed = runReadGit(top, ["ls-tree", "-r", "-z", headCommit, "--", repoRel], spawnGit)
   if (listed.status !== 0) return { onGit: true, state: "unreadable", status: null, data: null }
   const record = String(listed.stdout).split("\0").find((entry) => {

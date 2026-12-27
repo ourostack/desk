@@ -1099,6 +1099,44 @@ for (const [operation, value, expected] of [
   })
 }
 
+// R4.1 for a full archive: when the archive returns no commit id of its own (a worktree/checkout publish, or a pending route), a HEAD
+// that moved cannot be told apart from an unrelated writer's commit, so the commit effect is unknown, never a HEAD-derived observe (#3460).
+test("a full archive with no commit id is not observed just because HEAD moved", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const archived = { status: "archived", path: "work/_archive/one/task.md" } // no desk_commit: a worktree/pending archive returns none
+  const launcher = async () => {
+    const toServer = new PassThrough()
+    const fromServer = new PassThrough()
+    const reply = (id, result) => fromServer.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n")
+    toServer.on("data", (chunk) => {
+      const request = JSON.parse(chunk.toString())
+      if (!request.id) return
+      if (request.method === "tools/list") return reply(request.id, { tools: [{ name: "task_archive" }] })
+      if (request.params?.name === "desk_status") return reply(request.id, { content: [{ type: "text", text: JSON.stringify({
+        state: "ready", root: { valid: true, path: root }, write_scope: { mode: "workspace", person: null, relative_path: "." },
+        sync: "no remote configured",
+      }) }] })
+      if (request.params?.name === "task_archive") {
+        // Another session commits, moving HEAD between the recovery's before/after snapshots. It is not this archive's commit.
+        writeFileSync(path.join(root, "unrelated.txt"), "another session's work\n")
+        git(root, "add", "unrelated.txt")
+        git(root, "commit", "-m", "Unrelated change by another session")
+        return reply(request.id, { content: [{ type: "text", text: JSON.stringify(archived) }] })
+      }
+      reply(request.id, {})
+    })
+    return { input: toServer, output: fromServer, close: async () => toServer.end() }
+  }
+  const result = await runRecovery({
+    argv: args(root, "task_archive"), env: env(), cwd: root,
+    input: input({ track: "work", slug: "one", outcome: "cancelled" }), launch: launcher,
+  })
+  assert.notEqual(result.report.git.headBefore, result.report.git.headAfter, "the unrelated commit must have moved HEAD")
+  assert.notEqual(result.report.effects.commit, "observed", "an unrelated HEAD move must not credit the archive")
+  assert.equal(result.report.effects.commit, "unknown", JSON.stringify(result.report))
+})
+
 test("person authority denial preserves card and HEAD", async () => {
   const root = fixture()
   const head = git(root, "rev-parse", "HEAD")
