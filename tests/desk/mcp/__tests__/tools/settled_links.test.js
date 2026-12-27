@@ -6,6 +6,7 @@ import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
@@ -103,4 +104,42 @@ test("task_focus and desk_context put it beside a quiet card's next step and lea
   assert.deepEqual(tight.task.settled_links, focused.settled_links, "a small budget cuts the card, not this")
   const ended = await taskFocus({ ...call, input: { ...call.input, turn_end: { kind: "done", shipped: "abc1234" } } })
   assert.equal(ended.settled_links, undefined)
+})
+
+const runUrl = (id) => `https://github.com/sample/pumps/actions/runs/${id}`
+const steps = (...rows) => ["## Steps", "", "| Step | Depends on | Repo | State | Evidence |", "|---|---|---|---|---|", ...rows].join("\n")
+const runReply = (id, conclusion, status = "completed") => ({
+  code: 0, stdout: JSON.stringify({ id, repository: { full_name: "Sample/Pumps" }, status, conclusion }),
+})
+
+test("a new session sees both finished runs on a queued step when opening the card or editing a different step", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const file = path.join(deskRoot, "water", "new-pump", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const queued = `| compare | — | pumps | in progress | queued: [first](${runUrl(71)}), ${runUrl(72)}?check_suite_focus=true |`
+  const card = `---\ntitle: New pump\nstatus: validating\n---\n\n${steps(queued, "| manual | — | pumps | pending | — |")}\n\n**Next step:** Both runs are queued.\n`
+  await fs.writeFile(file, card)
+  const input = { track: "water", slug: "new-pump" }
+  const gh = async (args) => {
+    const route = args.at(-1)
+    if (route === "/repos/sample/pumps/actions/runs/71") return runReply(71, "failure")
+    if (route === "/repos/sample/pumps/actions/runs/72") return runReply(72, "success")
+    throw new Error(`unexpected request: ${args}`)
+  }
+  const finished = [
+    { step: "compare", url: runUrl(71), status: "completed", conclusion: "failure" },
+    { step: "compare", url: runUrl(72), status: "completed", conclusion: "success" },
+  ]
+  assert.deepEqual((await taskFocus({ deskRoot, input, gh })).step_runs, finished)
+  const { task } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
+  assert.deepEqual(task.step_runs, finished)
+  assert.equal(await fs.readFile(file, "utf8"), card)
+  const updated = await task_update({ deskRoot, input: { ...input, step: { id: "manual", state: "in progress" } }, gh })
+  assert.equal(updated.status, "updated")
+  assert.deepEqual(updated.step_runs, finished)
+  assert.equal(updated.steps_refreshed, undefined)
+  const saved = await fs.readFile(file, "utf8")
+  assert.ok(saved.includes(queued))
+  assert.match(saved, /\| manual \| — \| pumps \| in progress \|/u)
+  assert.doesNotMatch(saved, /failure|success/u)
 })
