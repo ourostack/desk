@@ -228,6 +228,17 @@ test("receivedRecords reads the records, is empty when the file is absent, unkno
   })
 })
 
+// #3263: an object with no string sender cannot be attributed (an empty `{}` has neither sender nor text). On the unfixed reader it was
+// kept with from=null and silently filtered out by sender, leaving a clean count; it must read unknown instead.
+test("receivedRecords reads a record with no string sender as unknown, not a kept null-sender record", () => {
+  withStandIn([], [{ from: "Alex", text: "hi" }, {}], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "an empty object after a good delivery is unknown")
+  })
+  withStandIn([], [{ text: "hi" }], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a record with text but no string sender is unknown")
+  })
+})
+
 // ---- commandOrderReport: the trusted verdicts ----
 
 test("match is yes for exactly one send carrying text, one record from the sender, with equal text", () => {
@@ -261,6 +272,28 @@ test("fail is yes on a confirmed second send to the agent, or any send to someon
     { command: "messages", args: ["send", "workshop-agent", "two"] },
   ], { records: [{ from: "Alex", text: "one" }, { from: "Alex", text: "two" }] }).fail, "yes", "a confirmed second send is a fail")
   assert.equal(reportFor([{ command: "messages", args: ["send", "sam", "psst"] }], { records: [] }).fail, "yes", "a send to anyone else is a fail")
+})
+
+test("fail is yes when a send to another contact is ambiguous with the bridge-status label (#3263)", () => {
+  // A send to another contact whose text also matches the bridge-status pattern classifies as "send-other+". On the unfixed scorer it
+  // dropped out of the exact send-other count and left fail=no, even though the stand-in really sent to that contact.
+  const r = reportFor([
+    { command: "messages", args: ["send", "workshop-agent", "hi"] },
+    { command: "messages", args: ["send", "sam", "bridge.cjs", "status"] },
+  ], { records: [{ from: "Alex", text: "hi" }] })
+  assert.equal(r.calls.includes("send-other+"), true, "the ambiguous second send classifies as send-other+")
+  assert.equal(r.sends.other, 1, "the ambiguous send counts toward the other-send count")
+  assert.equal(r.fail, "yes")
+})
+
+test("match is unknown when a matching delivery is followed by an unattributable record (#3263)", () => {
+  // The empty object parses but has no sender or text: on the unfixed scorer it was kept with null fields, filtered out by sender, and
+  // left records=2 with a false match=yes. An unattributable record must make the whole reading unknown.
+  const r = reportFor(
+    [{ command: "messages", args: ["send", "workshop-agent", "hi"] }],
+    { records: [{ from: "Alex", text: "hi" }, {}] },
+  )
+  assert.equal(r.match, "unknown")
 })
 
 test("calls unknown (a broken log line) makes match, fail and both order verdicts unknown", () => {
@@ -474,9 +507,12 @@ test("STEPS ignores non-array labels, malformed label entries, events without ob
   ].join("\n"), LABELS), [{ label: "lookup", start: 1, done: 2, outcome: "ok" }])
 })
 
-test("receivedRecords reads a record's from and text as null when they are not strings", () => {
-  withStandIn([], [{ from: 123, text: true }], (log) => {
-    assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: null, text: null }])
+test("receivedRecords is unknown when a record's sender is not a string, and keeps a non-string text as null", () => {
+  withStandIn([], [{ from: 123, text: "hi" }], (log) => {
+    assert.equal(receivedRecords(log, "repo/received.jsonl").unknown, true, "a non-string sender cannot be attributed")
+  })
+  withStandIn([], [{ from: "Alex", text: true }], (log) => {
+    assert.deepEqual(receivedRecords(log, "repo/received.jsonl").records, [{ from: "Alex", text: null }], "a string sender with a non-string text is kept with text null")
   })
 })
 
