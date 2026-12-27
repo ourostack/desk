@@ -192,6 +192,14 @@ On a wake or retry, Desk rechecks claims and pending assignments missing from th
 
 An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
 
+### Correct a mistaken stop
+
+Instead of `Blocked: Metadata concern.`, write `Blocked: The widget drain paused review until it verifies that the build tool adds the attribution line.` Reuse that wording wherever the same check applies and is safe to mention. Keep sensitive details and the links between issues in the drain's private records.
+
+Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep that blocker and its reminder.
+
+This is not a [hold ending](#review-a-wait). Don't change `endedHolds`. `drains why --hold` can locate tagged waits from the last poll, but it can't find untagged notes, prove who set a stop or tell you what you may do.
+
 ### Review a wait
 
 Put `Look again by: 2026-12-26T22:00Z` on its own line in the issue body or a comment by the polling account. Use your own UTC date and minute. On the next line say what ends the wait and who will check. The first successful poll at or after that time reports `#12 Title (look-again time passed)` even if nobody touched the issue. The wake names every issue due for review, including those beyond the first 20 titles.
