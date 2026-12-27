@@ -1,1 +1,1 @@
-If moving a task or renaming a track would erase a newer task card on the default branch, Desk leaves the move staged and publishes nothing. The reply shows what differs and how to compare the two versions.
+If moving a task or renaming a track would erase a newer task card or an earlier merge on the default branch, Desk leaves the move staged and publishes nothing. The reply shows what differs and how to compare the two versions. An edit sent with a merge stays local until Desk can publish both together.

@@ -29,8 +29,11 @@ import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/path
 import { withCreatedDirs } from "../util/created-dirs.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
+import { git } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
+import { PUBLICATION_ENV, withPublicationMode } from "../runtime/publication-mode.js"
+import { worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
@@ -121,7 +124,20 @@ export async function moveTaskWith(update, args) {
   if (Object.keys(rest).length === 0) return moveTask(move)
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
-    const updated = hide(await update({ ...args, input: { ...rest, track, slug } }))
+    const spawnGit = args.spawnGit ?? spawnSync
+    const root = personPrefix(deskRoot, person)
+    const edit = { ...args, input: { ...rest, track, slug } }
+    // A feature checkout publishes synchronously. Keep the edit local until the move checks the destination,
+    // even if another writer takes it on a push retry. Compare against the source from before that local edit.
+    if (!worktreePublication() && defaultBranchForPublication(root, spawnGit) !== null) {
+      const head = git(spawnGit, root, ["rev-parse", "--verify", "HEAD^{commit}"])
+      if (!head.ok || !head.stdout.trim()) throw gitStepFailed("rev-parse", "reading HEAD before the merge", head.stderr || "HEAD has no commit")
+      move.cardBase = head.stdout.trim()
+      edit.env = { ...(args.env ?? process.env), [PUBLICATION_ENV]: "deferred" }
+      edit.schedulePush = () => "deferred"
+    }
+    const updated = hide(await (move.cardBase ? withPublicationMode(edit.env, () => update(edit)) : update(edit)))
+    if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
     const moved = await secondHalf(() => moveTask(move), "task_update: Send only the merge again: the update is saved.", hide)
     return { ...moved, update: updated }
   }
@@ -304,7 +320,7 @@ function stageWrites({ root, files, spawnGit }) {
  * `track.md` tables). A non-Git desk has no publication result. A failure
  * carries `commit`; only a successful Git write reports `published`.
  */
-function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive }) {
+function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive, cardBase }) {
   if (!isGitRepository(root, spawnGit)) return {}
   const folders = movedDirs.map((p) => relPath(root, p))
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
@@ -312,8 +328,9 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
-      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders })
-    return published.ok ? { published: published.published === true } : { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, keepLocal: Boolean(cardBase) })
+    if (!published.ok) return { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
+    return { published: published.published === true, checkout: published.checkout, checkout_note: published.checkout_note }
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
@@ -669,7 +686,7 @@ function trueOrAbsent(tool, field, value) {
  *
  * Returns: { status, from, to, updated_files, mentions, name_note?, merge_note?, commit?, desk_push? }
  */
-export async function moveTask({ deskRoot, input, checkOnly = false, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -855,10 +872,11 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
     files: writtenFiles,
     spawnGit,
   })
-  const { commit, published } = commitMove({
+  const { commit, published, checkout, checkout_note } = commitMove({
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
+    cardBase,
     writtenFiles,
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
@@ -879,6 +897,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, person = nu
   const result = {
     status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated",
     ...receipt,
+    ...(checkout ? { checkout, checkout_note } : {}),
     from: shownRelPath(deskRoot, srcDir),
     to: shownRelPath(deskRoot, destDir),
     updated_files: updatedFiles.map(shownPath),

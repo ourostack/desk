@@ -169,9 +169,9 @@ function movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, en
     detail = diff.status === 0 && hunks.some(line => /^[+-]/u.test(line))
       ? `On the default branch: ${side("-")}; staged here: ${side("+")}` : "See the full comparison in the recovery step"
   }
-  const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch, then repeat the move there"
+  const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch. If the destination is occupied, check whether the task already moved before retrying"
   return {
-    ...fail(relPaths, `${file} changed on the default branch. ${detail}`, "this move would replace a task card this checkout did not have",
+    ...fail(relPaths, `${file} on the default branch differs from the staged move. ${detail}`, "the source changed or the destination is occupied",
       "compare both paths with commit.route_around.steps[0]", `nothing was published. ${again}`),
     newer: { top, files, remoteRef, again, staged: true },
   }
@@ -265,7 +265,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
   const folders = movedFolders?.map(folder => path.posix.join(prefix, folder))
-  const beforeMove = folders && treeLines(spawnGit, top, cardBase, folders)
+  // Only the source can be removed. A staged deletion can hide a still-occupied destination on disk.
+  const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
   const knownCards = folders && new Set([...beforeMove, ...wanted])
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
@@ -291,7 +292,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
         return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
       if (folders) {
-        const changed = previous.find(line => line.endsWith("/task.md") && !knownCards.has(line))
+        const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
       }
       if (guarded.length > 0) {

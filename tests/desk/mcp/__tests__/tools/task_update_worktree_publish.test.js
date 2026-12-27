@@ -37,7 +37,11 @@ async function fixture({ policy = true, track = false } = {}) {
   await fs.mkdir(path.join(root, "track/existing"), { recursive: true })
   await fs.mkdir(path.join(root, ".desk"))
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD)
-  if (track) await fs.writeFile(path.join(root, "track/track.md"), "---\ntitle: Track\n---\n\n# Track\n")
+  if (track) {
+    await fs.writeFile(path.join(root, "track/track.md"), "---\ntitle: Track\n---\n\n# Track\n")
+    await fs.mkdir(path.join(root, "track/keeper"))
+    await fs.writeFile(path.join(root, "track/keeper/task.md"), CARD.replaceAll("Existing work", "Keep this"))
+  }
   if (policy) await fs.writeFile(path.join(root, ".desk/content-home.json"), JSON.stringify(POLICY))
   git(root, ["add", "."])
   git(root, ["commit", "-q", "-m", "Published context"])
@@ -108,6 +112,85 @@ test("a rejected track rename rechecks even a task added only on main", async ()
   assert.equal(pushes, 1)
   assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
   assert.match(result.commit.reason, /track\/added\/task\.md/u)
+})
+
+const mergeInput = { track: "track", slug: "existing", into_task: "keeper" }
+const history = "track/keeper/_iterations/2026-01-01-existing/merged-task.md"
+
+test("merging the same task twice keeps the other writer's merged card", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\nPublished edit.\n")
+  git(root, ["commit", "-qam", "Edit before merging"])
+  const merged = await TOOL_IMPLS.task_update({ deskRoot: root, input: mergeInput, schedulePush() {} })
+  assert.equal(merged.commit, undefined, JSON.stringify(merged))
+  assert.equal(`${merged.to}/merged-task.md`, history)
+  git(root, ["push", "-q", "origin", "main"])
+  assert.match(git(origin, ["show", `main:${history}`]), /Published edit/u)
+  const before = git(origin, ["rev-parse", "main"])
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {} })
+  assert.match(git(origin, ["show", `main:${history}`]), /Published edit/u)
+  assert.equal(git(origin, ["rev-parse", "main"]), before)
+  assert.match(result.commit.reason, /merged-task\.md.*Published edit/su)
+})
+
+test("an occupied merge destination cannot publish just the accompanying update, even on a push retry", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  await fs.mkdir(path.dirname(path.join(root, history)), { recursive: true })
+  await fs.writeFile(path.join(root, history), CARD + "\nTheir merge.\n")
+  git(root, ["add", history])
+  git(root, ["commit", "-qm", "Take the destination"])
+  let raced = false
+  const spawnGit = (command, args, options) => {
+    if (!raced && args.includes("push")) {
+      raced = true
+      git(root, ["push", "-q", "origin", "main"])
+    }
+    return spawnSync(command, args, options)
+  }
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "Local update." }, spawnGit, schedulePush() {} })
+  assert.ok(raced)
+  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+  assert.equal(remoteCard(origin), CARD)
+  assert.match(git(worktree, ["show", `:${history}`]), /Local update/u)
+  assert.match(result.commit.reason, /Their merge.*Local update/su)
+  assert.notEqual(result.update?.desk_pushed, true)
+})
+
+test("a merge publishes its accompanying edit with the move in a single push", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true })
+  let pushes = 0
+  const spawnGit = (command, args, options) => {
+    if (args.includes("push")) pushes++
+    return spawnSync(command, args, options)
+  }
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { ...mergeInput, note: "Same trip." }, spawnGit, schedulePush() {} })
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  assert.match(git(origin, ["show", `main:${history}`]), /Same trip\./u)
+  assert.equal(pushes, 1)
+  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+})
+
+test("a merge keeps the source edit local when main has a newer source", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\nTheir source edit.\n")
+  git(root, ["commit", "-qam", "Change the source"])
+  git(root, ["push", "-q", "origin", "main"])
+  const result = await TOOL_IMPLS.task_update({
+    deskRoot: worktree, input: { ...mergeInput, note: "Our note." },
+    schedulePush() { assert.fail("the update must not schedule a separate push") },
+  })
+  assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
+  assert.match(result.commit.reason, /Their source edit.*Our note/su)
+  assert.match(git(worktree, ["show", `:${history}`]), /Our note/u)
+})
+
+test("a staged deletion does not release a task name still occupied on main", async () => {
+  const { origin, worktree } = await fixture({ policy: false, track: true })
+  const before = git(origin, ["rev-parse", "main"])
+  git(worktree, ["rm", "-qr", "--", "track/keeper"])
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { track: "track", slug: "existing", to_slug: "keeper" }, schedulePush() {} })
+  assert.equal(git(origin, ["rev-parse", "main"]), before)
+  assert.match(result.commit.reason, /Keep this/u)
 })
 
 test("a task_update from a worktree is published, leaves nothing staged, and does not block the next one", async () => {
