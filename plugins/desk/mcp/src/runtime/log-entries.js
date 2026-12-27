@@ -164,7 +164,7 @@ export function readLogRecords({ dir }) {
 const lf = (text) => text.replaceAll("\r\n", "\n")
 
 /** The log on disk as `logGit` reads bytes, or null when there is no plain file there. */
-export function logOnDisk(top, rel) {
+function logOnDisk(top, rel) {
   const file = path.join(top, rel)
   return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, "latin1") : null
 }
