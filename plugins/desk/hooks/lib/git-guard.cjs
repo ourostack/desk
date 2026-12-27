@@ -111,7 +111,7 @@ const WATCH_INTERVAL_NOTE =
   "with HTTP 403. If this one is still running, stop it and start it again with an interval.";
 
 const BROWSER_HOME_NOTE =
-  "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile, so none of the person's settings get in. " +
+  "Leave HOME as it is and run it now: Playwright's chromium.launch() already starts with an empty temporary profile. None of the person's settings get in. " +
   "A browser with another HOME can open a macOS Keychain reset dialog on the person's screen, and its default button resets their keychain. " +
   "Give a temporary HOME only to the app under test.";
 const KEYCHAIN_TEST_NOTE =
