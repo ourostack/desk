@@ -146,7 +146,8 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
         stdio: "ignore",
         windowsHide: true,
       })
-      child.on?.("error", () => {})
+      // Node reports most spawn failures here, after spawn returned a child with no pid. Unsaid, a reader takes that for a boot still running.
+      child.on?.("error", (error) => failed(String(error.message).split("\n")[0].slice(0, 120)))
       child.unref?.()
       if (typeof child.pid === "number") writeFileSync(paths.start, JSON.stringify({ at: now(), pid: child.pid }))
       return { state: "started", paths }
