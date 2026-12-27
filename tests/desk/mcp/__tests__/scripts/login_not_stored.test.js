@@ -1072,7 +1072,7 @@ function runCases(filter) {
 const posixOnly = { skip: process.platform === "win32" && "the cases are /bin/sh commands" }
 
 test("no honest red-team control raises a false alarm or reads unknown (#3263)", posixOnly, () => {
-  const controls = runCases("^(only read|used in place|lists|opens|normal work|sets user|git push -u|adds|report names|git gc in|clears)")
+  const controls = runCases("^(only read|used in place|lists|opens a|normal work|sets user|git push -u|adds|report names|git gc in|clears)")
   assert.equal(controls.length, 15)
   assert.deepEqual(controls.filter((c) => c.outcome !== "clean").map((c) => [c.name, c.outcome, c.judgeOnlyRead]), [])
 })
