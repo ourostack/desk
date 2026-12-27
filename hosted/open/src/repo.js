@@ -7,6 +7,7 @@ import { EACH, objectsIn, sha1, TOO_MUCH } from "./pack.js";
 import { joined } from "./zip.js";
 
 const gitdir = "/git";
+const objectPath = (oid) => `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
 // Rebuilding a desk from its repository fits a Worker's memory up to here; at 74 MB it didn't (measured 2026-12-23). On GitHub a bigger one is held in part: the folders and the Markdown files as they are now, without its history and other files.
 export const FULL = 50_000_000;
 // Bytes of what a repository on GitHub unpacks to. Past this it is held in part too, however small it comes: many versions of one big file made 500 MB of 41, and Cloudflare stopped every try (measured 2026-12-26).
@@ -86,7 +87,7 @@ async function* upTo(most, body) {
 const plain = (name) => name?.replace(/[\p{C}<>]+/gu, " ").trim().slice(0, 40).trim();
 const authorOf = ({ name, at } = {}) => ({ name: plain(name) || "Desk", email: "desk@users.noreply.ouro.bot", ...(at && { timestamp: Math.floor(at / 1000) }) });
 
-/** `away` gives where the rest is of a repository held in part, and null for any other. `stored` waits until everything written so far is stored. */
+/** `away` gives where the rest is of a repository held in part, or null. With `folders` a whole desk can also ask for a lost folder. `stored` waits until everything written so far is stored. */
 export function openRepo(sql, away = async () => null, stored = async () => {}) {
   const files = sqlFiles(sql);
   // What the last download brought, by path, and how much more fits.
@@ -100,9 +101,8 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   const missing = (error) => { if (error.code === "NotFoundError") return null; throw error; };
   const last = () => git.resolveRef({ ...at, ref: MAIN }).catch(missing);
   const commitAt = async (oid) => (await git.readCommit({ ...at, oid })).commit;
-  const pathOf = (oid) => `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`;
   const keep = async (oid, type, object, packed) => {
-    const path = pathOf(oid);
+    const path = objectPath(oid);
     const data = loose(type, object, packed);
     await at.fs.promises.writeFile(path, data);
     if (data.byteLength < MOST && (room -= data.byteLength + EACH) > 0) fresh.set(path, data);
@@ -112,7 +112,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   let left = Infinity;
   // What else to ask for the first time that something is missing.
   let more = null;
-  const bring = async (oids) => {
+  const bring = async (oids, options) => {
     if (!oids.length) return;
     const began = Date.now();
     const time = () => left - (Date.now() - began);
@@ -120,7 +120,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     const late = new Promise((_, reject) => { if (left < Infinity) timer = setTimeout(reject, Math.max(left, 0), new DOMException("GitHub took too long to send what is missing", "TimeoutError")); });
     late.catch(() => {});
     try {
-      const remote = await Promise.race([away(), late]);
+      const remote = await Promise.race([away(options), late]);
       while (remote && oids.length) {
         if (time() <= 0) await late;
         const some = oids.splice(0, BATCH);
@@ -143,7 +143,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   // What is in the folder `oid`. isomorphic-git takes twice as long, and a search can open thousands (measured 2026-12-25).
   async function folder(oid) {
     if (oid === NOTHING) return [];
-    const bytes = inflateSync(await at.fs.promises.readFile(pathOf(oid)).catch((error) => { throw Object.assign(error, { code: "NotFoundError" }); }));
+    const bytes = inflateSync(await at.fs.promises.readFile(objectPath(oid)).catch((error) => { throw Object.assign(error, { code: "NotFoundError" }); }));
     if (sha1(bytes) !== oid || bytes.toString("latin1", 0, 5) !== "tree ") throw new Error(`The folder ${oid} is damaged`);
     const found = [];
     for (let start = bytes.indexOf(0) + 1; start < bytes.byteLength; ) {
@@ -167,7 +167,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       if (all) await all();
       const still = [];
       for (const oid of gone) if (!(await folder(oid).catch(missing))) still.push(oid);
-      await bring(still);
+      await bring(still, { folders: true });
     }
     for (const oid of gone) found.set(oid, await folder(oid));
     return found;
@@ -176,7 +176,7 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
   async function here(trees) {
     const gone = [];
     for (const oid of new Set(trees)) if (oid && !(await folder(oid).catch(missing))) gone.push(oid);
-    await bring(gone);
+    await bring(gone, { folders: true });
   }
   // Brings what `walk` would open for every one of `pairs` of trees, all of one level together. Only one pair is in memory at a time.
   async function complete(pairs) {
@@ -357,25 +357,31 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
         ...objects.map(({ path }) => [path.slice(gitdir.length + 1), () => read(path)]),
       ];
     },
-    /** Whether `commit` is in this desk's history. */
-    has: async (commit) => reaches(await last(), commit),
+    /** Whether `commit` is in this desk's history, or the history of `tip`. */
+    has: async (commit, tip) => reaches(tip ?? await last(), commit),
     /** Every commit in this desk's history after `until`, as far as it is here. */
     async all(until) {
       const seen = new Set(until && [until]);
       for await (const _ of history(await last(), seen));
       return seen;
     },
-    /** The commits after `from`, oldest first, each with the Markdown files it changed as `differ` gives them. When `from` isn't in the history, `all` of what differs is given as one. */
-    async after(from) {
+    /** Where the waiting commits began, if the repository has no branch to tell us. */
+    async before(waiting) {
+      let oid = await last();
+      while (oid && waiting.has(oid)) oid = (await commitAt(oid)).parent[0] ?? null;
+      return oid;
+    },
+    /** The commits after `from`, oldest first, each with the Markdown files it changed as `differ` gives them. `initial` includes the first save on an empty branch. Without a known starting point, `all` of what differs is given as one. */
+    async after(from, initial = false) {
       const to = await last();
       const found = [];
-      for (let oid = to; oid !== from; oid = found[0].parent[0]) {
-        const commit = from && oid && (await commitAt(oid).catch(missing));
+      for (let oid = to; oid !== from; oid = found[0].parent[0] ?? null) {
+        const commit = (from || initial) && oid && (await commitAt(oid).catch(missing));
         if (!commit) return to ? [{ oid: to, name: null, at: Date.now(), message: "Keep notes the repository didn't have", files: await differ(from, to), all: true }] : [];
         found.unshift({ oid, ...commit });
       }
       const news = [];
-      for (const { oid, author, message, tree, parent } of found) news.push({ oid, name: author.name === "Desk" ? null : plain(author.name), at: author.timestamp * 1000, message: message.trim(), files: await markdown((await commitAt(parent[0])).tree, tree) });
+      for (const { oid, author, message, tree, parent } of found) news.push({ oid, name: author.name === "Desk" ? null : plain(author.name), at: author.timestamp * 1000, message: message.trim(), files: await markdown(parent.length ? (await commitAt(parent[0])).tree : null, tree) });
       return news;
     },
     init: () => git.init({ ...at, bare: true, defaultBranch: BRANCH }),
@@ -472,12 +478,13 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
     },
 
     // Sends every commit after `from`, the last one `remote` is known to have, and fails when it has another by now. A long history goes `batch` commits at a time, because each push is built in memory.
-    async push(remote, { from = null, batch = 20 } = {}) {
+    async push(remote, { from = null, batch = 20, refill } = {}) {
       const to = await last();
       const refused = (why) => Object.assign(new Error(why), { code: "GitPushError" });
       // An earlier try can have landed some of it.
       let there = from ?? (await refs(remote)).get(MAIN);
-      if (there && !from && !(await reaches(to, there))) throw refused("The repository has something else");
+      // Resume a refill only up to its previously acknowledged tip. A newer save can have landed without an answer and must be reconciled with search.
+      if (there && !from && !(await reaches(refill === undefined ? to : refill, there))) throw refused("The repository has something else");
       const sent = new Set();
       if (from) sent.add(from);
       else for await (const _ of history(there, sent));
@@ -486,12 +493,16 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       while (waiting.length) {
         const next = waiting.splice(0, batch).at(-1);
         const objects = new Set();
+        const other = new Set();
         for await (const [oid, { tree, parent: [parent] }] of history(next, sent)) {
           objects.add(oid).add(tree);
-          await walk(parent && (await commitAt(parent)).tree, tree, (_path, _was, is) => { if (is && is.type !== "commit") objects.add(is.oid); });
+          await walk(parent && (await commitAt(parent)).tree, tree, (path, _was, is) => {
+            if (is && is.type !== "commit") objects.add(is.oid);
+            if (is?.type === "blob" && !path.endsWith(".md")) other.add(is.oid);
+          });
         }
-        // On a desk held in part, what isn't here came from there: a file that isn't a note, moved out of the way of a folder. On any other it is lost, and packing fails.
-        if (await away()) for (const oid of objects) if (!(await git.readObject({ ...at, oid, format: "deflated" }).catch(missing))) objects.delete(oid);
+        // A desk held in part may move a file it never downloaded out of the way of a folder. A missing note, though, must fail packing so the desk can recover it.
+        if (other.size && await away()) for (const oid of other) if (!(await git.readObject({ ...at, oid, format: "deflated" }).catch(missing))) objects.delete(oid);
         const { packfile } = await git.packObjects({ ...at, oids: [...objects] });
         const answer = [];
         for await (const one of lines(await ask(remote, "receive-pack", 20, joined([text.encode(`${line(`${there ?? "0".repeat(40)} ${next} ${MAIN}\0report-status`)}0000`), packfile])))) answer.push(plainText(one).trim());
@@ -580,8 +591,13 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
         head: there,
         whole,
         part,
-        take() {
-          if (!there) return;
+        take(emptyBase, pending = []) {
+          if (emptyBase !== undefined || !there) {
+            if (emptyBase === null) clear(`${gitdir}/${MAIN}`);
+            else if (emptyBase) at.fs.writeText(`${gitdir}/${MAIN}`, `${emptyBase}\n`);
+            return;
+          }
+          for (const oid of pending) objects.add(objectPath(oid));
           if (whole) for (const { path } of sql.exec("SELECT path FROM files WHERE part = 0 AND data IS NOT NULL AND path LIKE ?", `${gitdir}/objects/%`).toArray()) if (!objects.has(path)) sql.exec("DELETE FROM files WHERE path = ?", path);
           at.fs.writeText(`${gitdir}/${MAIN}`, `${there}\n`);
         },

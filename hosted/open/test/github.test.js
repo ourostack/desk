@@ -8,7 +8,7 @@ import { after, before, beforeEach, test } from "node:test";
 import { browser, connect, person, startService } from "./service.js";
 
 let service;
-before(async () => { service = await startService(); });
+before(async () => { service = await startService({ entry: "test/alarm-worker.js" }); });
 beforeEach(() => service.renew());
 after(() => service?.close());
 
@@ -226,6 +226,325 @@ test("a lost desk comes back from GitHub, and changes there turn up within a min
   const found = await desk.search({ words: "key" });
   assert.match(found.text, /With Jo now/);
   assert.ok(!/blue pot/.test(found.text));
+});
+
+async function onGitHub(t, name, seed, options) {
+  const desk = await connect(service, person());
+  const [{ id }] = await service.rows("SELECT id FROM accounts ORDER BY rowid DESC LIMIT 1");
+  const repository = service.github.make(name, options);
+  if (seed) edit(t, repository, seed);
+  await service.rows(`UPDATE accounts SET github = '${JSON.stringify({ installation: repository.installation, id: repository.id, name })}' WHERE id = '${id}'`);
+  t.after(() => (service.github.state.down = false));
+  return {
+    desk, repository,
+    show: (file) => git(repository.at, "show", `main:${file}`),
+    inspect: (change) => service.stores((db) => {
+      if (db.prepare("SELECT value FROM facts WHERE name = 'name'").get()?.value !== id) return false;
+      change(db);
+      return true;
+    }),
+    async alarms(times) {
+      for (let i = 0; i < times; i++) assert.equal((await fetch(`${service.url}/__alarm/${id}`)).status, 204);
+    },
+  };
+}
+
+for (const copy of ["exact", "wrong", "newer", "absent", "forgotten", "racing", "empty"]) test(`an unsent save loses its Git object (${copy})`, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, `sam/lost-${copy}`, copy === "empty" ? null : add("a.md", "# A\n\nanteater\n"), copy === "absent" ? BIG : {});
+  assert.match((await desk.search({ words: "anteater" })).text, copy === "empty" ? /empty/ : /# A/);
+  service.github.state.down = true;
+  assert.match((await desk.save({ title: "W", text: "tapir" })).text, /isn't safely saved yet/);
+  const { note, version } = await desk.search({ words: "tapir" });
+  const path = `notes/${note}.md`;
+  const append = copy === "newer" || copy === "racing";
+  if (append) assert.match((await desk.save({ note, add: "okapi" })).text, /isn't safely saved yet/);
+  if (copy === "forgotten") assert.match((await desk.save({ note, version, forget: true })).text, /still being removed/);
+  assert.match((await desk.save({ title: "Next", text: "ibex" })).text, /isn't safely saved yet/);
+  service.github.state.down = false;
+  await service.stop();
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# W\n\ntapir\n") });
+  let lost;
+  inspect((db) => {
+    lost = db.prepare("DELETE FROM files WHERE path = ? RETURNING *").get(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+    assert.ok(lost);
+    if (copy === "wrong") db.prepare("UPDATE notes SET body = 'wrong text' WHERE name = ?").run(path);
+    if (copy === "absent" || copy === "empty") db.prepare("DELETE FROM notes WHERE name = ?").run(path);
+  });
+  const theirs = (dir) => {
+    mkdirSync(join(dir, "notes", note.split("/")[0]), { recursive: true });
+    add(path, "# Theirs\n\npanda\n")(dir);
+  };
+  // On a desk held in part, the missing save alone must start recovery, even if GitHub hasn't moved on.
+  if (copy !== "absent" && copy !== "empty") edit(t, repository, (dir) => {
+    add("b.md", "# B\n\nwombat\n")(dir);
+    if (copy === "newer") theirs(dir);
+  });
+  if (copy === "racing") {
+    service.github.state.meanwhile = [() => edit(t, repository, theirs)];
+    t.after(() => (service.github.state.meanwhile = []));
+  }
+  await service.start();
+  await alarms(4);
+  assert.equal(show(path.replace(/\/w\.md$/, "/next.md")), "# Next\n\nibex");
+  const { text } = await desk.search({ words: copy === "empty" ? "ibex" : copy === "absent" ? "anteater" : "wombat" });
+  assert.match(text, copy === "empty" ? /# Next/ : copy === "absent" ? /# A/ : /# B/);
+  const later = await desk.save({ title: "Later", text: "alpaca" });
+  assert.equal(later.isError, false, later.text);
+  assert.equal(show(`notes/${later.note}.md`), "# Later\n\nalpaca");
+  if (copy === "exact") {
+    assert.equal(git(repository.at, "rev-parse", `main:${path}`), oid);
+    assert.doesNotMatch(text, /isn't safely saved|couldn't send/);
+  } else {
+    assert.ok(text.includes(note) && text.includes(oid.slice(0, 12)), text);
+    if (!append) assert.throws(() => show(path));
+    else {
+      assert.equal(show(path), "# Theirs\n\npanda");
+      assert.equal(show(path.replace(/\.md$/, "-2.md")), "# W\n\ntapir\n\nokapi");
+    }
+    await service.stop();
+    inspect((db) => assert.deepEqual(db.prepare("SELECT path FROM changes WHERE sent = 0").all().map((row) => row.path), [path]));
+    await service.start();
+    assert.ok((await desk.search({ words: "alpaca" })).text.includes(note));
+    if (copy === "wrong" || copy === "forgotten") {
+      await service.stop();
+      inspect((db) => {
+        db.prepare("INSERT INTO files (path, part, folder, data) VALUES (?, ?, ?, ?)").run(lost.path, lost.part, lost.folder, lost.data);
+        // A previous interrupted download makes this one replace the entire local object store.
+        db.exec("INSERT OR REPLACE INTO facts VALUES ('taking', '1')");
+      });
+      await service.start();
+      await alarms(2);
+      if (copy === "forgotten") {
+        edit(t, repository, add("c.md", "civet\n"));
+        assert.equal((await desk.save({ title: "More", text: "elk" })).isError, false);
+        assert.doesNotMatch(git(repository.at, "ls-tree", "-r", "--name-only", "main"), /\/w(-\d+)?\.md/);
+        assert.match((await desk.search({ note })).text, /no note called/);
+      } else {
+        assert.equal(git(repository.at, "rev-parse", `main:${path}`), oid);
+        assert.equal(git(repository.at, "rev-list", "--count", "main", "--", path), "1");
+        assert.doesNotMatch((await desk.search({ words: "alpaca" })).text, /couldn't send/);
+      }
+    }
+  }
+  assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+});
+
+for (const action of ["forget", "replace", "reuse", "append", "twice", "conflict"]) test(`forgetting a note after a lost edit (${action})`, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, `sam/forget-${action}`, (dir) => {
+    mkdirSync(join(dir, "t"));
+    add("t/a.md", "# A\n\nanteater\n")(dir);
+  });
+  const { note, version } = await desk.search({ words: "anteater" });
+  const forget = async () => assert.match((await desk.save({ note, version: (await desk.search({ note })).version, forget: true })).text, /still being removed/);
+  const recreate = async (text) => assert.match((await desk.save({ folder: "t", title: "A", text })).text, /isn't safely saved yet/);
+  const append = ["append", "twice", "conflict"].includes(action);
+  service.github.state.down = true;
+  assert.match((await desk.save({ note, text: "tapir", version })).text, /isn't safely saved yet/);
+  if (append) assert.match((await desk.save({ note, add: "badger" })).text, /isn't safely saved yet/);
+  await forget();
+  if (action === "reuse" || append) await recreate("gazelle");
+  if (action === "twice") {
+    await forget();
+    await recreate("zebra");
+  }
+  service.github.state.down = false;
+  if (action === "replace" || action === "conflict") edit(t, repository, add(note, "replacement\n"));
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\ntapir\n") });
+  await service.stop();
+  inspect((db) => assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`).changes, 1));
+  await service.start();
+  await alarms(2);
+  if (action === "replace" || action === "conflict") assert.equal(show(note), "replacement");
+  if (action === "reuse" || append) {
+    const kept = action === "conflict" ? "t/a-2.md" : note;
+    assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main"), action === "conflict" ? "t/a-2.md\nt/a.md" : "t/a.md");
+    assert.equal(show(kept), action === "twice" ? "# A\n\nzebra" : "# A\n\ngazelle");
+    assert.doesNotMatch((await desk.search({ note: kept })).text, /anteater|tapir|badger/);
+  } else if (action === "forget") {
+    assert.equal(git(repository.at, "ls-tree", "--name-only", "main"), "");
+    assert.doesNotMatch((await desk.search({ note })).text, /anteater/);
+  }
+});
+
+for (const scenario of ["repeated", "identical", "both"]) test(`replaying a conflict follows the note's own edits (${scenario})`, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, `sam/lineage-${scenario}`, (dir) => {
+    mkdirSync(join(dir, "t"));
+    add("t/a.md", "# A\n\nanteater\n")(dir);
+  });
+  const { note } = await desk.search({ words: "anteater" });
+  const write = async (args) => assert.match((await desk.save(args)).text, /isn't safely saved yet|still being removed/);
+  const editNote = async (args) => write({ note, version: (await desk.search({ note })).version, ...args });
+  const repeat = scenario !== "identical";
+  const identical = scenario !== "repeated";
+  service.github.state.down = true;
+  await editNote({ text: "tapir" });
+  await write({ note, add: "badger" });
+  await editNote({ forget: true });
+  await write({ folder: "t", title: "A", text: "gazelle" });
+  if (repeat) {
+    await editNote({ text: "tapir" });
+    await editNote({ forget: true });
+    await write({ folder: "t", title: "A", text: "zebra" });
+  }
+  service.github.state.down = false;
+  edit(t, repository, (dir) => {
+    if (identical) writeFileSync(join(dir, "t/b.md"), "# A\n\ntapir\n\nbadger\n");
+    add(note, "theirs\n")(dir);
+  });
+  const upstream = git(repository.at, "rev-parse", "main");
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\ntapir\n") });
+  await service.stop();
+  inspect((db) => assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`).changes, 1));
+  await service.start();
+  await alarms(3);
+  assert.equal(show(note), "theirs");
+  assert.equal(show("t/a-2.md"), repeat ? "# A\n\nzebra" : "# A\n\ngazelle");
+  assert.equal(git(repository.at, "diff", "--name-only", upstream, "main"), "t/a-2.md");
+  if (identical) assert.equal(git(repository.at, "log", "--format=%H", `${upstream}..main`, "--", "t/b.md"), "");
+  if (repeat) assert.match((await desk.search({ words: "gazelle" })).text, /No note has/);
+});
+
+test("a recovered append stays a whole note if its new name is taken before the push", async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, "sam/append-twice", add("a.md", "# A\n\nanteater\n"));
+  const { note } = await desk.search({ words: "anteater" });
+  service.github.state.down = true;
+  assert.match((await desk.save({ note, add: "tapir" })).text, /isn't safely saved yet/);
+  service.github.state.down = false;
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\nanteater\n\ntapir\n") });
+  let lost;
+  await service.stop();
+  inspect((db) => {
+    lost = db.prepare("DELETE FROM files WHERE path = ? RETURNING *").get(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+    db.prepare("DELETE FROM notes WHERE name = ?").run(note);
+  });
+  edit(t, repository, add("a.md", "first replacement\n"));
+  await service.start();
+  await alarms(1);
+  await service.stop();
+  inspect((db) => db.prepare("INSERT INTO files (path, part, folder, data) VALUES (?, ?, ?, ?)").run(lost.path, lost.part, lost.folder, lost.data));
+  service.github.state.meanwhile = [() => edit(t, repository, add("a-2.md", "second replacement\n"))];
+  t.after(() => (service.github.state.meanwhile = []));
+  await service.start();
+  await alarms(2);
+  assert.equal(show("a.md"), "first replacement");
+  assert.equal(show("a-2.md"), "second replacement");
+  assert.equal(git(repository.at, "rev-parse", "main:a-2-2.md"), oid);
+});
+
+test("an interrupted refill resumes from its first batch without losing the rest of the original history", async (t) => {
+  const { desk, repository, show, alarms } = await onGitHub(t, "sam/refill", (dir) => {
+    add("a.md", "anteater\n")(dir);
+    for (let i = 2; i <= 23; i++) add("other.txt", `keep ${i}\n`)(dir);
+  });
+  assert.match((await desk.search({ words: "anteater" })).text, /anteater/);
+  const original = git(repository.at, "rev-parse", "main");
+  git(repository.at, "update-ref", "-d", "refs/heads/main");
+  const { github } = service;
+  const { answer } = github;
+  t.after(() => (github.answer = answer));
+  let sent = 0;
+  github.answer = (request, url, body, json, response) => url.pathname.endsWith("/git-receive-pack") && ++sent > 1 ? json({}, 503) : answer(request, url, body, json, response);
+  assert.match((await desk.save({ title: "Next", text: "ibex" })).text, /isn't safely saved yet/);
+  assert.equal(git(repository.at, "rev-list", "--count", "main"), "20");
+  github.answer = answer;
+  await service.stop();
+  await service.start();
+  const { note } = await desk.search({ words: "ibex" });
+  await alarms(2);
+  assert.equal(git(repository.at, "rev-parse", "main^"), original);
+  assert.equal(show("other.txt"), "keep 23");
+  assert.equal(show(`notes/${note}.md`), "# Next\n\nibex");
+});
+
+for (const racing of [false, true]) test(`a deletion on GitHub ${racing ? "during the push" : "before recovery"} stays deleted after a held edit is found`, async (t) => {
+  const { desk, repository, inspect, alarms } = await onGitHub(t, `sam/removed-${racing}`, add("a.md", "# A\n\nanteater\n"));
+  const { note, version } = await desk.search({ words: "anteater" });
+  service.github.state.down = true;
+  assert.match((await desk.save({ note, version, text: "tapir" })).text, /isn't safely saved yet/);
+  service.github.state.down = false;
+  const { oid } = await isomorphic.hashBlob({ object: Buffer.from("# A\n\ntapir\n") });
+  let lost;
+  await service.stop();
+  inspect((db) => {
+    lost = db.prepare("DELETE FROM files WHERE path = ? RETURNING *").get(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+    db.prepare("DELETE FROM notes WHERE name = ?").run(note);
+  });
+  await service.start();
+  await alarms(1);
+  assert.match((await desk.search({ note })).text, /anteater/);
+  const remove = () => edit(t, repository, (dir) => { git(dir, "rm", "a.md"); add("b.md", "# B\n\nwombat\n")(dir); });
+  if (racing) {
+    service.github.state.meanwhile = [remove];
+    t.after(() => (service.github.state.meanwhile = []));
+  } else remove();
+  await service.stop();
+  inspect((db) => db.prepare("INSERT INTO files (path, part, folder, data) VALUES (?, ?, ?, ?)").run(lost.path, lost.part, lost.folder, lost.data));
+  await service.start();
+  await alarms(2);
+  assert.equal(git(repository.at, "ls-tree", "-r", "--name-only", "main"), "b.md");
+  assert.match((await desk.search({ words: "wombat" })).text, /# B/);
+  assert.equal((await desk.save({ title: "After", text: "ibex" })).isError, false);
+  assert.throws(() => git(repository.at, "show", "main:a.md"));
+});
+
+for (const start of ["empty", "whole", "part"]) test(`a push with a lost answer repairs search even when its commit hasn't changed (${start})`, async (t) => {
+  const { desk, repository, inspect, alarms } = await onGitHub(t, `sam/ack-${start}`, start === "empty" ? null : add("a.md", "# A\n"), start === "part" ? BIG : {});
+  const { github } = service;
+  const { answer } = github;
+  t.after(() => (github.answer = answer));
+  github.answer = async (request, url, body, json, response) => {
+    if (!url.pathname.endsWith("/git-receive-pack")) return answer(request, url, body, json, response);
+    await new Promise((end) => answer(request, url, body, json, { writeHead: () => ({ end }) }));
+    json({}, 503);
+  };
+  assert.match((await desk.save({ title: "W", text: "tapir" })).text, /isn't safely saved yet/);
+  github.answer = answer;
+  const head = git(repository.at, "rev-parse", "main");
+  const path = git(repository.at, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "main");
+  const oid = git(repository.at, "rev-parse", `main:${path}`);
+  await service.stop();
+  inspect((db) => {
+    db.prepare("DELETE FROM files WHERE path = ?").run(`/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`);
+    db.prepare(start === "part" ? "DELETE FROM notes WHERE name = ?" : "UPDATE notes SET body = 'wrong' WHERE name = ?").run(path);
+  });
+  await service.start();
+  await alarms(2);
+  const { text } = await desk.search({ words: "tapir" });
+  assert.match(text, /# W\n\ntapir/);
+  assert.doesNotMatch(text, /couldn't send|isn't safely saved/);
+  assert.equal(git(repository.at, "rev-parse", "main"), head);
+});
+
+test("a missing folder from GitHub is fetched again before sending the saves made on it", async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, "sam/lost-folder", (dir) => {
+    for (const folder of ["t", "u"]) mkdirSync(join(dir, folder));
+    writeFileSync(join(dir, "t/a.md"), "# A\n\nmole\n");
+    writeFileSync(join(dir, "t/b.md"), "# B\n\nbat\n");
+    add("u/c.md", "# C\n\nseal\n")(dir);
+  });
+  assert.match((await desk.search({ words: "mole" })).text, /t\/a\.md/);
+  const tree = git(repository.at, "rev-parse", "main:t");
+  const path = `/git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+  service.github.state.down = true;
+  for (const [note, add] of [["t/a.md", "tapir"], ["u/c.md", "ibex"]]) assert.match((await desk.save({ note, add })).text, /isn't safely saved yet/);
+  service.github.state.down = false;
+  await service.stop();
+  inspect((db) => assert.equal(db.prepare("DELETE FROM files WHERE path = ?").run(path).changes, 1));
+  await service.start();
+  await alarms(6);
+  assert.equal(show("t/a.md"), "# A\n\nmole\n\ntapir");
+  assert.equal(show("t/b.md"), "# B\n\nbat");
+  assert.equal(show("u/c.md"), "# C\n\nseal\n\nibex");
+  const later = await desk.save({ title: "Later", text: "alpaca" });
+  assert.equal(show(`notes/${later.note}.md`), "# Later\n\nalpaca");
+  assert.equal(git(repository.at, "rev-list", "--count", "main"), "4");
+  assert.equal(git(repository.at, "fsck", "--full", "--no-dangling"), "");
+  await service.stop();
+  inspect((db) => {
+    assert.ok(db.prepare("SELECT 1 FROM files WHERE path = ?").get(path));
+    assert.equal(db.prepare("SELECT count(*) AS n FROM changes WHERE sent = 0").get().n, 0);
+  });
+  await service.start();
 });
 
 test("a download from GitHub that fails halfway loses nothing", async (t) => {
