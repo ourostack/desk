@@ -688,7 +688,7 @@ export async function runMigrationCli({ argv, env = process.env, io, pluginRoot,
     const run = (section) => watchIndex(`${args.id}:${blockTag[section]}`, () => runBlock(migration.blocks[section], { env: blockEnv, cwd, timeoutMs: 2 ** 31 - 1, outputChars: Infinity, spawn }))
 
     const needsFolder = (result) => {
-      if (result.folderProblem) throw new AxError({ code: "folder-unusable", exit: 1, thing: cwd, problem: `the folder this command ran in ${result.folderProblem}, so the migration could not start`, fix: `change to a folder you can open, then run migrations run ${args.id} again with the same flags` })
+      if (result.folderProblem) throw new AxError({ code: "folder-unusable", exit: 1, thing: cwd, problem: `the folder this command ran in ${result.folderProblem}, and a migration needs a folder it can start in`, fix: `change to a folder you can open, then run migrations run ${args.id} again with the same flags` })
       return result
     }
     const detect = needsFolder(await run("Detect"))
