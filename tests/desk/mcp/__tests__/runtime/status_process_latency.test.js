@@ -36,7 +36,6 @@ test(`the MCP process answers status, list and ping within 200 ms while the desk
       assert.equal(result.status, 0, result.stderr)
     }
   }
-  const marker = path.join(base, "root-looked-at.json")
   const config = path.join(base, "binding.json")
   writeFileSync(config, JSON.stringify({ schema_version: 1, desk: { root: a, state_branch: "main" },
     desk_runtime: { semantic: "unsupported" } }))
@@ -113,14 +112,16 @@ test(`the MCP process answers status, list and ping within 200 ms while the desk
   }
   for (const name of ["DESK", "DESK_ACTIVATION_CONFIG", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"]) delete env[name]
   assert.equal(recordCopilotSession({ sessionId: env.COPILOT_AGENT_SESSION_ID, folder: cwd, activationConfig: config, env }), true)
-  const child = fork(fileURLToPath(new URL("./_status_process.js", import.meta.url)), [marker], {
+  const child = fork(fileURLToPath(new URL("./_status_process.js", import.meta.url)), [], {
     cwd, env, execArgv: [], stdio: ["pipe", "pipe", "pipe", "ipc"], windowsHide: true,
   })
   let stderr = ""
   child.stderr.on("data", (chunk) => { stderr += chunk })
   let closedReport
+  let inspectedRoot
   let trace = null
   child.on("message", (message) => {
+    if (message.type === "root") inspectedRoot = message.root
     if (message.type === "closed") closedReport = message
     if (message.type === "diagnostics") trace = message.trace
   })
@@ -163,11 +164,11 @@ test(`the MCP process answers status, list and ping within 200 ms while the desk
     if (typeof value.nudge === "string") leadSeen = value.nudge
     return value
   }
-  const current = async (root, requireSeam = false) => {
+  const current = async (root) => {
     const deadline = Date.now() + 15000
     while (Date.now() < deadline) {
       const value = await status()
-      if (value.root?.path === root && value.write_scope !== undefined && (!requireSeam || existsSync(marker))) {
+      if (value.root?.path === root && value.write_scope !== undefined && inspectedRoot !== undefined) {
         if (!busyIndex || root !== b || value.search?.index_error === "SQLITE_BUSY") return value
       }
       if (value.root?.path && value.root.path !== root) {
@@ -179,16 +180,12 @@ test(`the MCP process answers status, list and ping within 200 ms while the desk
       }
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
-    assert.fail(`no completed same-context status for ${root}; ${stderr}`)
+    assert.fail(`no completed same-context status for ${root}; last slow folder check: ${inspectedRoot}; ${stderr}`)
   }
-  // A cheap or cached same-context DB result can precede the later snapshot
-  // phase. Qualification requires the actual blocked phase, not just that
-  // earlier availability; keep the same readiness deadline and protocol caps.
-  const first = await current(a, true)
+  const first = await current(a)
   assert.equal(first.write_scope.mode, "workspace")
   assert.ok(first.status_detail_from, "slow current detail must retain its real computation start")
-  assert.ok(existsSync(marker), "qualification must wait on the slow folder")
-  assert.equal(JSON.parse(readFileSync(marker, "utf8")).root, a)
+  assert.equal(inspectedRoot, a, "qualification must reach the slow folder check on A")
   if (!busyIndex) {
     const deadline = Date.now() + 15000
     while (!existsSync(hostMarker) || !leadSeen) {
@@ -234,6 +231,8 @@ test(`the MCP process answers status, list and ping within 200 ms while the desk
   assert.equal(second.root.path, b)
   assert.equal(second.write_scope.mode, "workspace")
   assert.notEqual(second.status_detail_from, first.status_detail_from)
+  // IPC and the MCP response use separate pipes. Check the last notification after the child exits.
+  t.after(() => assert.equal(inspectedRoot, b, "qualification must reach the slow folder check on B"))
   if (!busyIndex) {
     for (const root of [a, b]) assert.equal(existsSync(indexDbPath(path.join(root, ".state"))), false, "read-only startup must leave both desks unindexed")
   }
