@@ -633,8 +633,11 @@ test("a desk held whole that grows past what can be stays whole until it is load
   const { answer } = github;
   t.after(() => Object.assign(github, { answer }) && (github.state.down = false));
   assert.match((await desk.search({ words: "word7" })).text, /# Task 7/);
-  edit(t, repository, (copy) => { const log = "some words more ".repeat(125_000); for (let n = 0; n < 60; n += 1) add("log.txt", `${log}${n}\n`)(copy); });
-  assert.match((await desk.save({ title: "Grown", text: "A narwhal." })).text, /^Saved\./);
+  // Half at a time, because one download that is too much takes only part of it at once.
+  for (const [from, more] of [[0, { title: "Grown", text: "A narwhal." }], [30, { note: "list.md", add: "- [ ] More" }]]) {
+    edit(t, repository, (copy) => { const log = "some words more ".repeat(125_000); for (let n = from; n < from + 30; n += 1) add("log.txt", `${log}${n}\n`)(copy); });
+    assert.match((await desk.save(more)).text, /^Saved\./);
+  }
   const { web, page } = await open(who);
   github.state.down = true;
   assert.match((await desk.save({ title: "Waiting", text: "A tapir." })).text, /isn't safely saved yet/);
@@ -900,10 +903,10 @@ test("a repository too big ever to load is given up with a clear answer, and tri
 test("a desk that was stopped twice while it was taken whole is taken in part", { timeout: 200_000 }, async (t) => {
   const { desk } = await big(t, "sam/twice", 20, { size: 1000, files: 1 });
   service.github.answer = (await cutOff(desk, "sam/twice", 2)).answer;
-  assert.match((await desk.save({ title: "First", text: "A pangolin." })).text, /^Saved\./);
-  await finds(desk, "word7", "pangolin");
+  assert.match((await desk.save({ title: "First", text: "A potoroo." })).text, /^Saved\./);
+  await finds(desk, "word7", "potoroo");
   await service.stop();
-  assert.ok(Number(factsOf("pangolin").part) > 0);
+  assert.ok(Number(factsOf("potoroo").part) > 0);
   await service.start();
 });
 
@@ -995,6 +998,10 @@ test("notes that can't be read or are too long hold up no others, and no save th
   });
   state.down = false;
   await service.start();
+  // The alarm comes within a minute of the save, and nobody saves until then.
+  const landed = () => git(repository.at, "ls-tree", "-r", "--name-only", "main").includes("/waiting.md");
+  for (const until = Date.now() + 100_000; Date.now() < until && (!landed() || /still reading/.test((await desk.search({ words: "everywhere" })).text)); ) await new Promise((next) => setTimeout(next, 1000));
+  assert.ok(landed(), "the save that waited is there");
   assert.ok(!/still reading/.test((await desk.search({ words: "everywhere" })).text));
   assert.match((await desk.search({ note: "nowhere.md" })).text, /or damaged/);
   for (const n of [7, 8]) assert.equal((await desk.search({ note: `track-${n}/task-${n}/task.md` })).version, git(repository.at, "rev-parse", `main:track-${n}/task-${n}/task.md`).slice(0, 12));
