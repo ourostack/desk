@@ -1230,6 +1230,56 @@ test("#3745: a draft that stops a dead Desk's move from finishing does not leave
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 })
 
+test("#3802: sync finishes an interrupted checkout after a draft held it back and another save was published", async () => {
+  const desk = await passedByUpstream()
+  await write(desk, "new file.md", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new file.md"] })
+  assert.equal(await fs.readFile(path.join(desk, "new file.md"), "utf8"), "a draft\n")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  await commit(desk, "saved.md", "saved\n", "a later save")
+  await write(desk, "new file.md", "added\n")
+  const pushed = deliver({ root: desk })
+  assert.equal(pushed.state, "delivered")
+  assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(await fs.readFile(path.join(desk, "saved.md"), "utf8"), "saved\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#3802: an interrupted checkout cannot overwrite a later draft of the same file", async () => {
+  const desk = await passedByUpstream()
+  await write(desk, "new file.md", "still editing\n")
+  const blocked = { state: "behind", reason: "local_changes", paths: ["new file.md"] }
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  await commit(desk, "saved.md", "saved\n", "a later save")
+  assert.equal(deliver({ root: desk }).state, "delivered")
+  const head = git(desk, ["rev-parse", "HEAD"])
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  await write(desk, "new file.md", "added\n")
+  await write(desk, "z.txt", "a real draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "a real draft\n")
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+})
+
+test("#3802: sync drops a move abandoned upstream without adopting the file it left behind", async () => {
+  const desk = await passedByUpstream()
+  const rewritten = git(desk, ["commit-tree", "origin/main^{tree}", "-p", "HEAD", "-m", "rewritten upstream"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", rewritten])
+  const interrupted = intercept(args => args.includes("--is-ancestor") && args.at(-1) === rewritten,
+    () => ({ status: null, signal: "SIGTERM" }))
+  catchUpBehind({ root: desk, spawnGit: interrupted })
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
 test("#3731: a file where the target changes a folder's file is named, and kept", async () => {
   const { desk, elsewhere } = await behindBy(elsewhere => write(elsewhere, "d/x.md", "one\n"))
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
