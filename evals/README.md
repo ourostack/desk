@@ -22,17 +22,25 @@ A suite's fingerprint may move only with evidence of a real run. `validate` fail
 
 ## Which ready changes share a suite?
 
-Read the evaluation owner's latest handoff from a checkout that has the named commits:
+Read the [evaluation owner's group table](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829) from a checkout with current `origin/main` and the named commits:
 
 ```sh
-gh api repos/OWNER/REPO/issues/comments/ID | node scripts/skill-evals.cjs queue
+gh api repos/ourostack/desk/issues/comments/8123254829 | node scripts/skill-evals.cjs queue
 ```
 
-Use the number after `#issuecomment-` for `ID`. The owner gives the order once, on the first line of that same comment, for example `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012`. Use commit IDs of at least seven hex digits. `then` starts the next group. `+` puts changes in one group. Only `Ready for evals: none` declares an empty queue. A missing or ambiguous declaration or an unavailable commit stops the report.
+`declaredGroups` shows what the comment says lands together, who puts it together, the listed suites and the stated progress. `declaredOrder` follows the numbered rows and the backticked commit IDs in **What lands together**, left to right. Use at least seven lowercase hex digits. The reader never guesses a commit from an issue number, a branch or the notes below the table. The owner keeps the table current. The comment URL and edit time identify a snapshot, not live status, authorization or a passing result.
 
-`declaredOrder` records the supplied order and exact commits. `bySuite` shows the changes in that order, their group numbers and the paths they touched. The command compares each head with its merge base against `refs/remotes/origin/main`. To choose another base, pass `--base` with an unambiguous ref or commit. Each group can touch suites declared on the base, in earlier groups or in its own group. This shows possible overlap, even before source review. The command reads no working files and starts no runs. The comment URL and edit time identify the snapshot; the command cannot confirm that the owner still considers it current.
+`bySuite` shows possible overlap from whole commits. A commit may cover several issues or include more than the line the group intends to take. The command compares each head with its merge base against `refs/remotes/origin/main` (or an unambiguous `--base <ref>`), using suites declared on the base and in this and earlier groups. It does not fetch, check out code or start runs.
 
-Check the exact integrated source before measuring each affected suite once. A shared result covers only the integration it measured. If a suite fails, keep the failure. For a suite touched by one change, investigate that change first. For a shared suite, split the group to isolate the cause. Never repeat a failed run to get a pass.
+If a row has no commit, a commit is unavailable locally or it is already in the base, the entry says why. `commitEvidence` distinguishes `partial` and `unavailable` from `named commits only`. With missing evidence and no observed paths, `bySuite` is `null`. A malformed or conflicting declaration stops the report. The earlier one-line format still works: `Ready for evals: #12@abcdef123 then #34@def123456 + #56@abc789012` puts the last two changes together. Only `Ready for evals: none` declares an empty queue.
+
+### How groups land
+
+If no suite goes out of date, the change can merge when its checks pass. Otherwise, a change can join an open group once it is on a public branch and someone other than its writer has reviewed it. Record it in the same table before the group's runs start. Do not delay a group for unfinished work. Take the next open group instead.
+
+Once the previous group lands on `main`, the group's owner merges current `main` and the listed changes in order into one branch, keeping the original commits. Check the exact integration against the suites. With authority to run them, run each out-of-date suite once in parallel on [GitHub's macOS runners](#running-hosted-on-githubs-macos-runners). Commit the matching receipts, open one pull request with auto-merge and update the table when it lands.
+
+Keep any failure. If a check misses outside a recorded `knownFailure`, report it on the affected issue and remove the responsible change. Run only the suites it affected, once on the remaining source. If the cause is unclear, take the first change in the row on its own. A shared result covers only the source it measured. Never repeat a failed run to get a pass.
 
 ## Running a suite
 
