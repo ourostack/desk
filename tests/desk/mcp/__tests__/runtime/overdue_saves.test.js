@@ -10,7 +10,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
-import { oldestMissingSave, overdueWords } from "../../../../../plugins/desk/mcp/src/runtime/overdue-saves.js"
+import { missingSaves, overdueWords, runReads } from "../../../../../plugins/desk/mcp/src/runtime/overdue-saves.js"
 import { deskPushReceipt, runPushWorker, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const MINUTE = 60_000
@@ -57,6 +57,7 @@ async function desk() {
   mkdirSync(path.dirname(hook), { recursive: true })
   return {
     root,
+    elsewhere,
     publishElsewhere(files) { save(elsewhere, 0, files); git(elsewhere, ["push", "-q", "origin", "main"]) },
     refusePushes() { writeFileSync(hook, "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 }) },
     allowPushes() { rmSync(hook) },
@@ -134,6 +135,71 @@ test("the same words elsewhere on the remote don't count as the missing entry", 
   await assertOverdue(shared.root, savedAt)
 })
 
+test("the same line landing under another heading of the same file doesn't count as the missing entry", async () => {
+  const log = (one, two) => `# Day one\n\n${one}\n\n# Day two\n\n${two}\n`
+  const shared = await desk()
+  save(shared.root, 200, { [LOG]: log("- Started", "- Continued") })
+  git(shared.root, ["push", "-q", "origin", "main"])
+  const savedAt = save(shared.root, 120, { [LOG]: log("- Started", "- Continued\n- Checked CI") })
+  git(shared.elsewhere, ["pull", "-q", "--ff-only"])
+  shared.publishElsewhere({ [LOG]: log("- Started\n- Checked CI", "- Continued") })
+  shared.refusePushes()
+  await work(shared.root)
+  await assertOverdue(shared.root, savedAt)
+})
+
+test("a desk in a subfolder of its repository, and Git settings that change patches, report the age too", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  git(shared.root, ["config", "diff.interHunkContext", "5"])
+  git(shared.root, ["config", "diff.noprefix", "true"])
+  git(shared.root, ["config", "diff.relative", "true"])
+  save(shared.root, 100, { "track/a.md": "one\ntwo\nthree\nfour\n" })
+  const root = path.join(shared.root, "track")
+  await work(root)
+  assert.ok((await sync(root)).oldest_unpublished.age_minutes >= 100)
+  assert.ok(receipt(root).desk_oldest_unpublished.age_minutes >= 100)
+})
+
+test("a save someone else published after the last comparison is no longer reported, and one still waiting is", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 120, { [LOG]: "- Started the work\n- Found the cause\n" })
+  const second = save(shared.root, 60, { "track/existing/new.md": "A note\n" })
+  await work(shared.root)
+  shared.allowPushes()
+  shared.publishElsewhere({ [LOG]: "- Started the work\n- Found the cause\n" })
+  git(shared.root, ["fetch", "-q"])
+  await assertOverdue(shared.root, second)
+  shared.publishElsewhere({ "track/existing/new.md": "A note\n", "track/existing/theirs.md": "Theirs\n" })
+  git(shared.root, ["fetch", "-q"])
+  save(shared.root, 0, { "track/existing/fresh.md": "Fresh\n" })
+  await assertQuiet(shared.root)
+})
+
+test("a branch that publishes through its own pull request says nothing, whatever was recorded for the main one", async () => {
+  const shared = await desk()
+  shared.refusePushes()
+  save(shared.root, 45, { [LOG]: "- Started the work\n- Found the cause\n" })
+  await work(shared.root)
+  git(shared.root, ["checkout", "-q", "-b", "feature", "--track", "origin/main"])
+  save(shared.root, 90, { "track/existing/new.md": "A note\n" })
+  await assertQuiet(shared.root)
+})
+
+test("a long run keeps the age up to date before it ends", async () => {
+  const shared = await desk()
+  const savedAt = save(shared.root, 90, { [LOG]: "- Started the work\n- Found the cause\n" })
+  let during
+  const spawnGit = (cmd, args, options) => {
+    if (args.includes("push")) during ??= receipt(shared.root).desk_oldest_unpublished
+    return spawnSync(cmd, args, options)
+  }
+  await work(shared.root, { spawnGit })
+  assert.equal(during?.saved_at, savedAt)
+  await assertQuiet(shared.root)
+})
+
 test("a deletion, a binary file and a file with an odd name each count as a change", async () => {
   for (const files of [{ "track/existing/old.md": null }, { "track/existing/shot.png": Buffer.from([0, 1, 2, 0]) }, { "track/existing/é \"q\" [1].md": "Odd name\n" }]) {
     const shared = await desk()
@@ -152,8 +218,9 @@ test("when the same line was saved twice and one copy landed, the later save is 
   save(root, 40, { [LOG]: "- Started the work\n- Checked again\n- Checked again\n" })
   const second = git(root, ["rev-parse", "HEAD"])
   const later = Number(git(root, ["log", "-1", "--format=%at"])) * 1000
-  assert.equal(oldestMissingSave({ root, commits: [first, second], head: second, upstream: first }), later)
-  assert.equal(oldestMissingSave({ root, commits: [], head: second, upstream: first }), null)
+  const compare = (commits) => runReads(missingSaves({ commits, head: second, upstream: first }), (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }))
+  assert.deepEqual(compare([first, second]), [{ id: second, at: later }])
+  assert.deepEqual(compare([]), [])
 })
 
 test("saves nobody has compared are reported as unknown, never as published or as overdue", async () => {

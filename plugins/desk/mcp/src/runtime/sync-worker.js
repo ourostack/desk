@@ -51,7 +51,7 @@ import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { updateFileSync } from "../util/update-file.js"
-import { overdueAnswer, overdueQuestion, overdueWords, recordOldestSave } from "./overdue-saves.js"
+import { awaitReads, overdueSave, overdueWords, recordWaitingSaves, runReads } from "./overdue-saves.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { createGitReader } from "./git-read-worker.js"
 import { readUpstreamRefs } from "./fast-refs.js"
@@ -746,7 +746,8 @@ function workerDelivery({ root, env = process.env, spawnGit = spawnSync, filePro
   let agedAt = -Infinity
   const age = (commits, head, upstream) => {
     if (commits?.length && Date.now() - agedAt < AGE_EVERY_MS) return
-    recordOldestSave({ root, env, spawnGit, commits, head, upstream })
+    const branch = target?.branch ?? run(spawnGit, root, ["symbolic-ref", "-q", "--short", "HEAD"]).stdout.trim()
+    recordWaitingSaves({ root, env, spawnGit, commits, head, branch, upstream })
     agedAt = Date.now()
   }
   const pending = (pushedAt = null) => {
@@ -1662,20 +1663,16 @@ function checkSessionEnd({ root, env, spawnGit }, existing, rechecked = false) {
 // What a write tool may say about the push it just scheduled.
 // ---------------------------------------------------------------------------
 
-/** The oldest save still only here once it is over 30 minutes old, `{ unknown: true }` when nobody could compare, or `null`. */
-export async function overdueSaveAsync({ root, env, signal }) {
-  const question = overdueQuestion({ root, env })
-  const read = question.ask && await runAsync(root, question.ask, signal)
-  return overdueAnswer(question, read?.status === 0 ? read.stdout : null)
+/** `overdueSave` for desk_status, which never blocks on Git. */
+export function overdueSaveAsync({ root, env, signal }) {
+  return awaitReads(overdueSave({ root, env }), (args) => runAsync(root, args, signal))
 }
 
 function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSync }) {
   try {
     // A linked checkout publishes through its own pull request.
     if (isLinkedCheckout(root)) return receipt
-    const question = overdueQuestion({ root, env })
-    const read = question.ask && run(spawnGit, root, question.ask)
-    const overdue = overdueAnswer(question, read?.status === 0 ? read.stdout : null)
+    const overdue = runReads(overdueSave({ root, env }), (args) => run(spawnGit, root, args))
     if (overdue === null) return receipt
     return { ...receipt, desk_note: `${receipt.desk_note} ${overdueWords(overdue)}`, desk_oldest_unpublished: overdue }
   } catch {
