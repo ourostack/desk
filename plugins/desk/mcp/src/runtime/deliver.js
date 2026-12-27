@@ -1040,12 +1040,10 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
     ? { state: "diverged", reason: "publication_unverified", detail: `The ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip check returned no usable commit ID` }
     : { state: "diverged" }
   const pair = `${head}:${target}`
-  const index = inspectOnly || recovery ? null : indexFile(git)
-  if (index) clearDeadLock(git, index)
-  const unfinished = index ? unfinishedMove(git, index, upstream, head, target) : null
-  if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
+  const move = inspectOnly || recovery ? null : checkoutMove(git, upstream, head, target)
+  if (move?.state) return move
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
-  if (head === target) return currentCheckout(git)
+  if (head === target) return currentCheckout(git, move?.index)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   if ((!known?.originalAncestor || isCrewWorkspace(root)) && git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0) {
     if (isCrewWorkspace(root)) return followCrewBatch({ root, env, spawnGit, git, upstream, head, target, delivered, recovery, inspectOnly })
@@ -1054,7 +1052,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   }
 
   if (recovery || inspectOnly) return { state: "behind", reason: "moved" }
-  return followsUpstream({ git, upstream, head, target, unfinished })
+  return followsUpstream({ git, upstream, head, target, move })
 }
 
 /** True when the checkout is on the branch its upstream names and already holds the upstream's last fetched commit, so it is not behind. Local only. */
@@ -2770,11 +2768,10 @@ export const INDEX_RECOVERY = "Wait for any Git writer to finish. Preserve the i
 function indexFile(git) {
   const index = git(["rev-parse", "--path-format=absolute", "--git-path", "index"])
   const file = index.stdout.trimEnd()
-  return index.status === 0 && !index.error && path.isAbsolute(file) ? file : null
+  return index.status === 0 && !index.error && !index.signal && path.isAbsolute(file) ? file : null
 }
 
-function currentCheckout(git) {
-  const file = indexFile(git)
+function currentCheckout(git, file = indexFile(git)) {
   if (!file) return unverifiedIndex("Git did not say where this checkout's index is")
   // Another writer's lock is Git at work, and so is one whose Desk is still running.
   const held = deskLock(file)
@@ -2808,6 +2805,15 @@ function deskLock(index) {
 // branch holds it or upstream abandons it.
 const unfinishedFile = index => `${index}.desk-unfinished`
 const UNVERIFIED_MOVE = Symbol("unverified move")
+
+// The index we inspect for an interrupted move must be the one we later lock.
+function checkoutMove(git, upstream, head, target) {
+  const index = indexFile(git)
+  if (!index) return unverifiedIndex("Git did not say where this checkout's index is")
+  clearDeadLock(git, index)
+  const unfinished = unfinishedMove(git, index, upstream, head, target)
+  return unfinished === UNVERIFIED_MOVE ? { state: "behind", reason: "moved" } : { index, unfinished }
+}
 
 function recordUnfinished(index, { target, branch }) {
   const written = `${unfinishedFile(index)}-${process.pid}`
@@ -2941,10 +2947,8 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
 // For a repair, keep the proposed staging private until the branch moves too.
 // `install` gets a runner on the prepared index, the tree a rollback goes back to
 // and a way to install the prepared index, which an ordinary move does before the branch moves.
-function installCheckout({ git, head, target, branch, obstacles, stillAtHead }, install) {
+function installCheckout({ git, index, head, target, branch, obstacles, stillAtHead }, install) {
   if (obstacles?.blocked.length && !obstacles.staged) return refusedCheckout(obstacles)
-  const index = indexFile(git)
-  if (!index) return unverifiedIndex("Git did not say where this checkout's index is")
   const taken = lockIndex(index, target, obstacles ? "repairing" : "moving", branch)
   // Another Desk is moving this checkout, or has just finished: nobody's edit is in the way.
   if (taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`))) return { state: "behind", reason: "moved" }
@@ -3038,18 +3042,16 @@ function clearAbandonedMoves(git, head, blocked) {
  * Moves the checkout with its upstream only when both name the same branch. A checkout on another branch (a worktree on a
  * feature branch that tracks the default branch) keeps its branch: moving it would move the work it holds.
  */
-function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, unfinished }) {
+function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, target, move }) {
   if (upstream.merge !== `refs/heads/${upstream.branch}`) return { state: "other_branch" }
   if (git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== upstream.branch) return { state: "other_branch" }
   if (root && isCrewWorkspace(root) && head !== target &&
       git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 0)
     return followCrewBatch({ root, env, spawnGit, delivered, git, upstream, head, target })
   // A push can be the first move after a save, before the next session sync.
-  if (unfinished === undefined) {
-    const index = indexFile(git)
-    if (index) unfinished = unfinishedMove(git, index, upstream, head, target)
-    if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
-  }
+  move ??= checkoutMove(git, upstream, head, target)
+  if (move.state) return move
+  const { index, unfinished } = move
   let earlier
   if (unfinished && unfinished.target !== target) {
     const original = { GIT_NO_REPLACE_OBJECTS: "1" }
@@ -3057,17 +3059,17 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
     if (base === head) {
-      const finished = catchUp({ git, upstream, head, target: unfinished.target })
+      const finished = catchUp({ git, index, upstream, head, target: unfinished.target })
       if (finished.state !== "caught_up") return finished
       forgetMove(unfinished)
-      return catchUp({ git, upstream, head: unfinished.target, target })
+      return catchUp({ git, index, upstream, head: unfinished.target, target })
     }
     // A save moved HEAD. Never rewind it or take a file changed only by that save
     // for one the interrupted checkout wrote.
     earlier = incomingEntries(git, base, unfinished.target, original)
     if (!earlier) return { state: "behind", reason: "moved" }
   }
-  const followed = catchUp({ git, upstream, head, target, earlier })
+  const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state === "caught_up") forgetMove(unfinished)
   return followed
 }
@@ -3089,7 +3091,7 @@ function alreadyInstalled(git, upstream, target) {
  * points at `head`: `{ state: "current" | "caught_up" | "behind", paths?, reason? }`. A path another session changed, or
  * an untracked file in the way, leaves the checkout where it was (`behind`), naming what stopped it.
  */
-function catchUp({ git, upstream, head, target, earlier }) {
+function catchUp({ git, index, upstream, head, target, earlier }) {
   // Moving the checkout writes its files, so Git LFS must smudge them: with the skip on, a changed LFS file would land as its pointer.
   const smudge = { GIT_LFS_SKIP_SMUDGE: "0" }
   const changed = { state: "behind", reason: "moved" }
@@ -3099,7 +3101,7 @@ function catchUp({ git, upstream, head, target, earlier }) {
   }
   const stillAtHead = () => onBranch() && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const now = git(["rev-parse", "HEAD"]).stdout.trim()
-  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return currentCheckout(git)
+  if (now === target && (head === target || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
   if (now !== head || !onBranch()) return changed
   const refused = (run, result, remaining = checkoutObstacles(run, head, target)) => {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
@@ -3109,7 +3111,7 @@ function catchUp({ git, upstream, head, target, earlier }) {
   }
   const uncertain = why => unverifiedIndex(`${why}, so the checkout's index may not match its branch`)
   const switched = () => uncertain("The checkout changed branch during the update")
-  const attempt = obstacles => installCheckout({ git, head, target, branch: upstream.branch, obstacles, stillAtHead }, (run, rollbackTree, publish, ordinary, base) => {
+  const attempt = obstacles => installCheckout({ git, index, head, target, branch: upstream.branch, obstacles, stillAtHead }, (run, rollbackTree, publish, ordinary, base) => {
     // Git checks every file before it writes any, so a refusal leaves them all alone.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
     if (move.status !== 0 || move.error || move.signal) return ordinary ? { refusal: move } : refused(run, move)

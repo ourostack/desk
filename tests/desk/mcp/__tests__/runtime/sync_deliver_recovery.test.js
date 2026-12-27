@@ -1317,16 +1317,32 @@ for (const probe of ["local ancestry", "remote ancestry", "file comparison"]) te
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
 
-test("#3802: incomplete comparisons never advance past a reverted write", async () => {
+test("#3802: a one-shot index lookup failure or incomplete comparison cannot advance past a reverted write", async () => {
   const desk = await passedByUpstream("one\n")
   const recorded = git(desk, ["rev-parse", "origin/main^"]).trim()
   await write(desk, "new file.md", "draft\n")
   assert.equal(catchUpBehind({ root: desk }).state, "behind")
   await commit(desk, "saved.md", "saved\n", "a later save")
-  const noIndex = intercept(args => args.includes("--git-path") && args.at(-1) === "index", () => ({ status: 128 }))
-  assert.equal(deliver({ root: desk, spawnGit: noIndex }).checkout.state, "behind")
   await write(desk, "new file.md", "added\n")
   const head = git(desk, ["rev-parse", "HEAD"])
+  const failFirstLookup = () => {
+    let failed = false
+    return intercept(args => !failed && args.includes("--git-path") && args.at(-1) === "index", () => {
+      failed = true
+      return { status: 128, stderr: "index path unavailable" }
+    })
+  }
+  const pushed = deliver({ root: desk, spawnGit: failFirstLookup() })
+  assert.equal(pushed.state, "delivered")
+  assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
+  assert.equal(pushed.checkout.state, "behind")
+  assert.equal(pushed.checkout.reason, "index_unverified")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: failFirstLookup() }).reason, "index_unverified")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
   for (const failed of [
     args => args.includes("merge-base") && !args.includes("--is-ancestor"),
     args => args.includes("diff-tree") && args.at(-1) === recorded,
