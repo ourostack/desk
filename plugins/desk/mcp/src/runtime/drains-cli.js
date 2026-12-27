@@ -16,7 +16,7 @@ import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines
 import { hostLanes, planLanes } from "./lanes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
-import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
+import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig, readKeeperDefaults } from "./keepers.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
@@ -120,12 +120,12 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
     const paths = pathsOf(keeperPaths({ env }), input)
     let config
     try { config = readKeeperConfig(paths.config) } catch (error) {
-      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: error.keepersConfigFix ?? "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
     }
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, clock: now, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t }), now: t, clock: now, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -259,10 +259,10 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       }, async (input) => {
         return runLaunch({ missionPath: input.mission, workspace: input.workspace, desk: input.desk, repo: input.repo, host: input.host, timeoutMs: input["timeout-ms"], now: now(), env })
       }),
-      command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show the heartbeat, unfinished work and peer findings.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner. Card reconciliation and launches default to off.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
       command("keepers ack", ACK("keeper", {}, KEEPER_STATE), (input) => {
@@ -320,7 +320,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       command("lanes plan", { ...READ, summary: "List each lane on this host that would end because a pushed done card says its work is finished and nothing in it is unsaved, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
         let desks = input.desk
         // An unreadable keepers.json leaves only pull requests as proof, which the status line below says.
-        if (!desks) try { desks = readKeeperConfig(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
+        if (!desks) try { desks = readKeeperDefaults(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
         const found = await lanes.listProcesses()
         const { cards, problems } = await lanes.readCards(desks)
         const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems, readText: lanes.readText })
