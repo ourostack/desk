@@ -1,0 +1,1 @@
+A drain carrying on a finished change is now told to start its outstanding evaluation itself, or join the group that runs it, when the repository's docs allow that. The wake used to say only not to merge before the result, so changes waited for somebody to authorize a run that nobody was starting.
