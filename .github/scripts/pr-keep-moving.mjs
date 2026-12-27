@@ -36,8 +36,8 @@ export const alreadySent = (comments, kind, sha) => comments.some((c) => (c.body
 const realGh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
 
 // The full checkout already has same-repository heads. Read the exact commit the marker will name, never check it out.
-function conflictingFiles(sha, cwd) {
-  const result = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "refs/remotes/origin/main", sha], { cwd, encoding: "utf8" })
+function conflictingFiles(base, sha, cwd) {
+  const result = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, sha], { cwd, encoding: "utf8" })
   if (result.error) throw result.error
   if (result.status === 0) return null
   // Exit 1 also means an object is missing. Only a completed merge writes a tree id and NUL-separated paths.
@@ -49,7 +49,7 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
   const dry = argv.includes("--dry-run")
   const repo = env.GITHUB_REPOSITORY
   const fields = "number,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository"
-  const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state`))
+  const view = (number) => JSON.parse(gh("pr", "view", String(number), "-R", repo, "--json", `${fields},state,baseRefOid`))
   let required = []
   let prs
   if (env.PR_NUMBER) {
@@ -62,15 +62,18 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
     prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", `${fields},mergeStateStatus,statusCheckRollup`, "-L", "100"))
   }
   const failures = []
+  let mainSha
   for (const pr of prs) {
     if (pr.isCrossRepository || ((pr.isDraft || pr.mergeable === "UNKNOWN") && pr.baseRefName !== "main")) continue
     const sha = pr.headRefOid
     let mergeable = pr.mergeable
     let files
     // GitHub can still be computing mergeability after either side moves. Git can answer now.
-    if (mergeable === "UNKNOWN" || mergeable === "CONFLICTING") {
+    const checkWithGit = mergeable === "UNKNOWN" || mergeable === "CONFLICTING"
+    if (checkWithGit) {
       try {
-        files = conflictingFiles(sha, cwd)
+        mainSha ??= execFileSync("git", ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], { cwd, encoding: "utf8" }).trim()
+        files = conflictingFiles(mainSha, sha, cwd)
       } catch (error) {
         failures.push(`#${pr.number}: ${error.message}`)
         continue
@@ -86,6 +89,8 @@ export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
     // The job queue serializes comments, not pushes. Recheck after the merge and comment reads.
     const current = view(pr.number)
     if (current.state !== "OPEN" || current.isCrossRepository || current.headRefOid !== sha || current.baseRefName !== pr.baseRefName) continue
+    // Leave the marker for the queued main push if this checkout tested an older base.
+    if (checkWithGit && current.baseRefOid !== mainSha) continue
     if (kind === "conflict" && current.mergeable === "MERGEABLE") continue
     if (kind === "red" && (current.isDraft || current.mergeable === "CONFLICTING")) continue
     const body = message({ kind, sha, files, red: decision.red, behind: decision.behind })
