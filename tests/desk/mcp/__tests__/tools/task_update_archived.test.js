@@ -2,6 +2,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -146,6 +147,27 @@ test("an archived task is never renamed with an update to a name a live task has
   assert.equal(refused.code, "task_update_move_live_task_has_that_name")
   assert.equal(await fs.readFile(live, "utf8"), before)
   await fs.access(file)
+  await fs.mkdir(path.join(root, "other"))
+  await fs.writeFile(path.join(root, "other", "track.md"), TRACK)
+  await task_create({ deskRoot: root, input: { track: "other", slug: "old", title: "Other" }, schedulePush: () => {} })
+  assert.equal((await call({ to_track: "other", note: "Not for the live one." })).code, "task_update_move_live_task_has_that_name")
+  await fs.access(file)
+})
+
+test("a call that only records what became of a listed resource changes nothing else, whichever revision it was guarded with", async () => {
+  const { file, update } = await archived()
+  const identity = "branch:org/repo#fix"
+  await update({ resource: { identity, intended: "Merge it" } })
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(/^updated: .*$/mu, "updated: 2026-01-02T03:04:05Z"))
+  for (const [guard, disposition] of [["expected_mtime", "retained-with-trigger"], ["expected_hash", "removed-and-absent"]]) {
+    const before = await fs.readFile(file, "utf8")
+    const value = guard === "expected_mtime" ? (await fs.stat(file)).mtimeMs : createHash("sha256").update(before).digest("hex")
+    await update({ resource: { identity, disposition }, [guard]: value })
+    const kept = (text) => text.split("\n").filter((line) => !line.includes(identity)).join("\n")
+    const after = await fs.readFile(file, "utf8")
+    assert.match(after, new RegExp(disposition, "u"))
+    assert.equal(kept(after), kept(before))
+  }
 })
 
 test("merging an archived task with a status for live work says to leave the status out, and that call works", async () => {
