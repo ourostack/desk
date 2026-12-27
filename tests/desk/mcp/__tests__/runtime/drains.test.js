@@ -2339,20 +2339,21 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   assert.match(wake.message, /Carry on first: #7/u)
   for (const said of [
     "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
-    "Confirm ownership and the saved copy. Do not start another writer.",
+    "Confirm ownership. If the only copy of the work is with its worker, save it somewhere else before anything else. Do not start another writer.",
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
     "If an evaluation is outstanding, say so in the pull request, keep auto-merge off and do not merge before its result.",
-    "write `Blocked: <reason, and who can clear it>` or `Waiting for <who or what>` on its own line in the claim.",
-    "a role such as \"the release owner\" is nobody.",
+    "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
+    "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
     "If you give the work up, save it where another worker can reach it, then release the claim.",
   ]) assert.ok(wake.message.includes(said), said)
   assert.doesNotMatch(wake.message, /if accepted and authorized|name the blocker|another worker has it/u)
 
   const fresh = [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }]
   assert.equal(wakeMessage(DRAIN.repo, fresh), ordinaryWake("#8 New (new issue)"))
-  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner/u)
+  assert.doesNotMatch(wakeMessage(DRAIN.repo, fresh, owner.claimAs), /open the pull request|release owner|your brief/u)
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
@@ -2377,6 +2378,22 @@ async function acceptedWorld(notes) {
   return w
 }
 const ACCEPTED = "Review accepted at 01:00 UTC."
+
+test("a carry wake tells the drain to correct its own narrow brief without overriding a real refusal", async () => {
+  const brief = `${ACCEPTED}\nWorker: My brief doesn't cover pushing.`
+  const w = await acceptedWorld({ 7: claim(71, brief) })
+  const accepted = await w.wake(NOW)
+  assert.match(accepted.message, /#7 \(accepted, needs a pull request;/u)
+  assert.match(accepted.message, /running worker says your brief omits pushing or opening a pull request, check the recorded authority/u)
+  assert.match(accepted.message, /If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits/u)
+  assert.match(accepted.message, /Seek approval only for a step it doesn't cover, and name that step/u)
+
+  w.edit(7, `${brief}\nBlocked: The host also refused the push.`, 1)
+  const blocked = await w.wake(NOW + 24 * HOUR)
+  assert.match(blocked.message, /#7 \(blocked or waiting,/u)
+  assert.doesNotMatch(blocked.message, /accepted, needs/u)
+  assert.match(blocked.message, /Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check/u)
+})
 
 test("an accepted claim with no pull request is offered once, then after an edit or a day; other claims come with every wake", async () => {
   const w = await acceptedWorld({ 7: claim(71, ACCEPTED), 8: claim(81, "Working on it.") })
@@ -2421,15 +2438,67 @@ test("a claim accepted while its wake is undelivered is retried as accepted", as
   assert.deepEqual(await w.carried(NOW + 120_000), [])
 })
 
-test("a Blocked: or Waiting for line on an accepted claim stops its offers until the line goes", async () => {
-  const w = await acceptedWorld({ 7: claim(71, ACCEPTED) })
+test("a claim that says Blocked: or Waiting for with no time comes back a day after its edit, then daily, never as accepted", async () => {
+  const w = await acceptedWorld({ 7: claim(71, ACCEPTED), 8: claim(81, "Waiting for the evaluation result") })
+  const due = Date.parse(T(0)) + 24 * HOUR
   assert.deepEqual(await w.carried(NOW), [7])
-  w.edit(7, `${ACCEPTED}\nBlocked: the evaluation has not run, and its runner can start it.`, 1)
-  assert.deepEqual(await w.carried(NOW + 25 * HOUR), [])
-  w.edit(7, `${ACCEPTED}\nWaiting for the evaluation result`, 2)
-  assert.deepEqual(await w.carried(NOW + 50 * HOUR), [])
+  w.edit(7, `${ACCEPTED}\nBlocked: the evaluation has not run, and its runner can start it.\nReady for review: ${work}`, 1)
+  assert.deepEqual(await w.carried(due - 1), [])
+  assert.equal(w.state().seen[7].claim.handoff, undefined)
+  const back = await w.wake(due)
+  assert.deepEqual(back.events.filter(event => event.carryOn).map(event => event.number), [8])
+  assert.match(back.message, /#8 \(blocked or waiting, with no time to look again; quiet 24h\) https:\/\/github\.com\/acme\/widgets\/issues\/8#issuecomment-81/u)
+  const next = await w.wake(due + 60_000)
+  assert.match(next.message, /#7 \(blocked or waiting, with no time to look again;/u)
+  assert.doesNotMatch(next.message, /accepted, needs|review the handoff/u)
+  assert.deepEqual(await w.carried(due + 23 * HOUR), [])
+  assert.deepEqual(await w.carried(due + 24 * HOUR), [8])
   w.edit(7, `${ACCEPTED}\nThe text names the blocker, but not on a line of its own: blocked by the evaluation.`, 3)
-  assert.deepEqual(await w.carried(NOW + 51 * HOUR), [7])
+  assert.deepEqual(await w.carried(due + 24 * HOUR + 1), [7])
+})
+
+test("a valid look-again time keeps a waiting claim quiet until then; a waiting label or an invalid time does not", async () => {
+  const w = await acceptedWorld({ 7: claim(71, "Blocked: the runner is off.\nLook again by: 2026-11-15T06:00Z"), 8: claim(81, "Blocked: the runner is off."), 9: claim(91, "Blocked: the runner is off.\nLook again by: tomorrow") })
+  w.issues[1].labels = [{ name: "blocked" }]
+  w.issues[1].updated_at = T(1)
+  assert.deepEqual(await w.carried(NOW + 24 * HOUR), [8, 9])
+  const [first, ...rest] = (await w.wake(Date.parse("2026-11-15T06:00Z"))).events.filter(event => event.number < 100)
+  assert.deepEqual([first.number, first.why, rest.map(event => event.number)], [8, "carry on", [9, 7]])
+  assert.equal(rest[1].why, "look-again time passed")
+})
+
+for (const [name, first] of [["a new issue", null], ["a first claim", "Working on it."]]) {
+  test(`${name} that becomes blocked before its wake arrives, or is first seen blocked, does not wake the drain by itself`, async () => {
+    const w = await acceptedWorld({ 7: claim(71, "Working on it.") })
+    w.issues.push(first ? { ...issue(8, T(0)), comments: 1 } : issue(8, T(0)))
+    if (first) w.notes[8] = claim(81, first)
+    w.refuse = "not delivered"
+    assert.ok((await w.poll(NOW)).wakes[0].events.some(event => event.number === 8))
+    w.notes[8] = claim(81, "Blocked: the runner is off.", T(1))
+    Object.assign(w.issues[1], { comments: 1, updated_at: T(1) })
+    w.issues.push({ ...issue(9, T(1)), comments: 1 })
+    w.notes[9] = claim(91, "Blocked: the runner is off.", T(1))
+    assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+    assert.deepEqual(await w.carried(NOW + 25 * HOUR), [7, 8, 9])
+  })
+}
+
+test("an older claim that says it is blocked stays waiting when a later progress report does not say so", async () => {
+  const bare = { ...claim(71, ""), body: `Blocked: the runner is off.\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  w.notes[7] = [bare, statusComment(72, T(1))]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
+  assert.deepEqual(await w.carried(NOW), [])
+  assert.match((await w.wake(NOW + 24 * HOUR)).message, /#7 \(blocked or waiting, with no time to look again;/u)
+})
+
+test("an undelivered offer is dropped when the claim says it is blocked, until a day has passed", async () => {
+  const w = await acceptedWorld({ 7: claim(71, ACCEPTED) })
+  w.refuse = "not delivered"
+  assert.deepEqual(await w.carried(NOW), [7])
+  w.edit(7, `${ACCEPTED}\nBlocked: the runner is off.`, 1)
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes[0].events.map(event => event.number), [100])
+  assert.deepEqual(await w.carried(NOW + 25 * HOUR), [7])
 })
 
 test("a Pull request: line on an accepted claim stops its offers; naming a related one in prose does not", async () => {
@@ -2437,6 +2506,15 @@ test("a Pull request: line on an accepted claim stops its offers; naming a relat
   const w = await acceptedWorld({ 7: claim(71, `${ACCEPTED}\nPull request: ${pull}`), 8: claim(81, `${ACCEPTED}\nRelates to ${pull}`) })
   assert.deepEqual(await w.carried(NOW), [8])
   w.edit(8, `${ACCEPTED}\nPull request: ${pull}`, 1)
+  assert.deepEqual(await w.carried(NOW + 25 * HOUR), [])
+})
+
+test("a Pull request: line on an older claim's separate progress report stops its offers", async () => {
+  const bare = { ...claim(71, ""), body: `${ACCEPTED}\n<!-- ouro-claim: ${owner.claimAs} -->` }
+  const w = await acceptedWorld({ 7: bare })
+  assert.deepEqual(await w.carried(NOW), [7])
+  w.notes[7] = [bare, { ...statusComment(72, T(1)), body: `Pull request: https://github.com/acme/widgets/pull/43\n${DRAIN_STATUS_MARKER}` }]
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(1) })
   assert.deepEqual(await w.carried(NOW + 25 * HOUR), [])
 })
 
@@ -3019,7 +3097,7 @@ test("an old issue found with a linked pull request is never offered as new", as
   assert.deepEqual((await w.poll(NOW + 36 * HOUR)).wakes, [])
 })
 
-test("a claim that is blocked, held or another drain's is not a fresh assignment; accepted work with no pull request is carried on", async () => {
+test("a claim that is blocked, held or another drain's is not a fresh assignment; blocked or accepted work with nothing to bring it back is carried on", async () => {
   const w = await world([], { drain: owner })
   await w.poll()
   w.issues.push(issue(1, T(0)))
@@ -3038,7 +3116,7 @@ test("a claim that is blocked, held or another drain's is not a fresh assignment
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   const out = await w.poll(NOW + 24 * HOUR)
   assert.deepEqual(out.errors, [])
-  assert.deepEqual(out.wakes[0].events.map(event => [event.number, event.why]), [[2, "carry on"], [5, "new issue"]])
+  assert.deepEqual(out.wakes[0].events.map(event => [event.number, event.why]), [[1, "carry on"], [2, "carry on"], [5, "new issue"]])
   assert.match(out.status.join(" "), /#4: missing look-again time/u)
 })
 

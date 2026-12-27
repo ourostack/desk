@@ -69,7 +69,9 @@ For a named session, only `repo` and `session` are required. `session` is opaque
 
 ## Shared pickup
 
-Use this when whichever agent notices a change can take it. **Run the poll from a worker or operator that can act on `pickups`.** Desk does not start a worker. A runner that only delivers `wakes` will leave work unclaimed. Stop the named drain and reconcile waiting work first. Give each observer a new, private state file and a dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+Use this when whichever agent notices a change can take it. **Stop the named drain and reconcile waiting work first.** Give each observer a new, private state file and a dedicated journal clone. Use the same authorized GitHub account, filters and trusted journal origin everywhere.
+
+Desk offers work in `pickups` but does not start a worker. [Shepherd can start one worker per pickup](#deliver-pickups-with-shepherd), or a [worker can take it directly](#take-a-change-or-recover-a-lost-reply). A runner that only delivers `wakes` will leave work unclaimed.
 
 Initialize once, outside the poller, after verifying there is no prior history for this queue. With the [work journal](../mcp/src/factory/work-journal.js), set `card` to `issue-pickup:github.com/<lowercase-owner>/<lowercase-repo>` and `repo` to a journal clone. Check that `await createWorkJournal({ repo, card }).swap(null, { schema: "desk.issue-pickup/1", card, seeded: false, seen: {}, issues: {} })` returns `true`. Save the full commit ID as `initialCommit`. Protect the journal ref against deletion and rewrites.
 
@@ -86,9 +88,36 @@ Before joining, get the latest verified commit ID from an existing observer or i
 }
 ```
 
+### Deliver pickups with Shepherd
+
+Before enabling pickups on each observer, check that [Shepherd's resident watch](https://github.com/ourostack/shepherd/blob/main/README.md#run-it-always) is running. Installing the CLI alone schedules nothing. In that observer's Copilot app, check that `owner/repo` matches exactly one registered repository with a ready local checkout. Otherwise the observer can win a pickup but fail to start its worker.
+
+**Keep named wakes and shared pickups in separate Desk configs, state files and runners.** Put the Desk entry above in the `drains` array of `pickups.json`. Shepherd won't poll that config unless every drain has a `pickupJournal`.
+
+On each observer, add this runner to `runners` in `~/.config/shepherd/wakes.json`. The file needs `"enabled": true`. Substitute absolute paths to that observer's [Desk launcher](#a-runner-that-needs-no-checkout), pickup config and private state file. Shepherd runs the command without a shell.
+
+```json
+{
+  "name": "pickups",
+  "command": ["node", "/Users/you/.local/state/ouroboros-skills/desk/drains/run.mjs",
+              "poll", "--pickup-receipts",
+              "--config", "/Users/you/pickups.json",
+              "--state", "/Users/you/pickups-state.json"],
+  "pickups": true
+}
+```
+
+If Shepherd's `create.json` requires a model, replace `"pickups": true` with `"pickups": { "model": "<model id>" }` on the runner. See [Shepherd's README](https://github.com/ourostack/shepherd/blob/main/README.md#wakes).
+
+After setup, check `shepherd wakes status` on each observer. Look for a recent run of `pickups` and a `last ok poll` for the repository since setup, with no error or hold. If it says `not run yet`, check the watch and `enabled`. Don't use `shepherd wakes poll` to inspect it: even with delivery disabled, that runs the poll.
+
+Shepherd [saves and rechecks](#save-a-pickup-before-dispatch) each pickup the observer wins before sending Desk's message and markers to a new worker. Even a poll with no new pickups can start a worker for a saved pickup. With no new or outstanding pickups, Shepherd starts none.
+
+Before moving another drain, follow one issue in `shepherd wakes status`. Check for delivery to one session. **`delivered` is not a claim.** After a poll reads the worker's marked claim, run `node <drains>/run.mjs status` on the winning observer with the same `--config` and `--state`. Look for `claimed` and the matching `commentId` in Desk's `pickupState`, not just the pickup disappearing from Shepherd's open list.
+
 ### Take a change or recover a lost reply
 
-Run these commands with the same `--config` and `--state` paths on the same observer:
+For manual pickup, run these commands with the same `--config` and `--state` paths on the same observer. Don't run a second poll alongside Shepherd:
 
 ```sh
 node <desk>/plugins/desk/mcp/scripts/drains.js poll
@@ -166,15 +195,20 @@ For a named session, set `account` to its GitHub login and `claimAs` to the exac
 { "repo": "example/widgets", "session": "widgets-session", "account": "maintainer", "claimAs": "widget-drain" }
 ```
 
-The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news. An accepted claim with no pull request comes back less often: with the next wake after it is new or edited, then not until a day after its last confirmed delivery.
+The next full poll checks all open issues. A wake puts your claims first, with the quiet time and a link to the work or comment. Desk reads the named claim itself when it carries the status marker. Only older claims without that marker use a separate progress report from the same account. `events` carries `carryOn` for these issues. An ordinary reply on the same issue keeps its reason. Neither the title limit nor the age of the claim limits this list. `ack` confirms delivery only. Until the claim changes, it can come back with later news. Two kinds come back less often, each at most a day after its last confirmed delivery:
+
+- **Accepted, with no pull request:** first with the next wake after it is new or edited.
+- **Blocked or waiting, with no valid `Look again by:` time:** first with the next wake a day after it is new or edited.
 
 1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped.
 2. If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours. Several agents can share one GitHub login, so go by the names in the claims. Otherwise keep the same task and writer. Review the saved change.
    - **If it already has a pull request,** write `Pull request: <URL>` on its own line in the claim, and don't open another.
    - **Once a review accepts the whole current change with nothing left to fix,** the drain or its worker opens the pull request through the repository's usual process, without waiting for anyone else to. If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history. If an evaluation is outstanding, say so in the pull request, keep auto-merge off and don't merge before its result. `gh ouro-pr wait <number> "<what>, because <why>"` does both for a pull request opened with `gh ouro-pr`.
-   - **If it must wait,** write `Blocked: <reason, and who can clear it>` or `Waiting for <who or what>` on its own line in the claim. Start the line with those words, with no bullet or bold. Name a session, agent or person who can be reached and ask them where they will see it. A role such as "the release owner" is nobody.
+   - **If a running worker says your brief omits pushing or opening a pull request,** check the recorded authority. If it covers that step, correct your brief privately with that worker: cite the authority, its source and limits. Seek approval only for a step it doesn't cover, and name that step. Correcting the brief never overrides a hold, an explicit stop or a refusal from a tool, host or permission check.
+   - **If it must wait,** write `Blocked: <reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim. Start the line with those words, with no bullet or bold. Give the worker's own reason. On the next line put [`Look again by:` and a UTC time](#review-a-wait), and Desk brings the claim back then. Without a valid time it comes back with other news, at most once a day.
+   - **Ask someone real.** Name a session, agent or person who can be reached and ask them where they will see it. An issue comment alone may reach nobody. A role or an approval with no name behind it, such as "the release owner", "the sandbox operator" or "needs approval", is nobody: find out who holds it. If nobody and no rule asks for the approval, it isn't a reason to wait. A refusal from a tool, sandbox or permission check still stands: don't work around it. Give its exact words and ask whoever can change it.
    - **If you give the work up,** preserve it and release the claim explicitly. A label or a status refresh alone does not advance the work.
-3. Before a worker goes idle, verify a durable copy outside its disposable checkout. If allowed, read back the remote branch and match its commit and tree. Otherwise have the coordinator save the transfer in approved storage, read it back and acknowledge the matching SHA-256. If neither works, report what prevented preservation and who can fix it. Keep private material, session IDs and paths off the issue.
+3. If the only copy of the work is with its worker, save it before anything else. Before a worker goes idle, verify a durable copy outside its disposable checkout. If allowed, read back the remote branch and match its commit and tree. Otherwise have the coordinator save the transfer in approved storage, read it back and acknowledge the matching SHA-256. If neither works, report what prevented preservation and who can fix it. Keep private material, session IDs and paths off the issue.
 
 For a verified handoff, end the existing claim comment with these three lines, substituting the actual commit URL and drain name:
 
@@ -184,7 +218,7 @@ Ready for review: https://github.com/example/widgets/commit/0123456789abcdef0123
 <!-- ouro-drain-status -->
 ```
 
-For a transfer use `Ready for review: coordinator verified transfer <64 lowercase hex digits>` instead, only if the digest can be shared. Otherwise keep the evidence private and use the ordinary claim. Desk checks that the named commit exists in the same repository. For a transfer it relies on the coordinator's acknowledgement; it cannot inspect the private copy. Remove the ready line when the handoff is settled. Record a blocker, `Review accepted at …`, or the pull request on the claim as appropriate. `Review accepted` alone doesn't stop Desk offering the claim. Any of these does: an open pull request that closes the issue, or a line on the claim that starts with `Pull request: <URL>`, `Blocked:` or `Waiting for`. A pull request that only says `Relates to` doesn't, so record that one on the claim.
+For a transfer use `Ready for review: coordinator verified transfer <64 lowercase hex digits>` instead, only if the digest can be shared. Otherwise keep the evidence private and use the ordinary claim. Desk checks that the named commit exists in the same repository. For a transfer it relies on the coordinator's acknowledgement; it cannot inspect the private copy. Remove the ready line when the handoff is settled. Record a blocker, `Review accepted at …`, or the pull request on the claim as appropriate. `Review accepted` alone doesn't stop Desk offering the claim. An open pull request that closes the issue does, and so does a line on the claim that starts with `Pull request: <URL>`. `Blocked:` or `Waiting for` makes it wait: until its `Look again by:` time, or for a day if it has none. A pull request that only says `Relates to` doesn't, so record that one on the claim.
 
 An explicit handoff wakes the owner once per checkpoint. Other status edits stay quiet. Before offering work, Desk checks the GitHub viewer, open issue revision and linked closing pull requests. Record the fix as `Pull request: <URL>` on the claim. A link to a dependency in the discussion does not count as the fix.
 

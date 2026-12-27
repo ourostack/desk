@@ -8,7 +8,7 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { rootStatus } from "../runtime/status-root.js"
 
@@ -44,6 +44,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
+  const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
   const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
   const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
@@ -68,6 +70,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
           ? { error: recorded.error }
           : {}),
       ...sloBreaches,
+      ...stale,
       ...lastPull,
       ...oldest,
     }
@@ -84,6 +87,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
+    ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
     ...lastPull,
     ...oldest,
   }
