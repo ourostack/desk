@@ -1170,8 +1170,10 @@ test("#3745: a repair that cannot put its files back after a save lands releases
   assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "moved")
   assert.ok(edited)
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "an edit in the meantime\n")
-  assert.deepEqual(await indexFiles(desk), ["index"])
+  assert.deepEqual((await indexFiles(desk)).sort(), ["index", "index.desk-unfinished"])
   await commit(desk, "saved.md", "saved\n", "a later save")
+  assert.deepEqual(deliver({ root: desk }).checkout, { state: "behind", reason: "local_changes", paths: ["z.txt"] })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "an edit in the meantime\n")
 })
 
 test("#3745: while another Desk moves the checkout, no file is blamed", async () => {
@@ -1223,6 +1225,30 @@ test("#3802: restoring the original file before publishing a save leaves nothing
   git(elsewhere, ["push", "-q"])
   assert.deepEqual(deliver({ root: desk }).checkout, { state: "caught_up" })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#3802: a failed rollback of a resumed repair records the version it just wrote", async () => {
+  const desk = await passedByUpstream()
+  await write(desk, "new file.md", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["new file.md"])
+  await commit(desk, "saved.md", "saved\n", "an intervening save")
+  await write(desk, "new file.md", "added\n")
+  let refused = false
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("desk: catch up with delivered commits")) refused = true
+    if (refused && (args.includes("update-ref") || args.includes("read-tree"))) return { status: 128, stderr: "refused" }
+    return spawnSync(cmd, args, opts)
+  }
+  const pushed = deliver({ root: desk, spawnGit })
+  assert.equal(pushed.state, "delivered")
+  assert.equal(pushed.checkout.state, "behind")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "three\n")
+  const reverted = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "origin/main", "-m", "revert"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", reverted])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
 

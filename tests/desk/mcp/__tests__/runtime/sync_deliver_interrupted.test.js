@@ -450,15 +450,62 @@ for (const failure of ["branch check", "ref readback", "rollback"]) test(`#3802:
   assert.ok(!existsSync(marker))
 })
 
-test("#3802: a timed-out checkout keeps its recovery target even before publishing the index", async () => {
+for (const repair of [false, true]) test(`#3802: a timed-out ${repair ? "repair" : "checkout"} keeps its recovery target even before publishing the index`, async () => {
   const desk = await usual()
-  const spawnGit = during(has("read-tree"), () => timeout, "after")
-  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "index_unverified")
+  if (repair) repairable(desk)
+  const move = has("read-tree")
+  const spawnGit = during(repair ? second(move) : move, () => timeout, "after")
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, repair ? "moved" : "index_unverified")
   assert.equal(git(desk, ["show", ":z.txt"]), "one\n")
   assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
   assert.ok(existsSync(path.join(desk, ".git/index.desk-unfinished")))
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
   assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+for (const full of [false, true]) test(`#3802: a failed repair rollback survives an upstream revert${full ? " even if the marker write fails" : ""}`, async t => {
+  const desk = await usual()
+  repairable(desk)
+  const head = git(desk, ["rev-parse", "HEAD"]).trim()
+  const target = git(desk, ["rev-parse", "origin/main"]).trim()
+  let rejected = false
+  const fail = intercept(args => branchUpdate(args) || (args.includes("read-tree") && args.at(-2) === target), () => {
+    rejected = true
+    return { status: 128, stderr: "update refused" }
+  })
+  const rename = fsModule.renameSync
+  t.mock.method(fsModule, "renameSync", (from, to) => {
+    if (full && rejected && to.endsWith("index.desk-unfinished")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" })
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    assert.equal(catchUpBehind({ root: desk, spawnGit: fail }).reason, full ? "index_unverified" : "moved")
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), head)
+  assert.equal(git(desk, ["show", ":notes/shared.md"]), "staged only\n")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  if (full) {
+    assert.ok(readFileSync(lockOf(desk), "utf8").includes(target))
+    // Simulate the next boot: the repair's lock is now older than this process.
+    await fs.utimes(lockOf(desk), 1, 1)
+  } else {
+    assert.ok(!existsSync(lockOf(desk)))
+    assert.equal(readFileSync(path.join(desk, ".git/index.desk-unfinished"), "utf8").split("\n")[0], target)
+  }
+
+  const revert = git(desk, ["commit-tree", "HEAD^{tree}", "-p", target, "-m", "undo the update"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", revert])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  const backups = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim().split("\n")
+  assert.ok(backups.some(id => git(desk, ["show", `${id}:notes/shared.md`]) === "staged only\n"))
+  assert.ok(!existsSync(path.join(desk, ".git/index.desk-unfinished")))
+  assert.ok(!existsSync(lockOf(desk)))
 })
 
 for (const method of ["writeFileSync", "renameSync"]) test(`#3802: a marker ${method} failure stops the checkout before any files change`, async t => {

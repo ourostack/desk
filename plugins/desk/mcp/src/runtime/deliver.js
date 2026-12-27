@@ -3241,10 +3241,21 @@ function catchUp({ git, index, upstream, head, target, earlier }) {
       if (installing) forgetMove(installing)
       return result
     }
+    // A repair still holds the lock naming its target. If it cannot put the
+    // files back, transfer that target to the marker before releasing the lock.
+    // This can be a newer write than the one we were originally repairing.
+    const unfinishedRepair = () => {
+      try {
+        recordUnfinished(index, { target, branch: upstream.branch })
+        return changed
+      } catch (error) {
+        return uncertain(`Desk could not record the interrupted repair (${error.code})`)
+      }
+    }
     // Git checks every file before it writes any, so a refusal leaves them all alone.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
-    if (ordinary && (move.error || move.signal)) return uncertain("Git did not confirm the checkout update")
-    if (move.status !== 0 || move.error || move.signal) return ordinary ? settled({ refusal: move }) : refused(run, move)
+    if (move.error || move.signal) return ordinary ? uncertain("Git did not confirm the checkout update") : unfinishedRepair()
+    if (move.status !== 0) return ordinary ? settled({ refusal: move }) : refused(run, move)
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
     if (ordinary) publish()
@@ -3267,7 +3278,7 @@ function catchUp({ git, index, upstream, head, target, earlier }) {
     const back = rollback && (ordinary ? git : run)(["read-tree", "-m", "-u", target, rollback], CHECKOUT_TIMEOUT_MS, smudge)
     if (!back || back.status !== 0 || back.error || back.signal) {
       if (ordinary || landed) return uncertain("Git did not finish restoring the checkout after the branch update")
-      return changed
+      return unfinishedRepair()
     }
     if (landed) publish()
     // The branch did not take the update, so the index from before it is the right one,
