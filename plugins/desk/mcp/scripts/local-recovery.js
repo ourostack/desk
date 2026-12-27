@@ -510,9 +510,6 @@ export async function runRecovery({
     const queuedLog = result.status === "logged" && ["queued", "committed", "unknown"].includes(result.commit) ? result
       : ["updated", "commit_failed", "commit_unknown"].includes(result.status) && ["queued", "committed", "unknown"].includes(result.log?.commit) ? result.log : null
     const queuedPath = queuedLog?.path ?? null
-    // The log's path from the result whatever its commit fate (a combined update reduces a log with no commit marker to just its path), so
-    // a log the tool neither committed nor queued is still named for the R5.1 lost-entry check below.
-    const loggedPath = result.status === "logged" ? result.path ?? null : result.log?.path ?? null
     // Deferred publication commits Desk's own clean log entry locally (the card already commits this way); a log that was
     // already dirty still queues for a later session. "committed" is proven from HEAD below, never trusted from the marker.
     const committedLog = queuedLog?.commit === "committed"
@@ -583,6 +580,9 @@ export async function runRecovery({
     // so a good synchronous publish is untouched.
     const askedForLog = typeof payload?.log === "string" && payload.log.trim() !== ""
     if (askedForLog && report.effects.log === undefined) {
+      // A log-only result with no commit marker and a null path already threw unexpected_tool_result above, so here the log rode with a card
+      // update (status not "logged"); its path, if the tool kept one, is on result.log.
+      const loggedPath = result.log?.path ?? null
       report.effects.log = "unknown"
       report.log = { path: loggedPath, state: loggedPath === null ? null : logCommitState(root, env, loggedPath, report.git.headAfter) }
     }
@@ -604,7 +604,7 @@ export async function runRecovery({
     const commitExpected = ["updated", "created", "archived", "committed"].includes(result.status) || (logOnly && logState === "committed")
     const logPending = report.effects.log === "queued"
     if (report.effects.log === "unknown") {
-      report.readback = `The entry at ${report.log?.path ?? queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
+      report.readback = `The entry at ${report.log.path ?? queuedPath} was reported written, but Git does not show it committed or pending. Do not resend it: that may duplicate the entry. Read that path first. ${report.readback}`
     }
     if (logPending) {
       // --publication deferred schedules no background worker, so nothing in this run will commit the entry.

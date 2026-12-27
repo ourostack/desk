@@ -765,6 +765,7 @@ test("logEntryUnchangedInHead: its branches, driven directly", async () => {
   const absent = { status: 0, stdout: "" }
   const fail = { status: 128, stdout: "" }
   const seam = (byHead) => (_cmd, a) => byHead[a[2]]
+  assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", null, "A", seam({ A: absent })), "unknown", "a null head (Git could not say) cannot be compared")
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "", "A", seam({ A: absent })), "unknown", "an unborn headBefore cannot be compared")
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "B", "", seam({ B: entry })), "unknown", "an unborn headAfter cannot be compared")
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "B", "A", seam({ B: fail, A: entry })), "unknown", "a failed ls-tree is unknown")
@@ -772,6 +773,17 @@ test("logEntryUnchangedInHead: its branches, driven directly", async () => {
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "B", "A", seam({ B: absent, A: absent })), "clear", "absent in both commits is clear")
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "B", "A", seam({ B: entry, A: other })), "unknown", "a changed blob is unknown")
   assert.equal(logEntryUnchangedInHead("/r", {}, "log.md", "B", "A", seam({ B: absent, A: entry })), "unknown", "HEAD gaining the entry is unknown")
+})
+
+// R5.5 (#3460): logCommitLanded reads history with latin1, whether Git hands back a Buffer (production) or a seam hands back a string. Both
+// must give the same byte-exact comparison, so the prefix test holds when the two reads carry equal bytes.
+test("logCommitLanded compares history byte-exact from a Buffer or a string", async () => {
+  const { logCommitLanded } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const seam = (showOut) => (_cmd, a) =>
+    a.includes("merge-base") ? { status: 0 } : a.includes("show") ? { status: 0, stdout: showOut } : { status: 0 }
+  const invalid = Buffer.from([0x93, 0x41, 0x94])
+  assert.equal(logCommitLanded("/r", {}, "log.md", "abc1234", "committed", "headafter", seam(invalid)), true, "equal Buffer reads match")
+  assert.equal(logCommitLanded("/r", {}, "log.md", "abc1234", "committed", "headafter", seam("plain string bytes")), true, "equal string reads match")
 })
 
 // R4.1 point 2 (#3460): a deferred log left `queued` (the file was already dirty, so Desk made no commit and returned no id) carries the
@@ -934,6 +946,29 @@ test("a card+log update whose log returns only a path is unknown, never a silent
   assert.equal(result.exitCode, 2)
   assert.equal(result.report.status, "partial")
   assert.match(result.report.readback, /work\/one\/log\.md/u)
+  assert.match(result.report.readback, /Do not resend/u)
+})
+
+// R5.1 (#3460), the log dropped entirely: a card update whose result carries no `log` at all, though the call asked for one. Recovery still
+// reports it unknown with a null path, never a clean success.
+test("a card update that asked for a log but returned none is unknown, with no path", async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const result = await runRecovery({
+    argv: [...args(root)], env: env(), cwd: root, input: input({ ...update, log: "first entry" }), timeoutMs: 15000,
+    launch: fakeServer(root, {
+      onDispatch: () => {
+        writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n")
+        git(root, "add", "work/one/task.md"); git(root, "commit", "-m", "card")
+      },
+      updateDelayMs: 0,
+      result: { status: "updated", path: "work/one/task.md" },
+    }),
+  })
+  assert.equal(result.report.effects.log, "unknown", JSON.stringify(result.report))
+  assert.equal(result.report.log.path, null, "no log path was returned")
+  assert.equal(result.report.log.state, null, "with no path there is no state to probe")
+  assert.equal(result.exitCode, 2)
   assert.match(result.report.readback, /Do not resend/u)
 })
 

@@ -369,6 +369,9 @@ test("headLogAt distinguishes absent, a read error, and the log's content with i
   const rawBytes = (_cmd, args) =>
     args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: invalid }
   assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", rawBytes).content, invalid, "invalid bytes are preserved, not replaced")
+  const asString = (_cmd, args) =>
+    args.includes("ls-tree") ? { status: 0, stdout: "100644 blob deadbeef\ttrack/x/log.md\0" } : { status: 0, stdout: "a plain string" }
+  assert.deepEqual(headLogAt("/r", "head1", "track/x/log.md", asString).content, Buffer.from("a plain string"), "a string show result is wrapped as bytes")
 })
 
 test("logIgnored blocks unless Git confirms the log is not ignored", () => {
