@@ -7,6 +7,7 @@ import { deskFailure } from "../runtime/desk-failure.js"
 import { commandArgument } from "../runtime/pr-publication.js"
 import { catchUpBehind } from "../runtime/deliver.js"
 import { readSyncStatus } from "../runtime/sync-worker.js"
+import { canonicalPath } from "../util/paths.js"
 import { readToolCommits } from "../util/tool-commits.js"
 
 const POLICY = ".desk/content-home.json"
@@ -126,6 +127,20 @@ function classify(declaration, policy, tool) {
   }
 }
 
+// Sync keys delivery by the path it was given. Walk back the same distance from the bound desk as
+// from its physical path, and verify the result: a link inside one checkout can lead into another.
+function deliveryRoots(root) {
+  const roots = new Set([root])
+  const physicalRoot = canonicalPath(root)
+  const top = git(physicalRoot, ["rev-parse", "--show-toplevel"])
+  if (top.status !== 0 || !path.isAbsolute(top.stdout)) return roots
+  const repoTop = path.resolve(top.stdout.replace(/\r?\n$/u, ""))
+  roots.add(repoTop)
+  const boundTop = path.resolve(root, path.relative(physicalRoot, repoTop))
+  if (!roots.has(boundTop) && canonicalPath(boundTop) === repoTop) roots.add(boundTop)
+  return roots
+}
+
 // HEAD may stand ahead of the published base by commits Desk's own write tools made and are still waiting for their
 // publication, which on a checked-pull-request repository takes minutes. It may not hold a merge, another policy file or
 // a commit made any other way: those are the unpublished bytes this guard exists to keep out of a mutation.
@@ -141,10 +156,9 @@ function holdsOnlyDeskWrites(root, head, admission) {
   if (policySha !== admission.policy_sha256) return false
   const listed = git(root, ["rev-list", "--right-only", "--cherry-pick", "--parents", `${admission.policy_commit}...HEAD`])
   if (listed.status !== 0) return false
-  const delivered = new Set(readSyncStatus({ root, env: process.env })?.delivered ?? [])
-  const repoTop = path.resolve(git(root, ["rev-parse", "--show-toplevel"]).stdout.trim())
-  if (repoTop !== path.resolve(root)) {
-    for (const sha of readSyncStatus({ root: repoTop, env: process.env })?.delivered ?? []) delivered.add(sha)
+  const delivered = new Set()
+  for (const dir of deliveryRoots(root)) {
+    for (const sha of readSyncStatus({ root: dir, env: process.env })?.delivered ?? []) delivered.add(sha)
   }
   const made = readToolCommits(root)
   return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && made.has(sha)))

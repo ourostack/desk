@@ -5,9 +5,11 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { mkTempRoot } from "./_temp_roots.js"
 import { task_update } from "../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../plugins/desk/mcp/src/tools/desk-save.js"
-import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { admitContent, assertCleanContentTarget, assertPublishedContentBase, gitSeam } from "../../../../plugins/desk/mcp/src/desk/content-home.js"
+import { updateSyncStatus } from "../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { removeTree } from "./_remove_tree.js"
 
 const POLICY = {
@@ -559,8 +561,7 @@ test("task_update with only a log defaults content_home to coordination and curr
   await assert.rejects(update(root, { note: "Not just a log.", log: "x" }), /content_home_required/u)
 })
 
-test("a nested desk write sees delivered commits recorded on the repository root sync status (#2332)", async (t) => {
-  const { updateSyncStatus } = await import("../../../../plugins/desk/mcp/src/runtime/sync-worker.js")
+async function nestedWithHeldCommit(t) {
   const root = await fixture(t)
   const nested = path.join(root, "member")
   await fs.mkdir(path.join(nested, "track/existing"), { recursive: true })
@@ -572,10 +573,45 @@ test("a nested desk write sees delivered commits recorded on the repository root
   await fs.writeFile(path.join(root, "other.md"), "already delivered via publish PR\n")
   git(root, ["add", "other.md"])
   git(root, ["commit", "-qm", "Prior delivered commit"])
-  const prior = git(root, ["rev-parse", "HEAD"])
+  return { root, nested, prior: git(root, ["rev-parse", "HEAD"]) }
+}
+
+test("a nested desk write sees delivered commits recorded on the repository root sync status (#2332)", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
   // Before the repo root records it as delivered, the nested desk refuses the unrecorded commit.
   await assert.rejects(update(nested, { note: "Refused before delivered record.", content_home: context() }), /content_home_unpublished_base/u)
   updateSyncStatus(root, process.env, { delivered: [prior] })
   const result = await update(nested, { note: "Follow-up while prior commit awaits catch-up.", content_home: context() })
   assert.equal(result.status, "updated")
+})
+
+test("a symlinked parent exposes delivery only to the same checkout's nested desk (#3657)", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  const base = await mkTempRoot("desk-content-alias-")
+  const parent = path.join(base, "repos")
+  const link = path.join(base, "link")
+  await fs.cp(root, path.join(parent, "copy"), { recursive: true })
+  await fs.symlink(parent, link, "junction")
+  const copy = path.join(link, "copy")
+  const member = path.join(copy, "member")
+  const write = (desk) => update(desk, { note: "Follow-up through a link.", content_home: context() })
+  await assert.rejects(write(member), /content_home_unpublished_base/u)
+  updateSyncStatus(copy, process.env, { delivered: [prior] })
+  // The same commit in a different checkout is still unpublished, even when reached through this one.
+  await assert.rejects(write(nested), /content_home_unpublished_base/u)
+  const other = path.join(copy, "other-member")
+  await fs.symlink(nested, other, "junction")
+  await assert.rejects(write(other), /content_home_unpublished_base/u)
+  assert.equal((await write(member)).status, "updated")
+  assert.match(git(copy, ["show", `HEAD:member/${cardPath}`]), /Follow-up through a link\./u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), prior)
+})
+
+test("a failed Git root lookup cannot supply delivery evidence for a nested write", async (t) => {
+  const { root, nested, prior } = await nestedWithHeldCommit(t)
+  updateSyncStatus(root, process.env, { delivered: [prior] })
+  t.mock.method(gitSeam, "spawn", (command, args, options) => args.includes("--show-toplevel")
+    ? { status: 1, stdout: `${root}\n`, stderr: "incomplete read" }
+    : spawnSync(command, args, options))
+  await assert.rejects(update(nested, { note: "No verified root.", content_home: context() }), /content_home_unpublished_base/u)
 })

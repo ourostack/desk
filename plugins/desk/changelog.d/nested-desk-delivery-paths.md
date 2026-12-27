@@ -1,0 +1,1 @@
+When a desk sits inside a checkout reached through a symlink, Desk now finds the checkout's delivery record and lets you save a follow-up after the earlier commits were delivered ([#3657](https://github.com/ourostack/desk/issues/3657)).
