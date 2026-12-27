@@ -126,6 +126,24 @@ test("a newer release that changes only what updates in place is not announced; 
   assert.equal(changesPerProcess(old, broken, "cit"), true, "a manifest that cannot be read is a change, not a reason to stay silent")
 })
 
+test("Desk's advisory alone does not require a restart, but a registration change still does", async () => {
+  const name = "desk"
+  const version = "1.0.1"
+  const files = { "skills/s/SKILL.md": "old text" }
+  const a = await agency({ loaded: { desk: "1.0.0" }, fetched: [{ spec: spec(name, "release"), name, version, files }] })
+  const next = path.join(a.cache, "entries", "e0")
+  const update = (fields) => writeFileSync(path.join(next, "plugin.json"), JSON.stringify({ name, version, ...fields }))
+  assert.equal(find(a), null, "version only")
+  update({ security_fix: "EXAMPLE-1" })
+  assert.equal(find(a), null, "the ID describes an update, not something a restart loads")
+  writeFileSync(path.join(a.pluginRoot, "plugin.json"), JSON.stringify({ name, version: "1.0.0", security_fix: "EXAMPLE-1" }))
+  writeFileSync(path.join(next, "mcp/src/server.js"), "v2")
+  update({ security_fix: "EXAMPLE-2" })
+  assert.equal(find(a), null, "a replacement ID and runtime code that updates in place")
+  update({ security_fix: "EXAMPLE-2", hooks: "./hooks/new.json" })
+  assert.deepEqual(find(a).plugins, [{ name, from: "1.0.0", to: version }])
+})
+
 test("a Desk that follows skill text and hook scripts announces only what the host fixes: the skill list, descriptions and hook registration", async () => {
   const helpers = { "hooks/lib/current-release.cjs": "//", "hooks/copilot-skill-current.cjs": "//", "hooks/copilot-hooks.json": "{}", "skills/s/SKILL.md": "---\nname: s\ndescription: one\n---\nold body", "skills/plain/SKILL.md": "no frontmatter", "skills/bare/notes.md": "a folder with no SKILL.md" }
   const loadedFiles = (a) => Object.entries(helpers).forEach(([rel, text]) => { mkdirSync(path.dirname(path.join(a.pluginRoot, rel)), { recursive: true }); writeFileSync(path.join(a.pluginRoot, rel), text) })
