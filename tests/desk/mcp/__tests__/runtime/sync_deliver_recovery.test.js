@@ -1273,26 +1273,122 @@ test("#3802: an interrupted checkout cannot overwrite a later draft of the same 
 
 test("#3802: sync drops a move abandoned upstream without adopting the file it left behind", async () => {
   const desk = await passedByUpstream()
+  const previous = git(desk, ["rev-parse", "origin/main"])
   const rewritten = git(desk, ["commit-tree", "origin/main^{tree}", "-p", "HEAD", "-m", "rewritten upstream"]).trim()
   git(desk, ["update-ref", "refs/remotes/origin/main", rewritten])
   const interrupted = intercept(args => args.includes("--is-ancestor") && args.at(-1) === rewritten,
     () => ({ status: null, signal: "SIGTERM" }))
   catchUpBehind({ root: desk, spawnGit: interrupted })
   assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
+  const refetched = intercept(args => args.includes("rev-parse") && args.at(-1) === "refs/remotes/origin/main",
+    () => ({ status: 0, stdout: previous }))
+  catchUpBehind({ root: desk, spawnGit: refetched })
+  assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
   assert.deepEqual(await indexFiles(desk), ["index"])
 })
 
-test("#3802: a failed ancestry check does not forget the interrupted move", async () => {
-  const desk = await passedByUpstream()
+for (const probe of ["local ancestry", "remote ancestry", "file comparison"]) test(`#3802: push and sync defer an upstream revert on failed ${probe}`, async () => {
+  const desk = await passedByUpstream("one\n")
+  const recorded = git(desk, ["rev-parse", "origin/main^"]).trim()
+  await write(desk, "new file.md", "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["new file.md"])
+  await commit(desk, "saved.md", "saved\n", "a later save")
+  await write(desk, "new file.md", "added\n")
   const head = git(desk, ["rev-parse", "HEAD"]).trim()
-  const failed = intercept(args => args.includes("--is-ancestor") && args.at(-1) === head,
-    () => ({ status: 128, stderr: "cannot read history" }))
-  assert.equal(catchUpBehind({ root: desk, spawnGit: failed }).state, "behind")
+  const spawnGit = (cmd, args, opts) => {
+    const fail = probe === "file comparison"
+      ? args.includes("hash-object") && opts.input?.split("\n").includes("z.txt")
+      : args.includes("--is-ancestor") && args.at(-2) === recorded && (args.at(-1) === head) === (probe === "local ancestry")
+    return fail ? { status: 128, stderr: "cannot read object" } : spawnSync(cmd, args, opts)
+  }
+  const pushed = deliver({ root: desk, spawnGit })
+  assert.equal(pushed.state, "delivered")
+  assert.equal(git(desk, ["show", "origin/main:saved.md"]), "saved\n")
+  assert.equal(pushed.checkout.state, "behind")
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), head)
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
   assert.ok((await indexFiles(desk)).includes("index.desk-unfinished"))
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "one\n")
   assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#3802: incomplete comparisons never advance past a reverted write", async () => {
+  const desk = await passedByUpstream("one\n")
+  const recorded = git(desk, ["rev-parse", "origin/main^"]).trim()
+  await write(desk, "new file.md", "draft\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
+  await commit(desk, "saved.md", "saved\n", "a later save")
+  const noIndex = intercept(args => args.includes("--git-path") && args.at(-1) === "index", () => ({ status: 128 }))
+  assert.equal(deliver({ root: desk, spawnGit: noIndex }).checkout.state, "behind")
+  await write(desk, "new file.md", "added\n")
+  const head = git(desk, ["rev-parse", "HEAD"])
+  for (const failed of [
+    args => args.includes("merge-base") && !args.includes("--is-ancestor"),
+    args => args.includes("diff-tree") && args.at(-1) === recorded,
+    args => args.includes("hash-object"),
+    args => args.includes("write-tree"),
+  ]) {
+    const spawnGit = intercept(failed, args => args.includes("hash-object") ? { status: 0, stdout: "" } : { status: 128 })
+    assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "behind")
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+    assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "two\n")
+  }
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3802: a reverted rename restores a deleted file without adopting a different link", { skip: process.platform === "win32" }, async () => {
+  const { desk, elsewhere } = await behindBy(async root => {
+    git(root, ["mv", "old.txt", "renamed.txt"])
+    await fs.symlink("z.txt", path.join(root, "link"))
+  })
+  dieAt(desk, ["read-tree"], "after")
+  git(elsewhere, ["mv", "renamed.txt", "old.txt"])
+  git(elsewhere, ["commit", "-qm", "undo rename"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  const link = path.join(desk, "link")
+  unlinkSync(link)
+  await fs.symlink("notes/shared.md", link)
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["link"])
+  await commit(desk, "saved.md", "saved\n", "a later save")
+  assert.equal(deliver({ root: desk }).checkout.state, "behind")
+  assert.equal(await fs.readlink(link), "notes/shared.md")
+  unlinkSync(link)
+  await fs.symlink("z.txt", link)
+  const unreadable = intercept(args => args.includes("hash-object") && args.includes("--stdin"), () => ({ status: 128 }))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: unreadable }).state, "behind")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+test("#3802: a legacy lock still resumes, and a newer record survives the first move", async () => {
+  const desk = await passedByUpstream()
+  const lock = path.join(desk, ".git/index.lock")
+  const marker = path.join(desk, ".git/index.desk-unfinished")
+  await fs.writeFile(lock, (await fs.readFile(lock, "utf8")).split("\n")[0] + "\n")
+  const latest = git(desk, ["rev-parse", "origin/main"])
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("update-ref") && args.includes("refs/heads/main")) writeFileSync(marker, latest)
+    return result
+  }
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
+  assert.equal(await fs.readFile(marker, "utf8"), latest)
+  assert.equal(catchUpBehind({ root: desk, inspectOnly: true }).state, "current")
+  assert.ok(existsSync(marker))
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+  await fs.writeFile(marker, "not a commit\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+  await fs.mkdir(marker)
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
 })
 
 test("#3802: a feature branch with its own upstream cannot retire main's interrupted move", async () => {

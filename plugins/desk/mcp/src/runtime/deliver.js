@@ -1043,6 +1043,7 @@ export function catchUpBehind({ root, env = process.env, spawnGit = spawnSync, k
   const index = inspectOnly || recovery ? null : indexFile(git)
   if (index) clearDeadLock(git, index)
   const unfinished = index ? unfinishedMove(git, index, upstream, head, target) : null
+  if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   if (head === target) return currentCheckout(git)
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
@@ -2678,7 +2679,8 @@ function finishedPaths(git, top, files, incoming) {
       if (!stat || stat.isDirectory()) finished.add(file)
     } else if (mode === "120000" && stat?.isSymbolicLink()) {
       const link = git(["hash-object", "--stdin"], undefined, {}, readlinkSync(path.join(top, file)))
-      if (link.status === 0 && link.stdout.trim() === sha) finished.add(file)
+      if (link.status !== 0 || link.error || link.signal || !OBJECT_ID.test(link.stdout.trim())) return null
+      if (link.stdout.trim() === sha) finished.add(file)
     } else if (mode.startsWith("100") && stat?.isFile()) regular.push(file)
   }
   for (const filters of [["--no-filters"], []]) {
@@ -2690,8 +2692,9 @@ function finishedPaths(git, top, files, incoming) {
       const read = one
         ? git(["-C", top, "hash-object", ...(filters.length ? filters : ["--path", names[0]]), ...one])
         : git(["-C", top, "hash-object", ...filters, "--stdin-paths"], CHECKOUT_TIMEOUT_MS, {}, `${names.join("\n")}\n`)
-      if (read.status !== 0 || read.error || read.signal) continue
+      if (read.status !== 0 || read.error || read.signal) return null
       const ids = lines(read.stdout)
+      if (ids.length !== names.length || ids.some(id => !OBJECT_ID.test(id))) return null
       names.forEach((file, at) => { if (ids[at] === incoming.get(file).sha) finished.add(file) })
     }
     regular = regular.filter(file => !finished.has(file))
@@ -2727,13 +2730,16 @@ function checkoutObstacles(git, head, target, earlier) {
   const touched = new Set([...staged, ...work].filter(file => !missing(file)))
   const changed = [...touched].filter(file => incomingPaths.has(file))
   const finished = finishedPaths(git, top, changed, incoming)
+  if (!finished) return null
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
   if (earlier) {
     // A revert has no HEAD-to-target diff. Its intermediate bytes still need replacing.
     const candidates = [...touched].filter(file => earlier.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
-    for (const file of finishedPaths(git, top, candidates, earlier)) {
+    const verified = finishedPaths(git, top, candidates, earlier)
+    if (!verified) return null
+    for (const file of verified) {
       const entry = earlier.get(file)
       resumed.push({ path: file, entry: entry.mode === "0" ? null : entry })
       matches.push({ file, ...entry })
@@ -2801,6 +2807,7 @@ function deskLock(index) {
 // session may be the one to finish that move, so its target stays on disk until the
 // branch holds it or upstream abandons it.
 const unfinishedFile = index => `${index}.desk-unfinished`
+const UNVERIFIED_MOVE = Symbol("unverified move")
 
 function recordUnfinished(index, { target, branch }) {
   const written = `${unfinishedFile(index)}-${process.pid}`
@@ -2817,7 +2824,7 @@ function forgetMove({ file, text }) {
 function unfinishedMove(git, index, upstream, head, fetched) {
   const file = unfinishedFile(index)
   let text
-  try { text = readFileSync(file, "utf8") } catch { return null }
+  try { text = readFileSync(file, "utf8") } catch (error) { return error.code === "ENOENT" ? null : UNVERIFIED_MOVE }
   const [target, branch] = text.trim().split("\n")
   if (branch && branch !== upstream.branch) return null
   const move = { file, text, target }
@@ -2827,14 +2834,15 @@ function unfinishedMove(git, index, upstream, head, fetched) {
   }
   if (OBJECT_ID.test(target)) {
     const local = reached(head)
-    if (local !== 0 && local !== 1) return null
+    if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
     if (local === 1) {
       if (target === fetched) return move
       const remote = reached(fetched)
       if (remote === 0) return move
       // Older locks did not record their branch. A different upstream cannot
       // prove a rewrite, and neither can a failed ancestry check.
-      if (remote !== 1 || !branch || upstream.merge !== `refs/heads/${branch}` ||
+      if (remote !== 1) return UNVERIFIED_MOVE
+      if (!branch || upstream.merge !== `refs/heads/${branch}` ||
           git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== branch ||
           git(["rev-parse", "--verify", "-q", upstream.tracking]).stdout.trim() !== fetched) return null
     }
@@ -2966,7 +2974,7 @@ function installCheckout({ git, head, target, branch, obstacles, stillAtHead }, 
       // Staging them alone would leave Git comparing them with the wrong tree.
       const topGit = (args, ...rest) => git(["-C", obstacles.top, ...args], ...rest)
       const tree = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: head, overrides: obstacles.resumed })
-      if (!tree.ok) return refusedCheckout(obstacles)
+      if (!tree.ok) return { state: "behind", reason: "moved" }
       base = tree.tree
     }
     if (obstacles?.matches.length && !stageMatchingFiles(run, head, obstacles.matches)) return refusedCheckout(obstacles)
@@ -3040,6 +3048,7 @@ function followsUpstream({ root, env, spawnGit, delivered, git, upstream, head, 
   if (unfinished === undefined) {
     const index = indexFile(git)
     if (index) unfinished = unfinishedMove(git, index, upstream, head, target)
+    if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
   }
   let earlier
   if (unfinished && unfinished.target !== target) {
