@@ -1,20 +1,22 @@
-// Keeps open pull requests moving. For each open, non-draft PR from this repository, it comments once per head commit (a plain
+// Keeps open pull requests moving. For each open PR from this repository, it comments once per head commit (a plain
 // comment, no @mention: lanes push as one person, so a mention only lands in his inbox):
 //   - conflicts with main: names the conflicting files;
-//   - a required check is red: names the failing checks, and when the branch is behind main says so, because a rerun
+//   - a required check is red on a non-draft: names the failing checks, and when the branch is behind main says so, because a rerun
 //     reuses the old tree and only a new head can pick up a fix that already landed.
 // It does not update branches itself: a push made with the workflow's own token starts no pull_request run, so the
 // required checks would sit stale and hold the merge. A PR that is merely behind with nothing red is left alone.
-// Usage: node pr-keep-moving.mjs [--dry-run]   (GH_TOKEN and GITHUB_REPOSITORY set; run from a full clone of the repository)
+// Usage: node pr-keep-moving.mjs [--dry-run] from a full checkout with GH_TOKEN and GITHUB_REPOSITORY set.
+// Set PR_NUMBER to check just that PR for conflicts.
 
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
 
 export const MARKER = "<!-- pr-keep-moving"
 
 /** What to do for one PR: "conflict", "red" or "none". `required` names the required checks; `checks` are { name, conclusion } rows. */
-export function decide({ mergeable, behind, checks, required }) {
+export function decide({ isDraft, mergeable, behind, checks, required }) {
   if (mergeable === "CONFLICTING") return { action: "conflict" }
+  if (isDraft) return { action: "none" }
   const red = checks.filter((c) => required.includes(c.name) && ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(c.conclusion)).map((c) => c.name)
   if (red.length === 0) return { action: "none" }
   return { action: "red", red, behind }
@@ -31,45 +33,60 @@ export function message({ kind, sha, files = [], red = [], behind = false }) {
 
 export const alreadySent = (comments, kind, sha) => comments.some((c) => (c.body ?? "").includes(`${MARKER} ${kind} ${sha} -->`))
 
-const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
-const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+const realGh = (...args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
 
-function conflictingFiles(number) {
-  try {
-    git("fetch", "-q", "origin", "main", `pull/${number}/head:refs/pr-keep-moving/${number}`)
-    git("merge-tree", "--write-tree", "--name-only", "origin/main", `refs/pr-keep-moving/${number}`)
-    return []
-  } catch (error) {
-    // merge-tree exits 1 on conflicts: the tree id, then the conflicted file names, then a blank line and the messages.
-    const lines = String(error.stdout ?? "").split("\n")
-    const names = []
-    for (const line of lines.slice(1)) {
-      if (line === "") break
-      names.push(line)
-    }
-    return names
-  }
+// The full checkout already has same-repository heads. Read the exact commit the marker will name, never check it out.
+function conflictingFiles(sha, cwd) {
+  const result = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "refs/remotes/origin/main", sha], { cwd, encoding: "utf8" })
+  if (result.error) throw result.error
+  if (result.status === 0) return null
+  // Exit 1 also means an object is missing. Only a completed merge writes a tree id and NUL-separated paths.
+  if (result.status !== 1 || !result.stdout) throw new Error(`Cannot check ${sha} against main: ${result.stderr.trim()}`)
+  return result.stdout.split("\0").slice(1).filter(Boolean)
 }
 
-function main() {
-  const dry = process.argv.includes("--dry-run")
-  const repo = process.env.GITHUB_REPOSITORY
-  const required = JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
-  const prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", "number,isDraft,headRefOid,mergeable,mergeStateStatus,isCrossRepository,statusCheckRollup", "-L", "100"))
+export function main(argv, { gh = realGh, env = process.env, cwd } = {}) {
+  const dry = argv.includes("--dry-run")
+  const repo = env.GITHUB_REPOSITORY
+  const fields = "number,isDraft,baseRefName,headRefOid,mergeable,isCrossRepository"
+  let required = []
+  let prs
+  if (env.PR_NUMBER) {
+    // A branch push needs only its current PR, even when no checks can start.
+    const pr = JSON.parse(gh("pr", "view", env.PR_NUMBER, "-R", repo, "--json", `${fields},state`))
+    if (pr.state !== "OPEN" || pr.baseRefName !== "main") return
+    prs = [pr]
+  } else {
+    required = JSON.parse(gh("api", `repos/${repo}/rules/branches/main`, "-q", "[.[]|select(.type==\"required_status_checks\")|.parameters.required_status_checks[].context]"))
+    prs = JSON.parse(gh("pr", "list", "-R", repo, "--state", "open", "--json", `${fields},mergeStateStatus,statusCheckRollup`, "-L", "100"))
+  }
+  const failures = []
   for (const pr of prs) {
-    if (pr.isDraft || pr.isCrossRepository || pr.mergeable === "UNKNOWN") continue
-    const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
-    const decision = decide({ mergeable: pr.mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
-    if (decision.action === "none") continue
+    if (pr.isCrossRepository || ((pr.isDraft || pr.mergeable === "UNKNOWN") && pr.baseRefName !== "main")) continue
     const sha = pr.headRefOid
+    let files
+    // GitHub can still be computing mergeability after either side moves. Git can answer now.
+    if (pr.mergeable === "UNKNOWN" || pr.mergeable === "CONFLICTING") {
+      try {
+        files = conflictingFiles(sha, cwd)
+      } catch (error) {
+        failures.push(`#${pr.number}: ${error.message}`)
+        continue
+      }
+      if (!files) continue
+    }
+    const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state }))
+    const decision = decide({ isDraft: pr.isDraft, mergeable: files ? "CONFLICTING" : pr.mergeable, behind: pr.mergeStateStatus === "BEHIND", checks, required })
+    if (decision.action === "none") continue
     const kind = decision.action
-    const comments = JSON.parse(gh("api", `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "-q", "[.[]|{body}]"))
+    const comments = JSON.parse(gh("api", `repos/${repo}/issues/${pr.number}/comments`, "--paginate", "--slurp")).flat()
     if (alreadySent(comments, kind, sha)) continue
-    const body = message({ kind, sha, files: kind === "conflict" ? conflictingFiles(pr.number) : [], red: decision.red, behind: decision.behind })
+    const body = message({ kind, sha, files, red: decision.red, behind: decision.behind })
     console.log(`#${pr.number}: ${decision.action}`)
     if (dry) continue
     gh("pr", "comment", String(pr.number), "-R", repo, "--body", body)
   }
+  if (failures.length) throw new Error(failures.join("\n"))
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main()
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv.slice(2))

@@ -1,15 +1,25 @@
 // pr-keep-moving tells a PR's author what blocks it, once per head commit, and never nags a PR that is only behind.
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { decide, message, alreadySent } = await import(pathToFileURL(path.join(scripts, "pr-keep-moving.mjs")).href)
+const { decide, message, alreadySent, main } = await import(pathToFileURL(path.join(scripts, "pr-keep-moving.mjs")).href)
 const required = ["CI gate", "Windows suite"]
 
 test("a conflict is reported first, whatever the checks say", () => {
   assert.deepEqual(decide({ mergeable: "CONFLICTING", behind: true, checks: [], required }), { action: "conflict" })
+})
+
+test("a red required check alone never nudges a draft", () => {
+  const checks = [{ name: "CI gate", conclusion: "FAILURE" }]
+  assert.deepEqual(decide({ isDraft: true, mergeable: "MERGEABLE", checks, required }), { action: "none" })
+  assert.deepEqual(decide({ isDraft: true, mergeable: "CONFLICTING", checks, required }), { action: "conflict" })
 })
 
 test("only a red required check calls for a message; a red optional check or a pending one does not", () => {
@@ -27,4 +37,114 @@ test("the message names the files or checks, says to merge main when behind, and
   assert.ok(alreadySent([{ body: conflict }], "conflict", "abc1234567"))
   assert.ok(!alreadySent([{ body: conflict }], "conflict", "def"), "a new head commit is told again")
   assert.ok(!alreadySent([{ body: conflict }], "red", "abc1234567"))
+})
+
+test("a conflicting push can start the trusted job without a pull_request check or a push to main", () => {
+  const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
+  assert.match(workflow, /^  pull_request_target:\n    branches: \[main\]\n    types: \[.*\bsynchronize\b.*\]/mu)
+  assert.match(workflow, /github\.event_name == 'pull_request_target' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u)
+  assert.match(workflow, /PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}/u)
+  assert.match(workflow, /ref: refs\/heads\/main\n\s+fetch-depth: 0\n\s+persist-credentials: false/u)
+  assert.doesNotMatch(workflow, /pull_request\.head\.(?:sha|ref)|github\.head_ref|^  pull_request:/mu)
+  assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/pr-keep-moving.mjs"])
+  assert.match(workflow, /queue: max/u, "one pending PR must not replace another")
+})
+
+// Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
+function history(t) {
+  const cwd = mkdtempSync(path.join(tmpdir(), "pr-keep-moving-"))
+  t.after(() => removeTreeSync(cwd))
+  const git = (input, ...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd, input, encoding: "utf8" }).trim()
+  git("", "init", "--bare", "-q")
+  function commit(text, parent) {
+    const blob = git(text, "hash-object", "-w", "--stdin")
+    const tree = git(`100644 blob ${blob}\ta.js\n100644 blob ${blob}\tb file.js\n`, "mktree")
+    return git(text, "commit-tree", tree, ...(parent ? ["-p", parent] : []))
+  }
+  const base = commit("base")
+  git("", "update-ref", "refs/remotes/origin/main", commit("main", base))
+  return { cwd, base, first: commit("first", base), next: commit("next", base) }
+}
+
+function github(pr) {
+  const comments = []
+  const gh = (...args) => {
+    if (args[1] === "repos/test/project/rules/branches/main") return JSON.stringify(required)
+    if (args[1] === "list") return JSON.stringify([pr])
+    if (args[1] === "view" && args[2] === String(pr.number)) return JSON.stringify(pr)
+    if (args[1] === `repos/test/project/issues/${pr.number}/comments`) {
+      const pages = [[{ body: "Earlier discussion" }], comments]
+      if (!args.includes("--paginate")) return JSON.stringify(pages[0])
+      return args.includes("--slurp") ? JSON.stringify(pages) : pages.map((page) => JSON.stringify(page)).join("\n")
+    }
+    assert.deepEqual(args.slice(0, 3), ["pr", "comment", String(pr.number)])
+    comments.push({ body: args[args.indexOf("--body") + 1] })
+  }
+  return { gh, comments }
+}
+
+test("the sweep waits until a red draft is ready to name the failing check and advise merging main", () => {
+  const pr = { number: 16, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "abc1234567",
+    mergeable: "MERGEABLE", mergeStateStatus: "BEHIND", statusCheckRollup: [{ name: "Windows suite", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(pr)
+  const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project" } })
+  run()
+  assert.equal(comments.length, 0)
+  pr.isDraft = false
+  run()
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`Windows suite`.*merge main in/su)
+})
+
+test("the main sweep names both files once per conflicting draft head, even while GitHub is undecided", (t) => {
+  const { cwd, first, next, base } = history(t)
+  const pr = { number: 17, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
+  const { gh, comments } = github(pr)
+  const run = () => main([], { gh, cwd, env: { GITHUB_REPOSITORY: "test/project" } })
+  run()
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`a\.js`, `b file\.js`/u)
+  pr.mergeable = "UNKNOWN"
+  run()
+  assert.equal(comments.length, 1)
+  pr.headRefOid = next
+  run()
+  assert.equal(comments.length, 2)
+  assert.ok(alreadySent(comments, "conflict", next))
+  pr.headRefOid = base
+  run()
+  assert.equal(comments.length, 2, "UNKNOWN is not itself a conflict")
+})
+
+test("a missing head cannot suppress other notices or claim a false conflict", (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "pr-keep-moving-"))
+  t.after(() => removeTreeSync(cwd))
+  execFileSync("git", ["init", "--bare", "-q"], { cwd })
+  const missing = { number: 19, baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
+  const red = { ...missing, number: 20, isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(red)
+  const sweep = (...args) => args[1] === "list" ? JSON.stringify([missing, red]) : gh(...args)
+  assert.throws(() => main([], { gh: sweep, cwd, env: { GITHUB_REPOSITORY: "test/project" } }), /#19/u)
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`CI gate`/u)
+})
+
+test("a branch push checks only its open PR, without waiting for checks, and ignores forks", (t) => {
+  const { cwd, first } = history(t)
+  const pr = { number: 18, state: "OPEN", baseRefName: "main", isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "UNKNOWN" }
+  const { gh, comments } = github(pr)
+  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", PR_NUMBER: "18" }, gh: (...args) => {
+    assert.ok(!args.includes("list") && !args.some((arg) => /rules\/branches|statusCheckRollup/u.test(arg)))
+    return gh(...args)
+  } })
+  pr.isCrossRepository = true
+  run()
+  pr.isCrossRepository = false
+  pr.state = "CLOSED"
+  run()
+  assert.equal(comments.length, 0)
+  pr.state = "OPEN"
+  run()
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`a\.js`, `b file\.js`/u)
 })
