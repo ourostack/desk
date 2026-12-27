@@ -133,7 +133,7 @@ async function screenshotGap(screenshot, deskRoot) {
   const given = typeof screenshot === "string" ? screenshot.trim() : ""
   if (given !== "" && (HTTPS_URL_REF.test(given) || (SCREENSHOT_EXT.test(given) && (await isDeskRelativeProofPath(given, deskRoot))))) return null
   const fix = "Add `screenshot`: an https URL, or a .png, .jpg, .jpeg, .gif or .webp file in the desk."
-  return given === "" ? { gap: "there is no screenshot of the result", fix } : { gap: `Desk can't open the screenshot ${redactCredentialLikeText(given)}`, fix }
+  return given === "" ? { gap: "the card has no screenshot", fix } : { gap: `Desk can't open the screenshot ${redactCredentialLikeText(given)}`, fix }
 }
 
 const DONE_EVIDENCE_REF_CHECKS = {
@@ -253,7 +253,7 @@ function gapsAnswer(gaps, { track, slug, archived = false }) {
     : `To add it, call task_update again with \`status: "done"\` and \`evidence\`. If the work isn't finished, move it back with ${call}, or to \`validating\` when only the review, merge or release is left.`
   return {
     done_gaps: gaps.map(({ gap, fix }) => `${gap}. ${fix}`),
-    done_gaps_note: `The task is done, and its card says what is missing. ${add} Tell the person what is missing when you say it is done.`,
+    done_gaps_note: `The task is done. \`done_gaps\` is proof its card lacks, which is different from something missing in the work. ${add} When you tell the person it is done, mention a gap only if it means part of what they asked for is unfinished or you haven't checked it.`,
   }
 }
 

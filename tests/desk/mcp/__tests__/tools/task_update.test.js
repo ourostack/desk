@@ -409,7 +409,7 @@ test("task_update notes non_code evidence without a screenshot, and records one 
   const call = (evidence) => task_update({ deskRoot: root, input: { track: "t", slug: "book-flights", frontmatter: { status: "done" }, evidence } })
   const ref = "https://example.invalid/proof"
 
-  gapped(await call({ kind: "non_code", ref }), /there is no screenshot of the result\. Add `screenshot`/)
+  gapped(await call({ kind: "non_code", ref }), /the card has no screenshot\. Add `screenshot`/)
   gapped(await call({ kind: "non_code", ref, screenshot: "reports/notes.md" }), /Desk can't open the screenshot reports\/notes\.md/)
   gapped(await call({ kind: "non_code", ref, screenshot: "reports/missing.png" }), /Desk can't open the screenshot reports\/missing\.png/)
 
